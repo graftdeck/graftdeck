@@ -442,7 +442,7 @@ func Register(s *Server, d Deps) {
 			return nil, dc.StopDevice(ctx, Str(a, "device"))
 		}})
 
-	s.Add(Tool{Name: "xcodes_list", ReadOnly: true, Description: "Xcode .xip files in the xcodes folder (drop one there to add a version) and their preparation state.",
+	s.Add(Tool{Name: "xcodes_list", ReadOnly: true, Description: "Xcode .xip files in the xcodes folder. Listed only: Graftdeck does not prepare them for a backend yet (status \"new\" = not prepared). The Xcode a session builds with is each backend's own: see the backends tool.",
 		Schema: Object(map[string]any{}),
 		Run: func(ctx context.Context, c Caller, a map[string]any) ([]Content, error) {
 			xs, err := xcodes.Scan(d.XcodesDir, d.CacheDir)

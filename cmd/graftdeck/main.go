@@ -195,11 +195,41 @@ func cmdDoctor(cfg config.Config, _ []string) error {
 }
 
 func cmdXcodes(cfg config.Config, _ []string) error {
+	// what a session builds with: each backend's own Xcode
+	m, err := newManager(cfg)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := ctxFor(3 * time.Minute)
+	defer cancel()
+	w := tabwriter.NewWriter(os.Stdout, 2, 4, 2, ' ', 0)
+	fmt.Fprintln(w, "BACKEND\tXCODE IN USE\tRUNTIMES\tWHERE IT COMES FROM")
+	for _, n := range m.Names() {
+		b, _ := m.Backend(n)
+		tc, ok := b.(backend.Toolchain)
+		if !ok {
+			continue
+		}
+		ti, err := tc.Toolchain(ctx)
+		if err != nil {
+			fmt.Fprintf(w, "%s\t(error: %s)\t\t\n", n, err)
+			continue
+		}
+		var rs []string
+		for _, r := range ti.Runtimes {
+			rs = append(rs, strings.TrimSpace(r.Name+" "+r.Build))
+		}
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", n, ti.Xcode, strings.Join(rs, ", "), ti.XcodeSource)
+	}
+	if err := w.Flush(); err != nil {
+		return err
+	}
 	l, err := xcodes.Scan(cfg.Paths.Xcodes, cfg.Paths.Cache)
 	if err != nil {
 		return err
 	}
-	w := tabwriter.NewWriter(os.Stdout, 2, 4, 2, ' ', 0)
+	fmt.Printf("\nXcode .xip files in %s (listed only: Graftdeck does not prepare them yet)\n", cfg.Paths.Xcodes)
+	w = tabwriter.NewWriter(os.Stdout, 2, 4, 2, ' ', 0)
 	fmt.Fprintln(w, "VERSION\tSTATUS\tSIZE\tFILE")
 	for _, x := range l {
 		fmt.Fprintf(w, "%s\t%s\t%.1f GB\t%s\n", x.Version, x.Status, float64(x.Size)/1e9, x.File)

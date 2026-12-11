@@ -450,7 +450,7 @@ function pageXcodes() {
     $("#xcB").innerHTML = `<div class="grid g2">${x.backends.map(b => toolchainCard(b.backend, b.toolchain)).join("")}</div>`;
     $("#xcX").innerHTML = `<h2>Xcode .xip files <span class="chip" style="text-transform:none;letter-spacing:0">listed only</span></h2>
       <div class="hint" style="margin-bottom:8px">Xcode .xip files in <code>${esc(x.folder)}</code> are listed here. Graftdeck does not prepare them for the backends yet: to give a backend another Xcode today, use that backend's own setup (above).</div>` +
-      (x.xips.length ? `<table><tr><th>Version</th><th>Status</th><th>Size</th><th>File</th></tr>${x.xips.map(v => `<tr><td><b>${esc(v.Version || v.version)}</b></td><td>${pill(v.Status || v.status)}</td><td>${((v.Size || v.size || 0) / 1e9).toFixed(1)} GB</td><td class="mono small">${esc(v.File || v.file)}</td></tr>`).join("")}</table>` : `<div class="hint">The folder is empty. That is fine: the backends above have their Xcode.</div>`) +
+      (x.xips.length ? `<table><tr><th>Version</th><th>Status</th><th>Size</th><th>File</th></tr>${x.xips.map(v => `<tr><td><b>${esc(v.Version || v.version)}</b></td><td>${pill((v.Status || v.status) === "new" ? "not prepared" : (v.Status || v.status), "")}</td><td>${((v.Size || v.size || 0) / 1e9).toFixed(1)} GB</td><td class="mono small">${esc(v.File || v.file)}</td></tr>`).join("")}</table>` : `<div class="hint">The folder is empty. That is fine: the backends above have their Xcode.</div>`) +
       (x.error ? `<div class="hint" style="color:var(--bad)">${esc(x.error)}</div>` : "");
   });
 }
