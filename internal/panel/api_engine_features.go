@@ -370,7 +370,10 @@ func (s *Server) sessionProgress(ctx context.Context, x *store.Session) []sessio
 		case session.StepInstall:
 			if pt, ok := b.(backend.Pretranslator); ok {
 				if p := s.pretranslationOf(ctx, x.Backend, pt); p.Error == "" && p.State == "running" {
-					st.Note = fmt.Sprintf("%s is pre-translating (%d of %d parts) and the install waits for it.", x.Backend, p.ChunksDone, p.ChunksTotal)
+					st.Note = fmt.Sprintf("%s is pre-translating and the install waits for it.", x.Backend)
+					if p.ChunksTotal > 0 { // a run that has just begun has no parts to count yet
+						st.Note = fmt.Sprintf("%s is pre-translating (%d of %d parts) and the install waits for it.", x.Backend, p.ChunksDone, p.ChunksTotal)
+					}
 					if p.Stalled {
 						st.Note = fmt.Sprintf("%s is pre-translating and has made no progress for %d minutes; the install waits for it. An admin can stop it under Engines.",
 							x.Backend, p.StalledForMS/60000)

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -100,5 +101,50 @@ func TestHostedInputAndFrameAreForAdminsAndPassEventsOn(t *testing.T) {
 	}
 	if code, b, _ := e.send(t, e.owner, "GET", "/api/backends/fake/hosted/frame", nil); code == 200 || !strings.Contains(string(b), "no quick picture") {
 		t.Fatalf("frame of an engine without one: %d %s", code, b)
+	}
+}
+
+// The setup key is the machine's own key: it opens the API from the machine itself and from nowhere else, not even
+// through a proxy that runs on the machine.
+func TestSetupKeyWorksOnlyOnTheMachineItself(t *testing.T) {
+	e := newEnv(t)
+	h := e.s.Handler()
+	get := func(remote string, hdr map[string]string) int {
+		r := httptest.NewRequest("GET", "/api/admin/users", nil)
+		r.RemoteAddr = remote
+		r.Header.Set("Authorization", "Bearer "+token)
+		for k, v := range hdr {
+			r.Header.Set(k, v)
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w.Code
+	}
+	if c := get("127.0.0.1:50000", nil); c != http.StatusOK {
+		t.Fatalf("from the machine itself: %d", c)
+	}
+	if c := get("[::1]:50000", nil); c != http.StatusOK {
+		t.Fatalf("from the machine itself over IPv6: %d", c)
+	}
+	for name, c := range map[string]int{
+		"another machine":            get("203.0.113.9:50000", nil),
+		"a private network address":  get("100.64.0.7:50000", nil),
+		"through a local proxy":      get("127.0.0.1:50000", map[string]string{"X-Forwarded-For": "203.0.113.9"}),
+		"through a proxy (RFC 7239)": get("127.0.0.1:50000", map[string]string{"Forwarded": "for=203.0.113.9"}),
+	} {
+		if c != http.StatusUnauthorized {
+			t.Errorf("%s: the setup key was accepted (%d)", name, c)
+		}
+	}
+	// creating the first account with the code still works from anywhere: that is what the code is for
+	b := newBareEnv(t)
+	r := httptest.NewRequest("POST", "/api/auth/setup", strings.NewReader(`{"code":"`+token+`","email":"o@example.com","name":"O","password":"owner password!","org":"T"}`))
+	r.RemoteAddr = "203.0.113.9:50000"
+	r.Header.Set("Content-Type", "application/json")
+	r.Header.Set("Origin", "http://"+r.Host)
+	w := httptest.NewRecorder()
+	b.s.Handler().ServeHTTP(w, r)
+	if w.Code != http.StatusOK {
+		t.Fatalf("first account from another machine: %d %s", w.Code, w.Body.String())
 	}
 }

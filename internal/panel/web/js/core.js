@@ -62,6 +62,7 @@ const ICONS = {
   theme: '<circle cx="12" cy="12" r="8"/><path d="M12 4a8 8 0 0 0 0 16z" fill="currentColor"/>', clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
   screen: '<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/>', terminal: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 9l3 3-3 3M13 15h4"/>',
   folder: '<path d="M3 6h7l2 2h9v11H3z"/>', git: '<circle cx="6" cy="6" r="2.5"/><circle cx="6" cy="18" r="2.5"/><circle cx="18" cy="9" r="2.5"/><path d="M6 8.5v7M18 11.5c0 3-4 3.5-9.5 4"/>',
+  expand: '<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>', shrink: '<path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5"/>',
   file: '<path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4"/>', list: '<path d="M4 6h16M4 12h16M4 18h10"/>', bolt: '<path d="M13 2L5 13h6l-1 9 8-11h-6z"/>'
 };
 const ic = n => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[n] || ""}</svg>`;
@@ -100,6 +101,7 @@ function clearPage() {
   S.timers.forEach(clearInterval); S.timers = [];
   S.leave.forEach(f => { try { f(); } catch (e) {} }); S.leave = [];
   closeMenu(); $$(".overlay").forEach(o => o.remove());
+  document.documentElement.classList.remove("has-max"); if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
 }
 function conn(e) {
   const el = $("#conn"); if (!el) return;
@@ -189,6 +191,21 @@ document.addEventListener("click", e => {
   const make = MENUS[b.dataset.menu]; if (make) openMenu(b, make(b));
 });
 const moreBtn = (menu, data = {}, label = "More") => `<button class="btn ghost icon" type="button" data-menu="${esc(menu)}" ${Object.entries(data).map(([k, v]) => `data-${k}="${esc(v)}"`).join(" ")} aria-label="${esc(label)}" aria-haspopup="menu">${ic("more")}</button>`;
+
+// ---------- full screen ----------
+// maximize puts one element over the whole window, and over the whole screen where the browser allows it. Leaving
+// is its own button, or Esc: in the browser's full screen Esc always leaves, so a page that needs Esc for itself
+// (the hosted macOS) offers it as a key to send.
+function maximize(el, on) {
+  el.classList.toggle("max", on); document.documentElement.classList.toggle("has-max", on);
+  el.dispatchEvent(new CustomEvent("maxchange", {detail: on}));
+  const root = document.documentElement;
+  if (on && root.requestFullscreen && !document.fullscreenElement) root.requestFullscreen().catch(() => {});
+  if (!on && document.fullscreenElement) document.exitFullscreen().catch(() => {});
+}
+const unmaxAll = () => $$(".max").forEach(el => { el.classList.remove("max"); el.dispatchEvent(new CustomEvent("maxchange", {detail: false})); document.documentElement.classList.remove("has-max"); });
+document.addEventListener("fullscreenchange", () => { if (!document.fullscreenElement) unmaxAll(); });
+document.addEventListener("keydown", e => { if (e.key === "Escape" && !document.fullscreenElement && $(".max") && !$(".overlay") && !$(".menu") && !e.target.closest(".hostscreen")) unmaxAll(); });
 
 // ---------- theme ----------
 function setTheme(t) {

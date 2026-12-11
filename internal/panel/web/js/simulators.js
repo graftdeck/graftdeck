@@ -133,7 +133,7 @@ async function simOne(id, tab0) {
   let d = await api("/api/sessions/" + encodeURIComponent(id));
   const TABS = [["activity", "Activity"], ["logs", "Logs"], ["apps", "Apps"], ["files", "Files"], ["info", "Info"], ...(S.info?.allow_exec ? [["shell", "Shell"]] : [])];
   let tab = TABS.some(t => t[0] === tab0) ? tab0 : "activity", key = "", liveFor = "";
-  $("#page").innerHTML = `<div id="simHead"></div><div class="simbody"><div class="stage" id="simStage"></div>
+  $("#page").innerHTML = `<div id="simHead"></div><div class="simbody"><div class="stagewrap" id="simWrap"><div class="maxbar"><button class="btn sm" id="simUnmax">${ic("shrink")}Exit full screen</button><b class="trunc">${esc(simTitle(d.session))}</b><span class="muted small trunc">${esc(d.session.device)}</span></div><div class="stage" id="simStage"></div></div>
     <div class="simside"><div class="tabs" role="tablist">${TABS.map(([k, l]) => `<button type="button" role="tab" data-tab="${k}">${l}</button>`).join("")}</div><div class="pane" id="simPane"></div></div></div>`;
   document.title = simTitle(d.session) + " · " + (S.info?.name || "Graftdeck");
   const act = async (fn, ok) => { try { const r = await fn(); if (ok) toast(ok); refresh(); return r; } catch (e) { toast(e.message, "bad"); } };
@@ -145,6 +145,7 @@ async function simOne(id, tab0) {
         <button class="btn" id="aShot" title="Screenshot">${ic("camera")}<span class="lbl">Screenshot</span></button>
         ${d.caps?.record ? `<button class="btn ${rec ? "danger" : ""}" id="aRec" title="${rec ? "Stop recording" : "Record the screen"}">${ic(rec ? "stop" : "rec")}<span class="lbl">${rec ? "Stop recording" : "Record"}</span></button>` : ""}
         ${d.caps?.live ? `<button class="btn" id="aShare" title="A link to this screen">${ic("share")}<span class="lbl">Share</span></button>` : ""}` : ""}
+        ${on ? `<button class="btn icon" id="aMax" title="Full screen" aria-label="Full screen">${ic("expand")}</button>` : ""}
         ${drive && ["ready", "lost", "preparing"].includes(s.state) ? `<button class="btn danger" id="aStop">${ic("stop")}<span class="lbl">Stop</span></button>` : ""}</div></div>`;
     if ($("#aRun")) $("#aRun").onclick = () => act(() => api(`/api/sessions/${id}/run`, {method: "POST", body: {}}), "Running again…");
     if ($("#aShot")) $("#aShot").onclick = () => act(() => api(`/api/sessions/${id}/screenshot`, {method: "POST"}), "Screenshot saved under Files");
@@ -152,6 +153,7 @@ async function simOne(id, tab0) {
     if ($("#aShare")) $("#aShare").onclick = async () => { try { const r = await api(`/api/sessions/${id}/live`);
       openDialog({title: "Share this screen", body: `<p style="margin-bottom:10px">Anyone with this link can ${r.control ? "use" : "watch"} this simulator until ${esc(tm(r.expires))}. No account needed.</p>${copyable(r.url)}`, footer: `<button class="btn primary" type="button" data-close>Done</button>`});
     } catch (e) { toast(e.message, "bad"); } };
+    if ($("#aMax")) $("#aMax").onclick = () => maximize($("#simWrap"), true);
     if ($("#aStop")) $("#aStop").onclick = async () => { if (await ask("Stop this simulator?", "The device is released. Its activity, logs and files stay in the history.", "Stop")) act(() => api(`/api/sessions/${id}/down`, {method: "POST"}), "Stopping…"); };
   };
   const stage = async () => {
@@ -196,6 +198,7 @@ async function simOne(id, tab0) {
     ({activity: paneActivity, logs: paneLogs, apps: paneApps, files: paneFiles, info: paneInfo, shell: paneShell}[tab])(id, d, $("#simPane"));
   };
   const setTab = (t, query = "") => { tab = t; history.replaceState(null, "", location.pathname + location.search + `#/simulators/${id}/${t}${query}`); S.query = new URLSearchParams(query.replace(/^\?/, "")); pane(); };
+  $("#simUnmax").onclick = () => maximize($("#simWrap"), false);
   S.simTab = setTab;
   $$("[data-tab]").forEach(b => b.onclick = () => setTab(b.dataset.tab));
   $("#page").addEventListener("click", e => { const g = e.target.closest("[data-goto]"); if (g) setTab(g.dataset.goto, g.dataset.query || ""); });

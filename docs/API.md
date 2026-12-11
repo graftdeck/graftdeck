@@ -4,7 +4,7 @@ The panel is a page over this JSON API; scripts and agents can use it directly.
 
 **Authentication.** A browser signs in (`POST /api/auth/login`) and gets an HttpOnly cookie. A script sends
 `Authorization: Bearer <token>`: a personal or agent token from the AI agents page, or, on the machine itself, the setup
-key in `panel.token` (an installation admin). Tokens from the MCP sign-in work only at `/mcp` and `/api/uploads`.
+key in `panel.token` (an installation admin; accepted only from the machine Graftdeck runs on, never through a proxy). Tokens from the MCP sign-in work only at `/mcp` and `/api/uploads`.
 Actions (POST, PUT, DELETE) carried by a cookie must come from the panel's own origin; a bearer token needs none.
 
 **Permissions.** Every route declares one (a test walks them all): *public*, *signed in*, or a role in the

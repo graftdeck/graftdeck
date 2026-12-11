@@ -69,7 +69,8 @@ indicators, `iss` in the redirect, rotating refresh tokens. Its access tokens ar
 endpoints only.
 
 ## Security
-The setup key (`panel.token`, 0600) creates the first account and stays a local bearer key for the machine. Browser
+The setup key (`panel.token`, 0600) creates the first account and stays a bearer key for the machine itself: a request
+from another address, or one a proxy passed on, is refused with it. Browser
 actions must come from the panel's origin; cookies are HttpOnly, SameSite=Lax and Secure behind https. Sign-in, setup,
 invitation and reset tries are throttled per address and e-mail. The relay keeps the engine's own token checks, hands
 out watch-only links to those who may only watch, and allows only the panel to frame its pages. Listen addresses

@@ -102,10 +102,13 @@ function engDevices(name, b, el) {
 async function engMac(name, b, el) {
   const base = `/api/backends/${encodeURIComponent(name)}`;
   let can = {}; try { can = await api(base + "/hosted"); } catch (e) {}
-  el.innerHTML = `<div class="grid" style="grid-template-columns:minmax(0,1fr) minmax(260px,320px)" id="macGrid"><div>
-      <div id="macTools" style="display:flex;gap:8px;margin-bottom:10px;flex-wrap:wrap" ${can.input ? "" : "hidden"}><button class="btn sm" id="macType">${ic("terminal")}Type text</button><button class="btn sm" data-menu="mackeys" aria-haspopup="menu">Send keys${ic("down")}</button></div>
-      <div class="hostscreen" id="macScreen" tabindex="0" aria-label="The macOS screen"><img id="macImg" alt="" draggable="false"></div><p class="faint small" id="macHint" style="margin-top:8px"></p></div>
+  el.innerHTML = `<div class="grid" style="grid-template-columns:minmax(0,1fr) minmax(260px,320px)" id="macGrid"><div id="macWrap">
+      <div class="mactools" id="macTools">${can.input ? `<button class="btn sm" id="macType">${ic("terminal")}Type text</button><button class="btn sm" data-menu="mackeys" aria-haspopup="menu">Send keys${ic("down")}</button>` : ""}<span class="sp"></span><button class="btn sm" id="macMax">${ic("expand")}<span>Full screen</span></button></div>
+      <div class="hostscreen" id="macScreen" tabindex="0" aria-label="The macOS screen"><img id="macImg" alt="" draggable="false"></div><p class="faint small only-win" id="macHint" style="margin-top:8px"></p></div>
     <div class="card"><div class="cbody"><dl class="kv" id="macSt" style="grid-template-columns:110px minmax(0,1fr)"><dt>State</dt><dd><span class="spin"></span></dd></dl></div></div></div>`;
+  const wrap = $("#macWrap");
+  $("#macMax").onclick = () => maximize(wrap, !wrap.classList.contains("max"));
+  wrap.addEventListener("maxchange", e => { $("#macMax").innerHTML = e.detail ? `${ic("shrink")}<span>Exit full screen</span>` : `${ic("expand")}<span>Full screen</span>`; if (e.detail) $("#macScreen").focus(); });
   if (innerWidth <= 860) $("#macGrid").style.gridTemplateColumns = "minmax(0,1fr)";
   const img = $("#macImg"), box = $("#macScreen");
   // the picture: about once a second (the hosted system renews it that often), quicker for a moment after input

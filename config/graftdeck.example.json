@@ -105,6 +105,7 @@
       ],
       "workspace": "/tmp/graftdeck/sessions",
       "boot_wait": "30m",
+      "boot_off_grace": "90s",
       "shell_bin": "x86sim",
       "deny_tools": [
         "sim_start",

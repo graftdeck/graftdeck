@@ -49,12 +49,29 @@ func principalOf(r *http.Request) identity.Principal {
 	return p
 }
 
+// onThisMachine: the request was made on the machine itself, not passed on by a proxy that runs there (a proxy adds
+// a forwarding header, and then the caller is whoever it forwarded for).
+func onThisMachine(r *http.Request) bool {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		host = r.RemoteAddr
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback() && r.Header.Get("X-Forwarded-For") == "" && r.Header.Get("Forwarded") == "" && r.Header.Get("X-Real-Ip") == ""
+}
+
 // resolve finds who a request comes from: a bearer token (the setup key, a personal or agent token) or the browser's
 // sign-in cookie. bearer says the request carried its own credential (no cookie, so no cross-site risk).
 func (s *Server) resolve(r *http.Request) (p identity.Principal, bearer bool, err error) {
 	if h := r.Header.Get("Authorization"); strings.HasPrefix(h, "Bearer ") {
 		raw := strings.TrimSpace(strings.TrimPrefix(h, "Bearer "))
 		if s.SetupKey != "" && subtle.ConstantTimeCompare([]byte(raw), []byte(s.SetupKey)) == 1 {
+			// The setup key is this machine's own key (the command line and scripts on it use it). It never expires,
+			// so it is not accepted from anywhere else: a panel opened to a network must not have one file's
+			// content as a standing admin password.
+			if !onThisMachine(r) {
+				return identity.Principal{}, true, errors.New("token: the setup key works only from the machine Graftdeck runs on; sign in, or make a token under Agents")
+			}
 			return identity.Local(s.Identity.FirstOrg(), "setup-key"), true, nil
 		}
 		t, u, err := s.Identity.CheckToken(raw)

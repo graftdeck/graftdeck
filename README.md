@@ -139,6 +139,8 @@ itself.
 | owner | also rename the organization and manage owners |
 | installation admin | engines, Xcode, runtimes, simulators, settings, users, organizations, logs |
 
+- **The setup key** in `panel.token` creates the first account; after that it opens the API only from the machine
+  Graftdeck runs on (its command line), never from the network or through a proxy.
 - **Sign-in**: e-mail and password (PBKDF2-SHA256, 600 000 iterations), an HttpOnly session cookie, throttling after
   repeated failures, every change from a browser checked against the panel's own origin.
 - **Everyone sees only their organization.** A user can be in several and switch between them.

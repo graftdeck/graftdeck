@@ -68,23 +68,30 @@ function addXcodeFile(x, done) {
 // changeXcode: put another Xcode on an engine, from a file in the library or with the engine's Apple Account
 async function changeXcode(b, x, done) {
   const ways = [];
-  if (b.can?.install_xcode) ways.push(["lib", "An Xcode file", x.xips.length ? "from the files on this machine" : "add a file first"]);
+  if (b.can?.install_xcode) { ways.push(["up", "Upload a file", "an Xcode .xip from your computer"]); if (x.xips.length) ways.push(["lib", "A file already here", "from the Xcode files on this machine"]); }
   if (b.can?.apple_account) ways.push(["acct", "Apple Account", "the engine downloads it itself"]);
   const d = formDialog({title: "Change Xcode on " + b.backend, ok: "Install",
     body: `${ways.length > 1 ? choices("way", ways, ways[0][0]) : `<input type="hidden" name="way" value="${ways[0][0]}">`}
-      <div data-way="lib">${x.xips.length ? field("Xcode file", `<select class="input" name="file">${x.xips.map(f => `<option value="${esc(xipName(f))}">Xcode ${esc(f.version)} · ${(f.size / 1e9).toFixed(1)} GB</option>`).join("")}</select>`)
-        : `<div class="empty small">No Xcode file yet.<br><button class="btn" type="button" data-addfile>${ic("plus")}Add an Xcode file</button></div>`}</div>
+      <div data-way="up">${field("Xcode file", `<input class="input" name="upfile" type="file" accept=".xip" style="padding:6px">`, `Xcode_&lt;version&gt;.xip from <a href="https://developer.apple.com/download/all/?q=xcode" target="_blank" rel="noopener">developer.apple.com</a>, downloaded with your Apple account. Up to ${Math.round(x.max_xip_mb / 1024)} GB; a broken connection resumes.`)}<div class="progress" hidden style="margin-bottom:14px"><i style="width:0"></i></div></div>
+      <div data-way="lib" hidden>${field("Xcode file", `<select class="input" name="file">${x.xips.map(f => `<option value="${esc(xipName(f))}">Xcode ${esc(f.version)} · ${(f.size / 1e9).toFixed(1)} GB</option>`).join("")}</select>`)}</div>
       <div data-way="acct" hidden><div id="acctBox" class="muted small"><span class="spin"></span></div>${field("Xcode version", `<input class="input" name="version" placeholder="27.2">`, "Empty for the newest.")}</div>
       <p class="faint small">The engine builds with this Xcode from then on. It takes a while; running simulators keep working.</p>`,
     submit: async f => {
-      const way = fval(f, "way") || f.elements.way.value;
+      const way = f.elements.way.value; let file = fval(f, "file");
+      if (way === "up") { // the file goes into this machine's Xcode files first, then onto the engine
+        const up = f.elements.upfile.files[0]; if (!up) throw new Error("Choose the .xip file.");
+        const bar = $(".progress", f); bar.hidden = false;
+        await uploadXip(up, p => { $("i", bar).style.width = (100 * p).toFixed(1) + "%"; });
+        const now = ((await api("/api/xcodes")).xips || []).map(xipName), had = new Set(x.xips.map(xipName));
+        file = now.find(n => n === up.name) || now.find(n => !had.has(n)) || "";
+        if (!file) throw new Error("The file was uploaded but is not among the Xcode files. Is its name Xcode_<version>.xip?");
+      }
       const j = way === "acct" ? await api(`/api/engines/${b.backend}/xcode/download`, {method: "POST", body: {version: fval(f, "version")}})
-        : await api(`/api/engines/${b.backend}/xcode/install`, {method: "POST", body: {file: fval(f, "file")}});
+        : await api(`/api/engines/${b.backend}/xcode/install`, {method: "POST", body: {file}});
       toast(j.title + "…"); done();
     }});
-  const show = w => { $$("[data-way]", d.el).forEach(el => { el.hidden = el.dataset.way !== w; }); $("[data-ok]", d.el).disabled = w === "lib" && !x.xips.length; };
+  const show = w => { $$("[data-way]", d.el).forEach(el => { el.hidden = el.dataset.way !== w; }); $("[data-ok]", d.el).textContent = w === "up" ? "Upload and install" : w === "acct" ? "Download and install" : "Install"; };
   $$("input[name=way][type=radio]", d.el).forEach(r => r.onchange = () => show(r.value)); show(ways[0][0]);
-  const add = $("[data-addfile]", d.el); if (add) add.onclick = () => { d.close(); addXcodeFile(x, done); };
   if (b.can?.apple_account) api(`/api/engines/${b.backend}/account`).then(a => { const box = $("#acctBox", d.el); if (box) box.innerHTML = `<pre class="log" style="margin-bottom:10px">${esc(a.status || a.error || "")}</pre>${a.hint ? `<p style="margin-bottom:12px">${esc(a.hint)}</p>` : ""}`; },
     e => { const box = $("#acctBox", d.el); if (box) box.textContent = e.message; });
 }

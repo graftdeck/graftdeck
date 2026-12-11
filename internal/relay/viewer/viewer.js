@@ -59,7 +59,7 @@
   function setBar(on, platform) {
     bar.hidden = !on;
     document.body.classList.toggle("has-bar", on);
-    // Home, Lock, the volume keys and Rotate are an iPhone's and an iPad's; other devices keep "Type text"
+    // Home, the volume keys and Rotate are an iPhone's and an iPad's; other devices keep "Type text"
     bar.querySelectorAll("[data-ios]").forEach(b => { b.hidden = platform !== "ios"; });
     if (engine) engine.fit();
   }

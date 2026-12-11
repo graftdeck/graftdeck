@@ -27,6 +27,9 @@ type X86Sim struct {
 	ShellBin  string // x86sim as Shell finds it (for commands that leave processes behind, see Boot)
 	Workspace string
 	BootWait  time.Duration
+	// BootOffGrace: a device that was starting and is then off for this long has been given up by x86sim (its own
+	// watchdog stops a boot that stalls); Boot then fails at once instead of waiting out BootWait. 0 = no check.
+	BootOffGrace time.Duration
 	// Serve is x86sim's own server (device UI, agent MCP, audit); nil when not configured.
 	Serve *X86SimServe
 	// LogFollow bounds one followed app log (the follower ends by itself after it).
@@ -140,11 +143,81 @@ func (x *X86Sim) Boot(ctx context.Context, d Device) error {
 	secs := int(x.BootWait.Seconds())
 	cmd := fmt.Sprintf("mkdir -p '%s' && { '%s' start '%s' --wait %d && '%s' --phone '%s' wait home %d; } > '%s' 2>&1 < /dev/null; rc=$?; cat '%s'; exit $rc",
 		filepath.ToSlash(x.Workspace), bin, d.ID, secs, bin, d.ID, secs, logf, logf)
-	out, code, err := x.sh(ctx, cmd, nil, nil)
+	bctx, stop := context.WithCancelCause(ctx)
+	defer stop(nil)
+	if x.BootOffGrace > 0 && x.Serve != nil {
+		go x.watchBoot(bctx, d.ID, stop)
+	}
+	out, code, err := x.sh(bctx, cmd, nil, nil)
+	var gave ErrBootGaveUp
+	if errors.As(context.Cause(bctx), &gave) {
+		// the stopped command never reached its `cat`: read what the boot wrote so far
+		if tail, _, terr := x.sh(ctx, fmt.Sprintf("tail -c 600 '%s' 2>/dev/null", logf), nil, nil); terr == nil {
+			gave.Log = strings.TrimSpace(tail)
+		}
+		return gave
+	}
 	if err == nil && code != 0 {
 		err = fmt.Errorf("x86sim start %s exited %d: %s", d.ID, code, truncate(tailStr(out, 600), 600))
 	}
 	return err
+}
+
+// ErrBootGaveUp: the engine stopped starting a device before it reached its home screen.
+type ErrBootGaveUp struct {
+	Device string
+	After  time.Duration // how long the device had been starting
+	Off    time.Duration // how long it has been off since
+	Log    string        // the end of the boot's own output
+}
+
+func (e ErrBootGaveUp) Error() string {
+	msg := fmt.Sprintf("x86sim stopped starting %s after %s (it has been off for %s). A boot that stalls is stopped by x86sim itself: most often the engine's machine is out of memory or CPU for one more device. Close a simulator and try again",
+		e.Device, e.After.Round(time.Second), e.Off.Round(time.Second))
+	if e.Log != "" {
+		msg += ": " + e.Log
+	}
+	return msg
+}
+
+// watchBoot follows a booting device through x86sim's own state. A device that was starting and then stays off for
+// BootOffGrace was given up by x86sim; `wait home` would still wait for the whole BootWait (seen 11 Dec: x86sim wrote
+// "no frame 323 s into the boot, no new process for 62 s", the device went off, and the wait ran on for minutes).
+func (x *X86Sim) watchBoot(ctx context.Context, id string, stop context.CancelCauseFunc) {
+	every := max(x.BootOffGrace/6, time.Second)
+	t := time.NewTicker(every)
+	defer t.Stop()
+	var up, off time.Time
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+		ds, err := x.Devices(ctx)
+		if err != nil {
+			continue // no answer is no verdict
+		}
+		for _, d := range ds {
+			if d.ID != id {
+				continue
+			}
+			switch {
+			case d.State != "off":
+				if up.IsZero() {
+					up = time.Now()
+				}
+				off = time.Time{}
+			case up.IsZero(): // not started yet
+			case off.IsZero():
+				off = time.Now()
+			case time.Since(off) >= x.BootOffGrace:
+				x.log.Warn("the engine gave up on a boot", "event", "device.boot_gave_up", "device", id, "starting_for", off.Sub(up).Round(time.Second).String(), "off_for", time.Since(off).Round(time.Second).String())
+				stop(ErrBootGaveUp{Device: id, After: off.Sub(up), Off: time.Since(off)})
+				return
+			}
+		}
+	}
 }
 
 // Release stops the device's own boot waiters first: a boot started through `nerdctl exec` keeps running inside the

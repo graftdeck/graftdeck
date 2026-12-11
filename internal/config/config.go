@@ -113,6 +113,10 @@ type Config struct {
 			Shell     []string `json:"shell"`     // argv prefix that runs a shell command next to x86sim
 			Workspace string   `json:"workspace"` // session workspaces as x86sim sees them
 			BootWait  string   `json:"boot_wait"` // how long `x86sim start --wait` may take (Go duration)
+			// BootOffGrace: a device that was starting and is then off for this long was given up by x86sim (its
+			// watchdog stops a boot that stalls): opening fails at once with that reason instead of waiting out
+			// boot_wait. "0" turns the check off.
+			BootOffGrace string `json:"boot_off_grace"`
 			// ShellBin: x86sim as the shell (above) finds it. Boot and Build run through the shell with their output in a
 			// file, so a process left running (under FEX: a FEXServer holding the caller's pipes, issue #21) cannot keep
 			// the call from returning.
@@ -253,6 +257,7 @@ func Default() Config {
 	c.Backend.X86Sim.Shell = []string{"bash", "-c"}
 	c.Backend.X86Sim.Workspace = "/tmp/graftdeck/sessions"
 	c.Backend.X86Sim.BootWait = "30m"
+	c.Backend.X86Sim.BootOffGrace = "90s"
 	c.Backend.X86Sim.DenyTools = []string{"sim_start", "sim_stop", "sim_restart", "sim_erase", "sim_clone", "sim_delete", "sim_upgrade",
 		"sim_fidelity", "sim_gpu", "sim_translator", "sim_pair", "feature_set", "features_preset", "share_start", "share_link",
 		"phone_park", "phone_release", "dev_build", "dev_run"}
@@ -425,7 +430,7 @@ func (c Config) Validate() error {
 		errs = append(errs, "session.max_concurrent must be ≥ 1")
 	}
 	for name, d := range map[string]string{"session.idle_timeout": c.Session.IdleTimeout, "session.device_check": c.Session.DeviceCheck,
-		"session.launch_check": c.Session.LaunchCheck, "panel.pretranslation_stall": c.Panel.PretranslationStall, "panel.hosted_timeout": c.Panel.HostedTimeout,
+		"session.launch_check": c.Session.LaunchCheck, "panel.pretranslation_stall": c.Panel.PretranslationStall, "panel.hosted_timeout": c.Panel.HostedTimeout, "backend.x86sim.boot_off_grace": c.Backend.X86Sim.BootOffGrace,
 		"session.timeouts.sync": c.Session.Timeouts.Sync, "session.timeouts.build": c.Session.Timeouts.Build,
 		"session.timeouts.install": c.Session.Timeouts.Install, "session.timeouts.launch": c.Session.Timeouts.Launch,
 		"session.timeouts.screenshot": c.Session.Timeouts.Screenshot, "session.timeouts.app_action": c.Session.Timeouts.AppAction,

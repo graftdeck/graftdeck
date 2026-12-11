@@ -37,6 +37,7 @@ func newBackend(cfg config.Config, kind string) (backend.Backend, error) {
 			return nil, fmt.Errorf("backend.x86sim.boot_wait: %w", err)
 		}
 		b := backend.NewX86Sim(x.Command, x.Shell, x.Workspace, wait)
+		b.BootOffGrace = config.Dur(x.BootOffGrace)
 		b.ShellBin = x.ShellBin
 		b.LogFollow = 10 * time.Minute
 		b.DenyTools, b.LaunchArgs = x.DenyTools, x.LaunchArgs

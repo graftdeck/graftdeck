@@ -17,7 +17,7 @@
   </div>
   <div class="bar" id="bar" role="toolbar" aria-label="Device buttons" hidden>
     <button type="button" data-hold="home" data-ios title="Home" aria-label="Home"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11l9-8 9 8"/><path d="M5 10v10h14V10"/></svg></button>
-    <button type="button" data-hold="lock" data-ios title="Lock (side button)" aria-label="Lock, the side button"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg></button>
+    <!-- No Lock button: a device locked from here does not wake again through this socket (Home, Lock and a touch were tried on 11 Dec 2026; x86sim's own `button home` on its command line does wake it). -->
     <button type="button" data-hold="volup" data-ios title="Volume up" aria-label="Volume up"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9v6h4l5 4V5L8 9z"/><path d="M16 9a4 4 0 0 1 0 6M18.5 6.5a8 8 0 0 1 0 11"/></svg></button>
     <button type="button" data-hold="voldown" data-ios title="Volume down" aria-label="Volume down"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9v6h4l5 4V5L8 9z"/><path d="M16 9a4 4 0 0 1 0 6"/></svg></button>
     <span class="sep" data-ios aria-hidden="true"></span>

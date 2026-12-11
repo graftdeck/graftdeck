@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -353,5 +355,59 @@ func TestParseRuntimeList(t *testing.T) {
 	}
 	if err := x.DownloadXcode(context.Background(), "--evil", io.Discard); err == nil {
 		t.Fatal("a flag as a version")
+	}
+}
+
+// x86sim stops a boot that stalls and leaves the device off; `wait home` would wait on. Boot must end with that
+// reason once the device, seen starting, has been off for the grace time.
+func TestBootEndsWhenTheEngineGaveUp(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/phones" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		state := "starting"
+		if calls.Add(1) > 2 { // two answers while it boots, then x86sim has given up
+			state = "off"
+		}
+		fmt.Fprintf(w, `{"phones":[{"name":"other","state":"off"},{"name":"s1","state":%q}]}`, state)
+	}))
+	defer srv.Close()
+	dir := t.TempDir()
+	tokens := filepath.Join(dir, "serve-tokens.json")
+	os.WriteFile(tokens, []byte(`[{"token":"T","role":"control","phone":null,"expires":null,"label":"control"}]`), 0o600)
+	// "x86sim" here is a script whose `wait home` never returns, as the real one's did
+	bin := filepath.Join(dir, "x86sim")
+	os.WriteFile(bin, []byte("#!/bin/sh\necho \"$@\"\ncase \"$*\" in *wait\\ home*) sleep 60;; esac\n"), 0o755)
+	x := NewX86Sim([]string{bin}, []string{"bash", "-c"}, dir, time.Minute)
+	x.ShellBin = bin
+	x.Serve = &X86SimServe{URL: srv.URL, TokensFile: tokens}
+	x.BootOffGrace = 300 * time.Millisecond
+
+	start := time.Now()
+	err := x.Boot(context.Background(), Device{ID: "s1"})
+	var gave ErrBootGaveUp
+	if !errors.As(err, &gave) || gave.Device != "s1" || !strings.Contains(err.Error(), "stopped starting s1") || !strings.Contains(err.Error(), "Close a simulator") {
+		t.Fatalf("boot error = %v", err)
+	}
+	if !strings.Contains(gave.Log, "wait home") {
+		t.Errorf("the boot's own output is missing from the error: %q", gave.Log)
+	}
+	if took := time.Since(start); took > 20*time.Second {
+		t.Fatalf("Boot waited %s for a device the engine had given up", took)
+	}
+
+	// a device that is never seen starting is not judged: the boot command itself decides
+	calls.Store(100)
+	os.WriteFile(bin, []byte("#!/bin/sh\nexit 0\n"), 0o755)
+	if err := x.Boot(context.Background(), Device{ID: "s1"}); err != nil {
+		t.Fatalf("a boot whose command succeeds: %v", err)
+	}
+	// and with the check off, the watcher does not run at all
+	x.BootOffGrace = 0
+	calls.Store(0)
+	if err := x.Boot(context.Background(), Device{ID: "s1"}); err != nil || calls.Load() != 0 {
+		t.Fatalf("check off: %v, %d calls", err, calls.Load())
 	}
 }

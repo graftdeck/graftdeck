@@ -70,17 +70,21 @@ under Apps. A device build shows a note before it is run: built for a real iPhon
 │   a bar of its buttons       │                                          │
 └──────────────────────────────┴──────────────────────────────────────────┘
 ```
-- The left side is Graftdeck's own viewer, served by the device relay: the screen alone, with Home, Lock, Volume,
-  Rotate and "Type text". x86sim's own page (its header, toolbar and statistics) is not shown. The viewer loads
+- The left side is Graftdeck's own viewer, served by the device relay: the screen alone, with Home, Volume, Rotate
+  and "Type text". There is no Lock: a device locked from the viewer did not wake again through it (11 Dec 2026). x86sim's own page (its header, toolbar and statistics) is not shown. The viewer loads
   x86sim's `engine.js`, which is not a documented interface: if a new x86sim drops it, the viewer says so and
   `panel.device_viewer_path: ""` brings x86sim's page back.
 - Opening: the steps (start the device · copy the app · build · install · open the app) with their times and, when
   the engine says so, why it is waiting.
-- Failed: one sentence on what failed, the steps, and `[New simulator]`.
+- Failed: one sentence on what failed, the steps, and `[New simulator]`. When x86sim itself gives up on a boot (the
+  device goes off again), opening fails within `backend.x86sim.boot_off_grace` with that reason instead of waiting
+  out `boot_wait`.
 - An app that closes right after it opens is a crash with its reason on a red strip, never "running".
 - Closed: no device; the tabs stay readable.
 - The page polls every few seconds but never reloads the screen: the frame is made once.
 - `Share` gives a link to the screen alone (use or watch, by your role), valid until it expires.
+- The full-screen button puts the screen over the whole window (and the whole display where the browser allows it),
+  with a bar to leave. The hosted macOS has the same, with `Type text` and `Send keys` on that bar.
 - Phones: the screen takes the width, action labels drop to icons, the tabs follow under the screen.
 
 ### Apps
@@ -110,7 +114,8 @@ under Apps. A device build shows a note before it is run: built for a real iPhon
 
 ### Xcode & iOS (admin)
 - With two or more engines: an engine switch at the top right. Everything below belongs to that one engine.
-- **Xcode**: the version in use · `[Change Xcode]` (a file from the list below, or the engine's Apple Account).
+- **Xcode**: the version in use · `[Change Xcode]`: upload an .xip and install it in one step, pick a file already
+  here, or let the engine download one with its Apple Account.
 - **Simulator versions**: installed first, then what Apple offers, with `[Download]`. iOS by default; other platforms
   and betas are filters. Removing a version first asks the engine what goes with it.
 - **Xcode files on this machine**: the .xip files kept here · `[+ Add file]` (upload, a link, a path on the server).

@@ -125,7 +125,8 @@ textarea.input { height: auto; min-height: 120px; padding: 8px 10px; font-family
 .shead h2 { font-size: 13px; color: var(--text-2); font-weight: 600; }
 .grid { display: grid; gap: 14px; }
 .g2 { grid-template-columns: repeat(2, minmax(0, 1fr)); } .g3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-.cards { display: grid; gap: 14px; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); }
+.cards { display: grid; gap: 14px; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); align-items: start; }
+.cards > .card, .grid > .card { margin-top: 0; } /* the gap spaces them: the "card after card" margin would push the second one down */
 
 /* lists: rows with a main cell, a few facts and actions; --cols sets the columns */
 .list { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
@@ -220,15 +221,17 @@ pre.log { margin: 0; padding: 12px 14px; background: var(--raised); border-radiu
 .auth-card .foot { margin-top: 14px; color: var(--text-3); font-size: 12.5px; }
 
 /* ---------- a simulator ---------- */
-.simhead { display: flex; align-items: center; gap: 12px; padding: 10px 20px; border-bottom: 1px solid var(--line); background: var(--surface); flex-wrap: wrap; }
+.simhead { display: flex; align-items: center; gap: 12px; min-height: 61px; padding: 10px 20px; border-bottom: 1px solid var(--line); background: var(--surface); flex-wrap: wrap; }
 .simhead .t { min-width: 0; } .simhead .t b { font-size: 15px; } .simhead .t span { color: var(--text-2); font-size: 12.5px; display: block; }
 .simhead .actions { display: flex; gap: 8px; margin-left: auto; }
-.simbody { display: grid; grid-template-columns: minmax(0, 1fr) minmax(340px, 420px); height: calc(100vh - 57px); }
+/* the one row is exactly as tall as the window allows: a long activity list scrolls in its own pane and never makes
+   the screen's frame taller than what is visible */
+.simbody { display: grid; grid-template-columns: minmax(0, 1fr) minmax(340px, 420px); grid-template-rows: minmax(0, 1fr); height: calc(100vh - 61px); }
 .simbody.solo { grid-template-columns: minmax(0, 1fr); }
 .stage { position: relative; min-width: 0; background: var(--bg); display: flex; }
 .stage iframe { flex: 1; width: 100%; height: 100%; border: 0; background: var(--bg); }
 .stage .center { margin: auto; width: 100%; max-width: 440px; padding: 24px; }
-.simside { display: flex; flex-direction: column; min-width: 0; border-left: 1px solid var(--line); background: var(--surface); }
+.simside { display: flex; flex-direction: column; min-width: 0; min-height: 0; border-left: 1px solid var(--line); background: var(--surface); }
 .simside .tabs { margin: 0; padding: 0 8px; flex: none; }
 .simside .pane { flex: 1; overflow-y: auto; padding: 14px 16px; }
 .steps { display: flex; flex-direction: column; gap: 2px; }
@@ -261,6 +264,20 @@ a.simcard[href^="#/engines"] { flex-direction: column; gap: 10px; }
 .hostscreen img { width: 100%; height: auto; display: block; }
 .hostscreen:focus { outline: 2px solid var(--accent); outline-offset: 2px; }
 
+/* ---------- one thing over the whole window (a simulator, the hosted macOS) ---------- */
+html.has-max { overflow: hidden; }
+.max { position: fixed !important; inset: 0; z-index: 45; margin: 0 !important; background: var(--bg); display: flex; flex-direction: column; }
+.maxbar { display: none; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--line); background: var(--surface); flex: none; flex-wrap: wrap; }
+.max > .maxbar { display: flex; }
+.max > .stage { flex: 1; min-height: 0; height: auto; }
+.max .hostscreen { flex: 1; min-height: 0; border-radius: 0; display: grid; place-items: center; }
+.max .hostscreen img { width: auto; height: auto; max-width: 100%; max-height: 100%; }
+.max .only-win { display: none !important; }
+.stagewrap { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.stagewrap > .stage { flex: 1; }
+.mactools { display: flex; gap: 8px; margin-bottom: 10px; flex-wrap: wrap; align-items: center; }
+.max > .mactools { margin: 0; padding: 8px 12px; border-bottom: 1px solid var(--line); background: var(--surface); flex: none; }
+
 /* ---------- phones ---------- */
 @media (max-width: 860px) {
   .app { grid-template-columns: minmax(0, 1fr); }
@@ -281,7 +298,7 @@ a.simcard[href^="#/engines"] { flex-direction: column; gap: 10px; }
   .menu button, .menu a { height: 44px; }
   .toast { left: 12px; right: 12px; bottom: 76px; }
   .kv { grid-template-columns: minmax(0, 1fr); gap: 2px 0; } .kv dd { margin-bottom: 8px; }
-  .simbody { grid-template-columns: minmax(0, 1fr); height: auto; }
+  .simbody { grid-template-columns: minmax(0, 1fr); grid-template-rows: none; height: auto; }
   .stage { height: calc(100vh - 170px); min-height: 420px; }
   .simside { border-left: 0; border-top: 1px solid var(--line); }
   .simhead { padding: 8px 12px; } .simhead .actions .lbl { display: none; }

@@ -35,6 +35,10 @@ async function showTools() {
   $("#tlQ", d.el).oninput = draw; draw();
 }
 
+// The engine names a caller by the key it used. Graftdeck reaches the engine with the engine's own main key, for
+// every agent it lets through, so that row is Graftdeck itself, not a token someone made here.
+const engineCaller = who => /^owner token/i.test(who || "") ? "Through Graftdeck (the engine's own key)" : who;
+
 page("agents", {title: "Agents", perm: "view", render() {
   $("#page").innerHTML = `<div class="page">${phead("Agents", {sub: "AI agents that use the simulators for you", actions: can("use") ? `<button class="btn primary" id="agNew">${ic("plus")}<span class="lbl">Connect an agent</span></button>` : ""})}
     <div id="agL">${skel(2)}</div>
@@ -57,7 +61,7 @@ page("agents", {title: "Agents", perm: "view", render() {
   if ($("#agCalls")) every(3 * R(), async () => {
     const a = await api("/api/agents");
     $("#agCalls").innerHTML = (a.agents || []).length ? `<div class="list"><div class="row head" style="--cols:minmax(0,2fr) 90px 90px 120px"><div>Agent</div><div>Calls</div><div>Failed</div><div>Last call</div></div>${a.agents.map(x =>
-      `<div class="row" style="--cols:minmax(0,2fr) 90px 90px 120px"><div class="main"><div class="t"><b>${esc(x.who)}</b><span class="s">${esc(Object.entries(x.tools || {}).sort((p, q) => q[1] - p[1]).slice(0, 3).map(([k, v]) => k + " ×" + v).join(", "))}</span></div></div>
+      `<div class="row" style="--cols:minmax(0,2fr) 90px 90px 120px"><div class="main"><div class="t"><b>${esc(engineCaller(x.who))}</b><span class="s">${esc(Object.entries(x.tools || {}).sort((p, q) => q[1] - p[1]).slice(0, 3).map(([k, v]) => k + " ×" + v).join(", "))}</span></div></div>
         <div class="c">${x.calls}</div><div class="c ${x.failed ? "bad-text" : ""}">${x.failed || 0}</div><div class="c">${when(x.last)}</div></div>`).join("")}</div>` : `<div class="list">${empty("No calls yet").replace('class="empty"', 'class="empty small"')}</div>`;
   });
   return draw();
