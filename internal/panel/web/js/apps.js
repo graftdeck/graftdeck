@@ -28,7 +28,7 @@ page("apps", {title: "Apps", perm: "use", render() {
     catch (e) { toast(e.message, "bad"); }
     if ($("#apUp")) { $("#apUp").innerHTML = ""; draw(); }
   };
-  MENUS.app = b => [{label: "Delete", icon: "trash", danger: true, run: async () => { if (!await ask("Delete " + b.dataset.title + "?", "Simulators that already run it keep running.")) return; try { await api(`/api/apps/${b.dataset.aid}`, {method: "DELETE"}); draw(); } catch (e) { toast(e.message, "bad"); } }}];
+  MENUS.app = b => [{label: "Delete", icon: "trash", danger: true, run: async () => { if (!await ask("Delete " + b.dataset.title + "?", "Simulators that already run it keep running.")) return; try { await api(`/api/apps/${encodeURIComponent(b.dataset.aid)}`, {method: "DELETE"}); draw(); } catch (e) { toast(e.message, "bad"); } }}];
   $("#apAdd").onclick = () => $("#apFile").click();
   $("#apFile").onchange = e => { const f = e.target.files[0]; e.target.value = ""; if (f) upload(f); };
   // dropping a file anywhere on the page adds it

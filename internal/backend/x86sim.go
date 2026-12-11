@@ -308,7 +308,7 @@ func (x *X86Sim) Sync(ctx context.Context, sessionID, localDir string) (string, 
 		return "", err
 	}
 	dst := filepath.Join(ws, sessionID)
-	tar := exec.CommandContext(ctx, "tar", "-C", filepath.Dir(localDir), "--exclude", "*.xcodeproj/xcuserdata", "-cf", "-", base)
+	tar := exec.CommandContext(ctx, "tar", "-C", filepath.Dir(localDir), "--exclude", "*.xcodeproj/xcuserdata", "--exclude", ".git", "-cf", "-", base)
 	var tarErr bytes.Buffer
 	tar.Stderr = &tarErr
 	tar.Env = append(os.Environ(), "COPYFILE_DISABLE=1") // macOS tar: no AppleDouble ._ files or xattr headers

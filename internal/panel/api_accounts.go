@@ -1,6 +1,7 @@
 package panel
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -27,10 +28,15 @@ func (s *Server) me(w http.ResponseWriter, r *http.Request) {
 	out := map[string]any{"kind": p.Kind, "via": p.Via, "role": p.Role, "instance_admin": p.InstanceAdmin, "perms": perms, "name": p.Name()}
 	if p.User != nil {
 		out["user"] = map[string]any{"id": p.User.ID, "email": p.User.Email, "name": p.User.Name}
-		out["orgs"] = s.Identity.OrgsOf(p.User.ID)
+		if p.Token == nil {
+			out["orgs"] = s.Identity.OrgsOf(p.User.ID)
+		}
 	}
 	if o, err := s.Identity.Org(p.Org); err == nil {
 		out["org"] = o
+		if p.Token != nil {
+			out["orgs"] = []identity.OrgRole{{Org: o, Role: p.Role}}
+		}
 	}
 	writeJSON(w, out)
 }
@@ -62,17 +68,17 @@ func (s *Server) changePassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ip := s.clientIP(r)
-	if d := s.limits.wait("ip:" + ip); d > 0 {
+	if d := s.limits.attempt("ip:" + ip); d > 0 {
 		tooMany(w, d)
 		return
 	}
 	if _, err := s.Identity.Authenticate(p.User.Email, req.Current); err != nil {
-		s.limits.failed("ip:" + ip)
 		writeError(w, http.StatusForbidden, "the current password is wrong")
 		return
 	}
+	s.limits.ok("ip:" + ip)
 	keep := ""
-	if c, err := r.Cookie(s.cookieName()); err == nil {
+	if c, err := r.Cookie(s.cookieFor(r)); err == nil {
 		keep = identity.Hash(c.Value)
 	}
 	if err := s.Identity.SetPassword(p.User.ID, req.New, keep); err != nil {
@@ -90,7 +96,7 @@ func (s *Server) myBrowsers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cur := ""
-	if c, err := r.Cookie(s.cookieName()); err == nil {
+	if c, err := r.Cookie(s.cookieFor(r)); err == nil {
 		cur = identity.Hash(c.Value)
 	}
 	out := []map[string]any{}
@@ -118,7 +124,7 @@ func (s *Server) switchOrg(w http.ResponseWriter, r *http.Request) {
 		Org string `json:"org"`
 	}
 	_ = decode(r, &req)
-	c, err := r.Cookie(s.cookieName())
+	c, err := r.Cookie(s.cookieFor(r))
 	if err != nil {
 		badRequest(w, "only a signed-in browser switches organization")
 		return
@@ -172,7 +178,7 @@ func (s *Server) viewTokens(ts []identity.Token) []tokenView {
 func (s *Server) tokens(w http.ResponseWriter, r *http.Request) {
 	p := principalOf(r)
 	out := map[string]any{"personal": []tokenView{}, "agent": []tokenView{}, "may_manage_agents": p.Can(identity.PermTokens)}
-	if p.User != nil {
+	if p.Kind == "user" && p.User != nil {
 		out["personal"] = s.viewTokens(s.Identity.Tokens(p.Org, identity.Personal, p.User.ID))
 	}
 	if p.Can(identity.PermTokens) {
@@ -205,8 +211,8 @@ func (s *Server) createTokenFor(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusForbidden, "personal tokens are made by a signed-in user")
 			return
 		}
-		if !p.Can(identity.PermView) {
-			writeError(w, http.StatusForbidden, "you have no role in this organization")
+		if !p.Can(identity.PermUse) || role != "" && !p.Role.AtLeast(role) {
+			writeError(w, http.StatusForbidden, "a developer or admin may issue a token up to their own role")
 			return
 		}
 	case identity.Agent:
@@ -247,6 +253,10 @@ func (s *Server) revokeTokenByID(w http.ResponseWriter, r *http.Request) {
 	t, err := s.Identity.Token(r.PathValue("tid"))
 	if err != nil || t.Org != p.Org && !p.InstanceAdmin {
 		writeError(w, http.StatusNotFound, "no such token")
+		return
+	}
+	if t.Kind == identity.Personal && p.Kind != "user" {
+		writeError(w, http.StatusForbidden, "sign in with a browser")
 		return
 	}
 	mine := t.Kind == identity.Personal && p.User != nil && t.User == p.User.ID
@@ -303,19 +313,17 @@ func (s *Server) setMemberRole(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = decode(r, &req)
 	user, role := r.PathValue("uid"), identity.Role(req.Role)
-	cur := s.Identity.RoleIn(p.Org, user)
-	if cur == "" {
-		writeError(w, http.StatusNotFound, "not a member")
+	if !role.Valid() {
+		badRequest(w, "invalid role")
 		return
 	}
-	// only owners give or take the owner role; nobody raises anyone above themselves
-	if (role == identity.Owner || cur == identity.Owner) && !p.Can(identity.PermOrg) || !p.Role.AtLeast(role) && !p.InstanceAdmin {
-		writeError(w, http.StatusForbidden, "only an owner changes owners, and nobody gives a role above their own")
+	cur, err := s.Identity.ChangeMember(p, user, role)
+	if err != nil {
+		memberError(w, err)
 		return
 	}
-	if err := s.Identity.AddMember(p.Org, user, role); err != nil {
-		badRequest(w, err.Error())
-		return
+	if !role.AtLeast(cur) {
+		s.revokeViewer(r, p.Org, user)
 	}
 	s.audit(r, p, p.Org, "member.role", user, map[string]string{"from": string(cur), "to": string(role)})
 	writeJSON(w, map[string]any{"ok": true})
@@ -324,19 +332,12 @@ func (s *Server) setMemberRole(w http.ResponseWriter, r *http.Request) {
 func (s *Server) removeMember(w http.ResponseWriter, r *http.Request) {
 	p := principalOf(r)
 	user := r.PathValue("uid")
-	cur := s.Identity.RoleIn(p.Org, user)
-	if cur == "" {
-		writeError(w, http.StatusNotFound, "not a member")
+	cur, err := s.Identity.ChangeMember(p, user, "")
+	if err != nil {
+		memberError(w, err)
 		return
 	}
-	if cur == identity.Owner && !p.Can(identity.PermOrg) {
-		writeError(w, http.StatusForbidden, "only an owner removes an owner")
-		return
-	}
-	if err := s.Identity.RemoveMember(p.Org, user); err != nil {
-		badRequest(w, err.Error())
-		return
-	}
+	s.revokeViewer(r, p.Org, user)
 	s.audit(r, p, p.Org, "member.remove", user, map[string]string{"role": string(cur)})
 	writeJSON(w, map[string]any{"ok": true})
 }
@@ -352,6 +353,7 @@ func (s *Server) leaveOrg(w http.ResponseWriter, r *http.Request) {
 		badRequest(w, err.Error())
 		return
 	}
+	s.revokeViewer(r, p.Org, p.User.ID)
 	s.audit(r, p, p.Org, "member.leave", p.User.Email, nil)
 	writeJSON(w, map[string]any{"ok": true})
 }
@@ -497,12 +499,18 @@ func (s *Server) adminUpdateUser(w http.ResponseWriter, r *http.Request) {
 			badRequest(w, err.Error())
 			return
 		}
+		if !*req.InstanceAdmin {
+			s.revokeViewer(r, "", id)
+		}
 		s.audit(r, p, "", "user.admin", id, map[string]string{"admin": strconv.FormatBool(*req.InstanceAdmin)})
 	}
 	if req.Disabled != nil {
 		if err := s.Identity.SetDisabled(id, *req.Disabled); err != nil {
 			badRequest(w, err.Error())
 			return
+		}
+		if *req.Disabled {
+			s.revokeViewer(r, "", id)
 		}
 		s.audit(r, p, "", "user.disable", id, map[string]string{"disabled": strconv.FormatBool(*req.Disabled)})
 	}
@@ -532,6 +540,7 @@ func (s *Server) adminDeleteUser(w http.ResponseWriter, r *http.Request) {
 		badRequest(w, err.Error())
 		return
 	}
+	s.revokeViewer(r, "", id)
 	s.audit(r, p, "", "user.delete", id, nil)
 	writeJSON(w, map[string]any{"ok": true})
 }
@@ -612,16 +621,27 @@ func (s *Server) adminDeleteOrg(w http.ResponseWriter, r *http.Request) {
 
 // AdmitSession enforces an organization's limit of live sessions (called before a session is created).
 func (s *Server) AdmitSession(org string) error {
+	if org == "" {
+		org = s.Identity.LegacyOrg()
+		if org == "" && s.Identity.NeedsSetup() {
+			return nil
+		}
+	}
 	o, err := s.Identity.Org(org)
-	if err != nil || o.Limits.LiveSessions <= 0 {
+	if err != nil {
+		return err
+	}
+	if o.Limits.LiveSessions <= 0 {
 		return nil
 	}
 	n := 0
-	if l, err := s.Manager.Store.List(true); err == nil {
-		for _, x := range l {
-			if s.sessionOrg(x.Org) == org {
-				n++
-			}
+	l, err := s.Manager.Store.LiveForAdmission()
+	if err != nil {
+		return err
+	}
+	for _, x := range l {
+		if s.sessionOrg(x.Org) == org {
+			n++
 		}
 	}
 	if n >= o.Limits.LiveSessions {
@@ -636,5 +656,24 @@ func (s *Server) agentTools(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, []any{})
 		return
 	}
-	writeJSON(w, s.MCPServer.Tools(r.Context(), mcp.Caller{P: principalOf(r), DefaultOrg: s.Identity.FirstOrg()}))
+	writeJSON(w, s.MCPServer.Tools(r.Context(), mcp.Caller{P: principalOf(r), DefaultOrg: s.Identity.LegacyOrg()}))
+}
+
+func memberError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, identity.ErrNotFound):
+		writeError(w, http.StatusNotFound, "not a member")
+	case errors.Is(err, identity.ErrForbidden):
+		writeError(w, http.StatusForbidden, "only an owner changes owners, and nobody gives a role above their own")
+	default:
+		badRequest(w, err.Error())
+	}
+}
+
+func (s *Server) revokeViewer(r *http.Request, org, user string) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), engineTimeout)
+	defer cancel()
+	if err := s.Manager.RevokeViewer(ctx, "user:"+user, func(id string) bool { return org == "" || s.sessionOrg(id) == org }); err != nil {
+		s.log.Warn("revoking member links failed", "event", "live.revoke", "err", err.Error())
+	}
 }

@@ -33,6 +33,10 @@ outlives your login, x86sim's Darling layer in its system mode) are printed for 
 
 ## Security
 
+Each engine is one trust boundary. Anyone who can run builds on an engine can reach every other team’s work
+on it. This applies to both x86sim and xnulinux. The default SSH user for xnulinux is root. Give teams that
+must not see each other’s work separate engines.
+
 On a native install, x86sim runs under the same OS account as Graftdeck by default. Anyone who can run a build can
 read Graftdeck’s state, including its keys. For a team you do not fully trust, run the engine under its own OS
 account. Set both `backend.x86sim.command` and `backend.x86sim.shell` to run as that account and keep Graftdeck’s

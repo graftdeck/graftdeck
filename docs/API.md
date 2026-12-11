@@ -33,11 +33,12 @@ Secrets travel in bodies, never in paths (the access log records paths).
 
 | Method | Path | Needs | |
 |---|---|---|---|
-| GET, PUT | `/api/me` | signed in | user, organizations, role, permissions; PUT `{name}` |
-| POST | `/api/me/password` | signed in | `{current, new}` (other browsers are signed out) |
-| GET | `/api/me/browsers` · POST `/api/me/browsers/{bid}/end` | signed in | where you are signed in |
-| POST | `/api/me/org` · `/api/me/leave` | signed in · view | switch organization · leave it |
-| GET, POST | `/api/tokens` · POST `/api/tokens/{tid}/revoke` | signed in | personal tokens; agent tokens for admins: `{kind: personal\|agent, label, role, ttl_days}` → `{token, record}` (shown once) |
+| GET | `/api/me` | signed in | user, role, permissions and organizations (a bearer token sees only its own organization) |
+| PUT | `/api/me` | browser session | `{name}` |
+| POST | `/api/me/password` | browser session | `{current, new}` (other browsers are signed out) |
+| GET | `/api/me/browsers` · POST `/api/me/browsers/{bid}/end` | browser session | where you are signed in |
+| POST | `/api/me/org` · `/api/me/leave` | browser session · view to leave | switch organization or leave it |
+| GET, POST | `/api/tokens` · POST `/api/tokens/{tid}/revoke` | browser session for personal tokens, admin for agent tokens | `{kind: personal\|agent, label, role, ttl_days}` → `{token, record}` (shown once). Creating a personal token requires *use*. The role cannot exceed your own. |
 | GET, PUT | `/api/org` | view · org | members, live sessions; PUT `{name}` |
 | PUT, DELETE | `/api/org/members/{uid}` | members | `{role}`; only owners touch owners, nobody grants above their own role |
 | GET, POST | `/api/org/invites` · POST `/api/org/invites/{iid}/revoke` | members | `{role, email?, note?, ttl_days}` → `{url}` |
@@ -54,7 +55,7 @@ Secrets travel in bodies, never in paths (the access log records paths).
 | GET | `/api/apps` | use | the organization's library: `{apps: [{id, name, title, kind, platform, bundle_id, size, created, last_used, expires, owner_name, mine, can_delete, error}], keep_days, max_mb}` (see below) |
 | DELETE | `/api/apps/{id}` | use | the uploader or an admin of the organization; 409 while a live session runs from it |
 | GET | `/api/sessions/{id}` · `/timeline` · `/events[?follow=1]` · `/apps` · `/applog?bundle=` · `/files/{kind}/{name}` | watch | |
-| GET | `/api/sessions/{id}/live` | watch | `{url, expires, control}`: the live screen (watch-only for those who may not drive) |
+| POST | `/api/sessions/{id}/live` | watch | `{url, expires, control}`: the live frame. Use `?role=view` for a separate watch-only share link |
 | GET | `/api/sessions/{id}/thumb` | watch | `image/jpeg`: a small picture of the device's screen for lists (kept 3 s); 404 when the engine has none or the session is not ready |
 | POST | `/api/sessions/{id}/run` · `/screenshot` · `/record/{start\|stop}` · `/apps/{bundle}/{action}` · `/down` | drive | |
 | POST | `/api/sessions/{id}/exec` | drive + instance | `{cmd}` (only with `panel.allow_exec`) |
@@ -82,7 +83,8 @@ Secrets travel in bodies, never in paths (the access log records paths).
 | POST | `/api/engines/{name}/pretranslation/{action}` | one of the `actions` the GET lists (x86sim: `start`, `stop`) → the new state |
 | GET | `/api/engines/{name}/overview` | one engine on one screen (below) |
 | GET | `/api/devices` · POST `/api/devices/{backend}/{id}/{start\|stop}` | every engine's simulators |
-| GET | `/api/backends` · `/api/backends/{name}/extras` · `/screen` · `/log` · `/ui` | engines: health, own state, hosted screen and kernel log, console link |
+| GET | `/api/backends` · `/api/backends/{name}/extras` · `/screen` · `/log` | engine health, state, hosted screen and kernel log |
+| POST | `/api/backends/{name}/ui` | creates a console link and ends the previous one |
 | GET | `/api/backends/{name}/hosted` | what the engine's hosted system offers a page: `{screen, frame, input}` |
 | GET | `/api/backends/{name}/hosted/frame?q=70` | the hosted screen as `image/jpeg` (quality 30 to 90), never cached |
 | POST | `/api/backends/{name}/hosted/input` | mouse and keyboard into the hosted system (below) → `{"sent": N}` |

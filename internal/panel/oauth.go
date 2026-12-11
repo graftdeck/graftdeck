@@ -42,7 +42,7 @@ type authCode struct {
 	ClientID, ClientName, Redirect, Challenge, Resource string
 	User, Org                                           string
 	Role                                                identity.Role
-	RefreshTTL                                          time.Duration
+	ApprovedUntil                                       time.Time
 	Expires                                             time.Time
 }
 
@@ -390,7 +390,7 @@ func (s *Server) oauthDecide(w http.ResponseWriter, r *http.Request) {
 		res = iss + "/mcp"
 	}
 	s.oauth.codes[identity.Hash(code)] = authCode{ClientID: a.ClientID, ClientName: a.ClientName, Redirect: a.Redirect, Challenge: a.Challenge,
-		Resource: res, User: p.User.ID, Org: req.Org, Role: role, RefreshTTL: time.Duration(days) * 24 * time.Hour, Expires: time.Now().Add(codeTTL)}
+		Resource: res, User: p.User.ID, Org: req.Org, Role: role, ApprovedUntil: time.Now().Add(time.Duration(days) * 24 * time.Hour), Expires: time.Now().Add(codeTTL)}
 	s.oauth.mu.Unlock()
 	s.audit(r, p, req.Org, "oauth.approve", a.ClientName, map[string]string{"client_id": a.ClientID, "role": string(role), "days": strconv.Itoa(days)})
 	writeJSON(w, map[string]string{"redirect": redirectWith(a.Redirect, url.Values{"code": {code}, "state": {a.State}, "iss": {iss}})})
@@ -433,21 +433,21 @@ func (s *Server) oauthToken(w http.ResponseWriter, r *http.Request) {
 			oauthError(w, 400, "invalid_target", "resource is not this server's MCP endpoint")
 			return
 		}
-		at, rt, t, err := s.Identity.CreateOAuthToken(c.Org, c.User, c.ClientID, c.ClientName, "mcp", c.Role, access, c.RefreshTTL)
+		at, rt, t, err := s.Identity.CreateOAuthTokenUntil(c.Org, c.User, c.ClientID, c.ClientName, "mcp", c.Role, access, c.ApprovedUntil)
 		if err != nil {
 			oauthError(w, 400, "invalid_grant", err.Error())
 			return
 		}
 		s.log.Info("agent signed in through OAuth", "event", "oauth.token", "client", c.ClientName, "token", t.ID, "org", c.Org)
-		writeJSON(w, map[string]any{"access_token": at, "token_type": "Bearer", "expires_in": int(access.Seconds()), "refresh_token": rt, "scope": oauthScope})
+		writeJSON(w, map[string]any{"access_token": at, "token_type": "Bearer", "expires_in": int(t.Expires.Sub(t.Created).Seconds()), "refresh_token": rt, "scope": oauthScope})
 	case "refresh_token":
 		refreshTTL := time.Duration(s.MaxTokenDays) * 24 * time.Hour
-		at, rt, _, err := s.Identity.RefreshOAuth(f.Get("refresh_token"), client, access, refreshTTL)
+		at, rt, t, err := s.Identity.RefreshOAuth(f.Get("refresh_token"), client, access, refreshTTL)
 		if err != nil {
 			oauthError(w, 400, "invalid_grant", err.Error())
 			return
 		}
-		writeJSON(w, map[string]any{"access_token": at, "token_type": "Bearer", "expires_in": int(access.Seconds()), "refresh_token": rt, "scope": oauthScope})
+		writeJSON(w, map[string]any{"access_token": at, "token_type": "Bearer", "expires_in": int(t.Expires.Sub(t.Created).Seconds()), "refresh_token": rt, "scope": oauthScope})
 	default:
 		oauthError(w, 400, "unsupported_grant_type", "authorization_code or refresh_token")
 	}

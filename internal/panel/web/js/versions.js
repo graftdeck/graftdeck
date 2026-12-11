@@ -4,7 +4,7 @@
 
 // waitJob polls a job until it ends
 async function waitJob(id, tick) {
-  for (;;) { const j = await api("/api/jobs/" + id); if (tick) tick(j); if (j.state !== "running") return j; await new Promise(r => setTimeout(r, 1500)); }
+  for (;;) { const j = await api("/api/jobs/" + encodeURIComponent(id)); if (tick) tick(j); if (j.state !== "running") return j; await new Promise(r => setTimeout(r, 1500)); }
 }
 const jobPct = j => { const m = /(\d+(?:\.\d+)?)\s?%/.exec((j.log || []).slice(-1)[0] || ""); return m ? Math.min(100, +m[1]) : null; };
 // jobStrip shows the long jobs of the given kinds: running ones, and those that ended in the last minutes
@@ -14,7 +14,7 @@ function jobStrip(el, kinds, onEnd) {
     const all = (await api("/api/jobs")).filter(j => kinds.some(k => j.kind.startsWith(k)) && !j.kind.endsWith("check-delete") && (j.state === "running" || Date.now() - new Date(j.ended) < 10 * 60000));
     all.filter(j => j.state !== "running" && !seen.has(j.id)).forEach(j => { seen.add(j.id); if (!first && onEnd) onEnd(j); });
     first = false;
-    const full = await Promise.all(all.slice(0, 5).map(j => api("/api/jobs/" + j.id).catch(() => j)));
+    const full = await Promise.all(all.slice(0, 5).map(j => api("/api/jobs/" + encodeURIComponent(j.id)).catch(() => j)));
     el.innerHTML = full.map(j => { const p = jobPct(j), last = (j.log || []).slice(-1)[0] || "";
       return `<div class="card" style="margin-bottom:10px"><div class="cbody" style="padding:12px 16px"><div style="display:flex;align-items:center;gap:10px">${j.state === "running" ? '<span class="spin"></span>' : chip(j.state)}<b class="trunc">${esc(j.title)}</b><span class="sp"></span>
         <span class="faint small nowrap">${j.ended ? "took " + dur(new Date(j.ended) - new Date(j.started)) : "started " + esc(ago(j.started))}</span><button class="btn ghost sm" data-joblog="${esc(j.id)}">${open.has(j.id) ? "Hide" : "Details"}</button></div>
@@ -86,13 +86,13 @@ async function changeXcode(b, x, done) {
         file = now.find(n => n === up.name) || now.find(n => !had.has(n)) || "";
         if (!file) throw new Error("The file was uploaded but is not among the Xcode files. Is its name Xcode_<version>.xip?");
       }
-      const j = way === "acct" ? await api(`/api/engines/${b.backend}/xcode/download`, {method: "POST", body: {version: fval(f, "version")}})
-        : await api(`/api/engines/${b.backend}/xcode/install`, {method: "POST", body: {file}});
+      const j = way === "acct" ? await api(`/api/engines/${encodeURIComponent(b.backend)}/xcode/download`, {method: "POST", body: {version: fval(f, "version")}})
+        : await api(`/api/engines/${encodeURIComponent(b.backend)}/xcode/install`, {method: "POST", body: {file}});
       toast(j.title + "…"); done();
     }});
   const show = w => { $$("[data-way]", d.el).forEach(el => { el.hidden = el.dataset.way !== w; }); $("[data-ok]", d.el).textContent = w === "up" ? "Upload and install" : w === "acct" ? "Download and install" : "Install"; };
   $$("input[name=way][type=radio]", d.el).forEach(r => r.onchange = () => show(r.value)); show(ways[0][0]);
-  if (b.can?.apple_account) api(`/api/engines/${b.backend}/account`).then(a => { const box = $("#acctBox", d.el); if (box) box.innerHTML = `<pre class="log" style="margin-bottom:10px">${esc(a.status || a.error || "")}</pre>${a.hint ? `<p style="margin-bottom:12px">${esc(a.hint)}</p>` : ""}`; },
+  if (b.can?.apple_account) api(`/api/engines/${encodeURIComponent(b.backend)}/account`).then(a => { const box = $("#acctBox", d.el); if (box) box.innerHTML = `<pre class="log" style="margin-bottom:10px">${esc(a.status || a.error || "")}</pre>${a.hint ? `<p style="margin-bottom:12px">${esc(a.hint)}</p>` : ""}`; },
     e => { const box = $("#acctBox", d.el); if (box) box.textContent = e.message; });
 }
 
@@ -102,7 +102,7 @@ async function removeRuntime(engine, r, done) {
   const d = openDialog({title: "Remove " + r.name + "?", body: `<div id="rmInfo" class="muted"><span class="spin"></span> Checking what this removes…</div>`,
     footer: `<button class="btn" type="button" data-close>Cancel</button><button class="btn danger solid" type="button" id="rmGo" disabled>Remove</button>`});
   try {
-    const j = await waitJob((await api(`/api/engines/${engine}/runtimes/${r.build}/check-delete`, {method: "POST"})).id);
+    const j = await waitJob((await api(`/api/engines/${encodeURIComponent(engine)}/runtimes/${encodeURIComponent(r.build)}/check-delete`, {method: "POST"})).id);
     if (d.closed) return;
     $("#rmInfo", d.el).innerHTML = j.state === "failed" ? `<p class="bad-text">${esc(j.error || "The check failed.")}</p>` :
       `<p style="margin-bottom:10px">Simulators on this version stop working. The engine reports:</p><pre class="log" style="max-height:220px">${esc((j.log || []).join("\n") || "Nothing else is removed.")}</pre>`;
@@ -110,7 +110,7 @@ async function removeRuntime(engine, r, done) {
   } catch (e) { if (!d.closed) $("#rmInfo", d.el).innerHTML = `<p class="bad-text">${esc(e.message)}</p>`; }
   if (d.closed) return;
   $("#rmGo", d.el).disabled = !ready;
-  $("#rmGo", d.el).onclick = async () => { try { const j = await api(`/api/engines/${engine}/runtimes/${r.build}/delete`, {method: "POST"}); toast(j.title + "…"); d.close(); done(); } catch (e) { toast(e.message, "bad"); } };
+  $("#rmGo", d.el).onclick = async () => { try { const j = await api(`/api/engines/${encodeURIComponent(engine)}/runtimes/${encodeURIComponent(r.build)}/delete`, {method: "POST"}); toast(j.title + "…"); d.close(); done(); } catch (e) { toast(e.message, "bad"); } };
 }
 
 page("versions", {title: "Xcode & iOS", perm: "instance", async render(parts) {
@@ -121,7 +121,7 @@ page("versions", {title: "Xcode & iOS", perm: "instance", async render(parts) {
   const cur = names.includes(parts[0]) ? parts[0] : (names.includes(dflt) ? dflt : names[0]);
   if (!cur) { $("#page").innerHTML = `<div class="page">${phead("Xcode & iOS")}${empty("No engine is set up", "Add an engine in Settings first.")}</div>`; return; }
   const st = {platform: "iOS", betas: false, catalog: null, error: ""};
-  $("#page").innerHTML = `<div class="page">${phead("Xcode & iOS", {actions: names.length > 1 ? `<div class="seg" role="tablist" aria-label="Engine">${names.map(n => `<a href="#/versions/${esc(n)}" class="${n === cur ? "on" : ""}">${esc(n)}</a>`).join("")}</div>` : ""})}
+  $("#page").innerHTML = `<div class="page">${phead("Xcode & iOS", {actions: names.length > 1 ? `<div class="seg" role="tablist" aria-label="Engine">${names.map(n => `<a href="#/versions/${esc(encodeURIComponent(n))}" class="${n === cur ? "on" : ""}">${esc(n)}</a>`).join("")}</div>` : ""})}
     <div id="vJobs"></div><div id="vXcode"></div><div id="vRt"></div><div id="vFiles"></div></div>`;
   const b = () => x.backends.find(e => e.backend === cur) || {};
   const reload = async () => { x = await api("/api/xcodes"); drawXcode(); drawFiles(); };
@@ -138,7 +138,7 @@ page("versions", {title: "Xcode & iOS", perm: "instance", async render(parts) {
       ${x.xips.length ? `<div class="list">${x.xips.map(f => `<div class="row" style="--cols:minmax(0,1fr) 90px auto"><div class="main"><div class="t"><b>Xcode ${esc(f.version)}</b><span class="s">${esc(xipName(f))}<span class="only-s"> · ${(f.size / 1e9).toFixed(1)} GB</span></span></div></div>
         <div class="c">${(f.size / 1e9).toFixed(1)} GB</div><div class="act">${moreBtn("xip", {file: xipName(f)})}</div></div>`).join("")}</div>` : `<div class="list">${empty("No Xcode file", "Needed only to change an engine's Xcode.").replace('class="empty"', 'class="empty small"')}</div>`}`;
     $("#vAdd").onclick = () => addXcodeFile(x, reload);
-    MENUS.xip = btn => [...inst.map(e => ({label: "Install on " + e.backend, icon: "download", run: async () => { try { const j = await api(`/api/engines/${e.backend}/xcode/install`, {method: "POST", body: {file: btn.dataset.file}}); toast(j.title + "…"); } catch (err) { toast(err.message, "bad"); } }})),
+    MENUS.xip = btn => [...inst.map(e => ({label: "Install on " + e.backend, icon: "download", run: async () => { try { const j = await api(`/api/engines/${encodeURIComponent(e.backend)}/xcode/install`, {method: "POST", body: {file: btn.dataset.file}}); toast(j.title + "…"); } catch (err) { toast(err.message, "bad"); } }})),
       {label: "Delete the file", icon: "trash", danger: true, run: async () => { if (!await ask("Delete " + btn.dataset.file + "?", "The engines keep the Xcode they already installed.")) return; try { await api(`/api/xcodes/files/${encodeURIComponent(btn.dataset.file)}`, {method: "DELETE"}); reload(); } catch (err) { toast(err.message, "bad"); } }}];
   };
   const drawRt = () => {
@@ -164,13 +164,13 @@ page("versions", {title: "Xcode & iOS", perm: "instance", async render(parts) {
     $$("[data-get]", el).forEach(g => g.onclick = async () => { const r = c.find(q => q.build === g.dataset.get);
       const d = openDialog({title: "Download " + r.name + "?", body: `<p class="muted">${esc(r.size || "About 8 GB")} from Apple, onto ${esc(cur)}. It can take from minutes to an hour.</p>`,
         footer: `<button class="btn" type="button" data-close>Cancel</button><button class="btn primary" type="button" id="dlGo">Download</button>`});
-      $("#dlGo", d.el).onclick = async () => { try { const j = await api(`/api/engines/${cur}/runtimes/${r.build}/fetch`, {method: "POST"}); toast(j.title + "…"); d.close(); } catch (err) { toast(err.message, "bad"); } }; });
+      $("#dlGo", d.el).onclick = async () => { try { const j = await api(`/api/engines/${encodeURIComponent(cur)}/runtimes/${encodeURIComponent(r.build)}/fetch`, {method: "POST"}); toast(j.title + "…"); d.close(); } catch (err) { toast(err.message, "bad"); } }; });
     MENUS.rt = btn => [{label: "Remove", icon: "trash", danger: true, run: () => removeRuntime(cur, c.find(q => q.build === btn.dataset.build), () => {})}];
   };
   const loadRt = async fresh => {
     if (!b().can?.runtimes) return;
     try {
-      const r = (await api(`/api/engines/${cur}/runtimes${fresh ? "?fresh=1" : ""}`)).catalog || {};
+      const r = (await api(`/api/engines/${encodeURIComponent(cur)}/runtimes${fresh ? "?fresh=1" : ""}`)).catalog || {};
       if (r.value) { st.catalog = r.value; st.error = ""; } else if (r.error) st.error = r.error; else setTimeout(() => { if (S.route[0] === "versions") loadRt(false); }, 4000);
     } catch (e) { st.error = e.message; }
     if (S.route[0] === "versions") drawRt();

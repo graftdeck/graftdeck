@@ -21,6 +21,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"graftdeck/internal/config"
 )
 
 // Role is a member's role in an organization. Higher roles include everything lower ones may do.
@@ -132,6 +134,7 @@ type Token struct {
 	Client   string     `json:"client,omitempty"` // OAuth client that obtained it, if any
 	// OAuth tokens: valid only for Audience (the MCP endpoint), refreshed with a rotating refresh token.
 	Audience       string     `json:"audience,omitempty"`
+	Grant          string     `json:"grant,omitempty"`
 	RefreshHash    string     `json:"refresh_hash,omitempty"`
 	RefreshExpires *time.Time `json:"refresh_expires,omitempty"`
 }
@@ -147,18 +150,19 @@ type Reset struct {
 
 // Data is the whole document. Version changes only when a migration is needed.
 type Data struct {
-	Version  int          `json:"version"`
-	Users    []User       `json:"users"`
-	Orgs     []Org        `json:"orgs"`
-	Members  []Member     `json:"members"`
-	Invites  []Invite     `json:"invites"`
-	Sessions []WebSession `json:"sessions"`
-	Tokens   []Token      `json:"tokens"`
-	Resets   []Reset      `json:"resets"`
-	Clients  []Client     `json:"oauth_clients,omitempty"`
+	LegacyOrg string       `json:"legacy_org,omitempty"`
+	Version   int          `json:"version"`
+	Users     []User       `json:"users"`
+	Orgs      []Org        `json:"orgs"`
+	Members   []Member     `json:"members"`
+	Invites   []Invite     `json:"invites"`
+	Sessions  []WebSession `json:"sessions"`
+	Tokens    []Token      `json:"tokens"`
+	Resets    []Reset      `json:"resets"`
+	Clients   []Client     `json:"oauth_clients,omitempty"`
 }
 
-const dataVersion = 1
+const dataVersion = 2
 
 var (
 	ErrNotFound     = errors.New("not found")
@@ -176,23 +180,65 @@ type Store struct {
 	Path string
 	Now  func() time.Time // for tests
 
-	mu    sync.Mutex
-	d     Data
-	mtime time.Time
-	size  int64
+	legacyTTL time.Duration
+	checks    chan struct{}
+	mu        sync.Mutex
+	d         Data
+	mtime     time.Time
+	size      int64
 }
 
 func Open(path string) (*Store, error) {
-	s := &Store{Path: path, Now: time.Now}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+	return OpenWithLimits(path, config.Dur(config.DefaultLegacyTTL), config.DefaultPasswordChecks)
+}
+
+func OpenWithLimits(path string, legacyTTL time.Duration, checks int) (*Store, error) {
+	if legacyTTL <= 0 || checks <= 0 {
+		return nil, errors.New("invalid identity limits")
+	}
+	s := &Store{Path: path, Now: time.Now, legacyTTL: legacyTTL, checks: make(chan struct{}, checks)}
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return nil, err
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	if err := s.reload(); err != nil {
 		return nil, err
 	}
+	if s.d.Version < dataVersion || needsExpiry(&s.d) {
+		if err := s.write(func(d *Data) error {
+			if d.Version < dataVersion && len(d.Orgs) > 0 {
+				first := d.Orgs[0]
+				for _, o := range d.Orgs[1:] {
+					if o.Created.Before(first.Created) {
+						first = o
+					}
+				}
+				d.LegacyOrg = first.ID
+			}
+			for i := range d.Tokens {
+				s.expireLegacy(&d.Tokens[i])
+			}
+			return nil
+		}); err != nil {
+			return nil, err
+		}
+	}
 	return s, nil
+}
+
+func needsExpiry(d *Data) bool {
+	for _, t := range d.Tokens {
+		if t.Kind == Agent && t.Expires == nil {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Store) expireLegacy(t *Token) {
+	if t.Kind == Agent && t.Expires == nil {
+		end := s.Now().Add(s.legacyTTL)
+		t.Expires = &end
+	}
 }
 
 func (s *Store) reload() error {
@@ -281,7 +327,11 @@ func (s *Store) write(fn func(d *Data) error) error {
 		s.mtime, s.size = time.Time{}, -1
 		return err
 	}
-	return s.save()
+	if err := s.save(); err != nil {
+		s.mtime, s.size = time.Time{}, -1
+		return err
+	}
+	return nil
 }
 
 // ---------- ids and secrets ----------
@@ -360,6 +410,7 @@ func (s *Store) Setup(email, name, password, orgName string) (User, Org, error) 
 		u = User{ID: newID("u"), Email: email, Name: cleanName(name, 80), Password: hash, InstanceAdmin: true, Created: now}
 		o = Org{ID: newID("o"), Name: orgName, Created: now}
 		d.Users = append(d.Users, u)
+		d.LegacyOrg = o.ID
 		d.Orgs = append(d.Orgs, o)
 		d.Members = append(d.Members, Member{Org: o.ID, User: u.ID, Role: Owner, Added: now})
 		return nil
@@ -374,6 +425,12 @@ var dummyHash, _ = HashPassword("graftdeck-no-such-user")
 
 // Authenticate checks an e-mail and password.
 func (s *Store) Authenticate(email, password string) (User, error) {
+	select {
+	case s.checks <- struct{}{}:
+		defer func() { <-s.checks }()
+	default:
+		return User{}, errors.New("too many password checks")
+	}
 	email = strings.ToLower(strings.TrimSpace(email))
 	var u User
 	found := false
@@ -395,15 +452,6 @@ func (s *Store) Authenticate(email, password string) (User, error) {
 	if u.Disabled {
 		return User{}, ErrUserDisabled
 	}
-	now := s.Now()
-	_ = s.write(func(d *Data) error {
-		for i := range d.Users {
-			if d.Users[i].ID == u.ID {
-				d.Users[i].LastLogin = &now
-			}
-		}
-		return nil
-	})
 	return u, nil
 }
 
@@ -590,6 +638,7 @@ func (s *Store) DeleteUser(id string) error {
 				return fmt.Errorf("%w: give another member the owner role in %s first", ErrLastOwner, orgName(d, m.Org))
 			}
 		}
+		d.revokeInvites("", id, s.Now())
 		d.Users = append(d.Users[:idx], d.Users[idx+1:]...)
 		d.Members = filterMembers(d.Members, func(m Member) bool { return m.User != id })
 		d.Sessions = filterSessions(d.Sessions, func(w WebSession) bool { return w.User != id })
@@ -665,7 +714,22 @@ func (s *Store) Org(id string) (Org, error) {
 	return o, err
 }
 
-// FirstOrg is the organization made at setup: sessions from before organizations existed belong to it.
+// LegacyOrg never transfers old sessions to a different organization.
+func (s *Store) LegacyOrg() string {
+	var id string
+	_ = s.read(func(d *Data) error {
+		for _, o := range d.Orgs {
+			if d.LegacyOrg == o.ID {
+				id = o.ID
+				break
+			}
+		}
+		return nil
+	})
+	return id
+}
+
+// FirstOrg is the default for a local caller.
 func (s *Store) FirstOrg() string {
 	os := s.Orgs()
 	if len(os) == 0 {
@@ -704,11 +768,7 @@ func (s *Store) OrgsOf(user string) []OrgRole {
 func (s *Store) RoleIn(org, user string) Role {
 	var r Role
 	_ = s.read(func(d *Data) error {
-		for _, m := range d.Members {
-			if m.Org == org && m.User == user {
-				r = m.Role
-			}
-		}
+		r = d.role(org, user)
 		return nil
 	})
 	return r
@@ -836,65 +896,139 @@ func (s *Store) Members(org string) []MemberInfo {
 	return out
 }
 
-// AddMember adds a user to an organization, or changes their role when already a member.
+func (d *Data) user(id string) *User {
+	for i := range d.Users {
+		if d.Users[i].ID == id {
+			return &d.Users[i]
+		}
+	}
+	return nil
+}
+
+func (d *Data) role(org, user string) Role {
+	for _, m := range d.Members {
+		if m.Org == org && m.User == user {
+			return m.Role
+		}
+	}
+	return ""
+}
+
+func (d *Data) canInvite(org, by string, role Role) bool {
+	u := d.user(by)
+	issuer := d.role(org, by)
+	return u != nil && !u.Disabled && role.Valid() && issuer.AtLeast(Admin) && issuer.AtLeast(role)
+}
+
+func (d *Data) revokeInvites(org, user string, now time.Time) {
+	for i := range d.Invites {
+		inv := &d.Invites[i]
+		if (org == "" || inv.Org == org) && inv.By == user && inv.Used == nil && inv.Revoked == nil {
+			inv.Revoked = &now
+		}
+	}
+}
+
+// Recheck the caller's authority while the membership is locked.
+func (d *Data) authority(p Principal, now time.Time) Role {
+	role := p.Role
+	if p.Token != nil {
+		valid := false
+		for _, t := range d.Tokens {
+			if t.ID == p.Token.ID && t.Revoked == nil && (t.Expires == nil || now.Before(*t.Expires)) {
+				valid = true
+				break
+			}
+		}
+		if !valid {
+			return ""
+		}
+	}
+	if p.User != nil {
+		u := d.user(p.User.ID)
+		if u == nil || u.Disabled {
+			return ""
+		}
+		if !u.InstanceAdmin {
+			current := d.role(p.Org, u.ID)
+			if !current.AtLeast(role) {
+				role = current
+			}
+		}
+	}
+	return role
+}
+
+// ChangeMember changes an existing member. An empty role removes them.
+func (s *Store) ChangeMember(p Principal, user string, role Role) (Role, error) {
+	var old Role
+	err := s.write(func(d *Data) error {
+		old = d.role(p.Org, user)
+		if old == "" {
+			return ErrNotFound
+		}
+		actor := d.authority(p, s.Now())
+		if !actor.AtLeast(Admin) || !actor.AtLeast(old) || role != "" && (!role.Valid() || !actor.AtLeast(role)) {
+			return ErrForbidden
+		}
+		return d.changeMember(p.Org, user, role, s.Now())
+	})
+	return old, err
+}
+
 func (s *Store) AddMember(org, user string, role Role) error {
 	if !role.Valid() {
 		return fmt.Errorf("unknown role %q", role)
 	}
 	return s.write(func(d *Data) error {
-		okOrg, okUser := false, false
+		found := false
 		for _, o := range d.Orgs {
-			okOrg = okOrg || o.ID == org
+			found = found || o.ID == org
 		}
-		for _, u := range d.Users {
-			okUser = okUser || u.ID == user
-		}
-		if !okOrg || !okUser {
+		if d.user(user) == nil || !found {
 			return ErrNotFound
 		}
-		for i := range d.Members {
-			if d.Members[i].Org == org && d.Members[i].User == user {
-				if d.Members[i].Role == Owner && role != Owner && owners(d, org) <= 1 {
-					return ErrLastOwner
-				}
-				d.Members[i].Role = role
-				return nil
-			}
+		if d.role(org, user) != "" {
+			return d.changeMember(org, user, role, s.Now())
 		}
 		d.Members = append(d.Members, Member{Org: org, User: user, Role: role, Added: s.Now()})
 		return nil
 	})
 }
 
-// RemoveMember takes a user out of an organization (and its browsers out of it).
 func (s *Store) RemoveMember(org, user string) error {
-	return s.write(func(d *Data) error {
-		found := false
-		for _, m := range d.Members {
-			if m.Org == org && m.User == user {
-				found = true
-				if m.Role == Owner && owners(d, org) <= 1 {
-					return ErrLastOwner
-				}
+	return s.write(func(d *Data) error { return d.changeMember(org, user, "", s.Now()) })
+}
+
+func (d *Data) changeMember(org, user string, role Role, now time.Time) error {
+	for i, m := range d.Members {
+		if m.Org != org || m.User != user {
+			continue
+		}
+		if m.Role == Owner && role != Owner && owners(d, org) <= 1 {
+			return ErrLastOwner
+		}
+		if !role.AtLeast(Admin) {
+			d.revokeInvites(org, user, now)
+		}
+		if role != "" {
+			d.Members[i].Role = role
+			return nil
+		}
+		d.Members = append(d.Members[:i], d.Members[i+1:]...)
+		for j, w := range d.Sessions {
+			if w.User == user && w.Org == org {
+				d.Sessions[j].Org = ""
 			}
 		}
-		if !found {
-			return ErrNotFound
-		}
-		d.Members = filterMembers(d.Members, func(m Member) bool { return !(m.Org == org && m.User == user) })
-		for i := range d.Sessions {
-			if d.Sessions[i].User == user && d.Sessions[i].Org == org {
-				d.Sessions[i].Org = ""
-			}
-		}
-		now := s.Now()
-		for i := range d.Tokens {
-			if d.Tokens[i].Kind == Personal && d.Tokens[i].User == user && d.Tokens[i].Org == org && d.Tokens[i].Revoked == nil {
-				d.Tokens[i].Revoked = &now
+		for j, t := range d.Tokens {
+			if t.Kind == Personal && t.User == user && t.Org == org && t.Revoked == nil {
+				d.Tokens[j].Revoked = &now
 			}
 		}
 		return nil
-	})
+	}
+	return ErrNotFound
 }
 
 // ---------- invitations ----------
@@ -923,6 +1057,9 @@ func (s *Store) CreateInvite(org string, role Role, email, note, by string, ttl 
 		}
 		if !found {
 			return ErrNotFound
+		}
+		if !d.canInvite(org, by, role) {
+			return ErrForbidden
 		}
 		now := s.Now()
 		inv = Invite{ID: newID("i"), Org: org, Role: role, Email: email, Note: cleanName(note, 120), Hash: Hash(raw), By: by, Created: now, Expires: now.Add(ttl)}
@@ -1027,6 +1164,9 @@ func (s *Store) AcceptInvite(raw, user string) (Org, Role, error) {
 			if i.Email != "" && i.Email != u.Email {
 				return fmt.Errorf("this invitation is for %s; you are signed in as %s", i.Email, u.Email)
 			}
+			if !d.canInvite(i.Org, i.By, i.Role) {
+				return ErrForbidden
+			}
 			role = i.Role
 			found := false
 			for k := range d.Members {
@@ -1070,12 +1210,27 @@ const SessionTTL = 30 * 24 * time.Hour
 
 // StartSession signs a browser in; the raw value goes into the cookie.
 func (s *Store) StartSession(user, org, ip, agent string) (string, error) {
+	u, err := s.User(user)
+	if err != nil {
+		return "", err
+	}
+	return s.StartVerifiedSession(u, org, ip, agent)
+}
+
+// The password may have changed since verification.
+func (s *Store) StartVerifiedSession(verified User, org, ip, agent string) (string, error) {
+	user := verified.ID
 	raw := Secret("gds")
 	if len(agent) > 200 {
 		agent = agent[:200]
 	}
 	err := s.write(func(d *Data) error {
 		now := s.Now()
+		u := d.user(user)
+		if u == nil || u.Disabled || u.Password != verified.Password {
+			return ErrBadLogin
+		}
+		u.LastLogin = &now
 		// drop expired sessions while here
 		d.Sessions = filterSessions(d.Sessions, func(w WebSession) bool { return now.Before(w.Expires) })
 		d.Sessions = append(d.Sessions, WebSession{Hash: Hash(raw), User: user, Org: org, Created: now, Expires: now.Add(SessionTTL), LastSeen: now, IP: ip, Agent: agent})
@@ -1165,6 +1320,18 @@ func (s *Store) ForceOrg(raw, org string) error {
 // EndSession signs a browser out.
 func (s *Store) EndSession(raw string) error {
 	h := Hash(raw)
+	known := false
+	if err := s.read(func(d *Data) error {
+		for _, w := range d.Sessions {
+			if w.Hash == h {
+				known = true
+				break
+			}
+		}
+		return nil
+	}); err != nil || !known {
+		return err
+	}
 	return s.write(func(d *Data) error {
 		d.Sessions = filterSessions(d.Sessions, func(w WebSession) bool { return w.Hash != h })
 		return nil
@@ -1237,6 +1404,16 @@ func (s *Store) CreateToken(kind TokenKind, org, user, label string, role Role, 
 		if !found {
 			return fmt.Errorf("organization %w", ErrNotFound)
 		}
+		if kind == Personal {
+			u := d.user(user)
+			if u == nil || u.Disabled {
+				return ErrForbidden
+			}
+			own := d.role(org, user)
+			if !u.InstanceAdmin && (!own.AtLeast(Developer) || role != "" && !own.AtLeast(role)) {
+				return ErrForbidden
+			}
+		}
 		now := s.Now()
 		t = Token{ID: newID("t"), Kind: kind, Org: org, User: user, Label: label, Role: role, Hash: Hash(raw), Created: now}
 		if ttl > 0 {
@@ -1260,6 +1437,7 @@ func (s *Store) ImportToken(t Token) error {
 				return nil
 			}
 		}
+		s.expireLegacy(&t)
 		if t.ID == "" {
 			t.ID = newID("t")
 		}
@@ -1414,18 +1592,35 @@ func (s *Store) UseReset(raw, password string) (User, error) {
 	if err != nil {
 		return u, err
 	}
-	if err := s.SetPassword(u.ID, password, ""); err != nil {
+	if err := CheckPassword(password, u.Email); err != nil {
+		return u, err
+	}
+	hash, err := HashPassword(password)
+	if err != nil {
 		return u, err
 	}
 	h := Hash(raw)
 	err = s.write(func(d *Data) error {
 		now := s.Now()
 		for i := range d.Resets {
-			if d.Resets[i].Hash == h {
-				d.Resets[i].Used = &now
+			r := &d.Resets[i]
+			if r.Hash != h || r.User != u.ID {
+				continue
 			}
+			if r.Used != nil || !now.Before(r.Expires) {
+				return ErrExpired
+			}
+			current := d.user(u.ID)
+			if current == nil {
+				return ErrNotFound
+			}
+			r.Used = &now
+			current.Password = hash
+			d.Sessions = filterSessions(d.Sessions, func(w WebSession) bool { return w.User != u.ID })
+			u = *current
+			return nil
 		}
-		return nil
+		return ErrNotFound
 	})
 	return u, err
 }

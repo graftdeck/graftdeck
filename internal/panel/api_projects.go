@@ -3,6 +3,7 @@ package panel
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"os"
 	"os/exec"
@@ -11,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"graftdeck/internal/config"
 	"graftdeck/internal/identity"
 	"graftdeck/internal/projects"
 )
@@ -73,7 +75,7 @@ func (s *Server) uploadChunk(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p := principalOf(r)
-	u, err := s.Uploads.Append(p.Org, r.PathValue("uid"), off, http.MaxBytesReader(w, r.Body, maxChunk))
+	u, err := s.appendChunk(w, r, s.Uploads, p.Org, off)
 	var eo projects.ErrOffset
 	if errors.As(err, &eo) {
 		w.Header().Set("Upload-Offset", strconv.FormatInt(eo.Want, 10))
@@ -153,4 +155,36 @@ func used(dir string, inUse map[string]bool) bool {
 		}
 	}
 	return false
+}
+
+type chunkReader struct {
+	body       io.Reader
+	controller *http.ResponseController
+	idle       time.Duration
+	deadline   time.Time
+}
+
+func (r *chunkReader) Read(p []byte) (int, error) {
+	if r.deadline.IsZero() {
+		r.deadline = time.Now().Add(r.idle)
+		if err := r.controller.SetReadDeadline(r.deadline); err != nil && !errors.Is(err, http.ErrNotSupported) {
+			return 0, err
+		}
+	}
+	n, err := r.body.Read(p)
+	if n > 0 {
+		r.deadline = time.Time{}
+	}
+	return n, err
+}
+
+func (s *Server) appendChunk(w http.ResponseWriter, r *http.Request, uploads *projects.Store, org string, off int64) (projects.Upload, error) {
+	idle := s.ChunkIdle
+	if idle <= 0 {
+		idle = config.Dur(config.DefaultChunkIdle)
+	}
+	ctl := http.NewResponseController(w)
+	defer ctl.SetReadDeadline(time.Time{})
+	body := &chunkReader{body: http.MaxBytesReader(w, r.Body, maxChunk), controller: ctl, idle: idle}
+	return uploads.Append(org, r.PathValue("uid"), off, body)
 }

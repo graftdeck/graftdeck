@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"graftdeck/internal/audit"
+	"graftdeck/internal/config"
 	"graftdeck/internal/identity"
 )
 
@@ -28,11 +29,18 @@ const sessionCookie = "graftdeck_session"
 
 // cookieName is the sign-in cookie's name: with the port when the panel's address has one, so two panels on one
 // machine (127.0.0.1:7390 and :7490) do not sign each other out (browsers share cookies across ports of a host).
-func (s *Server) cookieName() string {
-	if u, err := url.Parse(s.PublicURL); err == nil && u.Port() != "" {
-		return sessionCookie + "_" + u.Port()
+func (s *Server) cookieName() string { return s.cookieFor(nil) }
+
+func (s *Server) cookieFor(r *http.Request) string {
+	name := sessionCookie
+	u, err := url.Parse(s.PublicURL)
+	if err == nil && u.Port() != "" {
+		name += "_" + u.Port()
 	}
-	return sessionCookie
+	if r != nil && r.TLS != nil || err == nil && u.Scheme == "https" {
+		name = "__Host-" + name
+	}
+	return name
 }
 
 type routeInfo struct {
@@ -69,6 +77,9 @@ func onThisMachine(r *http.Request) bool {
 // resolve finds who a request comes from: a bearer token (the setup key, a personal or agent token) or the browser's
 // sign-in cookie. bearer says the request carried its own credential (no cookie, so no cross-site risk).
 func (s *Server) resolve(r *http.Request) (p identity.Principal, bearer bool, err error) {
+	if len(r.CookiesNamed(s.cookieFor(r))) > 1 {
+		return identity.Principal{}, false, errors.New("ambiguous session cookie")
+	}
 	if h := r.Header.Get("Authorization"); strings.HasPrefix(h, "Bearer ") {
 		raw := strings.TrimSpace(strings.TrimPrefix(h, "Bearer "))
 		if s.SetupKey != "" && subtle.ConstantTimeCompare([]byte(raw), []byte(s.SetupKey)) == 1 {
@@ -90,7 +101,7 @@ func (s *Server) resolve(r *http.Request) (p identity.Principal, bearer bool, er
 		}
 		return s.Identity.ForToken(t, u), true, nil
 	}
-	if c, err := r.Cookie(s.cookieName()); err == nil && c.Value != "" {
+	if c, err := r.Cookie(s.cookieFor(r)); err == nil && c.Value != "" {
 		w, u, err := s.Identity.Session(c.Value)
 		if err != nil {
 			return identity.Principal{}, false, err
@@ -102,7 +113,9 @@ func (s *Server) resolve(r *http.Request) (p identity.Principal, bearer bool, er
 				_ = s.Identity.SwitchOrg(c.Value, org)
 			}
 		}
-		return s.Identity.ForUser(u, org), false, nil
+		p = s.Identity.ForUser(u, org)
+		p.Expires = w.Expires
+		return p, false, nil
 	}
 	return identity.Principal{}, false, nil
 }
@@ -151,11 +164,7 @@ func (s *Server) guard(perm identity.Perm, mode int, next http.HandlerFunc) http
 		}
 		if mode > 0 {
 			x, err := s.Manager.Store.Get(r.PathValue("id"))
-			if err != nil {
-				fail(w, err)
-				return
-			}
-			if !p.CanSession(s.sessionOrg(x.Org), x.Owner, false) {
+			if err != nil || !p.CanSession(s.sessionOrg(x.Org), x.Owner, false) {
 				writeError(w, http.StatusNotFound, "no session "+r.PathValue("id"))
 				return
 			}
@@ -178,7 +187,7 @@ func roleText(p identity.Principal) string {
 // sessionOrg: sessions from before organizations existed belong to the first organization.
 func (s *Server) sessionOrg(org string) string {
 	if org == "" {
-		return s.Identity.FirstOrg()
+		return s.Identity.LegacyOrg()
 	}
 	return org
 }
@@ -205,6 +214,20 @@ type tries struct {
 func (t *throttle) wait(keys ...string) time.Duration {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	return t.remaining(keys...)
+}
+
+func (t *throttle) attempt(keys ...string) time.Duration {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if w := t.remaining(keys...); w > 0 {
+		return w
+	}
+	t.count(keys...)
+	return 0
+}
+
+func (t *throttle) remaining(keys ...string) time.Duration {
 	var w time.Duration
 	now := time.Now()
 	for _, k := range keys {
@@ -218,6 +241,10 @@ func (t *throttle) wait(keys ...string) time.Duration {
 func (t *throttle) failed(keys ...string) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	t.count(keys...)
+}
+
+func (t *throttle) count(keys ...string) {
 	if t.m == nil {
 		t.m = map[string]*tries{}
 	}
@@ -285,12 +312,32 @@ func (s *Server) trusted(ip string) bool {
 }
 
 func (s *Server) setSessionCookie(w http.ResponseWriter, r *http.Request, raw string) {
-	http.SetCookie(w, &http.Cookie{Name: s.cookieName(), Value: raw, Path: "/", HttpOnly: true, SameSite: http.SameSiteLaxMode,
+	http.SetCookie(w, &http.Cookie{Name: s.cookieFor(r), Value: raw, Path: "/", HttpOnly: true, SameSite: http.SameSiteLaxMode,
 		Secure: r.TLS != nil || strings.HasPrefix(s.PublicURL, "https://"), MaxAge: int(identity.SessionTTL.Seconds())})
 }
 
-func (s *Server) clearSessionCookie(w http.ResponseWriter) {
-	http.SetCookie(w, &http.Cookie{Name: s.cookieName(), Value: "", Path: "/", HttpOnly: true, SameSite: http.SameSiteLaxMode, MaxAge: -1})
+func (s *Server) clearSessionCookie(w http.ResponseWriter, r *http.Request) {
+	name := s.cookieFor(r)
+	secure := strings.HasPrefix(name, "__Host-")
+	clear := func(path string) {
+		http.SetCookie(w, &http.Cookie{Name: name, Path: path, Secure: secure, HttpOnly: true, SameSite: http.SameSiteLaxMode, MaxAge: -1})
+	}
+	clear("/")
+	// A Cookie header omits the paths. Clear every prefix that could have matched.
+	if !secure && len(r.CookiesNamed(name)) > 1 {
+		p := r.URL.EscapedPath()
+		for i := 1; i < len(p); i++ {
+			if p[i] == '/' {
+				clear(p[:i])
+				if i+1 < len(p) {
+					clear(p[:i+1])
+				}
+			}
+		}
+		if len(p) > 1 {
+			clear(p)
+		}
+	}
 }
 
 func (s *Server) audit(r *http.Request, p identity.Principal, org, action, target string, detail map[string]string) {
@@ -343,7 +390,7 @@ func (s *Server) setup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.MigrateLegacyTokens(o.ID)
-	raw, err := s.Identity.StartSession(u.ID, o.ID, ip, r.UserAgent())
+	raw, err := s.Identity.StartVerifiedSession(u, o.ID, ip, r.UserAgent())
 	if err != nil {
 		fail(w, err)
 		return
@@ -375,13 +422,12 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	keys := []string{"ip:" + ip, "email:" + email}
-	if d := s.limits.wait(keys...); d > 0 {
+	if d := s.limits.attempt(keys...); d > 0 {
 		tooMany(w, d)
 		return
 	}
 	u, err := s.Identity.Authenticate(email, req.Password)
 	if err != nil {
-		s.limits.failed(keys...)
 		s.audit(r, identity.Principal{}, "", "login.failed", email, nil)
 		s.log.Info("sign-in refused", "event", "auth.login_failed", "ip", ip)
 		writeError(w, http.StatusUnauthorized, err.Error())
@@ -392,7 +438,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	if ms := s.Identity.OrgsOf(u.ID); len(ms) > 0 {
 		org = ms[0].ID
 	}
-	raw, err := s.Identity.StartSession(u.ID, org, ip, r.UserAgent())
+	raw, err := s.Identity.StartVerifiedSession(u, org, ip, r.UserAgent())
 	if err != nil {
 		fail(w, err)
 		return
@@ -403,10 +449,10 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
-	if c, err := r.Cookie(s.cookieName()); err == nil {
+	if c, err := r.Cookie(s.cookieFor(r)); err == nil {
 		_ = s.Identity.EndSession(c.Value)
 	}
-	s.clearSessionCookie(w)
+	s.clearSessionCookie(w, r)
 	writeJSON(w, map[string]any{"ok": true})
 }
 
@@ -481,10 +527,10 @@ func (s *Server) inviteAccept(w http.ResponseWriter, r *http.Request) {
 		badRequest(w, err.Error())
 		return
 	}
-	if c, err := r.Cookie(s.cookieName()); err == nil && p.Kind == "user" {
+	if c, err := r.Cookie(s.cookieFor(r)); err == nil && p.Kind == "user" {
 		_ = s.Identity.SwitchOrg(c.Value, o.ID)
 	} else {
-		raw, err := s.Identity.StartSession(u.ID, o.ID, ip, r.UserAgent())
+		raw, err := s.Identity.StartVerifiedSession(u, o.ID, ip, r.UserAgent())
 		if err != nil {
 			fail(w, err)
 			return
@@ -575,4 +621,41 @@ func (s *Server) MigrateLegacyTokens(org string) {
 		s.log.Warn("agent-tokens.json not renamed after migration", "event", "tokens.migrate", "err", err.Error())
 	}
 	s.log.Info("agent tokens moved into the organization", "event", "tokens.migrate", "count", n, "org", org)
+}
+
+// Recheck the original credential even when no events are arriving.
+func (s *Server) streamContext(r *http.Request) (context.Context, context.CancelFunc) {
+	p := principalOf(r)
+	var ctx context.Context
+	var cancel context.CancelFunc
+	if !p.Expires.IsZero() {
+		ctx, cancel = context.WithDeadline(r.Context(), p.Expires)
+	} else {
+		ctx, cancel = context.WithCancel(r.Context())
+	}
+	interval := s.StreamRecheck
+	if interval <= 0 {
+		interval = config.Dur(config.DefaultStreamRecheck)
+	}
+	go func() {
+		defer cancel()
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				now, _, err := s.resolve(r)
+				if err != nil || now.Subject() != p.Subject() || now.Org != p.Org {
+					return
+				}
+				x, err := s.Manager.Store.Get(r.PathValue("id"))
+				if err != nil || !now.CanSession(s.sessionOrg(x.Org), x.Owner, false) {
+					return
+				}
+			}
+		}
+	}()
+	return ctx, cancel
 }

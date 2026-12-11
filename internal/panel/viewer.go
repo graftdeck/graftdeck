@@ -1,6 +1,9 @@
 package panel
 
-import "graftdeck/internal/relay"
+import (
+	"graftdeck/internal/backend"
+	"graftdeck/internal/relay"
+)
 
 // SetDeviceViewer tells the panel where the relay serves the device viewer ("" = nowhere: a session's live screen
 // opens the device server's own page).
@@ -15,4 +18,11 @@ func (s *Server) deviceViewerLink(linkPath string) string {
 		}
 	}
 	return linkPath
+}
+
+func (s *Server) viewerURL(path string) (string, error) {
+	if _, err := backend.RelayURL(s.DevicePublicURL, path); err != nil {
+		return "", err
+	}
+	return backend.RelayURL(s.DevicePublicURL, s.deviceViewerLink(path))
 }

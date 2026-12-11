@@ -7,7 +7,7 @@ const appName = s => { if (s.stats?.source) return s.stats.source.replace(/\.(ap
   return n === "src" ? s.stats?.prebuilt_bundle || s.stats?.app || "Uploaded app" : n; }; // "src" is where an upload unpacks
 const simTitle = s => appName(s) || "Empty simulator";
 const actorName = s => (s.mine ? "You" : s.actor?.name || "") + (s.actor?.kind === "agent" ? " (agent)" : "");
-const live = s => ["ready", "preparing", "closing", "lost"].includes(s.state);
+const live = s => ["ready", "preparing", "closing", "release_pending", "lost"].includes(s.state);
 
 // uploadFile sends a file in chunks; a chunk that fails is retried from where the server says it stopped
 async function uploadFile(f, tick) {
@@ -49,7 +49,7 @@ async function newSimulator(preset = {}) {
         body.upload = await uploadFile(file, p => { $("i", bar).style.width = (100 * p).toFixed(1) + "%"; });
       }
       const j = await api("/api/sessions", {method: "POST", body});
-      go("#/simulators/" + j.session_id);
+      go("#/simulators/" + encodeURIComponent(j.session_id));
     }});
   let o, apps = [];
   try {
@@ -107,11 +107,11 @@ function simList(parts, q) {
       : empty("No simulator is running", can("use") ? "Open one to run your app and use it from here." : "You can watch simulators your team opens.", can("use") ? `<button class="btn primary" id="simNew2">${ic("plus")}New simulator</button>` : "")}</div>`;
       if ($("#simNew2")) $("#simNew2").onclick = () => newSimulator(); return; }
     $("#simL").innerHTML = hist ? `<div class="list"><div class="row head" style="--cols:minmax(0,2fr) minmax(0,1fr) 110px 110px"><div>App</div><div>Opened by</div><div>When</div><div>Ended</div></div>${l.map(s =>
-        `<a class="row" href="#/simulators/${esc(s.id)}" style="--cols:minmax(0,2fr) minmax(0,1fr) 110px 110px"><div class="main"><div class="t"><b>${esc(simTitle(s))}</b><span class="s">${esc(s.device)}<span class="only-s"> · ${esc(actorName(s))} · ${esc(ago(s.created))}</span></span></div></div>
+        `<a class="row" href="#/simulators/${esc(encodeURIComponent(s.id))}" style="--cols:minmax(0,2fr) minmax(0,1fr) 110px 110px"><div class="main"><div class="t"><b>${esc(simTitle(s))}</b><span class="s">${esc(s.device)}<span class="only-s"> · ${esc(actorName(s))} · ${esc(ago(s.created))}</span></span></div></div>
           <div class="c">${esc(actorName(s))}</div><div class="c">${when(s.created)}</div><div class="c">${chip(s.state)}</div></a>`).join("")}</div>`
-      : `<div class="cards">${l.map(s => `<a class="card simcard" href="#/simulators/${esc(s.id)}"><span class="thumb" data-thumb="${s.state === "ready" ? esc(s.id) : ""}">${THUMBS.get(s.id)?.url ? `<img src="${THUMBS.get(s.id).url}" alt="">` : ic("phone")}</span>
+      : `<div class="cards">${l.map(s => `<a class="card simcard" href="#/simulators/${esc(encodeURIComponent(s.id))}"><span class="thumb" data-thumb="${s.state === "ready" ? esc(s.id) : ""}">${THUMBS.get(s.id)?.url ? `<img src="${esc(THUMBS.get(s.id).url)}" alt="">` : ic("phone")}</span>
           <div class="body"><b class="trunc">${esc(simTitle(s))}</b><span class="s trunc">${esc(s.device)}</span><span class="sp"></span>${chip(s.state)}<span class="s trunc">${esc(nowStep(s) || actorName(s) + " · " + ago(s.created))}</span></div></a>`).join("")}</div>`;
-    $$("[data-thumb]").forEach(el => { if (el.dataset.thumb) thumb(el.dataset.thumb).then(url => { if (url && el.isConnected && $("img", el)?.src !== url) el.innerHTML = `<img src="${url}" alt="">`; }); });
+    $$("[data-thumb]").forEach(el => { if (el.dataset.thumb) thumb(el.dataset.thumb).then(url => { if (url && el.isConnected && $("img", el)?.src !== url) el.innerHTML = `<img src="${esc(url)}" alt="">`; }); });
   };
   $("#simMine").onchange = draw; if ($("#simQ")) $("#simQ").oninput = draw;
   every(R(), async () => { list = await api("/api/sessions" + (hist ? "" : "?live=1")); draw(); });
@@ -125,7 +125,7 @@ async function setupStrip() {
   const steps = [[bs.some(b => !(b.health || {}).error), "Engine ready", "#/engines"], [hist.length > 0, "Run a first app", "#/simulators"],
     [(tok.agent || []).length + (tok.personal || []).length > 0, "Connect an agent", "#/agents"], [(org.members || []).length > 1, "Invite your team", "#/team"]];
   const left = steps.filter(s => !s[0]), el = $("#simSetup"); if (!el || !left.length) return;
-  el.innerHTML = `<div class="banner">${ic("info")}<span><b>Finish setting up</b> · ${steps.length - left.length} of ${steps.length} done. Next: <a href="${left[0][2]}">${esc(left[0][1])}</a></span></div>`;
+  el.innerHTML = `<div class="banner">${ic("info")}<span><b>Finish setting up</b> · ${steps.length - left.length} of ${steps.length} done. Next: <a href="${esc(left[0][2])}">${esc(left[0][1])}</a></span></div>`;
 }
 
 // ---------- one simulator ----------
@@ -138,7 +138,8 @@ const stepsHTML = p => `<div class="steps">${p.filter(s => s.state !== "skipped"
 async function simOne(id, tab0) {
   let d = await api("/api/sessions/" + encodeURIComponent(id));
   const TABS = [["activity", "Activity"], ["logs", "Logs"], ["apps", "Apps"], ["files", "Files"], ["info", "Info"], ...(S.info?.allow_exec ? [["shell", "Shell"]] : [])];
-  let tab = TABS.some(t => t[0] === tab0) ? tab0 : "activity", key = "", liveFor = "";
+  let tab = TABS.some(t => t[0] === tab0) ? tab0 : "activity", key = "", liveFor = "", renewal;
+  onLeave(() => { liveFor = ""; clearTimeout(renewal); });
   $("#page").innerHTML = `<div id="simHead"></div><div class="simbody"><div class="stagewrap" id="simWrap"><div class="maxbar"><button class="btn sm" id="simUnmax">${ic("shrink")}Exit full screen</button><b class="trunc">${esc(simTitle(d.session))}</b><span class="muted small trunc">${esc(d.session.device)}</span></div><div class="stage" id="simStage"></div></div>
     <div class="simside"><div class="tabs" role="tablist">${TABS.map(([k, l]) => `<button type="button" role="tab" data-tab="${k}">${l}</button>`).join("")}</div><div class="pane" id="simPane"></div></div></div>`;
   document.title = simTitle(d.session) + " · " + (S.info?.name || "Graftdeck");
@@ -153,14 +154,14 @@ async function simOne(id, tab0) {
         ${d.caps?.live ? `<button class="btn" id="aShare" title="A link to this screen">${ic("share")}<span class="lbl">Share</span></button>` : ""}` : ""}
         ${on ? `<button class="btn icon" id="aMax" title="Full screen" aria-label="Full screen">${ic("expand")}</button>` : ""}
         ${drive && ["ready", "lost", "preparing"].includes(s.state) ? `<button class="btn danger" id="aStop">${ic("stop")}<span class="lbl">Stop</span></button>` : ""}</div></div>`;
-    if ($("#aRun")) $("#aRun").onclick = () => act(() => api(`/api/sessions/${id}/run`, {method: "POST", body: {}}), "Running again…");
-    if ($("#aShot")) $("#aShot").onclick = () => act(() => api(`/api/sessions/${id}/screenshot`, {method: "POST"}), "Screenshot saved under Files");
-    if ($("#aRec")) $("#aRec").onclick = () => act(() => api(`/api/sessions/${id}/record/${rec ? "stop" : "start"}`, {method: "POST", body: {}}), rec ? "Recording saved under Files" : "Recording…");
-    if ($("#aShare")) $("#aShare").onclick = async () => { try { const r = await api(`/api/sessions/${id}/live`);
-      openDialog({title: "Share this screen", body: `<p style="margin-bottom:10px">Anyone with this link can ${r.control ? "use" : "watch"} this simulator until ${esc(tm(r.expires))}. No account needed.</p>${copyable(r.url)}`, footer: `<button class="btn primary" type="button" data-close>Done</button>`});
+    if ($("#aRun")) $("#aRun").onclick = () => act(() => api(`/api/sessions/${encodeURIComponent(id)}/run`, {method: "POST", body: {}}), "Running again…");
+    if ($("#aShot")) $("#aShot").onclick = () => act(() => api(`/api/sessions/${encodeURIComponent(id)}/screenshot`, {method: "POST"}), "Screenshot saved under Files");
+    if ($("#aRec")) $("#aRec").onclick = () => act(() => api(`/api/sessions/${encodeURIComponent(id)}/record/${rec ? "stop" : "start"}`, {method: "POST", body: {}}), rec ? "Recording saved under Files" : "Recording…");
+    if ($("#aShare")) $("#aShare").onclick = async () => { try { const r = await api(`/api/sessions/${encodeURIComponent(id)}/live?role=view`, {method: "POST"});
+      openDialog({title: "Share this screen", body: `<p style="margin-bottom:10px">Anyone with this link can watch this simulator until ${esc(tm(r.expires))}. No account needed.</p>${copyable(r.url)}`, footer: `<button class="btn primary" type="button" data-close>Done</button>`});
     } catch (e) { toast(e.message, "bad"); } };
     if ($("#aMax")) $("#aMax").onclick = () => maximize($("#simWrap"), true);
-    if ($("#aStop")) $("#aStop").onclick = async () => { if (await ask("Stop this simulator?", "The device is released. Its activity, logs and files stay in the history.", "Stop")) act(() => api(`/api/sessions/${id}/down`, {method: "POST"}), "Stopping…"); };
+    if ($("#aStop")) $("#aStop").onclick = async () => { if (await ask("Stop this simulator?", "The device is released. Its activity, logs and files stay in the history.", "Stop")) act(() => api(`/api/sessions/${encodeURIComponent(id)}/down`, {method: "POST"}), "Stopping…"); };
   };
   const stage = async () => {
     const s = d.session, el = $("#simStage"), prog = d.progress || [], job = (d.jobs || []).slice(-1)[0];
@@ -170,24 +171,31 @@ async function simOne(id, tab0) {
       const note = crash ? `<div class="banner bad" style="position:absolute;left:12px;right:12px;top:12px;z-index:2;margin:0">${ic("warn")}<span><b>The app closed right after it opened.</b> ${esc(crash)}</span><button class="btn sm" data-goto="logs">Log</button></div>`
         : failedJob ? `<div class="banner bad" style="position:absolute;left:12px;right:12px;top:12px;z-index:2;margin:0">${ic("warn")}<span><b>${esc(failedJob.title)} failed.</b> ${esc((failedJob.error || "").slice(0, 300))}</span><button class="btn sm" data-goto="activity">Details</button></div>`
         : running && prog.length ? `<div class="card" style="position:absolute;right:12px;top:12px;z-index:2;padding:10px 14px;min-width:240px">${stepsHTML(prog)}</div>` : "";
-      if (liveFor !== id) { // the frame is made once: a poll must never reload the device's screen
-        liveFor = id; el.innerHTML = `<div id="simNote"></div><div class="center" id="simWait" style="text-align:center"><span class="spin"></span></div>`;
-        try { const r = await api(`/api/sessions/${id}/live`), th = theme() ? (r.url.includes("?") ? "&" : "?") + "theme=" + theme() : ""; // the viewer follows the panel's theme
-          if ($("#simWait")) $("#simWait").outerHTML = `<iframe title="Screen of ${esc(s.device)}" src="${esc(r.url + th)}" allow="clipboard-read; clipboard-write; fullscreen" referrerpolicy="no-referrer"></iframe>`; }
-        catch (e) { liveFor = ""; if ($("#simWait")) $("#simWait").innerHTML = `<p class="bad-text">${esc(e.message)}</p>`; }
+      const frame = id + ":" + d.can_drive;
+      if (liveFor !== frame) { // Keep the frame through ordinary polls.
+        clearTimeout(renewal);
+        liveFor = frame; el.innerHTML = `<div id="simNote"></div><div class="center" id="simWait" style="text-align:center"><span class="spin"></span></div>`;
+        try { const r = await api(`/api/sessions/${encodeURIComponent(id)}/live`, {method: "POST"}), th = theme() ? (r.url.includes("?") ? "&" : "?") + "theme=" + encodeURIComponent(theme()) : ""; // the viewer follows the panel's theme
+          if (!el.isConnected || liveFor !== frame || !$("#simWait", el)) return;
+          const left = Date.parse(r.expires) - Date.now();
+          if (!(left > 0)) throw new Error("The live link expired.");
+          renewal = setTimeout(() => { liveFor = ""; stage(); }, left * 0.8);
+          $("#simWait", el).outerHTML = `<iframe title="Screen of ${esc(s.device)}" src="${esc(r.url + th)}" allow="clipboard-read; clipboard-write; fullscreen" referrerpolicy="no-referrer"></iframe>`; }
+        catch (e) { liveFor = ""; if ($("#simWait", el)) $("#simWait", el).innerHTML = `<p class="bad-text">${esc(e.message)}</p>`; }
       }
       if ($("#simNote")) $("#simNote").innerHTML = note;
       return;
     }
-    liveFor = "";
+    clearTimeout(renewal); liveFor = "";
     if (s.state === "ready") { // an engine without a live screen: a picture that refreshes
       if (!$("#simShot")) { el.innerHTML = `<div class="center" style="max-width:420px;text-align:center"><img id="simShot" alt="Screen" style="max-width:100%;border-radius:18px;border:1px solid var(--line)"><p class="faint small" style="margin-top:10px">This engine has no live screen. The picture refreshes every few seconds.</p></div>`;
-        if (d.can_drive) every(8000, async () => { const r = await api(`/api/sessions/${id}/screenshot`, {method: "POST"}); if ($("#simShot")) $("#simShot").src = `/api/sessions/${id}/files/screenshots/${encodeURIComponent(r.file)}`; }); }
+        if (d.can_drive) every(8000, async () => { const r = await api(`/api/sessions/${encodeURIComponent(id)}/screenshot`, {method: "POST"}); if ($("#simShot")) $("#simShot").src = `/api/sessions/${encodeURIComponent(id)}/files/screenshots/${encodeURIComponent(r.file)}`; }); }
       return;
     }
-    if (s.state === "preparing" || s.state === "closing") {
-      el.innerHTML = `<div class="center"><h2 style="margin-bottom:4px">${s.state === "closing" ? "Stopping…" : "Opening " + esc(s.device) + "…"}</h2>
-        <p class="muted" style="margin-bottom:16px">${s.state === "closing" ? "The device is being released." : "A device that was off takes a few minutes."}</p>${prog.length ? stepsHTML(prog) : '<span class="spin"></span>'}</div>`;
+    const closing = ["closing", "release_pending"].includes(s.state);
+    if (s.state === "preparing" || closing) {
+      el.innerHTML = `<div class="center"><h2 style="margin-bottom:4px">${closing ? "Stopping…" : "Opening " + esc(s.device) + "…"}</h2>
+        <p class="muted" style="margin-bottom:16px">${closing ? "The device is being released." : "A device that was off takes a few minutes."}</p>${prog.length ? stepsHTML(prog) : '<span class="spin"></span>'}</div>`;
       return;
     }
     const why = s.reason || failedJob?.error || "";
@@ -203,7 +211,7 @@ async function simOne(id, tab0) {
     S.paneTimers = (S.paneTimers || []).filter(t => { clearInterval(t); return false; });
     ({activity: paneActivity, logs: paneLogs, apps: paneApps, files: paneFiles, info: paneInfo, shell: paneShell}[tab])(id, d, $("#simPane"));
   };
-  const setTab = (t, query = "") => { tab = t; history.replaceState(null, "", location.pathname + location.search + `#/simulators/${id}/${t}${query}`); S.query = new URLSearchParams(query.replace(/^\?/, "")); pane(); };
+  const setTab = (t, query = "") => { tab = t; history.replaceState(null, "", location.pathname + location.search + `#/simulators/${encodeURIComponent(id)}/${encodeURIComponent(t)}${query}`); S.query = new URLSearchParams(query.replace(/^\?/, "")); pane(); };
   $("#simUnmax").onclick = () => maximize($("#simWrap"), false);
   S.simTab = setTab;
   $$("[data-tab]").forEach(b => b.onclick = () => setTab(b.dataset.tab));
@@ -230,7 +238,7 @@ function paneActivity(id, d, el) {
         ${extra ? `<div class="muted small">${esc(det || extra.length < 220 ? extra : extra.slice(0, 220) + " …")}</div>` : ""}${det ? `<div class="mono faint" style="font-size:11.5px">${esc(e.event)} ${esc(JSON.stringify(f))}</div>` : ""}</div>`; }).join("")}</div>` : empty("Nothing yet");
   };
   $("#tlAgent").onchange = draw; $("#tlAll").onchange = draw;
-  paneEvery(R(), async () => { last = await api(`/api/sessions/${id}/timeline`); draw(); });
+  paneEvery(R(), async () => { last = await api(`/api/sessions/${encodeURIComponent(id)}/timeline`); draw(); });
 }
 
 function paneLogs(id, d, el) {
@@ -240,12 +248,12 @@ function paneLogs(id, d, el) {
     <div data-lgb="build" hidden>${builds.length ? `<select class="input" id="lgF" style="margin-bottom:10px">${builds.map(f => `<option value="${esc(f.name)}">${esc(dt(f.time))} · ${bytes(f.bytes)}</option>`).join("")}</select>` : `<p class="muted">No build yet.</p>`}</div>
     <pre class="log" id="lgOut" hidden></pre>`;
   const out = $("#lgOut");
-  const build = async () => { if (!$("#lgF")) return; out.hidden = false; out.textContent = await (await fetch(`/api/sessions/${id}/files/logs/${encodeURIComponent($("#lgF").value)}`)).text(); out.scrollTop = out.scrollHeight; };
+  const build = async () => { if (!$("#lgF")) return; out.hidden = false; out.textContent = await (await fetch(`/api/sessions/${encodeURIComponent(id)}/files/logs/${encodeURIComponent($("#lgF").value)}`)).text(); out.scrollTop = out.scrollHeight; };
   const stream = follow => {
     if (S.es) { S.es.close(); S.es = null; }
     const b = $("#lgB").value.trim(); if (!b) return toast("Enter the app's bundle id", "bad");
     out.hidden = false; out.textContent = "";
-    const es = S.es = new EventSource(`/api/sessions/${id}/applog?bundle=${encodeURIComponent(b)}&lines=400${follow ? "&follow=1" : ""}`);
+    const es = S.es = new EventSource(`/api/sessions/${encodeURIComponent(id)}/applog?bundle=${encodeURIComponent(b)}&lines=400${follow ? "&follow=1" : ""}`);
     es.onmessage = m => { const atEnd = out.scrollTop + out.clientHeight >= out.scrollHeight - 30; out.textContent += JSON.parse(m.data) + "\n"; if (atEnd) out.scrollTop = out.scrollHeight; };
     es.addEventListener("end", m => { const v = JSON.parse(m.data); if (v !== "end") out.textContent += "\n[" + v + "]\n"; es.close(); });
     es.onerror = () => es.close();
@@ -268,8 +276,8 @@ function paneApps(id, d, el) {
       <div class="act">${d.can_drive ? `<button class="btn sm" data-open="${esc(a.bundle_id)}">Open</button>${moreBtn("simapp", {bundle: a.bundle_id, type: a.type})}` : ""}</div></div>`).join("")}</div>` : empty(sys ? "No app found" : "No app installed yet", sys ? "" : "Apps you install show up here.");
     $$("[data-open]", el).forEach(b => b.onclick = () => doApp(b.dataset.open, "launch"));
   };
-  const load = async () => { try { apps = await api(`/api/sessions/${id}/apps`); draw(); } catch (e) { $("#apL").innerHTML = empty("Could not read the apps", esc(e.message)); } };
-  const doApp = async (bundle, action) => { try { await api(`/api/sessions/${id}/apps/${encodeURIComponent(bundle)}/${action}`, {method: "POST"}); toast({launch: "Opened", terminate: "Stopped", uninstall: "Uninstalled"}[action] + " " + bundle); if (action === "uninstall") load(); } catch (e) { toast(e.message, "bad"); } };
+  const load = async () => { try { apps = await api(`/api/sessions/${encodeURIComponent(id)}/apps`); draw(); } catch (e) { $("#apL").innerHTML = empty("Could not read the apps", esc(e.message)); } };
+  const doApp = async (bundle, action) => { try { await api(`/api/sessions/${encodeURIComponent(id)}/apps/${encodeURIComponent(bundle)}/${encodeURIComponent(action)}`, {method: "POST"}); toast({launch: "Opened", terminate: "Stopped", uninstall: "Uninstalled"}[action] + " " + bundle); if (action === "uninstall") load(); } catch (e) { toast(e.message, "bad"); } };
   MENUS.simapp = b => [{label: "Stop the app", icon: "stop", run: () => doApp(b.dataset.bundle, "terminate")},
     d.caps?.applog ? {label: "Show its log", icon: "list", run: () => S.simTab("logs", "?app=" + encodeURIComponent(b.dataset.bundle))} : null,
     b.dataset.type === "User" ? "-" : null, b.dataset.type === "User" ? {label: "Uninstall", icon: "trash", danger: true, run: async () => { if (await ask("Uninstall " + b.dataset.bundle + "?", "The app and its data are removed from this simulator.", "Uninstall")) doApp(b.dataset.bundle, "uninstall"); }} : null];
@@ -280,11 +288,11 @@ function paneFiles(id, d, el) {
   paneEvery(2 * R(), async () => {
     const f = (await api("/api/sessions/" + encodeURIComponent(id))).files || {}, shots = (f.screenshots || []).slice().reverse(), recs = (f.recordings || []).slice().reverse();
     const k = shots.length + ":" + recs.length; if (el.dataset.k === k) return; el.dataset.k = k;
-    const url = (kind, n) => `/api/sessions/${id}/files/${kind}/${encodeURIComponent(n)}`;
+    const url = (kind, n) => `/api/sessions/${encodeURIComponent(id)}/files/${encodeURIComponent(kind)}/${encodeURIComponent(n)}`;
     el.innerHTML = !shots.length && !recs.length ? empty("No files yet", "Screenshots and recordings you take are kept here.") :
-      `${recs.length ? `<h3 style="margin-bottom:8px">Recordings</h3>${recs.map(r => `<div style="margin-bottom:12px"><video controls preload="metadata" src="${url("recordings", r.name)}" style="width:100%;border-radius:8px;background:#000"></video>
-        <div class="small muted" style="display:flex;gap:8px"><span>${esc(dt(r.time))}</span><span class="sp"></span><a href="${url("recordings", r.name)}?download=1">Download</a></div></div>`).join("")}` : ""}
-      ${shots.length ? `<h3 style="margin:${recs.length ? 16 : 0}px 0 8px">Screenshots</h3><div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(96px,1fr));gap:8px">${shots.map(s => `<a href="${url("screenshots", s.name)}" target="_blank" rel="noopener" title="${esc(dt(s.time))}"><img loading="lazy" src="${url("screenshots", s.name)}" alt="Screenshot ${esc(dt(s.time))}" style="width:100%;border-radius:8px;border:1px solid var(--line);display:block"></a>`).join("")}</div>` : ""}`;
+      `${recs.length ? `<h3 style="margin-bottom:8px">Recordings</h3>${recs.map(r => `<div style="margin-bottom:12px"><video controls preload="metadata" src="${esc(url("recordings", r.name))}" style="width:100%;border-radius:8px;background:#000"></video>
+        <div class="small muted" style="display:flex;gap:8px"><span>${esc(dt(r.time))}</span><span class="sp"></span><a href="${esc(url("recordings", r.name))}?download=1">Download</a></div></div>`).join("")}` : ""}
+      ${shots.length ? `<h3 style="margin:${recs.length ? 16 : 0}px 0 8px">Screenshots</h3><div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(96px,1fr));gap:8px">${shots.map(s => `<a href="${esc(url("screenshots", s.name))}" target="_blank" rel="noopener" title="${esc(dt(s.time))}"><img loading="lazy" src="${esc(url("screenshots", s.name))}" alt="Screenshot ${esc(dt(s.time))}" style="width:100%;border-radius:8px;border:1px solid var(--line);display:block"></a>`).join("")}</div>` : ""}`;
   });
 }
 
@@ -303,7 +311,7 @@ function paneShell(id, d, el) {
   el.innerHTML = `<p class="muted small" style="margin-bottom:8px">One command in the ${esc(d.session.backend)} engine. It is recorded in the activity.</p>
     <form id="cxF" style="display:flex;gap:8px"><input class="input mono" id="cxC" placeholder="Command" aria-label="Command"><button class="btn primary" type="submit">Run</button></form><pre class="log" id="cxO" style="margin-top:10px" hidden></pre>`;
   $("#cxF").onsubmit = async e => { e.preventDefault(); const o = $("#cxO"); o.hidden = false; o.textContent = "…";
-    try { const r = await api(`/api/sessions/${id}/exec`, {method: "POST", body: {cmd: $("#cxC").value}}); o.textContent = `exit ${r.exit}\n${r.output}`; } catch (x) { o.textContent = x.message; } };
+    try { const r = await api(`/api/sessions/${encodeURIComponent(id)}/exec`, {method: "POST", body: {cmd: $("#cxC").value}}); o.textContent = `exit ${r.exit}\n${r.output}`; } catch (x) { o.textContent = x.message; } };
 }
 
 page("simulators", {title: "Simulators", perm: "view", render(parts, q) { return parts[0] ? simOne(parts[0], parts[1]) : simList(parts, q); }});

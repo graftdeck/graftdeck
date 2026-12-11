@@ -139,11 +139,19 @@ func (s *Server) appDelete(w http.ResponseWriter, r *http.Request) {
 // library's next list has it (a list that comes first waits for the same unpack instead of starting another).
 func (s *Server) uploadFinished(r *http.Request, p identity.Principal, u projects.Upload) {
 	s.audit(r, p, p.Org, "app.add", u.Name, map[string]string{"upload": u.ID})
-	go func() {
-		if x, err := s.Uploads.Inspect(u.Org, u.ID); err != nil {
-			s.log.Warn("upload not inspected", "event", "upload.inspect", "upload", u.ID, "err", err.Error())
-		} else if x.Info != nil && x.Info.Error != "" {
-			s.log.Info("upload holds nothing usable", "event", "upload.inspect", "upload", u.ID, "name", u.Name, "reason", x.Info.Error)
+	go s.inspectUpload(u, s.Uploads.Inspect)
+}
+
+func (s *Server) inspectUpload(u projects.Upload, inspect func(string, string) (projects.Upload, error)) {
+	defer func() {
+		if recover() != nil {
+			err := s.Uploads.InspectionFailed(u)
+			s.log.Error("upload inspection panicked", "event", "upload.inspect", "upload", u.ID, "save_error", err)
 		}
 	}()
+	if x, err := inspect(u.Org, u.ID); err != nil {
+		s.log.Warn("upload not inspected", "event", "upload.inspect", "upload", u.ID, "err", err.Error())
+	} else if x.Info != nil && x.Info.Error != "" {
+		s.log.Info("upload holds nothing usable", "event", "upload.inspect", "upload", u.ID, "name", u.Name, "reason", x.Info.Error)
+	}
 }

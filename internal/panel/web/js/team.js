@@ -29,7 +29,7 @@ function invitePerson({teams = null, done = null} = {}) {
     }});
 }
 function passwordLink(uid, email) {
-  api(`/api/admin/users/${uid}/reset`, {method: "POST"}).then(r => {
+  api(`/api/admin/users/${encodeURIComponent(uid)}/reset`, {method: "POST"}).then(r => {
     openDialog({title: "Password link", body: `<p style="margin-bottom:10px">Send this link to <b>${esc(email)}</b>. They set a new password there.</p>${copyable(r.url)}<p class="faint small" style="margin-top:8px">It works once, for 24 hours.</p>`,
       footer: `<button class="btn primary" type="button" data-close>Done</button>`});
   }, e => toast(e.message, "bad"));
@@ -67,12 +67,12 @@ page("team", {title: "Team", perm: "view", render(parts) {
       ${iv.map(i => `<div class="row" style="--cols:minmax(0,2fr) 150px 120px 40px"><div class="main"><span class="avatar" style="background:var(--raised);color:var(--text-2)">${ic("mail")}</span><div class="t"><b>${esc(i.email || "Anyone with the link")}</b>
           <span class="s">Invited by ${esc(i.by)} · expires ${esc(until(i.expires))}</span></div></div>
         <div class="c">${esc(ROLES.find(r => r[0] === i.role)?.[1] || i.role)}</div><div class="c">${tag("invited", "info")}</div><div class="act">${moreBtn("invite", {iid: i.id})}</div></div>`).join("")}</div>`;
-    $$("[data-role]", body).forEach(sel => sel.onchange = async () => { try { await api(`/api/org/members/${sel.dataset.role}`, {method: "PUT", body: {role: sel.value}}); toast("Role changed"); } catch (e) { toast(e.message, "bad"); members(); } });
+    $$("[data-role]", body).forEach(sel => sel.onchange = async () => { try { await api(`/api/org/members/${encodeURIComponent(sel.dataset.role)}`, {method: "PUT", body: {role: sel.value}}); toast("Role changed"); } catch (e) { toast(e.message, "bad"); members(); } });
   };
   MENUS.member = b => [{label: "Remove from the team", icon: "trash", danger: true, run: async () => {
     if (!await ask("Remove " + b.dataset.name + "?", "They lose access to this team and their tokens stop working here.", "Remove")) return;
-    try { await api(`/api/org/members/${b.dataset.uid}`, {method: "DELETE"}); members(); } catch (e) { toast(e.message, "bad"); } }}];
-  MENUS.invite = b => [{label: "Revoke the invitation", icon: "trash", danger: true, run: async () => { try { await api(`/api/org/invites/${b.dataset.iid}/revoke`, {method: "POST"}); members(); } catch (e) { toast(e.message, "bad"); } }}];
+    try { await api(`/api/org/members/${encodeURIComponent(b.dataset.uid)}`, {method: "DELETE"}); members(); } catch (e) { toast(e.message, "bad"); } }}];
+  MENUS.invite = b => [{label: "Revoke the invitation", icon: "trash", danger: true, run: async () => { try { await api(`/api/org/invites/${encodeURIComponent(b.dataset.iid)}/revoke`, {method: "POST"}); members(); } catch (e) { toast(e.message, "bad"); } }}];
   if ($("#tmInvite")) $("#tmInvite").onclick = () => invitePerson({done: () => { if (!tab) members(); }});
   if (tab === "activity") return api("/api/audit?limit=80").then(l => { body.innerHTML = activityHTML(l); });
   if (tab === "team") return api("/api/org").then(o => {
@@ -102,5 +102,5 @@ page("account", {title: "Your account", perm: "view", async render() {
   const what = a => { const os = /Windows|Mac OS X|Android|iPhone|iPad|Linux/.exec(a)?.[0]?.replace("Mac OS X", "macOS") || "", br = /Edg|Firefox|Chrome|Safari/.exec(a)?.[0]?.replace("Edg", "Edge") || "Browser"; return br + (os ? " on " + os : ""); };
   $("#brL").outerHTML = `<div class="list" id="brL">${l.map(b => `<div class="row" style="--cols:minmax(0,1fr) auto"><div class="main"><div class="t"><b>${esc(what(b.agent || ""))}${b.current ? ' <span class="faint" style="font-weight:400">(this browser)</span>' : ""}</b>
     <span class="s">${esc(b.ip)} · signed in ${esc(ago(b.created))} · last seen ${esc(ago(b.last_seen))}</span></div></div><div class="act">${b.current ? "" : `<button class="btn sm" data-br="${esc(b.id)}">Sign out</button>`}</div></div>`).join("")}</div>`;
-  $$("[data-br]").forEach(b => b.onclick = async () => { try { await api(`/api/me/browsers/${b.dataset.br}/end`, {method: "POST"}); route(); } catch (e) { toast(e.message, "bad"); } });
+  $$("[data-br]").forEach(b => b.onclick = async () => { try { await api(`/api/me/browsers/${encodeURIComponent(b.dataset.br)}/end`, {method: "POST"}); route(); } catch (e) { toast(e.message, "bad"); } });
 }});

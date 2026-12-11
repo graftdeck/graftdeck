@@ -1,6 +1,9 @@
 package identity
 
-import "errors"
+import (
+	"errors"
+	"time"
+)
 
 // Perm is something a request may need. Each panel route and MCP tool names one.
 type Perm int
@@ -28,13 +31,14 @@ var roleNeeded = map[Perm]Role{PermView: Viewer, PermUse: Developer, PermManage:
 
 // Principal is who a request acts as: a signed-in user, a token, or this machine (the setup key, stdio).
 type Principal struct {
-	Kind          string `json:"kind"` // user | token | local
-	User          *User  `json:"-"`
-	Token         *Token `json:"-"`
-	Org           string `json:"org"`
-	Role          Role   `json:"role"` // effective role in Org ("" = none)
-	InstanceAdmin bool   `json:"instance_admin"`
-	Via           string `json:"via"` // session | token | oauth | setup-key | stdio
+	Expires       time.Time `json:"-"`
+	Kind          string    `json:"kind"` // user | token | local
+	User          *User     `json:"-"`
+	Token         *Token    `json:"-"`
+	Org           string    `json:"org"`
+	Role          Role      `json:"role"` // effective role in Org ("" = none)
+	InstanceAdmin bool      `json:"instance_admin"`
+	Via           string    `json:"via"` // session | token | oauth | setup-key | stdio
 }
 
 // Subject is who owns what this principal creates: a user (also through their personal token) or an agent token.
@@ -95,6 +99,9 @@ func (p Principal) Can(perm Perm) bool {
 // CanSession says whether the principal may see (control=false) or drive (control=true) a session of org owned by
 // owner. An instance admin may do both everywhere.
 func (p Principal) CanSession(org, owner string, control bool) bool {
+	if org == "" {
+		return p.Kind == "local" && p.InstanceAdmin && p.Org == ""
+	}
 	if p.InstanceAdmin {
 		return true
 	}
@@ -134,6 +141,9 @@ func (s *Store) ForUser(u User, org string) Principal {
 func (s *Store) ForToken(t Token, u *User) Principal {
 	tt := t
 	p := Principal{Kind: "token", Token: &tt, Org: t.Org, Via: "token"}
+	if t.Expires != nil {
+		p.Expires = *t.Expires
+	}
 	if t.Client != "" {
 		p.Via = "oauth"
 	}

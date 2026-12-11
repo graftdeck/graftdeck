@@ -15,29 +15,32 @@ import (
 	"strings"
 	"time"
 
+	"graftdeck/internal/config"
 	"graftdeck/internal/logx"
 )
 
 // XNULinux drives a hosted macOS (xnulinux) over SSH: real Xcode, real simctl.
 // Everything it needs comes from config: host, user, key, workspace root.
 type XNULinux struct {
-	Host      string           // e.g. 192.168.77.37 (the hosted macOS on the Linux host's xnu0 network)
-	User      string           // e.g. root
-	KeyFile   string           // private key accepted by the hosted macOS
-	Jump      string           // optional ssh -J (when Graftdeck runs outside the Linux host)
-	Workspace string           // e.g. /var/root/graftdeck/sessions
-	SSHBin    string           // ssh binary (default "ssh")
-	SSHOpts   []string         // extra ssh arguments (config: ssh_options), e.g. -F <lima ssh.config>
-	LinuxHost string           // ssh target of the Linux host that runs the hosted macOS (default: Jump)
-	ConfFile  string           // xnulinux's configuration on the Linux host
-	ToolsDir  string           // xnulinux's tools/hosted on the Linux host (fb2png.py)
-	Service   string           // systemd unit that runs the hosted system ("" = none)
-	Ignore    []*regexp.Regexp // stderr lines left out of error messages (config: stderr_ignore)
-	log       *slog.Logger
+	Host          string   // e.g. 192.168.77.37 (the hosted macOS on the Linux host's xnu0 network)
+	User          string   // e.g. root
+	KeyFile       string   // private key accepted by the hosted macOS
+	Jump          string   // optional ssh -J (when Graftdeck runs outside the Linux host)
+	Workspace     string   // e.g. /var/root/graftdeck/sessions
+	SSHBin        string   // ssh binary (default "ssh")
+	SSHOpts       []string // extra ssh arguments (config: ssh_options), e.g. -F <lima ssh.config>
+	MaxFrameBytes int64
+	InputCleanup  time.Duration
+	LinuxHost     string           // ssh target of the Linux host that runs the hosted macOS (default: Jump)
+	ConfFile      string           // xnulinux's configuration on the Linux host
+	ToolsDir      string           // xnulinux's tools/hosted on the Linux host (fb2png.py)
+	Service       string           // systemd unit that runs the hosted system ("" = none)
+	Ignore        []*regexp.Regexp // stderr lines left out of error messages (config: stderr_ignore)
+	log           *slog.Logger
 }
 
 func NewXNULinux(host, user, key, jump, workspace string) *XNULinux {
-	return &XNULinux{Host: host, User: user, KeyFile: key, Jump: jump, Workspace: workspace, SSHBin: "ssh", log: logx.For("backend.xnulinux")}
+	return &XNULinux{Host: host, User: user, KeyFile: key, Jump: jump, Workspace: workspace, SSHBin: "ssh", MaxFrameBytes: config.DefaultMaxFrameBytes, InputCleanup: config.Dur(config.DefaultInputCleanup), log: logx.For("backend.xnulinux")}
 }
 
 func (x *XNULinux) Name() string { return "xnulinux" }
@@ -144,7 +147,7 @@ func (x *XNULinux) Health(ctx context.Context) (map[string]string, error) {
 	return h, nil
 }
 
-var udidRe = regexp.MustCompile(`[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}`)
+var udidRe = regexp.MustCompile(`^[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}$`)
 
 func (x *XNULinux) Create(ctx context.Context, sessionID string, t Target) (Device, error) {
 	name := "graftdeck-" + sessionID
@@ -156,7 +159,7 @@ func (x *XNULinux) Create(ctx context.Context, sessionID string, t Target) (Devi
 	if err != nil {
 		return Device{}, err
 	}
-	id := udidRe.FindString(out)
+	id := udidRe.FindString(strings.TrimSpace(out))
 	if id == "" {
 		return Device{}, fmt.Errorf("simctl create gave no UDID: %s", truncate(out, 200))
 	}
@@ -164,12 +167,12 @@ func (x *XNULinux) Create(ctx context.Context, sessionID string, t Target) (Devi
 }
 
 func (x *XNULinux) Boot(ctx context.Context, d Device) error {
-	_, err := x.must(ctx, "xcrun simctl boot "+d.ID+" && xcrun simctl bootstatus "+d.ID+" -b")
+	_, err := x.must(ctx, "xcrun simctl boot "+shellQuote(d.ID)+" && xcrun simctl bootstatus "+shellQuote(d.ID)+" -b")
 	return err
 }
 
 func (x *XNULinux) Release(ctx context.Context, d Device) error {
-	_, err := x.must(ctx, "xcrun simctl shutdown "+d.ID+" 2>/dev/null; xcrun simctl delete "+d.ID)
+	_, err := x.must(ctx, "xcrun simctl shutdown "+shellQuote(d.ID)+" 2>/dev/null; xcrun simctl delete "+shellQuote(d.ID))
 	return err
 }
 
@@ -177,7 +180,7 @@ func (x *XNULinux) Release(ctx context.Context, d Device) error {
 func (x *XNULinux) Sync(ctx context.Context, sessionID, localDir string) (string, error) {
 	base := path.Base(localDir)
 	dst := path.Join(x.Workspace, sessionID)
-	tar := exec.CommandContext(ctx, "tar", "-C", path.Dir(localDir), "--exclude", "*.xcodeproj/xcuserdata", "-cf", "-", base)
+	tar := exec.CommandContext(ctx, "tar", "-C", path.Dir(localDir), "--exclude", "*.xcodeproj/xcuserdata", "--exclude", ".git", "-cf", "-", "./"+base)
 	var tarErr bytes.Buffer
 	tar.Stderr = &tarErr
 	tar.Env = append(os.Environ(), "COPYFILE_DISABLE=1") // macOS tar: no AppleDouble ._ files or xattr headers
@@ -189,6 +192,7 @@ func (x *XNULinux) Sync(ctx context.Context, sessionID, localDir string) (string
 		return "", err
 	}
 	_, code, err := x.run(ctx, "mkdir -p "+shellQuote(dst)+" && tar -C "+shellQuote(dst)+" -xf -", r, io.Discard)
+	r.Close()
 	if werr := tar.Wait(); werr != nil && err == nil {
 		err = fmt.Errorf("tar %s: %w: %s", localDir, werr, strings.TrimSpace(tailStr(tarErr.String(), 400)))
 	}
@@ -224,17 +228,17 @@ func (x *XNULinux) Build(ctx context.Context, sessionID string, d Device, remote
 }
 
 func (x *XNULinux) Install(ctx context.Context, d Device, app string) error {
-	_, err := x.must(ctx, "xcrun simctl install "+d.ID+" "+shellQuote(app))
+	_, err := x.must(ctx, "xcrun simctl install "+shellQuote(d.ID)+" "+shellQuote(app))
 	return err
 }
 
 func (x *XNULinux) Launch(ctx context.Context, d Device, bundleID string) error {
-	_, err := x.must(ctx, "xcrun simctl launch "+d.ID+" "+shellQuote(bundleID))
+	_, err := x.must(ctx, "xcrun simctl launch "+shellQuote(d.ID)+" "+shellQuote(bundleID))
 	return err
 }
 
 func (x *XNULinux) Screenshot(ctx context.Context, d Device, w io.Writer) error {
-	_, code, err := x.run(ctx, "f=$(mktemp -t graftdeck).png; xcrun simctl io "+d.ID+" screenshot \"$f\" >/dev/null 2>&1 && cat \"$f\"; rc=$?; rm -f \"$f\"; exit $rc", nil, w)
+	_, code, err := x.run(ctx, "f=$(mktemp -t graftdeck).png; xcrun simctl io "+shellQuote(d.ID)+" screenshot \"$f\" >/dev/null 2>&1 && cat \"$f\"; rc=$?; rm -f \"$f\"; exit $rc", nil, w)
 	if err == nil && code != 0 {
 		err = fmt.Errorf("screenshot exited %d", code)
 	}

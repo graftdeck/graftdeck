@@ -212,10 +212,10 @@ func linkFrom(r linkResp) (LiveLink, error) {
 		if err != nil {
 			return LiveLink{}, err
 		}
-		p := pu.EscapedPath()
-		if p == "" {
-			p = "/"
+		if pu.Host != "" && !pu.IsAbs() || pu.User != nil || pu.Fragment != "" || !validLinkPath(pu.Path) {
+			return LiveLink{}, errors.New("invalid engine link path")
 		}
+		p := pu.EscapedPath()
 		if pu.RawQuery != "" {
 			p += "?" + pu.RawQuery
 		}
@@ -239,7 +239,7 @@ func (x *X86Sim) RevokeLinks(ctx context.Context, d Device, label string) error 
 	for _, l := range links {
 		lb := strings.TrimPrefix(l.Label, "link:")
 		if (l.Phone == d.ID || l.Phone == "device-a64-"+d.ID) && (lb == label || strings.HasPrefix(lb, label+"-")) {
-			if err := x.call(ctx, http.MethodPost, "/api/links/revoke", map[string]string{"id": l.ID}, nil); err != nil {
+			if err := x.RevokeLink(ctx, l.ID); err != nil {
 				errs = append(errs, err.Error())
 			}
 		}
@@ -533,10 +533,15 @@ func (x *X86Sim) Extras(ctx context.Context) (map[string]any, error) {
 	var errs []string
 	if s, err := x.sim(ctx, nil, "check", "--json"); err == nil || strings.HasPrefix(strings.TrimSpace(s), "{") {
 		var v map[string]any
-		if json.Unmarshal([]byte(s[strings.Index(s, "{"):]), &v) == nil {
-			delete(v, "phones") // the simulators page has them
-			out["check"] = v
+		i := strings.IndexByte(s, '{')
+		if i < 0 {
+			return nil, errors.New("x86sim check returned no JSON object")
 		}
+		if err := json.Unmarshal([]byte(s[i:]), &v); err != nil {
+			return nil, fmt.Errorf("x86sim check: %w", err)
+		}
+		delete(v, "phones")
+		out["check"] = v
 	} else {
 		errs = append(errs, "check: "+err.Error())
 	}
@@ -544,6 +549,18 @@ func (x *X86Sim) Extras(ctx context.Context) (map[string]any, error) {
 		for key, p := range map[string]string{"limits": "/api/limits", "links": "/api/links", "pools": "/api/hub/pools", "state": "/api/hub/state"} {
 			var v any
 			if err := x.call(ctx, http.MethodGet, p, nil, &v); err == nil {
+				if key == "links" {
+					links, _ := v.([]any)
+					valid := links[:0]
+					for _, item := range links {
+						link, _ := item.(map[string]any)
+						id, _ := link["id"].(string)
+						if ValidLinkID(id) {
+							valid = append(valid, item)
+						}
+					}
+					v = valid
+				}
 				out[key] = v
 			} else {
 				errs = append(errs, key+": "+err.Error())
@@ -556,9 +573,13 @@ func (x *X86Sim) Extras(ctx context.Context) (map[string]any, error) {
 	return out, nil
 }
 
+var linkIDRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]*$`)
+
+func ValidLinkID(id string) bool { return linkIDRe.MatchString(id) }
+
 func (x *X86Sim) RevokeLink(ctx context.Context, id string) error {
-	if err := validBundleID(id); err != nil {
-		return fmt.Errorf("link %w", err)
+	if !ValidLinkID(id) {
+		return errors.New("invalid link id")
 	}
 	return x.call(ctx, http.MethodPost, "/api/links/revoke", map[string]string{"id": id}, nil)
 }
@@ -596,3 +617,24 @@ func (x *X86Sim) AppFingerprint(ctx context.Context, app string) (string, error)
 }
 
 var _ Fingerprinter = (*X86Sim)(nil)
+
+func validLinkPath(p string) bool {
+	return strings.HasPrefix(p, "/") && !strings.HasPrefix(p, "//") && !strings.Contains(p, "\\")
+}
+
+// RelayURL takes only the path and query from an engine link.
+func RelayURL(base, link string) (string, error) {
+	origin, err := url.Parse(base)
+	if err != nil || origin.Host == "" || origin.User != nil || (origin.Scheme != "http" && origin.Scheme != "https") {
+		return "", errors.New("invalid relay URL")
+	}
+	ref, err := url.Parse(link)
+	if err != nil || ref.IsAbs() || ref.Host != "" || ref.Fragment != "" || !validLinkPath(link) || !validLinkPath(ref.Path) {
+		return "", errors.New("invalid relay link path")
+	}
+	target := origin.ResolveReference(ref)
+	if target.Scheme != origin.Scheme || target.Host != origin.Host {
+		return "", errors.New("invalid relay origin")
+	}
+	return target.String(), nil
+}

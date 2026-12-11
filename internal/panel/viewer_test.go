@@ -42,9 +42,9 @@ func TestLiveScreenOpensTheDeviceViewer(t *testing.T) {
 		var code int
 		var b []byte
 		if c == nil {
-			code, b = e.do(t, "GET", "/api/sessions/"+s.ID+"/live", nil)
+			code, b = e.do(t, "POST", "/api/sessions/"+s.ID+"/live", nil)
 		} else {
-			code, b, _ = e.send(t, e.member(t, c.(string), identity.Viewer), "GET", "/api/sessions/"+s.ID+"/live", nil)
+			code, b, _ = e.send(t, e.member(t, c.(string), identity.Viewer), "POST", "/api/sessions/"+s.ID+"/live", nil)
 		}
 		var r struct {
 			URL     string    `json:"url"`

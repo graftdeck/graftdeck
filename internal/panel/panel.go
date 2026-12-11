@@ -59,13 +59,15 @@ type Server struct {
 	LegacyTokensFile string          // agent-tokens.json from before accounts (moved into the first organization)
 	Uploads          *projects.Store // apps and projects sent from browsers and agents
 	CheckoutsDir     string          // git repositories fetched for sessions
-	KeepUploads      time.Duration   // uploads and checkouts older than this are removed (0: kept)
-	MaxXipBytes      int64           // largest Xcode .xip the library takes
-	HTTPClient       *http.Client    // for downloads (nil: http.DefaultClient)
-	CIMDClient       *http.Client    // fetches OAuth client metadata documents (nil: a guarded client; tests set one)
-	OAuthAccessTTL   time.Duration   // lifetime of an access token from the MCP sign-in (refresh tokens renew it)
-	MaxTokenDays     int             // longest lifetime of a token or an MCP sign-in
-	TrustedProxies   []*net.IPNet    // reverse proxies whose X-Forwarded-For names the client
+	StreamRecheck    time.Duration
+	ChunkIdle        time.Duration
+	KeepUploads      time.Duration // uploads and checkouts older than this are removed (0: kept)
+	MaxXipBytes      int64         // largest Xcode .xip the library takes
+	HTTPClient       *http.Client  // for downloads (nil: http.DefaultClient)
+	CIMDClient       *http.Client  // fetches OAuth client metadata documents (nil: a guarded client; tests set one)
+	OAuthAccessTTL   time.Duration // lifetime of an access token from the MCP sign-in (refresh tokens renew it)
+	MaxTokenDays     int           // longest lifetime of a token or an MCP sign-in
+	TrustedProxies   []*net.IPNet  // reverse proxies whose X-Forwarded-For names the client
 
 	XcodesDir   string // Xcode_*.xip files
 	CacheDir    string // prepared Xcode parts
@@ -159,14 +161,23 @@ func (s *Server) Handler() http.Handler {
 	h("POST /api/auth/reset", pub, s.resetLookup)
 	h("POST /api/auth/reset/use", pub, s.resetUse)
 
+	browser := func(fn http.HandlerFunc) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			if principalOf(r).Kind != "user" {
+				writeError(w, http.StatusForbidden, "sign in with a browser")
+				return
+			}
+			fn(w, r)
+		}
+	}
 	// the signed-in user
 	h("GET /api/me", in, s.me)
-	h("PUT /api/me", in, s.updateMe)
-	h("POST /api/me/password", in, s.changePassword)
-	h("GET /api/me/browsers", in, s.myBrowsers)
-	h("POST /api/me/browsers/{bid}/end", in, s.endBrowser)
-	h("POST /api/me/org", in, s.switchOrg)
-	h("POST /api/me/leave", identity.PermView, s.leaveOrg)
+	h("PUT /api/me", in, browser(s.updateMe))
+	h("POST /api/me/password", in, browser(s.changePassword))
+	h("GET /api/me/browsers", in, browser(s.myBrowsers))
+	h("POST /api/me/browsers/{bid}/end", in, browser(s.endBrowser))
+	h("POST /api/me/org", in, browser(s.switchOrg))
+	h("POST /api/me/leave", identity.PermView, browser(s.leaveOrg))
 	h("GET /api/tokens", in, s.tokens)
 	h("POST /api/tokens", in, s.createTokenFor)
 	h("POST /api/tokens/{tid}/revoke", in, s.revokeTokenByID)
@@ -212,7 +223,7 @@ func (s *Server) Handler() http.Handler {
 	sess(mux, "POST /api/sessions/{id}/run", true, s.run)
 	sess(mux, "POST /api/sessions/{id}/screenshot", true, s.screenshot)
 	sess(mux, "POST /api/sessions/{id}/down", true, s.down)
-	sess(mux, "GET /api/sessions/{id}/live", false, s.live)
+	sess(mux, "POST /api/sessions/{id}/live", false, s.live)
 	sess(mux, "GET /api/sessions/{id}/thumb", false, s.thumb)
 	sess(mux, "GET /api/sessions/{id}/apps", false, s.apps)
 	sess(mux, "POST /api/sessions/{id}/apps/{bundle}/{action}", true, s.appAction)
@@ -220,7 +231,7 @@ func (s *Server) Handler() http.Handler {
 	sess(mux, "POST /api/sessions/{id}/record/{what}", true, s.record)
 	sess(mux, "POST /api/sessions/{id}/exec", true, s.exec)
 
-	h("GET /api/xcodes", identity.PermView, s.xcodes)
+	h("GET /api/xcodes", identity.PermInstance, s.xcodes)
 	h("POST /api/xcodes/uploads", identity.PermInstance, s.xcodeUploadStart)
 	h("GET /api/xcodes/uploads/{uid}", identity.PermInstance, s.xcodeUploadChunk)
 	h("PUT /api/xcodes/uploads/{uid}", identity.PermInstance, s.xcodeUploadChunk)
@@ -240,7 +251,7 @@ func (s *Server) Handler() http.Handler {
 	h("GET /api/agents", identity.PermInstance, s.agents)
 	h("GET /api/agents/tools", identity.PermView, s.agentTools)
 	h("GET /api/backends", identity.PermInstance, s.backends)
-	h("GET /api/backends/{name}/ui", identity.PermInstance, s.backendUI)
+	h("POST /api/backends/{name}/ui", identity.PermInstance, s.backendUI)
 	h("GET /api/backends/{name}/extras", identity.PermInstance, s.backendExtras)
 	h("GET /api/backends/{name}/screen", identity.PermInstance, s.hostedScreen)
 	h("GET /api/backends/{name}/log", identity.PermInstance, s.hostedLog)
@@ -290,6 +301,11 @@ func (s *Server) pageHeaders(w http.ResponseWriter) {
 func (s *Server) access(h http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
+		if len(r.CookiesNamed(s.cookieFor(r))) > 1 {
+			s.clearSessionCookie(w, r)
+			writeError(w, http.StatusUnauthorized, "sign in first")
+			return
+		}
 		start := time.Now()
 		rw := &statusWriter{ResponseWriter: w, code: 200}
 		h.ServeHTTP(rw, r)
@@ -309,7 +325,8 @@ type statusWriter struct {
 	code int
 }
 
-func (w *statusWriter) WriteHeader(c int) { w.code = c; w.ResponseWriter.WriteHeader(c) }
+func (w *statusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+func (w *statusWriter) WriteHeader(c int)           { w.code = c; w.ResponseWriter.WriteHeader(c) }
 func (w *statusWriter) Flush() {
 	if f, ok := w.ResponseWriter.(http.Flusher); ok {
 		f.Flush()
@@ -331,7 +348,7 @@ func (s *Server) mcpAuth(next http.HandlerFunc) http.HandlerFunc {
 			s.challenge401(w, r, msg)
 			return
 		}
-		c := mcp.Caller{P: p, DefaultOrg: s.Identity.FirstOrg()}
+		c := mcp.Caller{P: p, DefaultOrg: s.Identity.LegacyOrg()}
 		next(w, r.WithContext(context.WithValue(r.Context(), identityKey{}, c)))
 	}
 }

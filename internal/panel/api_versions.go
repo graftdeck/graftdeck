@@ -79,7 +79,7 @@ func (s *Server) xcodeUploadChunk(w http.ResponseWriter, r *http.Request) {
 		badRequest(w, "Upload-Offset header is required")
 		return
 	}
-	u, err := st.Append(libOrg, r.PathValue("uid"), off, http.MaxBytesReader(w, r.Body, maxChunk))
+	u, err := s.appendChunk(w, r, st, libOrg, off)
 	var eo projects.ErrOffset
 	if errors.As(err, &eo) {
 		w.Header().Set("Upload-Offset", strconv.FormatInt(eo.Want, 10))
@@ -425,6 +425,10 @@ func (s *Server) runtimeAction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	build, action := r.PathValue("build"), r.PathValue("action")
+	if !backend.ValidRuntimeBuild(build) {
+		badRequest(w, "invalid runtime build")
+		return
+	}
 	var title string
 	var fn func(ctx context.Context, out io.Writer) error
 	switch action {

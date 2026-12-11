@@ -6,6 +6,7 @@ import (
 	"encoding/xml"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -27,7 +28,43 @@ type AppInfo struct {
 
 // ReadAppInfo reads an app bundle's Info.plist.
 func ReadAppInfo(app string) (AppInfo, error) {
-	b, err := os.ReadFile(filepath.Join(app, "Info.plist"))
+	return ProjectAppInfo(app, ".", DefaultLimits.InspectBytes)
+}
+
+func ProjectAppInfo(dir, app string, limit int64) (AppInfo, error) {
+	tree, err := os.OpenRoot(dir)
+	if err != nil {
+		return AppInfo{}, err
+	}
+	defer tree.Close()
+	return readAppInfo(tree, app, limit)
+}
+
+func readRegular(tree *os.Root, name string, limit int64) ([]byte, error) {
+	if limit <= 0 {
+		limit = DefaultLimits.InspectBytes
+	}
+	fi, err := tree.Stat(name)
+	if err != nil {
+		return nil, err
+	}
+	if !fi.Mode().IsRegular() || fi.Size() > limit {
+		return nil, fmt.Errorf("invalid project file %s", name)
+	}
+	f, err := tree.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if int64(len(b)) > limit {
+		return nil, fmt.Errorf("project file %s too large", name)
+	}
+	return b, err
+}
+
+func readAppInfo(tree *os.Root, app string, limit int64) (AppInfo, error) {
+	b, err := readRegular(tree, filepath.Join(app, "Info.plist"), limit)
 	if err != nil {
 		return AppInfo{}, errors.New("no Info.plist: not an app bundle")
 	}
@@ -50,7 +87,7 @@ func ReadAppInfo(app string) (AppInfo, error) {
 		}
 	}
 	if i.Title == "" {
-		i.Title = strings.TrimSuffix(filepath.Base(app), ".app")
+		i.Title = strings.TrimSuffix(filepath.Base(filepath.Join(tree.Name(), app)), ".app")
 	}
 	// Xcode writes DTPlatformName (iphoneos | iphonesimulator, also appletv…, watch…, xr…) and
 	// CFBundleSupportedPlatforms ([iPhoneOS] | [iPhoneSimulator]); either tells a device build from a simulator build.
@@ -125,7 +162,7 @@ func binaryPlistString(b []byte, key string) (string, error) {
 	numObjs := binary.BigEndian.Uint64(tr[8:16])
 	top := binary.BigEndian.Uint64(tr[16:24])
 	tableOff := binary.BigEndian.Uint64(tr[24:32])
-	if offSize < 1 || offSize > 8 || refSize < 1 || refSize > 8 || numObjs > 1<<20 || tableOff >= uint64(len(b)) {
+	if offSize < 1 || offSize > 8 || refSize < 1 || refSize > 8 || numObjs > 1<<20 || tableOff >= uint64(len(b)-32) || numObjs > (uint64(len(b)-32)-tableOff)/uint64(offSize) {
 		return "", errors.New("Info.plist: bad binary plist trailer")
 	}
 	readN := func(p []byte) uint64 {
@@ -144,25 +181,31 @@ func binaryPlistString(b []byte, key string) (string, error) {
 			return 0, errors.New("Info.plist: bad offset table")
 		}
 		o := readN(b[p : p+offSize])
-		if o >= uint64(len(b)) {
+		if o >= tableOff {
 			return 0, errors.New("Info.plist: bad object offset")
 		}
 		return int(o), nil
 	}
 	// length of an object whose low nibble is 0xF: an int object follows
-	length := func(o int) (int, int, error) {
-		n := int(b[o] & 0x0f)
-		if n != 0x0f {
-			return n, o + 1, nil
+	length := func(o, width int) (int, int, error) {
+		n, start := uint64(b[o]&15), o+1
+		end := int(tableOff)
+		if n == 15 {
+			if start >= end || b[start]>>4 != 1 {
+				return 0, 0, errors.New("Info.plist: bad length")
+			}
+			sz := 1 << (b[start] & 15)
+			start++
+			if sz > 8 || sz > end-start {
+				return 0, 0, errors.New("Info.plist: bad length")
+			}
+			n = readN(b[start : start+sz])
+			start += sz
 		}
-		if o+1 >= len(b) || b[o+1]>>4 != 0x1 {
+		if n > uint64((end-start)/width) {
 			return 0, 0, errors.New("Info.plist: bad length")
 		}
-		sz := 1 << (b[o+1] & 0x0f)
-		if o+2+sz > len(b) || sz > 8 {
-			return 0, 0, errors.New("Info.plist: bad length")
-		}
-		return int(readN(b[o+2 : o+2+sz])), o + 2 + sz, nil
+		return int(n), start, nil
 	}
 	str := func(i uint64) (string, bool, error) {
 		o, err := objOff(i)
@@ -173,18 +216,12 @@ func binaryPlistString(b []byte, key string) (string, error) {
 		if kind != 0x5 && kind != 0x6 {
 			return "", false, nil
 		}
-		n, start, err := length(o)
+		n, start, err := length(o, int(kind)-4)
 		if err != nil {
 			return "", false, err
 		}
 		if kind == 0x5 {
-			if start+n > len(b) {
-				return "", false, errors.New("Info.plist: bad string")
-			}
 			return string(b[start : start+n]), true, nil
-		}
-		if start+2*n > len(b) {
-			return "", false, errors.New("Info.plist: bad string")
 		}
 		u := make([]uint16, n)
 		for k := range u {
@@ -199,12 +236,9 @@ func binaryPlistString(b []byte, key string) (string, error) {
 	if b[o]>>4 != 0xd {
 		return "", errors.New("Info.plist: the top object is not a dictionary")
 	}
-	n, start, err := length(o)
+	n, start, err := length(o, 2*refSize)
 	if err != nil {
 		return "", err
-	}
-	if start+2*n*refSize > len(b) {
-		return "", errors.New("Info.plist: bad dictionary")
 	}
 	for k := 0; k < n; k++ {
 		kr := readN(b[start+k*refSize : start+(k+1)*refSize])
@@ -217,7 +251,7 @@ func binaryPlistString(b []byte, key string) (string, error) {
 			v, ok, err := str(vr)
 			if err == nil && !ok { // a list (CFBundleSupportedPlatforms): its first string
 				if o, oerr := objOff(vr); oerr == nil && b[o]>>4 == 0xa {
-					if cnt, at, lerr := length(o); lerr == nil && cnt > 0 && at+refSize <= len(b) {
+					if cnt, at, lerr := length(o, refSize); lerr == nil && cnt > 0 {
 						v, ok, err = str(readN(b[at : at+refSize]))
 					}
 				}

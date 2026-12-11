@@ -90,44 +90,71 @@ func (s *Store) Client(id string) (Client, error) {
 // CreateOAuthToken issues an access token for audience (valid accessTTL) and a refresh token (valid refreshTTL),
 // acting as user in org with at most role. Both are shown once.
 func (s *Store) CreateOAuthToken(org, user, client, clientName, audience string, role Role, accessTTL, refreshTTL time.Duration) (access, refresh string, t Token, err error) {
+	return s.CreateOAuthTokenUntil(org, user, client, clientName, audience, role, accessTTL, s.Now().Add(refreshTTL))
+}
+
+// The grant starts at consent, even if the client exchanges its code later.
+func (s *Store) CreateOAuthTokenUntil(org, user, client, clientName, audience string, role Role, accessTTL time.Duration, end time.Time) (access, refresh string, t Token, err error) {
 	if !role.Valid() || role == Owner {
 		return "", "", t, fmt.Errorf("bad role %q", role)
 	}
-	access, refresh = Secret("gdk"), Secret("gdo")
 	err = s.write(func(d *Data) error {
-		now := s.Now()
-		ae, re := now.Add(accessTTL), now.Add(refreshTTL)
-		t = Token{ID: newID("t"), Kind: Personal, Org: org, User: user, Label: cleanName(clientName, 60), Role: role, Hash: Hash(access),
-			Created: now, Expires: &ae, Client: client, Audience: audience, RefreshHash: Hash(refresh), RefreshExpires: &re}
+		t = Token{Kind: Personal, Org: org, User: user, Label: cleanName(clientName, 60), Role: role, Client: client, Audience: audience, Grant: newID("g")}
 		if t.Label == "" {
 			t.Label = "MCP client"
 		}
-		d.Tokens = append(d.Tokens, t)
+		now := s.Now()
+		if !now.Before(end) {
+			return ErrExpired
+		}
+		access, refresh = issueOAuth(d, &t, now, accessTTL, end.Sub(now))
 		return nil
 	})
-	return access, refresh, t, err
+	if err != nil {
+		return "", "", Token{}, err
+	}
+	return
 }
 
-// RefreshOAuth trades a refresh token for new tokens (the old pair stops working: rotation). A refresh token used
-// twice revokes the new pair too (it was stolen or replayed).
+func issueOAuth(d *Data, t *Token, now time.Time, accessTTL, refreshTTL time.Duration) (string, string) {
+	access, refresh := Secret("gdk"), Secret("gdo")
+	ae, re := now.Add(min(accessTTL, refreshTTL)), now.Add(refreshTTL)
+	t.ID, t.Hash, t.RefreshHash = newID("t"), Hash(access), Hash(refresh)
+	t.Created, t.Expires, t.RefreshExpires = now, &ae, &re
+	t.Revoked, t.LastUsed = nil, nil
+	d.Tokens = append(d.Tokens, *t)
+	return access, refresh
+}
+
+// RefreshOAuth rotates the pair in the same write that invalidates the old one.
 func (s *Store) RefreshOAuth(refresh, client string, accessTTL, refreshTTL time.Duration) (string, string, Token, error) {
 	h := Hash(refresh)
-	var old Token
+	if err := s.read(func(d *Data) error {
+		for _, t := range d.Tokens {
+			if t.RefreshHash == h && t.Client == client {
+				return nil
+			}
+		}
+		return ErrNotFound
+	}); err != nil {
+		return "", "", Token{}, err
+	}
+	var access, next string
+	var tok Token
 	replay := false
 	err := s.write(func(d *Data) error {
 		now := s.Now()
 		for i := range d.Tokens {
 			t := &d.Tokens[i]
-			if t.RefreshHash != h {
+			if t.RefreshHash != h || t.Client != client {
 				continue
 			}
-			if t.Client != client {
-				return errors.New("this refresh token belongs to another client")
+			if t.Grant == "" {
+				t.Grant = t.ID
 			}
 			if t.Revoked != nil {
-				// replay of a rotated refresh token: revoke whatever it was rotated into (saved, then refused below)
-				for j := range d.Tokens {
-					if d.Tokens[j].Client == client && d.Tokens[j].User == t.User && d.Tokens[j].Revoked == nil && !d.Tokens[j].Created.Before(t.Created) {
+				for j, v := range d.Tokens {
+					if v.Grant == t.Grant && v.Revoked == nil {
 						d.Tokens[j].Revoked = &now
 					}
 				}
@@ -137,8 +164,13 @@ func (s *Store) RefreshOAuth(refresh, client string, accessTTL, refreshTTL time.
 			if t.RefreshExpires == nil || !now.Before(*t.RefreshExpires) {
 				return fmt.Errorf("refresh token %w", ErrExpired)
 			}
-			old = *t
+			u := d.user(t.User)
+			if u == nil || u.Disabled || !u.InstanceAdmin && d.role(t.Org, t.User) == "" {
+				return ErrForbidden
+			}
+			tok = *t
 			t.Revoked = &now
+			access, next = issueOAuth(d, &tok, now, accessTTL, min(refreshTTL, t.RefreshExpires.Sub(now)))
 			return nil
 		}
 		return ErrNotFound
@@ -149,18 +181,7 @@ func (s *Store) RefreshOAuth(refresh, client string, accessTTL, refreshTTL time.
 	if replay {
 		return "", "", Token{}, errors.New("this refresh token was already used: its newer tokens are revoked")
 	}
-	if u, err := s.User(old.User); err != nil || u.Disabled {
-		return "", "", Token{}, errors.New("the account behind this token is gone or disabled")
-	}
-	if s.RoleIn(old.Org, old.User) == "" {
-		if u, _ := s.User(old.User); !u.InstanceAdmin {
-			return "", "", Token{}, errors.New("the account is no longer in that organization")
-		}
-	}
-	// the person approved the agent for a period: a refresh renews the tokens within it, never beyond its end
-	left := old.RefreshExpires.Sub(s.Now())
-	refreshTTL, accessTTL = min(refreshTTL, left), min(accessTTL, left)
-	return s.CreateOAuthToken(old.Org, old.User, old.Client, old.Label, old.Audience, old.Role, accessTTL, refreshTTL)
+	return access, next, tok, nil
 }
 
 // ClientName is what the consent page shows for a client id.

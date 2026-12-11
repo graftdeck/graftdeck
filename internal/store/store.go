@@ -29,6 +29,7 @@ type State string
 const (
 	Preparing State = "preparing"
 	Ready     State = "ready"
+	Releasing State = "release_pending"
 	Closing   State = "closing"
 	Lost      State = "lost" // the device stopped under a live session (crash, out of memory, stopped by hand)
 	Closed    State = "closed"
@@ -46,20 +47,22 @@ type Actor struct {
 }
 
 type Session struct {
-	ID         string            `json:"id"`
-	Actor      Actor             `json:"actor"`
-	Org        string            `json:"org,omitempty"`   // the organization it belongs to
-	Owner      string            `json:"owner,omitempty"` // who may drive it besides the organization's admins
-	Xcode      string            `json:"xcode"`
-	XcodeBuild string            `json:"xcode_build,omitempty"`
-	Runtime    string            `json:"runtime,omitempty"` // simulator runtime build
-	Device     string            `json:"device"`
-	Project    string            `json:"project,omitempty"`
-	Backend    string            `json:"backend"`  // x86sim | xnulinux | tart
-	Versions   map[string]string `json:"versions"` // component -> version used (reproducibility)
-	State      State             `json:"state"`
-	Reason     string            `json:"reason,omitempty"` // why it closed / failed
-	Container  string            `json:"container,omitempty"`
+	ID            string            `json:"id"`
+	Actor         Actor             `json:"actor"`
+	Org           string            `json:"org,omitempty"`   // the organization it belongs to
+	Owner         string            `json:"owner,omitempty"` // who may drive it besides the organization's admins
+	Xcode         string            `json:"xcode"`
+	XcodeBuild    string            `json:"xcode_build,omitempty"`
+	Runtime       string            `json:"runtime,omitempty"` // simulator runtime build
+	Device        string            `json:"device"`
+	Project       string            `json:"project,omitempty"`
+	Backend       string            `json:"backend"`  // x86sim | xnulinux | tart
+	Versions      map[string]string `json:"versions"` // component -> version used (reproducibility)
+	State         State             `json:"state"`
+	Reason        string            `json:"reason,omitempty"` // why it closed / failed
+	Container     string            `json:"container,omitempty"`
+	PendingDevice string            `json:"pending_device,omitempty"`
+	AfterRelease  State             `json:"after_release,omitempty"`
 	// Worker is the process (host:pid) doing a long step (opening, closing); a session preparing or closing whose
 	// worker died (Graftdeck restarted, killed) is finished at once by housekeeping instead of waiting for idle_timeout.
 	Worker     string            `json:"worker,omitempty"`
@@ -83,9 +86,9 @@ func New(root string) (*Store, error) {
 	return &Store{Root: root}, nil
 }
 
-// NewID returns a sortable, unique session id: UTC time plus 3 random bytes.
+// NewID returns a sortable, unique session id: UTC time plus 12 random bytes.
 func NewID() string {
-	b := make([]byte, 3)
+	b := make([]byte, 12)
 	_, _ = rand.Read(b)
 	return time.Now().UTC().Format("20060102-150405") + "-" + hex.EncodeToString(b)
 }
@@ -114,13 +117,50 @@ func (s *Store) Create(x *Session) error {
 	if !ValidID(x.ID) {
 		return fmt.Errorf("session id %q: not a valid id", x.ID)
 	}
-	d := s.Dir(x.ID)
-	for _, sub := range []string{"logs", "terminal", "screenshots"} {
-		if err := os.MkdirAll(filepath.Join(d, sub), 0o700); err != nil {
+	for {
+		d := s.Dir(x.ID)
+		if err := os.Mkdir(d, 0700); errors.Is(err, os.ErrExist) {
+			x.ID = NewID()
+			continue
+		} else if err != nil {
+			return err
+		}
+		for _, sub := range []string{"logs", "terminal", "screenshots"} {
+			if err := os.Mkdir(filepath.Join(d, sub), 0700); err != nil {
+				_ = os.RemoveAll(d)
+				return err
+			}
+		}
+		if err := s.Save(x); err != nil {
+			_ = os.RemoveAll(d)
+			return err
+		}
+		return nil
+	}
+}
+
+// Reserve counts and creates under one lock across the panel, CLI and MCP.
+func (s *Store) Reserve(x *Session, max int, admit func(Actor) error) error {
+	unlock, err := lockFile(filepath.Join(s.Root, ".record.lock"), true)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if max > 0 {
+		live, err := s.LiveForAdmission()
+		if err != nil {
+			return err
+		}
+		if len(live) >= max {
+			return fmt.Errorf("installation limit of %d live sessions reached", max)
+		}
+	}
+	if admit != nil {
+		if err := admit(x.Actor); err != nil {
 			return err
 		}
 	}
-	return s.Save(x)
+	return s.Create(x)
 }
 
 // Save writes session.json atomically (temp file + rename).
@@ -218,6 +258,12 @@ func WorkerGone(w string) bool {
 
 // List returns sessions newest first; live only when liveOnly.
 func (s *Store) List(liveOnly bool) ([]*Session, error) {
+	return s.list(liveOnly, false)
+}
+
+func (s *Store) LiveForAdmission() ([]*Session, error) { return s.list(true, true) }
+
+func (s *Store) list(liveOnly, strict bool) ([]*Session, error) {
 	ents, err := os.ReadDir(s.Root)
 	if err != nil {
 		return nil, err
@@ -228,6 +274,9 @@ func (s *Store) List(liveOnly bool) ([]*Session, error) {
 			continue
 		}
 		x, err := s.Get(e.Name())
+		if err != nil && strict {
+			return nil, err
+		}
 		if err != nil {
 			continue
 		}

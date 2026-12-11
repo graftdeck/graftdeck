@@ -84,7 +84,7 @@ document.addEventListener("click", e => {
 // phead is a page's header: title, one line under it, actions on the right, an optional way back
 const phead = (title, {sub = "", actions = "", back = null} = {}) => `${back ? `<a class="back" href="${esc(back[0])}">${ic("back")}${esc(back[1])}</a>` : ""}
   <div class="phead"><div><h1>${esc(title)}</h1>${sub ? `<div class="sub">${sub}</div>` : ""}</div>${actions ? `<div class="actions">${actions}</div>` : ""}</div>`;
-const tabsHTML = (base, tabs, cur) => `<div class="tabs" role="tablist">${tabs.map(([id, label]) => `<a role="tab" href="${esc(base + (id ? "/" + id : ""))}" class="${id === cur ? "on" : ""}" aria-selected="${id === cur}">${esc(label)}</a>`).join("")}</div>`;
+const tabsHTML = (base, tabs, cur) => `<div class="tabs" role="tablist">${tabs.map(([id, label]) => `<a role="tab" href="${esc(base + (id ? "/" + encodeURIComponent(id) : ""))}" class="${id === cur ? "on" : ""}" aria-selected="${id === cur}">${esc(label)}</a>`).join("")}</div>`;
 const meterHTML = (label, pct, text) => `<div class="meter"><span style="min-width:52px">${esc(label)}</span><span class="bar"><i class="${pct > 85 ? "hot" : ""}" style="width:${Math.max(0, Math.min(100, pct || 0)).toFixed(0)}%"></i></span><b>${esc(text)}</b></div>`;
 
 // ---------- state ----------
@@ -228,12 +228,12 @@ function renderNav() {
   const cur = S.route[0], live = S.info?.counts?.live || 0;
   const items = NAV.filter(([k]) => k === "-" ? can("instance") : allowed(k));
   $("#nav").innerHTML = items.map(([k, i]) => k === "-" ? `<div class="head">${esc(i)}</div>` :
-    `<a href="#/${k}" class="${k === cur ? "on" : ""}" ${k === cur ? 'aria-current="page"' : ""}>${ic(i)}${esc(PAGES[k].title)}${k === "simulators" && live ? `<span class="count" title="running">${live}</span>` : ""}</a>`).join("");
+    `<a href="#/${esc(encodeURIComponent(k))}" class="${k === cur ? "on" : ""}" ${k === cur ? 'aria-current="page"' : ""}>${ic(i)}${esc(PAGES[k].title)}${k === "simulators" && live ? `<span class="count" title="running">${live}</span>` : ""}</a>`).join("");
   const main = items.filter(([k]) => k !== "-").slice(0, 4);
-  $("#tabbar").innerHTML = main.map(([k, i]) => `<a href="#/${k}" class="${k === cur ? "on" : ""}">${ic(i)}${esc(PAGES[k].short || PAGES[k].title)}</a>`).join("") +
+  $("#tabbar").innerHTML = main.map(([k, i]) => `<a href="#/${esc(encodeURIComponent(k))}" class="${k === cur ? "on" : ""}">${ic(i)}${esc(PAGES[k].short || PAGES[k].title)}</a>`).join("") +
     `<button type="button" id="moreTab" class="${main.some(([k]) => k === cur) ? "" : "on"}" aria-haspopup="menu">${ic("more")}More</button>`;
   $("#moreTab").onclick = e => openMenu(e.currentTarget, [
-    ...items.filter(([k]) => k !== "-").slice(4).map(([k, i]) => ({label: PAGES[k].title, icon: i, href: "#/" + k})), items.length > 5 ? "-" : null, ...meItems()]);
+    ...items.filter(([k]) => k !== "-").slice(4).map(([k, i]) => ({label: PAGES[k].title, icon: i, href: "#/" + encodeURIComponent(k)})), items.length > 5 ? "-" : null, ...meItems()]);
 }
 function renderMe() {
   const me = S.me; if (!me) return;
@@ -276,7 +276,7 @@ function route() {
   if (!S.me) return boot();
   if (MOVED[parts[0]]) { // an address of the earlier panel
     const rest = parts.slice(1); if (parts[0] === "sessions" && rest[1] in MOVED_TAB) rest[1] = MOVED_TAB[rest[1]];
-    history.replaceState(null, "", location.pathname + "#/" + [MOVED[parts[0]], ...rest.filter(Boolean)].join("/")); return route();
+    history.replaceState(null, "", location.pathname + "#/" + [MOVED[parts[0]], ...rest.filter(Boolean).map(encodeURIComponent)].join("/")); return route();
   }
   if (!allowed(parts[0]) && parts[0] !== "account") parts = ["simulators"];
   S.route = parts; S.query = new URLSearchParams(q);

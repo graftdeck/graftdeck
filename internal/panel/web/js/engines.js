@@ -17,7 +17,7 @@ function engineList() {
     $("#enL").innerHTML = bs.length ? `<div class="cards" style="grid-template-columns:repeat(auto-fill,minmax(320px,1fr))">${bs.map(b => {
       const v = (b.health || {}).value || {}, d = (devs.find(x => x.backend === b.name) || {}).devices || [], on = d.filter(x => x.device.running).length;
       const facts = Object.entries(v).filter(([k]) => HEALTH_LABEL[k]).map(([k, x]) => `<dt>${esc(HEALTH_LABEL[k])}</dt><dd>${esc(x)}</dd>`).join("");
-      return `<a class="card simcard" href="#/engines/${esc(b.name)}"><div class="top"><span class="ico">${ic("server")}</span><div style="min-width:0"><b>${esc(b.name)}</b><span class="s">${b.default ? "Used for new simulators" : "Chosen under Advanced"}</span></div><span class="sp"></span>${engChip(b)}</div>
+      return `<a class="card simcard" href="#/engines/${esc(encodeURIComponent(b.name))}"><div class="top"><span class="ico">${ic("server")}</span><div style="min-width:0"><b>${esc(b.name)}</b><span class="s">${b.default ? "Used for new simulators" : "Chosen under Advanced"}</span></div><span class="sp"></span>${engChip(b)}</div>
         ${(b.health || {}).error ? `<div class="bad-text small" style="overflow-wrap:anywhere">${esc(b.health.error.slice(0, 260))}</div>` : facts ? `<dl class="kv small" style="grid-template-columns:130px minmax(0,1fr);gap:4px 12px">${facts}</dl>` : ""}
         <div class="foot">${on} running · ${d.length} device${d.length === 1 ? "" : "s"}</div></a>`; }).join("")}</div>` : `<div class="list">${empty("No engine is set up", "Add one in Settings › Advanced.")}</div>`;
   });
@@ -42,7 +42,7 @@ const ENGINE_TABS = {xnulinux: [["macos", "macOS", b => b.caps?.hosted, engMac],
 
 function engOverview(name, b, el) {
   const base = `/api/engines/${encodeURIComponent(name)}`;
-  const act = async (a, msg) => { try { await api(`${base}/pretranslation/${a}`, {method: "POST"}); toast(msg); delete el.dataset.key; } catch (e) { toast(e.message, "bad"); } };
+  const act = async (a, msg) => { try { await api(`${base}/pretranslation/${encodeURIComponent(a)}`, {method: "POST"}); toast(msg); delete el.dataset.key; } catch (e) { toast(e.message, "bad"); } };
   const small = h => h.replace('class="empty"', 'class="empty small"');
   every(2 * R(), async () => {
     const [o, x] = await Promise.all([api(base + "/overview"), api(`/api/backends/${encodeURIComponent(name)}/extras`).catch(() => ({}))]);
@@ -63,7 +63,7 @@ function engOverview(name, b, el) {
     el.innerHTML = `${h.error ? `<div class="banner bad">${ic("warn")}<span>${esc(h.error)}</span></div>` : ""}
       <div class="card"><div class="cbody" style="display:grid;gap:18px 32px;grid-template-columns:repeat(auto-fit,minmax(260px,1fr))">
         <dl class="kv" style="grid-template-columns:110px minmax(0,1fr)">${t.version ? `<dt>Version</dt><dd>${esc(t.version)}</dd>` : ""}${host.os ? `<dt>Runs on</dt><dd>${esc(host.os)}${host.cpus ? " · " + host.cpus + " CPUs" : ""}</dd>` : ""}
-          ${t.xcode ? `<dt>Xcode</dt><dd>${esc(t.xcode)} · <a href="#/versions/${esc(name)}">change</a></dd>` : ""}
+          ${t.xcode ? `<dt>Xcode</dt><dd>${esc(t.xcode)} · <a href="#/versions/${esc(encodeURIComponent(name))}">change</a></dd>` : ""}
           ${(t.runtimes || []).length ? `<dt>Simulators</dt><dd>${esc(t.runtimes.map(r => r.name).join(", "))}</dd>` : ""}</dl>
         <div style="display:flex;flex-direction:column;gap:10px">${host.memory_mb ? meterHTML("Memory", 100 * used / host.memory_mb, mb(host.free_mb) + " free") : ""}
           ${cap && cap.cpus ? meterHTML("Load", 100 * cap.load / cap.cpus, cap.load.toFixed(1) + " of " + cap.cpus) : ""}
@@ -77,7 +77,7 @@ function engOverview(name, b, el) {
       ${links ? `<details style="margin-top:22px"><summary class="muted small" style="cursor:pointer">Links into this engine (${links.length})</summary><div class="list" style="margin-top:8px">${links.length ? links.map(l => `<div class="row" style="--cols:minmax(0,1fr) 110px auto"><div class="main"><div class="t"><b>${esc(l.label || "Link")}</b><span class="s">${esc(l.phone ? "One device" : "Every device")} · ${esc(l.role === "view" ? "watch" : "use")}</span></div></div>
           <div class="c">${l.expires ? esc(until(l.expires * 1000)) : "no end"}</div><div class="act"><button class="btn sm" data-lk="${esc(l.id)}">Revoke</button></div></div>`).join("") : small(empty("None"))}</div></details>` : ""}`;
     $$("[data-pre]", el).forEach(btn => btn.onclick = async () => { if (btn.dataset.pre === "stop" && !await ask("Stop the pre-translation?", "It can be started again at any time.", "Stop")) return; act(btn.dataset.pre, btn.dataset.pre === "stop" ? "Stopping…" : "Updating…"); });
-    $$("[data-lk]", el).forEach(k => k.onclick = async () => { try { await api(`/api/backends/${encodeURIComponent(name)}/links/${k.dataset.lk}/revoke`, {method: "POST"}); delete el.dataset.key; toast("Revoked"); } catch (e) { toast(e.message, "bad"); } });
+    $$("[data-lk]", el).forEach(k => k.onclick = async () => { try { await api(`/api/backends/${encodeURIComponent(name)}/links/${encodeURIComponent(k.dataset.lk)}/revoke`, {method: "POST"}); delete el.dataset.key; toast("Revoked"); } catch (e) { toast(e.message, "bad"); } });
   });
 }
 
@@ -89,12 +89,12 @@ function engDevices(name, b, el) {
     el.innerHTML = mine.error ? `<div class="banner bad">${ic("warn")}<span>${esc(mine.error)}</span></div>` : l.length ? `<div class="list"><div class="row head" style="--cols:${cols}"><div>Device</div><div>State</div><div>CPU</div><div>Memory</div><div>Used by</div><div></div></div>${l.map(x => { const dv = x.device, s = x.session;
       return `<div class="row" style="--cols:${cols}"><div class="main"><span class="avatar" style="border-radius:8px;background:var(--raised);color:var(--text-2)">${ic("phone")}</span><div class="t"><b>${esc(dv.model || dv.id)}</b><span class="s">${esc(dv.os || "")}${dv.uptime_ms && dv.running ? " · up " + dur(dv.uptime_ms) : ""}<span class="only-s"> · ${dv.running ? "on" : "off"}</span></span></div></div>
         <div class="c">${chip(dv.running ? "Booted" : "off")}</div><div class="c">${dv.running ? dv.cpu_pct.toFixed(0) + "%" : ""}</div><div class="c">${dv.running ? mb(dv.memory_mb) : ""}</div>
-        <div class="c">${s ? `<a href="#/simulators/${esc(s.id)}">${esc(s.actor?.name || "A simulator")}</a>` : "Nobody"}</div>
+        <div class="c">${s ? `<a href="#/simulators/${esc(encodeURIComponent(s.id))}">${esc(s.actor?.name || "A simulator")}</a>` : "Nobody"}</div>
         <div class="act">${mine.caps?.device_control ? `<button class="btn sm ${dv.running ? "danger" : ""}" data-dv="${dv.running ? "stop" : "start"}" data-id="${esc(dv.id)}" data-used="${s ? "1" : ""}">${dv.running ? "Stop" : "Start"}</button>` : ""}</div></div>`; }).join("")}</div>`
       : `<div class="list">${empty("No device", "Devices appear when someone opens a simulator.")}</div>`;
     $$("[data-dv]", el).forEach(btn => btn.onclick = async () => {
       if (btn.dataset.dv === "stop" && !await ask("Stop this device?", btn.dataset.used ? "A simulator is using it and will show as lost." : "Nobody is using it.", "Stop")) return;
-      try { await api(`/api/devices/${encodeURIComponent(name)}/${encodeURIComponent(btn.dataset.id)}/${btn.dataset.dv}`, {method: "POST"}); toast(btn.dataset.dv === "stop" ? "Stopping…" : "Starting…"); } catch (e) { toast(e.message, "bad"); } });
+      try { await api(`/api/devices/${encodeURIComponent(name)}/${encodeURIComponent(btn.dataset.id)}/${encodeURIComponent(btn.dataset.dv)}`, {method: "POST"}); toast(btn.dataset.dv === "stop" ? "Stopping…" : "Starting…"); } catch (e) { toast(e.message, "bad"); } });
   });
 }
 
@@ -163,7 +163,7 @@ async function engineConsole(name) {
   document.body.appendChild(ov);
   const close = () => { ov.remove(); removeEventListener("keydown", key); }, key = e => { if (e.key === "Escape") close(); };
   addEventListener("keydown", key); $("#conBack", ov).onclick = close; onLeave(close);
-  try { const r = await api(`/api/backends/${encodeURIComponent(name)}/ui`); $("#conBody", ov).innerHTML = `<iframe title="${esc(name)} console" src="${esc(r.url)}" allow="clipboard-read; clipboard-write; fullscreen" referrerpolicy="no-referrer"></iframe>`; }
+  try { const r = await api(`/api/backends/${encodeURIComponent(name)}/ui`, {method: "POST"}); $("#conBody", ov).innerHTML = `<iframe title="${esc(name)} console" src="${esc(r.url)}" allow="clipboard-read; clipboard-write; fullscreen" referrerpolicy="no-referrer"></iframe>`; }
   catch (e) { $("#conBody", ov).innerHTML = `<div class="center"><p class="bad-text">${esc(e.message)}</p></div>`; }
 }
 

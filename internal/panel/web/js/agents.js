@@ -55,7 +55,7 @@ page("agents", {title: "Agents", perm: "view", render() {
       : `<div class="list">${empty("No agent connected", "Connect Claude Code, Codex, Gemini CLI or any MCP client with one command.", can("use") ? `<button class="btn primary" id="agNew2">${ic("plus")}Connect an agent</button>` : "")}</div>`;
     if ($("#agNew2")) $("#agNew2").onclick = () => connectAgent(draw);
   };
-  MENUS.token = b => [{label: "Disconnect", icon: "trash", danger: true, run: async () => { if (!await ask("Disconnect " + b.dataset.label + "?", "The agent loses access at once.", "Disconnect")) return; try { await api(`/api/tokens/${b.dataset.tid}/revoke`, {method: "POST"}); draw(); } catch (e) { toast(e.message, "bad"); } }}];
+  MENUS.token = b => [{label: "Disconnect", icon: "trash", danger: true, run: async () => { if (!await ask("Disconnect " + b.dataset.label + "?", "The agent loses access at once.", "Disconnect")) return; try { await api(`/api/tokens/${encodeURIComponent(b.dataset.tid)}/revoke`, {method: "POST"}); draw(); } catch (e) { toast(e.message, "bad"); } }}];
   if ($("#agNew")) $("#agNew").onclick = () => connectAgent(draw);
   $("#agTools").onclick = showTools;
   if ($("#agCalls")) every(3 * R(), async () => {

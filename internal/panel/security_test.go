@@ -35,9 +35,13 @@ func TestSessionIDCannotNameAFolderOutsideTheSessions(t *testing.T) {
 
 	for _, id := range []string{"..%2Fuploads%2F" + e.org + "%2Fup_0123456789abcdef%2Fsrc", "%2E%2E%2Fuploads%2F" + e.org + "%2Fup_0123456789abcdef%2Fsrc"} {
 		for _, path := range []string{"/api/sessions/" + id, "/api/sessions/" + id + "/live", "/api/sessions/" + id + "/events"} {
-			code, body, _ := e.send(t, dev, "GET", path, nil)
+			method := "GET"
+			if strings.HasSuffix(path, "/live") {
+				method = "POST"
+			}
+			code, body, _ := e.send(t, dev, method, path, nil)
 			if code != http.StatusNotFound {
-				t.Errorf("GET %s: %d %s (the planted record was taken for a session)", path, code, body)
+				t.Errorf("%s %s: %d %s (the planted record was taken for a session)", method, path, code, body)
 			}
 		}
 		if code, body, _ := e.send(t, dev, "POST", "/api/sessions/"+id+"/down", nil); code == http.StatusAccepted || code == http.StatusOK {

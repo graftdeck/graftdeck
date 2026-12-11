@@ -101,11 +101,13 @@ type Config struct {
 			SSHOptions []string `json:"ssh_options"`
 			// The Linux host that runs the hosted macOS: its ssh target (default: jump), xnulinux's configuration file,
 			// its tools/hosted folder (fb2png.py draws the screen) and its systemd unit ("" when it runs without one).
-			LinuxHost string `json:"linux_host"`
-			ConfFile  string `json:"conf_file"`
-			ToolsDir  string `json:"tools_dir"`
-			Service   string `json:"service"`
-			Workspace string `json:"workspace"` // session workspaces inside the hosted macOS
+			LinuxHost     string `json:"linux_host"`
+			InputCleanup  string `json:"input_cleanup"`   // time for an input command to exit
+			MaxFrameBytes int    `json:"max_frame_bytes"` // largest raw hosted screen in bytes
+			ConfFile      string `json:"conf_file"`
+			ToolsDir      string `json:"tools_dir"`
+			Service       string `json:"service"`
+			Workspace     string `json:"workspace"` // session workspaces inside the hosted macOS
 			// StderrIgnore: regular expressions for stderr lines left out of error messages (lines every Metal
 			// client prints in the hosted macOS would otherwise push the real error out of the message)
 			StderrIgnore []string `json:"stderr_ignore"`
@@ -157,6 +159,9 @@ type Config struct {
 		RelayLogPathBytes  int    `json:"relay_log_path_bytes"`
 		RelayErrorInterval string `json:"relay_error_interval"`
 		RelayErrorKeys     int    `json:"relay_error_keys"`
+		PasswordChecks     int    `json:"password_checks"` // password verifications at once
+		StreamRecheck      string `json:"stream_recheck"`  // how often a stream checks the viewer's access
+		ControlTTL         string `json:"control_ttl"`     // lifetime of the panel's live frame
 		DeviceListen       string `json:"device_listen"`
 		DevicePublicURL    string `json:"device_public_url"`
 		// DeviceViewerPath: where the relay serves Graftdeck's own device viewer (one device's screen and a bar of its
@@ -190,6 +195,7 @@ type Config struct {
 	Agents struct {
 		ClientInfoBytes int    `json:"client_info_bytes"`
 		MaxTTLDays      int    `json:"max_ttl_days"` // longest lifetime of a token or an MCP sign-in
+		LegacyTTL       string `json:"legacy_ttl"`   // lifetime given to old tokens with no expiry
 		OAuthAccess     string `json:"oauth_access"` // lifetime of an access token from the MCP sign-in (refreshed by the client)
 	} `json:"agents"`
 
@@ -199,11 +205,16 @@ type Config struct {
 	} `json:"update"`
 
 	Uploads struct {
-		MaxMB         int `json:"max_mb"`          // largest file one upload may be
-		MaxUnpackedMB int `json:"max_unpacked_mb"` // largest an upload may unpack to
-		MaxFiles      int `json:"max_files"`       // most files an upload may unpack to
-		MaxXipMB      int `json:"max_xip_mb"`      // largest Xcode .xip the Xcode library takes
-		KeepDays      int `json:"keep_days"`       // uploads and git checkouts are removed after this (unless a live session uses them)
+		MaxMB          int    `json:"max_mb"`           // largest file one upload may be
+		MaxUnpackedMB  int    `json:"max_unpacked_mb"`  // largest an upload may unpack to
+		MaxFiles       int    `json:"max_files"`        // most files an upload may unpack to
+		CloneSizeCheck string `json:"clone_size_check"` // how often to check a growing checkout
+		ChunkIdle      string `json:"chunk_idle"`       // time without a byte from an upload
+		CheckoutBytes  int    `json:"checkout_bytes"`   // checkout size including .git
+		MaxClones      int    `json:"max_clones"`       // git checkouts at once
+		InspectBytes   int    `json:"inspect_bytes"`    // most bytes read from one project file
+		MaxXipMB       int    `json:"max_xip_mb"`       // largest Xcode .xip the Xcode library takes
+		KeepDays       int    `json:"keep_days"`        // uploads and git checkouts are removed after this (unless a live session uses them)
 	} `json:"uploads"`
 
 	Log struct {
@@ -214,7 +225,20 @@ type Config struct {
 	} `json:"log"`
 }
 
-const DefaultBuildTailBytes = 6000
+const (
+	DefaultBuildTailBytes = 6000
+	DefaultPasswordChecks = 4
+	DefaultStreamRecheck  = "30s"
+	DefaultControlTTL     = "15m"
+	DefaultChunkIdle      = "60s"
+	DefaultLegacyTTL      = "720h"
+	DefaultCloneSizeCheck = "1s"
+	DefaultMaxClones      = 2
+	DefaultCheckoutBytes  = 8 << 30
+	DefaultInspectBytes   = 4 << 20
+	DefaultMaxFrameBytes  = 64 << 20
+	DefaultInputCleanup   = "1s"
+)
 const DefaultMCPEventBytes = 64 << 20
 
 // Default returns the built-in defaults; a config file only needs the keys it changes.
@@ -260,6 +284,8 @@ func Default() Config {
 	c.Session.LaunchCheck = "5s"
 	c.Backend.Kind = "xnulinux"
 	c.Backend.XNULinux.Host = "192.168.77.37"
+	c.Backend.XNULinux.InputCleanup = DefaultInputCleanup
+	c.Backend.XNULinux.MaxFrameBytes = DefaultMaxFrameBytes
 	c.Backend.XNULinux.User = "root"
 	c.Backend.XNULinux.Workspace = "/var/root/graftdeck/sessions"
 	c.Backend.XNULinux.StderrIgnore = []string{`^XnuCpuMetal: `, `^metal2vulkan: `}
@@ -291,6 +317,9 @@ func Default() Config {
 	c.Retention.ArchiveDays = 30
 	c.Retention.MaxArchiveGB = 50
 	c.Panel.Listen = "127.0.0.1:7390"
+	c.Panel.PasswordChecks = DefaultPasswordChecks
+	c.Panel.StreamRecheck = DefaultStreamRecheck
+	c.Panel.ControlTTL = DefaultControlTTL
 	c.Panel.Refresh = "5s"
 	c.Panel.HealthEvery = "2m"
 	c.Panel.EngineTimeout = "3m"
@@ -302,9 +331,15 @@ func Default() Config {
 	c.Panel.RelayErrorKeys = relay.DefaultErrorKeys
 	c.Panel.RelayErrorInterval = relay.DefaultErrorInterval.String()
 	c.Agents.ClientInfoBytes = 256
+	c.Agents.LegacyTTL = DefaultLegacyTTL
 	c.Agents.MaxTTLDays = 30
 	c.Agents.OAuthAccess = "8h"
 	c.Uploads.MaxMB = 4096
+	c.Uploads.CloneSizeCheck = DefaultCloneSizeCheck
+	c.Uploads.ChunkIdle = DefaultChunkIdle
+	c.Uploads.CheckoutBytes = DefaultCheckoutBytes
+	c.Uploads.MaxClones = DefaultMaxClones
+	c.Uploads.InspectBytes = DefaultInspectBytes
 	c.Uploads.MaxUnpackedMB = 8192
 	c.Uploads.MaxFiles = 200000
 	c.Uploads.MaxXipMB = 20480
@@ -455,7 +490,12 @@ func (c Config) Validate() error {
 		errs = append(errs, "versions.x86sim.version is empty")
 	}
 	for name, n := range map[string]int{
-		"session.build_tail_bytes": c.Session.BuildTailBytes, "backend.x86sim.mcp_event_bytes": c.Backend.X86Sim.MCPEventBytes,
+		"backend.xnulinux.max_frame_bytes": c.Backend.XNULinux.MaxFrameBytes,
+		"panel.password_checks":            c.Panel.PasswordChecks,
+		"uploads.inspect_bytes":            c.Uploads.InspectBytes,
+		"uploads.max_clones":               c.Uploads.MaxClones,
+		"uploads.checkout_bytes":           c.Uploads.CheckoutBytes,
+		"session.build_tail_bytes":         c.Session.BuildTailBytes, "backend.x86sim.mcp_event_bytes": c.Backend.X86Sim.MCPEventBytes,
 		"agents.client_info_bytes": c.Agents.ClientInfoBytes, "log.max_bytes": c.Log.MaxBytes, "log.keep_files": c.Log.KeepFiles,
 		"panel.relay_log_path_bytes": c.Panel.RelayLogPathBytes, "panel.relay_error_keys": c.Panel.RelayErrorKeys,
 	} {
@@ -473,6 +513,20 @@ func (c Config) Validate() error {
 		if strings.TrimSpace(name) == "" {
 			errs = append(errs, "backend.x86sim.watch_tools contains an empty tool name")
 			break
+		}
+	}
+	for name, value := range map[string]string{
+		"backend.xnulinux.input_cleanup": c.Backend.XNULinux.InputCleanup,
+		"panel.control_ttl":              c.Panel.ControlTTL,
+		"panel.stream_recheck":           c.Panel.StreamRecheck,
+		"agents.legacy_ttl":              c.Agents.LegacyTTL,
+		"uploads.chunk_idle":             c.Uploads.ChunkIdle,
+		"uploads.clone_size_check":       c.Uploads.CloneSizeCheck,
+	} {
+		if d, err := time.ParseDuration(value); err != nil || d <= 0 {
+			errs = append(errs, name+" must be a positive duration")
+		} else if name == "panel.control_ttl" && d < time.Second {
+			errs = append(errs, name+" must be at least one second")
 		}
 	}
 	if c.Session.MaxConcurrent < 1 {

@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"graftdeck/internal/backend"
+	"graftdeck/internal/config"
 	"graftdeck/internal/logx"
 	"graftdeck/internal/projects"
 	"graftdeck/internal/store"
@@ -34,13 +35,15 @@ type Timeouts struct {
 }
 
 type Manager struct {
-	// Admit, when set, may refuse a new session (an organization at its limit of live sessions).
-	Admit    func(actor store.Actor) error
-	Store    *store.Store
-	Backends map[string]backend.Backend // every enabled backend by name
-	Default  string                     // backend of a session that does not name one
-	Versions map[string]string          // recorded in every session for reproducibility
-	Timeouts Timeouts
+	MaxConcurrent int
+	ControlTTL    time.Duration
+	InspectBytes  int64
+	Admit         func(actor store.Actor) error // organization limit, under the admission lock
+	Store         *store.Store
+	Backends      map[string]backend.Backend // every enabled backend by name
+	Default       string                     // backend of a session that does not name one
+	Versions      map[string]string          // recorded in every session for reproducibility
+	Timeouts      Timeouts
 	// LinkTTL is the lifetime of a live-screen link a session hands out.
 	LinkTTL time.Duration
 	// LaunchCheck: how long after a launch Run asks the backend whether the app still runs (session.launch_check).
@@ -126,11 +129,6 @@ func (m *Manager) Prepare(actor store.Actor, backendName string, t backend.Targe
 	if err != nil {
 		return nil, err
 	}
-	if m.Admit != nil {
-		if err := m.Admit(actor); err != nil {
-			return nil, err
-		}
-	}
 	// A project that is not there fails now, before a simulator is created and booted for nothing.
 	if project != "" {
 		if fi, err := os.Stat(project); err != nil {
@@ -143,13 +141,68 @@ func (m *Manager) Prepare(actor store.Actor, backendName string, t backend.Targe
 	s := &store.Session{ID: store.NewID(), Actor: actor, Org: actor.Org, Owner: actor.Owner, Xcode: t.Xcode, Runtime: t.Runtime, Device: t.Device, Project: project,
 		Backend: b.Name(), Versions: m.Versions, State: store.Preparing, Created: now, LastActive: now,
 		Endpoints: map[string]string{}, Stats: map[string]any{}}
-	if err := m.Store.Create(s); err != nil {
+	if err := m.Store.Reserve(s, m.MaxConcurrent, m.Admit); err != nil {
 		return nil, err
 	}
 	l, done := m.logger(s, actor)
 	defer done()
 	l.Info("session created", "event", "session.created", "backend", b.Name(), "device_type", t.Device, "xcode", t.Xcode, "project", project)
 	return s, nil
+}
+
+// PrepareSource reserves the slot before a clone and records the app before boot.
+func (m *Manager) PrepareSource(actor store.Actor, name string, t backend.Target, git bool, resolve func() (string, *projects.Unpacked, error)) (*store.Session, *projects.Unpacked, error) {
+	b, err := m.Backend(name)
+	if err != nil {
+		return nil, nil, err
+	}
+	var sess *store.Session
+	if git {
+		sess, err = m.Prepare(actor, name, t, "")
+		if err != nil {
+			return nil, nil, err
+		}
+	}
+	project, app, err := resolve()
+	if err == nil && app != nil && app.Kind == "app" {
+		err = m.DeviceBuildProblem(b, path.Base(app.App), app.Platform)
+	}
+	if err == nil && sess == nil {
+		sess, err = m.Prepare(actor, name, t, project)
+	}
+	if err == nil && app != nil {
+		_, err = m.Store.Update(sess.ID, func(x *store.Session) error {
+			if x.State != store.Preparing {
+				return errors.New("session closed during preparation")
+			}
+			x.Project = project
+			if app.Kind == "app" {
+				x.Stats[StatPrebuiltApp], x.Stats[StatPrebuiltBundle] = app.App, app.BundleID
+			}
+			if app.Scheme != "" {
+				x.Stats[StatScheme] = app.Scheme
+			}
+			if app.Platform != "" {
+				x.Stats[StatAppPlatform] = app.Platform
+			}
+			return nil
+		})
+	}
+	if err != nil {
+		app.RemoveCheckout()
+		if sess != nil {
+			_, _ = m.Store.Update(sess.ID, func(x *store.Session) error {
+				if x.State == store.Preparing {
+					now := time.Now().UTC()
+					x.State, x.Closed, x.Reason = store.Failed, &now, err.Error()
+				}
+				return nil
+			})
+		}
+		return nil, nil, err
+	}
+	sess.Project = project
+	return sess, app, nil
 }
 
 // Start leases and boots the device of a prepared session and syncs its project. On failure the session is kept as
@@ -169,7 +222,13 @@ func (m *Manager) Start(ctx context.Context, actor store.Actor, id string) (*sto
 	now := s.Created
 	l, done := m.logger(s, actor)
 	defer done()
-	if s, err = m.Store.Update(id, func(x *store.Session) error { x.Worker = store.ThisWorker(); return nil }); err != nil {
+	if s, err = m.Store.Update(id, func(x *store.Session) error {
+		if x.State != store.Preparing || x.Worker != "" {
+			return errors.New("session no longer waiting to start")
+		}
+		x.Worker = store.ThisWorker()
+		return nil
+	}); err != nil {
 		return s, err
 	}
 	t := backend.Target{Xcode: s.Xcode, Runtime: s.Runtime, Device: s.Device}
@@ -178,9 +237,24 @@ func (m *Manager) Start(ctx context.Context, actor store.Actor, id string) (*sto
 	if err != nil {
 		return s, m.fail(s, l, "create", err)
 	}
-	if s, err = m.Store.Update(s.ID, func(x *store.Session) error { x.Endpoints["device"], x.LastActive = d.ID, time.Now().UTC(); return nil }); err != nil {
-		return s, err // recorded before boot: an interrupted session can still release it
+	leased, err := m.Store.Update(id, func(x *store.Session) error {
+		if x.State != store.Preparing {
+			return fmt.Errorf("session became %s during creation", x.State)
+		}
+		x.Endpoints["device"], x.LastActive = d.ID, time.Now().UTC()
+		return nil
+	})
+	if err != nil {
+		// A close can finish before the engine returns the device.
+		_, saveErr := m.queueRelease(id, d.ID, store.Closed, "closed during creation")
+		if saveErr != nil {
+			rctx, cancel := step(context.WithoutCancel(ctx), m.Timeouts.Release)
+			defer cancel()
+			return s, errors.Join(err, saveErr, b.Release(rctx, d))
+		}
+		return s, errors.Join(err, m.releasePending(context.WithoutCancel(ctx), id))
 	}
+	s = leased
 	l.Info("device created", "event", "device.created", "device", d.ID, logx.Since(start))
 	start = time.Now()
 	if err := b.Boot(ctx, d); err != nil {
@@ -348,7 +422,7 @@ func (m *Manager) Run(ctx context.Context, actor store.Actor, id, scheme string,
 	if rel, _ := s.Stats[StatPrebuiltApp].(string); rel != "" { // a device build on an engine that cannot install one
 		platform, _ := s.Stats[StatAppPlatform].(string)
 		if platform == "" && s.Project != "" {
-			if ai, err := projects.ReadAppInfo(filepath.Join(s.Project, filepath.FromSlash(rel))); err == nil {
+			if ai, err := projects.ProjectAppInfo(s.Project, filepath.FromSlash(rel), m.InspectBytes); err == nil {
 				platform = ai.Platform
 			}
 		}
@@ -386,7 +460,7 @@ func (m *Manager) Run(ctx context.Context, actor store.Actor, id, scheme string,
 		res = backend.BuildResult{App: path.Join(s.Endpoints["workspace"], rel), BundleID: bundle}
 		fmt.Fprintf(w, "prebuilt app %s (%s): no build\n", rel, bundle)
 		if _, known := s.Stats[StatAppPlatform]; !known {
-			if ai, err := projects.ReadAppInfo(filepath.Join(s.Project, filepath.FromSlash(rel))); err == nil && ai.Platform != "" {
+			if ai, err := projects.ProjectAppInfo(s.Project, filepath.FromSlash(rel), m.InspectBytes); err == nil && ai.Platform != "" {
 				s.Stats[StatAppPlatform] = ai.Platform
 				m.touch(id, func(x *store.Session) { x.Stats[StatAppPlatform] = ai.Platform })
 			}
@@ -627,6 +701,21 @@ func (m *Manager) AppLog(ctx context.Context, id, bundleID string, lines int, fo
 // LiveLink hands a viewer (who: a stable id of the person or agent) a live-screen link of the session's device;
 // control=false makes it watch-only. Each viewer has one link at a time: a new one ends their previous one.
 func (m *Manager) LiveLink(ctx context.Context, actor store.Actor, id, who string, control bool) (backend.LiveLink, error) {
+	return m.liveLink(ctx, actor, id, who, "-agent", m.LinkTTL, control)
+}
+
+func (m *Manager) PanelLink(ctx context.Context, actor store.Actor, id, who string, control, share bool) (backend.LiveLink, error) {
+	if share {
+		return m.liveLink(ctx, actor, id, who, "-share", m.LinkTTL, false)
+	}
+	ttl := m.ControlTTL
+	if ttl <= 0 {
+		ttl = config.Dur(config.DefaultControlTTL)
+	}
+	return m.liveLink(ctx, actor, id, who, "-frame", ttl, control)
+}
+
+func (m *Manager) liveLink(ctx context.Context, actor store.Actor, id, who, suffix string, ttl time.Duration, control bool) (backend.LiveLink, error) {
 	s, b, err := m.liveBackend(id)
 	if err != nil {
 		return backend.LiveLink{}, err
@@ -639,11 +728,11 @@ func (m *Manager) LiveLink(ctx context.Context, actor store.Actor, id, who strin
 		return backend.LiveLink{}, err
 	}
 	d := backend.Device{ID: s.Endpoints["device"]}
-	label := linkLabel(id) + "-" + viewerKey(who)
+	label := linkLabel(id) + "-" + viewerKey(who) + suffix
 	if err := lv.RevokeLinks(ctx, d, label); err != nil {
 		logx.For("session").Warn("revoking the previous live link failed", "event", "live.revoke", "session_id", id, "err", err.Error())
 	}
-	link, err := lv.LiveLink(ctx, d, label, m.LinkTTL, control)
+	link, err := lv.LiveLink(ctx, d, label, ttl, control)
 	if err != nil {
 		return link, err
 	}
@@ -720,10 +809,11 @@ func (m *Manager) RecordStop(ctx context.Context, actor store.Actor, id string) 
 // so a session whose run hangs can still be closed.
 func (m *Manager) Down(ctx context.Context, actor store.Actor, id, reason string) error {
 	s, err := m.Store.Update(id, func(x *store.Session) error {
-		if !x.State.Live() {
+		if !x.State.Live() || x.State == store.Releasing {
 			return fmt.Errorf("session %s is already %s", id, x.State)
 		}
-		x.State, x.Worker = store.Closing, store.ThisWorker()
+		x.State, x.Worker = store.Releasing, store.ThisWorker()
+		x.AfterRelease, x.PendingDevice, x.Reason = store.Closed, x.Endpoints["device"], reason
 		return nil
 	})
 	if err != nil {
@@ -731,27 +821,59 @@ func (m *Manager) Down(ctx context.Context, actor store.Actor, id, reason string
 	}
 	l, done := m.logger(s, actor)
 	defer done()
-	b, berr := m.Backend(s.Backend)
-	if dev := s.Endpoints["device"]; dev != "" && berr == nil {
-		d := backend.Device{ID: dev}
-		if lv, ok := b.(backend.LiveViewer); ok && lv.DeviceUI() != "" {
-			if err := lv.RevokeLinks(ctx, d, linkLabel(id)); err != nil {
-				l.Warn("revoking live links failed", "event", "live.revoke", "err", err.Error())
-			}
-		}
-		rctx, cancel := step(ctx, m.Timeouts.Release)
-		if err := stepErr(rctx, "release", m.Timeouts.Release, b.Release(rctx, d)); err != nil {
-			l.Warn("release failed", "event", "device.release", "err", err.Error())
-		}
-		cancel()
+	if err = m.releasePending(ctx, id); err != nil {
+		l.Warn("release failed", "event", "device.release", "err", err.Error())
+		return err
 	}
-	_, err = m.Store.Update(id, func(x *store.Session) error {
+	l.Info("session closed", "event", "session.closed", "reason", reason)
+	return nil
+}
+
+// Keep the slot until the engine confirms release.
+func (m *Manager) queueRelease(id, device string, after store.State, why string) (*store.Session, error) {
+	return m.Store.Update(id, func(x *store.Session) error {
+		if x.State == store.Releasing {
+			if x.PendingDevice == "" {
+				x.PendingDevice = device
+			}
+			return nil
+		}
+		if after == store.Failed && x.State != store.Preparing {
+			return fmt.Errorf("session is %s", x.State)
+		}
+		x.State, x.PendingDevice, x.AfterRelease, x.Closed, x.Reason = store.Releasing, device, after, nil, why
+		return nil
+	})
+}
+
+func (m *Manager) releasePending(ctx context.Context, id string) error {
+	_, err := m.Store.Update(id, func(x *store.Session) error {
+		if x.State != store.Releasing {
+			return nil
+		}
+		if x.PendingDevice != "" {
+			b, err := m.Backend(x.Backend)
+			if err != nil {
+				return err
+			}
+			d := backend.Device{ID: x.PendingDevice}
+			rctx, cancel := step(ctx, m.Timeouts.Release)
+			defer cancel()
+			if lv, ok := b.(backend.LiveViewer); ok && lv.DeviceUI() != "" {
+				if err := lv.RevokeLinks(rctx, d, linkLabel(id)); err != nil {
+					logx.For("session").Warn("revoking live links failed", "event", "live.revoke", "err", err.Error())
+				}
+			}
+			if err := stepErr(rctx, "release", m.Timeouts.Release, b.Release(rctx, d)); err != nil {
+				return err
+			}
+			x.Stats[StatReleased] = true
+		}
 		now := time.Now().UTC()
-		x.State, x.Closed, x.Reason = store.Closed, &now, reason
+		x.State, x.Closed, x.PendingDevice, x.AfterRelease = x.AfterRelease, &now, "", ""
 		x.Stats["lifetime_ms"] = now.Sub(x.Created).Milliseconds()
 		return nil
 	})
-	l.Info("session closed", "event", "session.closed", "reason", reason)
 	return err
 }
 
@@ -767,8 +889,6 @@ func (m *Manager) Reap(ctx context.Context, maxAge time.Duration) (int, error) {
 		if store.WorkerGone(s.Worker) {
 			why = fmt.Sprintf("reaped: the process that was %s it (%s) stopped", map[store.State]string{store.Preparing: "opening", store.Closing: "closing"}[s.State], s.Worker)
 		}
-		// Down refuses a session that is not live-and-idle; put it back to ready first so Down finishes the job
-		_, _ = m.Store.Update(s.ID, func(x *store.Session) error { x.State = store.Ready; return nil })
 		if err := m.Down(ctx, store.Actor{Kind: "system", Name: "reaper"}, s.ID, why); err != nil {
 			return n, err
 		}
@@ -985,22 +1105,11 @@ func (m *Manager) liveBackend(id string) (*store.Session, backend.Backend, error
 
 func (m *Manager) fail(s *store.Session, l *slog.Logger, stepName string, err error) error {
 	l.Error("session failed", "event", "session.failed", "step", stepName, "err", err.Error())
-	_, _ = m.Store.Update(s.ID, func(x *store.Session) error {
-		now := time.Now().UTC()
-		x.State, x.Reason, x.Closed = store.Failed, stepName+": "+err.Error(), &now
-		return nil
-	})
-	if b, berr := m.Backend(s.Backend); berr == nil {
-		if dev := s.Endpoints["device"]; dev != "" {
-			// a failed session must not keep its device: release it now (best effort)
-			rctx, cancel := context.WithTimeout(context.Background(), m.Timeouts.Release+time.Minute)
-			if rerr := b.Release(rctx, backend.Device{ID: dev}); rerr != nil {
-				l.Warn("release after failure failed", "event", "device.release", "err", rerr.Error())
-			} else {
-				m.markReleased(s.ID)
-				l.Info("device released after the failure", "event", "device.release", "device", dev)
-			}
-			cancel()
+	if _, qerr := m.queueRelease(s.ID, s.Endpoints["device"], store.Failed, stepName+": "+err.Error()); qerr != nil {
+		l.Warn("release not queued", "event", "device.release", "err", qerr.Error())
+	} else {
+		if rerr := m.releasePending(context.Background(), s.ID); rerr != nil {
+			l.Warn("release after failure failed", "event", "device.release", "err", rerr.Error())
 		}
 	}
 	return fmt.Errorf("%s: %w", stepName, err)
@@ -1126,6 +1235,14 @@ func (m *Manager) releaseLeftovers(ctx context.Context) int {
 	}
 	n := 0
 	for _, s := range all {
+		if s.State == store.Releasing {
+			if err := m.releasePending(ctx, s.ID); err == nil {
+				n++
+			} else {
+				logx.For("session").Warn("release retry failed", "event", "device.release", "session_id", s.ID, "err", err.Error())
+			}
+			continue
+		}
 		dev := s.Endpoints["device"]
 		if s.State != store.Failed || dev == "" || s.Closed == nil || time.Since(*s.Closed) > 24*time.Hour {
 			continue
@@ -1151,4 +1268,22 @@ func (m *Manager) releaseLeftovers(ctx context.Context) int {
 		finish()
 	}
 	return n
+}
+
+// Revoking the viewer prefix also ends shares and links issued through MCP.
+func (m *Manager) RevokeViewer(ctx context.Context, who string, match func(string) bool) error {
+	live, err := m.Store.List(true)
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, x := range live {
+		if !match(x.Org) || x.Endpoints["device"] == "" {
+			continue
+		}
+		if lv, ok := m.Backends[x.Backend].(backend.LiveViewer); ok {
+			errs = append(errs, lv.RevokeLinks(ctx, backend.Device{ID: x.Endpoints["device"]}, linkLabel(x.ID)+"-"+viewerKey(who)))
+		}
+	}
+	return errors.Join(errs...)
 }

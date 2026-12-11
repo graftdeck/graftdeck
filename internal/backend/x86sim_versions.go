@@ -23,7 +23,7 @@ func parseRuntimeList(out string) []RuntimeEntry {
 	var rs []RuntimeEntry
 	for _, l := range strings.Split(out, "\n") {
 		m := runtimeLineRe.FindStringSubmatch(strings.TrimRight(l, " \r"))
-		if m == nil {
+		if m == nil || !ValidRuntimeBuild(m[1]) {
 			continue
 		}
 		name := strings.TrimSuffix(strings.TrimSpace(m[2]), " Simulator Runtime")
@@ -36,6 +36,8 @@ func parseRuntimeList(out string) []RuntimeEntry {
 }
 
 var buildRe = regexp.MustCompile(`^[0-9]{2}[A-Z][0-9A-Za-z]{2,10}$`)
+
+func ValidRuntimeBuild(build string) bool { return buildRe.MatchString(build) }
 
 func (x *X86Sim) RuntimeCatalog(ctx context.Context) ([]RuntimeEntry, error) {
 	out, err := x.sim(ctx, nil, "runtime", "list", "all")
@@ -50,7 +52,7 @@ func (x *X86Sim) RuntimeCatalog(ctx context.Context) ([]RuntimeEntry, error) {
 }
 
 func (x *X86Sim) FetchRuntime(ctx context.Context, build string, w io.Writer) error {
-	if !buildRe.MatchString(build) {
+	if !ValidRuntimeBuild(build) {
 		return fmt.Errorf("%q is not a runtime build", build)
 	}
 	_, err := x.sim(ctx, w, "runtime", "fetch", build)
@@ -58,7 +60,7 @@ func (x *X86Sim) FetchRuntime(ctx context.Context, build string, w io.Writer) er
 }
 
 func (x *X86Sim) DeleteRuntime(ctx context.Context, build string, dryRun bool, w io.Writer) error {
-	if !buildRe.MatchString(build) {
+	if !ValidRuntimeBuild(build) {
 		return fmt.Errorf("%q is not a runtime build", build)
 	}
 	args := []string{"runtime", "delete", build, "--yes"}

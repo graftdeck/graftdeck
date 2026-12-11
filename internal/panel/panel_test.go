@@ -611,7 +611,11 @@ func TestMissingCapabilitiesAnswer501(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, p := range []string{"/apps", "/live"} {
-		code, b := e.do(t, "GET", "/api/sessions/"+s.ID+p, nil)
+		method := "GET"
+		if p == "/live" {
+			method = "POST"
+		}
+		code, b := e.do(t, method, "/api/sessions/"+s.ID+p, nil)
 		if code != 501 {
 			t.Fatalf("%s: %d %s", p, code, b)
 		}
@@ -1112,11 +1116,11 @@ func TestClientIPBehindATrustedProxy(t *testing.T) {
 	}
 }
 
-// Two panels on one machine keep separate sign-in cookies (browsers share cookies across a host's ports); behind a
-// proxy without a port the plain name is used.
+// Two panels on one machine keep separate sign-in cookies (browsers share cookies across a host's ports); HTTPS
+// cookies carry the host prefix.
 func TestCookieNamePerPort(t *testing.T) {
 	for in, want := range map[string]string{"http://127.0.0.1:7390": "graftdeck_session_7390", "http://127.0.0.1:7490": "graftdeck_session_7490",
-		"https://deck.example.com": "graftdeck_session"} {
+		"https://deck.example.com": "__Host-graftdeck_session"} {
 		if got := (&Server{PublicURL: in}).cookieName(); got != want {
 			t.Errorf("%s: %s, want %s", in, got, want)
 		}

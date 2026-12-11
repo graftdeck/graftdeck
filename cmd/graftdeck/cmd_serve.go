@@ -64,6 +64,7 @@ func cmdServe(cfg config.Config, _ []string) error {
 	srv := &panel.Server{Name: cfg.Name, Version: version, Manager: m, LogsDir: cfg.Paths.Logs,
 		Identity: ids, Audit: &audit.Log{Path: filepath.Join(cfg.Paths.Home, "audit.jsonl")}, SetupKey: tok, SetupKeyFile: cfg.Panel.TokenFile,
 		LegacyTokensFile: filepath.Join(cfg.Paths.Home, "agent-tokens.json"), Uploads: uploads, CheckoutsDir: cfg.Paths.Checkouts,
+		ChunkIdle: config.Dur(cfg.Uploads.ChunkIdle), StreamRecheck: config.Dur(cfg.Panel.StreamRecheck),
 		KeepUploads: time.Duration(cfg.Uploads.KeepDays) * 24 * time.Hour, MaxXipBytes: int64(cfg.Uploads.MaxXipMB) << 20,
 		MaxTokenDays: cfg.Agents.MaxTTLDays, OAuthAccessTTL: config.Dur(cfg.Agents.OAuthAccess), TrustedProxies: proxyNets(cfg.Panel.TrustedProxies),
 		XcodesDir: cfg.Paths.Xcodes, CacheDir: cfg.Paths.Cache, ProjectsDir: cfg.Paths.Projects, DefaultDev: cfg.Session.DefaultDevice,
@@ -75,7 +76,7 @@ func cmdServe(cfg config.Config, _ []string) error {
 
 	m.Admit = func(a store.Actor) error { return srv.AdmitSession(a.Org) }
 	if !ids.NeedsSetup() {
-		srv.MigrateLegacyTokens(ids.FirstOrg())
+		srv.MigrateLegacyTokens(ids.LegacyOrg())
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -178,18 +179,20 @@ func cmdMCP(cfg config.Config, args []string) error {
 	if ms.AllowAdmin {
 		p = identity.Local(org, "stdio")
 	}
-	m.Admit = func(a store.Actor) error { return nil }
-	return ms.ServeStdio(context.Background(), os.Stdin, os.Stdout, p, ids.FirstOrg())
+	admission := &panel.Server{Identity: ids, Manager: m}
+	m.Admit = func(a store.Actor) error { return admission.AdmitSession(a.Org) }
+	return ms.ServeStdio(context.Background(), os.Stdin, os.Stdout, p, ids.LegacyOrg(), ids.LegacyOrg)
 }
 
 // openIdentity opens the accounts file in the Graftdeck home.
 func openIdentity(cfg config.Config) (*identity.Store, error) {
-	return identity.Open(filepath.Join(cfg.Paths.Home, "identity.json"))
+	return identity.OpenWithLimits(filepath.Join(cfg.Paths.Home, "identity.json"), config.Dur(cfg.Agents.LegacyTTL), cfg.Panel.PasswordChecks)
 }
 
 func newUploads(cfg config.Config) *projects.Store {
 	return &projects.Store{Root: cfg.Paths.Uploads, Limits: projects.Limits{MaxUpload: int64(cfg.Uploads.MaxMB) << 20,
-		MaxUnpacked: int64(cfg.Uploads.MaxUnpackedMB) << 20, MaxFiles: cfg.Uploads.MaxFiles}}
+		MaxUnpacked: int64(cfg.Uploads.MaxUnpackedMB) << 20, MaxFiles: cfg.Uploads.MaxFiles, InspectBytes: int64(cfg.Uploads.InspectBytes),
+		MaxClones: cfg.Uploads.MaxClones, CheckoutBytes: int64(cfg.Uploads.CheckoutBytes), CloneSizeCheck: config.Dur(cfg.Uploads.CloneSizeCheck)}}
 }
 
 // proxyNets reads panel.trusted_proxies (IPs or CIDRs); a bad entry is skipped with a warning.

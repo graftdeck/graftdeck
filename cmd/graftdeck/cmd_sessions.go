@@ -16,7 +16,9 @@ import (
 
 	"graftdeck/internal/backend"
 	"graftdeck/internal/config"
+	"graftdeck/internal/panel"
 	"graftdeck/internal/relay"
+	"graftdeck/internal/store"
 )
 
 // sessionArgs splits "SESSION [flags]" (the id first, as agents write it) and parses the flags.
@@ -177,7 +179,15 @@ func cmdUp(cfg config.Config, args []string) error {
 	}
 	ctx, cancel := ctxFor(time.Hour)
 	defer cancel()
-	s, err := m.Up(ctx, parseActor(*actor), *be, backend.Target{Xcode: cfg.Session.DefaultXcode, Runtime: *runtime, Device: *device}, *project)
+	ids, err := openIdentity(cfg)
+	if err != nil {
+		return err
+	}
+	who := parseActor(*actor)
+	who.Org = ids.FirstOrg()
+	admission := &panel.Server{Identity: ids, Manager: m}
+	m.Admit = func(a store.Actor) error { return admission.AdmitSession(a.Org) }
+	s, err := m.Up(ctx, who, *be, backend.Target{Xcode: cfg.Session.DefaultXcode, Runtime: *runtime, Device: *device}, *project)
 	if s != nil {
 		fmt.Println(s.ID)
 	}
@@ -307,11 +317,18 @@ func cmdLive(cfg config.Config, args []string) error {
 	if err != nil {
 		return err
 	}
+	if _, err := backend.RelayURL(cfg.Panel.DevicePublicURL, l.Path); err != nil {
+		return err
+	}
 	path := l.Path
 	if v, ok := relay.ViewerLink(cfg.Panel.DeviceViewerPath, l.Path); ok { // Graftdeck's own viewer: the screen alone
 		path = v
 	}
-	fmt.Printf("%s%s\n(expires %s; graftdeck serve must be running for the relay)\n", cfg.Panel.DevicePublicURL, path, l.Expires.Local().Format("15:04"))
+	u, err := backend.RelayURL(cfg.Panel.DevicePublicURL, path)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("%s\n(expires %s; graftdeck serve must be running for the relay)\n", u, l.Expires.Local().Format("15:04"))
 	return nil
 }
 

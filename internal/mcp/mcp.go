@@ -77,6 +77,7 @@ type Caller struct {
 	P         identity.Principal
 	// DefaultOrg owns sessions from before organizations existed.
 	DefaultOrg string
+	legacyOrg  func() string
 }
 
 // Name is how the caller appears as an actor: the token's or user's name, else (this machine) the client's name.
@@ -109,6 +110,9 @@ func (c Caller) May(t Tool) bool {
 // sessionOrg is the organization a session belongs to (old sessions: the first organization).
 func (c Caller) sessionOrg(org string) string {
 	if org == "" {
+		if c.legacyOrg != nil {
+			return c.legacyOrg()
+		}
 		return c.DefaultOrg
 	}
 	return org
@@ -323,8 +327,11 @@ func (s *Server) logCall(c Caller, name string, start time.Time, err error) {
 
 // ServeStdio reads one JSON-RPC message per line and writes one answer per line, until r ends. Calls run one at a
 // time in order (an agent's client waits for each answer anyway).
-func (s *Server) ServeStdio(ctx context.Context, r io.Reader, w io.Writer, p identity.Principal, defaultOrg string) error {
+func (s *Server) ServeStdio(ctx context.Context, r io.Reader, w io.Writer, p identity.Principal, defaultOrg string, legacy ...func() string) error {
 	c := &Caller{Client: "stdio", Transport: "stdio", P: p, DefaultOrg: defaultOrg}
+	if len(legacy) > 0 {
+		c.legacyOrg = legacy[0]
+	}
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 1<<20), 32<<20)
 	enc := json.NewEncoder(w)
@@ -393,6 +400,7 @@ func (s *Server) HTTP(who func(*http.Request) Caller) http.Handler {
 		}
 		used[sid] = time.Now()
 		caller := *c
+		caller.P, caller.DefaultOrg = id.P, id.DefaultOrg
 		oldName := caller.Client
 		mu.Unlock()
 		w.Header().Set("Mcp-Session-Id", sid)

@@ -29,11 +29,11 @@ async function setPeople(el) {
         <div class="c">${(u.orgs || []).map(o => esc(o.name) + " (" + esc(o.role) + ")").join(", ") || "None"}</div><div class="c">${when(u.last_login)}</div>
         <div class="act">${u.id === me ? "" : moreBtn("user", {uid: u.id, email: u.email, admin: u.instance_admin ? "1" : "", off: u.disabled ? "1" : ""})}</div></div>`).join("")}</div>`;
   };
-  const put = async (uid, body, msg) => { try { await api(`/api/admin/users/${uid}`, {method: "PUT", body}); toast(msg); draw(); } catch (e) { toast(e.message, "bad"); } };
+  const put = async (uid, body, msg) => { try { await api(`/api/admin/users/${encodeURIComponent(uid)}`, {method: "PUT", body}); toast(msg); draw(); } catch (e) { toast(e.message, "bad"); } };
   MENUS.user = b => [{label: "Password link", icon: "key", run: () => passwordLink(b.dataset.uid, b.dataset.email)},
     {label: b.dataset.admin ? "Remove the admin right" : "Make admin of the installation", icon: "gear", run: () => put(b.dataset.uid, {instance_admin: !b.dataset.admin}, "Saved")},
     {label: b.dataset.off ? "Enable the account" : "Disable the account", icon: b.dataset.off ? "check" : "stop", run: () => put(b.dataset.uid, {disabled: !b.dataset.off}, b.dataset.off ? "Enabled" : "Disabled")}, "-",
-    {label: "Delete the account", icon: "trash", danger: true, run: async () => { if (!await ask("Delete " + b.dataset.email + "?", "The account is removed from every team. This cannot be undone.")) return; try { await api(`/api/admin/users/${b.dataset.uid}`, {method: "DELETE"}); draw(); } catch (e) { toast(e.message, "bad"); } }}];
+    {label: "Delete the account", icon: "trash", danger: true, run: async () => { if (!await ask("Delete " + b.dataset.email + "?", "The account is removed from every team. This cannot be undone.")) return; try { await api(`/api/admin/users/${encodeURIComponent(b.dataset.uid)}`, {method: "DELETE"}); draw(); } catch (e) { toast(e.message, "bad"); } }}];
   $("#stAct").innerHTML = `<button class="btn primary" id="stAdd">${ic("plus")}<span class="lbl">Add person</span></button>`;
   $("#stAdd").onclick = () => invitePerson({teams: orgs, done: draw});
   await draw();
@@ -50,8 +50,8 @@ async function setTeams(el) {
   };
   MENUS.team = b => [{label: "Switch to this team", icon: "right", run: () => switchOrg(b.dataset.oid)},
     {label: "Set the limit", icon: "gear", run: () => formDialog({title: "Limit of " + b.dataset.name, body: field("Simulators running at once", `<input class="input" name="n" type="number" min="0" value="${esc(b.dataset.limit)}">`, "0 for no limit."),
-      submit: async f => { await api(`/api/admin/orgs/${b.dataset.oid}`, {method: "PUT", body: {limits: {live_sessions: +fval(f, "n")}}}); toast("Saved"); draw(); }})},
-    orgs.length > 1 ? "-" : null, orgs.length > 1 ? {label: "Delete the team", icon: "trash", danger: true, run: async () => { if (!await ask("Delete " + b.dataset.name + "?", "Its members lose access and its tokens stop working. The history stays on disk.")) return; try { await api(`/api/admin/orgs/${b.dataset.oid}`, {method: "DELETE"}); await loadMe(); draw(); } catch (e) { toast(e.message, "bad"); } }} : null];
+      submit: async f => { await api(`/api/admin/orgs/${encodeURIComponent(b.dataset.oid)}`, {method: "PUT", body: {limits: {live_sessions: +fval(f, "n")}}}); toast("Saved"); draw(); }})},
+    orgs.length > 1 ? "-" : null, orgs.length > 1 ? {label: "Delete the team", icon: "trash", danger: true, run: async () => { if (!await ask("Delete " + b.dataset.name + "?", "Its members lose access and its tokens stop working. The history stays on disk.")) return; try { await api(`/api/admin/orgs/${encodeURIComponent(b.dataset.oid)}`, {method: "DELETE"}); await loadMe(); draw(); } catch (e) { toast(e.message, "bad"); } }} : null];
   $("#stAct").innerHTML = `<button class="btn primary" id="stNew">${ic("plus")}<span class="lbl">New team</span></button>`;
   $("#stNew").onclick = () => formDialog({title: "New team", ok: "Create", body: field("Name", `<input class="input" name="name" required maxlength="80">`),
     submit: async f => { await api("/api/admin/orgs", {method: "POST", body: {name: fval(f, "name")}}); await loadMe(); draw(); }});
@@ -71,7 +71,7 @@ function setLogs(el) {
       const rest = Object.assign({}, e); ["ts", "level", "msg", "component", "event", "session_id", "actor", "duration_ms"].forEach(k => delete rest[k]);
       return `<div class="row" style="--cols:74px 70px minmax(0,1fr);min-height:0;padding:7px 14px;align-items:start"><div class="c mono nowrap" style="font-size:12px">${esc(tm(e.ts))}</div><div class="c">${lvl[e.level] ? tag(e.level.toLowerCase(), lvl[e.level]) : `<span class="faint small">${esc(e.component || "")}</span>`}</div>
         <div style="min-width:0;overflow-wrap:anywhere"><b style="font-weight:550">${esc(e.msg || e.event)}</b> <span class="faint small">${esc(lvl[e.level] ? e.component || "" : "")}${e.duration_ms ? " · " + dur(e.duration_ms) : ""}${e.actor ? " · " + esc(e.actor) : ""}</span>
-          ${e.session_id ? ` <a class="small" href="#/simulators/${esc(e.session_id)}">simulator</a>` : ""}${Object.keys(rest).length ? `<div class="mono faint" style="font-size:11.5px">${esc(JSON.stringify(rest))}</div>` : ""}</div></div>`; }).join("")}</div>` : `<div class="list">${empty("No matching lines")}</div>`;
+          ${e.session_id ? ` <a class="small" href="#/simulators/${esc(encodeURIComponent(e.session_id))}">simulator</a>` : ""}${Object.keys(rest).length ? `<div class="mono faint" style="font-size:11.5px">${esc(JSON.stringify(rest))}</div>` : ""}</div></div>`; }).join("")}</div>` : `<div class="list">${empty("No matching lines")}</div>`;
   };
   ["lq", "ll", "lc"].forEach(i => { $("#" + i).oninput = () => { delete $("#lo").dataset.done; load().catch(() => {}); }; });
   every(R(), load);

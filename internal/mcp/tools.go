@@ -209,45 +209,34 @@ func Register(s *Server, d Deps) {
 			// an agent may pick only projects under the projects folder (as the panel); an instance admin (and this
 			// machine's stdio agent) may name any folder
 			serverPath := func(p string) (string, error) { return projectPath(d.ProjectsDir, p, !c.P.InstanceAdmin) }
-			var project string
-			var built *projects.Unpacked
-			var err error
 			src := projects.Source{Project: Str(a, "project"), Upload: Str(a, "upload"), Git: Str(a, "git"), GitRef: Str(a, "git_ref")}
-			if d.Uploads != nil {
-				project, built, err = d.Uploads.Resolve(ctx, d.CheckoutsDir, c.sessionOrg(c.P.Org), src, serverPath)
-			} else if src.Upload != "" || src.Git != "" {
-				err = errors.New("uploads and git repositories are not available on this server")
-			} else {
-				project, err = serverPath(src.Project)
-			}
-			if err != nil {
-				return nil, err
-			}
 			dev := Str(a, "device")
 			if dev == "" {
 				dev = d.DefaultDevice
 			}
-			sess, err := m.Prepare(who(c), Str(a, "backend"), backend.Target{Device: dev}, project)
+			sess, built, err := m.PrepareSource(who(c), Str(a, "backend"), backend.Target{Device: dev}, src.Git != "" && src.Upload == "", func() (string, *projects.Unpacked, error) {
+				if d.Uploads != nil {
+					return d.Uploads.Resolve(ctx, d.CheckoutsDir, c.sessionOrg(c.P.Org), src, serverPath)
+				}
+				if src.Upload != "" || src.Git != "" {
+					return "", nil, errors.New("uploads and git repositories are not available on this server")
+				}
+				p, err := serverPath(src.Project)
+				return p, nil, err
+			})
 			if err != nil {
 				return nil, err
-			}
-			if built != nil && built.Kind == "app" {
-				if err := m.SetPrebuilt(sess.ID, built.App, built.BundleID); err != nil {
-					return nil, err
-				}
-			}
-			if built != nil && built.Scheme != "" {
-				if err := m.SetScheme(sess.ID, built.Scheme); err != nil {
-					return nil, err
-				}
 			}
 			run := Bool(a, "run")
 			go func() {
 				bctx, cancel := context.WithTimeout(context.Background(), 2*time.Hour)
 				defer cancel()
-				if _, err := m.Start(bctx, who(c), sess.ID); err == nil && run && project != "" {
-					// a built app installs without a build
-					_, _ = m.Run(bctx, who(c), sess.ID, "", nil)
+				_, err := m.Start(bctx, who(c), sess.ID)
+				if err == nil && run && sess.Project != "" {
+					_, err = m.Run(bctx, who(c), sess.ID, "", nil)
+				}
+				if err != nil {
+					built.RemoveCheckout()
 				}
 			}()
 			return []Content{JSON(map[string]any{"session": sess.ID, "state": sess.State, "backend": sess.Backend, "device": dev,
@@ -423,11 +412,18 @@ func Register(s *Server, d Deps) {
 			if err != nil {
 				return nil, err
 			}
+			if _, err := backend.RelayURL(d.DevicePublicURL, l.Path); err != nil {
+				return nil, err
+			}
 			path := l.Path // the screen alone in Graftdeck's viewer, as the panel shows it, when the relay serves one
 			if v, ok := relay.ViewerLink(d.DeviceViewerPath, l.Path); ok {
 				path = v
 			}
-			return []Content{JSON(map[string]any{"url": d.DevicePublicURL + path, "expires": l.Expires})}, nil
+			u, err := backend.RelayURL(d.DevicePublicURL, path)
+			if err != nil {
+				return nil, err
+			}
+			return []Content{JSON(map[string]any{"url": u, "expires": l.Expires})}, nil
 		}})
 
 	s.Add(Tool{Name: "session_record", Description: "Start or stop a screen recording of the session (MP4, at most 300 s); stop saves it in the session's recordings.",
@@ -789,21 +785,10 @@ func projectPath(root, p string, confine bool) (string, error) {
 	if p == "" {
 		return "", nil
 	}
-	if !filepath.IsAbs(p) {
-		p = filepath.Join(root, p)
+	if !confine && filepath.IsAbs(p) {
+		return filepath.EvalSymlinks(p)
 	}
-	p = filepath.Clean(p)
-	if confine {
-		r, err := filepath.Abs(root)
-		if err != nil {
-			return "", err
-		}
-		rel, err := filepath.Rel(r, p)
-		if err != nil || rel == "." || strings.HasPrefix(rel, "..") {
-			return "", fmt.Errorf("project %s is not inside the projects folder %s: this token may open only projects there", p, r)
-		}
-	}
-	return p, nil
+	return projects.ServerPath(root, p)
 }
 
 func clamp(v, lo, hi int) int {

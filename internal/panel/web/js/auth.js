@@ -41,7 +41,7 @@ function showAuth(kind, arg) {
         $("#invInfo").outerHTML = afield("aName", "Your name", "text", 'autocomplete="name" required') +
           afield("aEmail", "E-mail", "email", `autocomplete="email" required ${i.email ? `value="${esc(i.email)}" readonly` : ""}`) +
           afield("aPw", "Choose a password", "password", PW, "At least 10 characters.") +
-          `<button class="btn primary wide" type="submit">Create account</button><p class="foot">Already have an account here? <a href="#/login?next=invite/${esc(arg)}">Sign in</a> and open the link again.</p>`;
+          `<button class="btn primary wide" type="submit">Create account</button><p class="foot">Already have an account here? <a href="#/login?next=invite/${esc(encodeURIComponent(arg))}">Sign in</a> and open the link again.</p>`;
       }
       authSubmit(async () => {
         const b = {secret: arg}; if (!r.signed_in) Object.assign(b, {name: $("#aName").value, email: $("#aEmail").value, password: $("#aPw").value});

@@ -10,7 +10,6 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"path"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -74,22 +73,7 @@ func (s *Server) visibleSessions(r *http.Request, all []*store.Session) []map[st
 
 // projectPath resolves a project the page names: a folder under projects (by name or absolute path inside it).
 func (s *Server) projectPath(p string) (string, error) {
-	if p == "" {
-		return "", nil
-	}
-	root, err := filepath.Abs(s.ProjectsDir)
-	if err != nil {
-		return "", err
-	}
-	if !filepath.IsAbs(p) {
-		p = filepath.Join(root, p)
-	}
-	p = filepath.Clean(p)
-	rel, err := filepath.Rel(root, p)
-	if err != nil || rel == "." || strings.HasPrefix(rel, "..") {
-		return "", fmt.Errorf("project %s is not inside the projects folder %s (paths.projects)", p, root)
-	}
-	return p, nil
+	return projects.ServerPath(s.ProjectsDir, p)
 }
 
 func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
@@ -105,52 +89,23 @@ func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
 		badRequest(w, "body: "+err.Error())
 		return
 	}
-	eng, err := s.Manager.Backend(req.Backend)
-	if err != nil {
-		fail(w, err)
-		return
-	}
-	project, built, err := s.resolveApp(r.Context(), principalOf(r), req.Source)
-	if err != nil {
-		badRequest(w, err.Error())
-		return
-	}
-	// a build for a real iPhone on an engine that installs simulator builds only: say so now, not after a boot
-	if built != nil && built.Kind == "app" {
-		if err := s.Manager.DeviceBuildProblem(eng, path.Base(built.App), built.Platform); err != nil {
-			badRequest(w, err.Error())
-			return
-		}
-	}
 	if req.Device == "" {
 		req.Device = s.DefaultDev
 	}
 	who := actor(r)
 	title := fmt.Sprintf("Open %s on %s", req.Device, nameOr(req.Backend, s.Manager.Default))
-	sess, err := s.Manager.Prepare(who, req.Backend, backend.Target{Device: req.Device, Runtime: req.Runtime}, project)
+	sess, built, err := s.Manager.PrepareSource(who, req.Backend, backend.Target{Device: req.Device, Runtime: req.Runtime}, req.Git != "" && req.Upload == "", func() (string, *projects.Unpacked, error) {
+		return s.resolveApp(r.Context(), principalOf(r), req.Source)
+	})
 	if err != nil {
 		if strings.Contains(err.Error(), "limit") {
 			writeError(w, http.StatusConflict, err.Error())
-			return
+		} else {
+			badRequest(w, err.Error())
 		}
-		fail(w, err)
 		return
 	}
-	if built != nil && built.Kind == "app" {
-		if err := s.Manager.SetPrebuilt(sess.ID, built.App, built.BundleID); err != nil {
-			fail(w, err)
-			return
-		}
-	}
-	if built != nil && built.Scheme != "" {
-		if err := s.Manager.SetScheme(sess.ID, built.Scheme); err != nil {
-			fail(w, err)
-			return
-		}
-	}
-	if built != nil && built.Platform != "" { // a build for a real iPhone is converted at install and may not start
-		_ = s.Manager.SetStat(sess.ID, session.StatAppPlatform, built.Platform)
-	}
+	project := sess.Project
 	if req.Run && project != "" { // its build, install and launch are expected from the start (the steps a person sees)
 		_ = s.Manager.SetStat(sess.ID, session.StatAutoRun, true)
 	}
@@ -169,10 +124,18 @@ func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
 	}
 	jb := s.jobs.start("up", sess.ID, title, 2*time.Hour, func(ctx context.Context, jb *job) (any, error) {
 		x, err := s.Manager.Start(ctx, who, sess.ID)
-		if err != nil || !req.Run || project == "" {
+		if err != nil {
+			built.RemoveCheckout()
 			return x, err
 		}
-		return s.Manager.Run(ctx, who, sess.ID, req.Scheme, nil)
+		if !req.Run || project == "" {
+			return x, err
+		}
+		result, err := s.Manager.Run(ctx, who, sess.ID, req.Scheme, nil)
+		if err != nil {
+			built.RemoveCheckout()
+		}
+		return result, err
 	})
 	writeJSONStatus(w, http.StatusAccepted, jb)
 }
@@ -238,10 +201,15 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, out)
 		return
 	}
+	ctx, cancel := s.streamContext(r)
+	defer cancel()
 	sse(w)
 	fl, _ := w.(http.Flusher)
 	rd := bufio.NewReader(f)
 	for {
+		if ctx.Err() != nil {
+			return
+		}
 		line, err := rd.ReadBytes('\n')
 		if len(line) > 0 {
 			_, _ = w.Write([]byte("data: " + strings.TrimSpace(string(line)) + "\n\n"))
@@ -251,7 +219,7 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 		}
 		if errors.Is(err, io.EOF) {
 			select {
-			case <-r.Context().Done():
+			case <-ctx.Done():
 				return
 			case <-time.After(time.Second):
 			}
@@ -292,6 +260,19 @@ func (s *Server) file(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Query().Get("download") == "1" {
 		w.Header().Set("Content-Disposition", "attachment; filename="+strconv.Quote(name))
 	}
+	typ := "text/plain; charset=utf-8"
+	if kind == "screenshots" {
+		switch strings.ToLower(filepath.Ext(name)) {
+		case ".png":
+			typ = "image/png"
+		case ".jpg", ".jpeg":
+			typ = "image/jpeg"
+		}
+	} else if kind == "recordings" && strings.EqualFold(filepath.Ext(name), ".mp4") {
+		typ = "video/mp4"
+	}
+	w.Header().Set("Content-Type", typ)
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	http.ServeFile(w, r, filepath.Join(s.Manager.Store.Dir(r.PathValue("id")), kind, name))
 }
 
@@ -342,14 +323,28 @@ func (s *Server) live(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
-	control := p.CanSession(s.sessionOrg(x.Org), x.Owner, true)
-	l, err := s.Manager.LiveLink(ctx, actor(r), r.PathValue("id"), p.Subject(), control)
+	share := r.URL.Query().Get("role") == "view"
+	control := !share && p.CanSession(s.sessionOrg(x.Org), x.Owner, true)
+	l, err := s.Manager.PanelLink(ctx, actor(r), r.PathValue("id"), p.Subject(), control, share)
 	if err != nil {
 		fail(w, err)
 		return
 	}
-	// the address opens Graftdeck's own viewer (the screen alone, with the device's buttons) where the relay serves one
-	writeJSON(w, map[string]any{"url": s.DevicePublicURL + s.deviceViewerLink(l.Path), "expires": l.Expires, "control": control})
+	// A demotion can race the engine request.
+	current, _, authErr := s.resolve(r)
+	if authErr != nil || current.Subject() != p.Subject() || !current.CanSession(s.sessionOrg(x.Org), x.Owner, control) || !current.Role.AtLeast(p.Role) {
+		if p.User != nil {
+			s.revokeViewer(r, s.sessionOrg(x.Org), p.User.ID)
+		}
+		writeError(w, http.StatusForbidden, "screen access changed")
+		return
+	}
+	u, err := s.viewerURL(l.Path)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	writeJSON(w, map[string]any{"url": u, "expires": l.Expires, "control": control})
 }
 
 func (s *Server) apps(w http.ResponseWriter, r *http.Request) {
@@ -414,7 +409,9 @@ func (s *Server) appLog(w http.ResponseWriter, r *http.Request) {
 	}
 	sse(w)
 	out := &sseLines{w: w}
-	err := s.Manager.AppLog(r.Context(), r.PathValue("id"), bundle, lines, q.Get("follow") == "1", out)
+	ctx, cancel := s.streamContext(r)
+	defer cancel()
+	err := s.Manager.AppLog(ctx, r.PathValue("id"), bundle, lines, q.Get("follow") == "1", out)
 	msg := "end"
 	if err != nil {
 		msg = err.Error()

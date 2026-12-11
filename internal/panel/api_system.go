@@ -406,7 +406,12 @@ func (s *Server) backendUI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.log.Info("backend panel opened", "event", "backend.ui", "backend", n, "actor", "human:"+actor(r).Name)
-	writeJSON(w, map[string]any{"url": s.DevicePublicURL + l.Path, "expires": l.Expires})
+	u, err := backend.RelayURL(s.DevicePublicURL, l.Path)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	writeJSON(w, map[string]any{"url": u, "expires": l.Expires})
 }
 
 func (s *Server) getConfig(w http.ResponseWriter, r *http.Request) {
@@ -551,6 +556,10 @@ func (s *Server) revokeBackendLink(w http.ResponseWriter, r *http.Request) {
 	lm, ok := b.(backend.LinkManager)
 	if !ok {
 		fail(w, backend.ErrUnsupported{Backend: b.Name(), Op: "revoke links", Why: "it has none"})
+		return
+	}
+	if !backend.ValidLinkID(r.PathValue("id")) {
+		badRequest(w, "invalid link id")
 		return
 	}
 	if err := lm.RevokeLink(r.Context(), r.PathValue("id")); err != nil {

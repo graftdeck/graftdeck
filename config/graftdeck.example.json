@@ -87,6 +87,8 @@
       "jump": "",
       "ssh_options": null,
       "linux_host": "",
+      "input_cleanup": "1s",
+      "max_frame_bytes": 67108864,
       "conf_file": "/etc/xnulinux.conf",
       "tools_dir": "/usr/share/xnulinux/tools/hosted",
       "service": "xnulinux",
@@ -181,6 +183,9 @@
     "relay_log_path_bytes": 256,
     "relay_error_interval": "1m0s",
     "relay_error_keys": 256,
+    "password_checks": 4,
+    "stream_recheck": "30s",
+    "control_ttl": "15m",
     "device_viewer_timeout": "15s",
     "allow_exec": false,
     "refresh": "5s",
@@ -193,6 +198,7 @@
   "agents": {
     "client_info_bytes": 256,
     "max_ttl_days": 30,
+    "legacy_ttl": "720h",
     "oauth_access": "8h"
   },
   "update": {
@@ -202,6 +208,11 @@
     "max_mb": 4096,
     "max_unpacked_mb": 8192,
     "max_files": 200000,
+    "clone_size_check": "1s",
+    "chunk_idle": "60s",
+    "checkout_bytes": 8589934592,
+    "max_clones": 2,
+    "inspect_bytes": 4194304,
     "max_xip_mb": 20480,
     "keep_days": 14
   },

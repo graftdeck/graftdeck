@@ -13,7 +13,6 @@ import (
 	"os/exec"
 	"sort"
 	"strings"
-	"sync"
 	"time"
 )
 
@@ -30,8 +29,8 @@ var XNUInputGap = 20 * time.Millisecond
 // XNUInputLimits bound one HostedInput call, so a caller cannot hold the input queue for minutes.
 var XNUInputLimits = struct{ Events, TextRunes, Notches, Clicks int }{Events: 500, TextRunes: 2000, Notches: 200, Clicks: 3}
 
-// hostedInputMu keeps two callers' reports apart: a button one of them holds must not meet the other's move.
-var hostedInputMu sync.Mutex
+// hostedInputSlot keeps two callers' reports apart: a button one of them holds must not meet the other's move.
+var hostedInputSlot = make(chan struct{}, 1)
 
 const (
 	evSyn, evKey, evRel, evAbs = 0, 1, 2, 3
@@ -334,15 +333,25 @@ func (x *XNULinux) HostedInput(ctx context.Context, events []InputEvent) error {
 	if err != nil {
 		return err
 	}
-	hostedInputMu.Lock()
-	defer hostedInputMu.Unlock()
+	select {
+	case hostedInputSlot <- struct{}{}:
+		defer func() { <-hostedInputSlot }()
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	start := time.Now()
 	// the command outlives ctx by the moment it takes to let go of what was pressed
 	runCtx, stop := context.WithCancel(context.WithoutCancel(ctx))
 	defer stop()
 	c := exec.CommandContext(runCtx, x.SSHBin, args...)
-	c.WaitDelay = 5 * time.Second
-	var errb bytes.Buffer
+	c.WaitDelay = x.InputCleanup
+	// A blocked pipe write also has to end when the request is canceled.
+	disarm := context.AfterFunc(ctx, func() { time.AfterFunc(x.InputCleanup, stop) })
+	defer disarm()
+	var errb sshDiagnostic
 	c.Stderr = &errb
 	in, err := c.StdinPipe()
 	if err != nil {
@@ -356,6 +365,8 @@ func (x *XNULinux) HostedInput(ctx context.Context, events []InputEvent) error {
 		return fmt.Errorf("linux host: %w", err)
 	}
 	finish := func(cause error) error {
+		timer := time.AfterFunc(x.InputCleanup, stop)
+		defer timer.Stop()
 		in.Close()
 		werr := c.Wait()
 		msg := truncate(strings.TrimSpace(errb.String()), 300)
@@ -371,8 +382,8 @@ func (x *XNULinux) HostedInput(ctx context.Context, events []InputEvent) error {
 	}
 	size := make(chan string, 1)
 	go func() {
-		l, _ := bufio.NewReader(outp).ReadString('\n')
-		size <- l
+		l, _ := bufio.NewReader(outp).ReadSlice('\n')
+		size <- string(l)
 	}()
 	var w, h int
 	select {
@@ -436,17 +447,38 @@ func (x *XNULinux) HostedFrame(ctx context.Context, w io.Writer, quality int) er
 	for try := 0; try < 3; try++ { // a frame caught while xnu.ko writes it is read again
 		c := exec.CommandContext(ctx, x.SSHBin, args...)
 		c.WaitDelay = 5 * time.Second
-		var out, errb bytes.Buffer
-		c.Stdout, c.Stderr = &out, &errb
-		if err := c.Run(); err != nil {
-			return fmt.Errorf("hosted frame: %v: %s", err, truncate(strings.TrimSpace(errb.String()), 300))
+		var errb sshDiagnostic
+		c.Stderr = &errb
+		stdout, err := c.StdoutPipe()
+		if err != nil {
+			return err
 		}
-		head, rest, _ := bytes.Cut(out.Bytes(), []byte("\n"))
+		if err = c.Start(); err != nil {
+			return err
+		}
+		rd := bufio.NewReader(stdout)
+		head, herr := rd.ReadSlice('\n')
 		var fw, fh int
-		if n, _ := fmt.Sscanf(string(head), "frame %d %d", &fw, &fh); n != 2 || fw <= 0 || fh <= 0 || fw > 16384 || fh > 16384 {
-			return fmt.Errorf("hosted frame: unexpected answer %q", truncate(string(head), 80))
+		n, _ := fmt.Sscanf(string(head), "frame %d %d", &fw, &fh)
+		if herr != nil || n != 2 || fw <= 0 || fh <= 0 || fw > 16384 || fh > 16384 || int64(fw)*int64(fh)*4 > x.MaxFrameBytes {
+			_ = c.Process.Kill()
+			_ = c.Wait()
+			return fmt.Errorf("hosted frame: unexpected answer %q: %s", truncate(string(head), 80), strings.TrimSpace(errb.String()))
 		}
 		px := fw * fh * 4
+		// One counter may follow the pixels. Stop before waiting on an oversized dump.
+		rest, err := io.ReadAll(io.LimitReader(rd, int64(px)+9))
+		if err != nil || len(rest) > px+8 {
+			_ = c.Process.Kill()
+			_ = c.Wait()
+			if err != nil {
+				return err
+			}
+			return errors.New("hosted frame: excess data")
+		}
+		if err := c.Wait(); err != nil {
+			return fmt.Errorf("hosted frame: %v: %s", err, strings.TrimSpace(errb.String()))
+		}
 		if len(rest) < px {
 			last = fmt.Errorf("hosted frame: %d bytes of a %dx%d frame (%d)", len(rest), fw, fh, px)
 			continue
@@ -466,3 +498,12 @@ func (x *XNULinux) HostedFrame(ctx context.Context, w io.Writer, quality int) er
 }
 
 var _ HostedFramer = (*XNULinux)(nil)
+
+// Keep only the diagnostic the caller will see.
+type sshDiagnostic struct{ b bytes.Buffer }
+
+func (d *sshDiagnostic) Write(p []byte) (int, error) {
+	d.b.Write(p[:min(len(p), 300-d.b.Len())])
+	return len(p), nil
+}
+func (d *sshDiagnostic) String() string { return d.b.String() }
