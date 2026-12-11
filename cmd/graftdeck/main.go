@@ -121,7 +121,7 @@ func cmdConfig(cfg config.Config, _ []string) error {
 	return nil
 }
 
-// cmdDoctor checks what Graftdeck needs and prints one line per check: folders, the panel token, every enabled backend
+// cmdDoctor checks what Graftdeck needs and prints one line per check: folders, the setup code, every enabled backend
 // (its health and its own setup checks), the relay and the Xcode folder. It fails when a backend fails.
 func cmdDoctor(cfg config.Config, _ []string) error {
 	type line struct{ mark, name, msg string }
@@ -136,9 +136,9 @@ func cmdDoctor(cfg config.Config, _ []string) error {
 	}
 	add("ok", "folders", cfg.Paths.Home)
 	if _, err := os.Stat(cfg.Panel.TokenFile); err == nil {
-		add("ok", "panel token", cfg.Panel.TokenFile)
+		add("ok", "setup code", cfg.Panel.TokenFile+" (creates the first account; then a local admin key)")
 	} else {
-		add("info", "panel token", "made on the first `graftdeck serve`")
+		add("info", "setup code", "made on the first `graftdeck serve`")
 	}
 	m, err := newManager(cfg)
 	if err != nil {

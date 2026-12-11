@@ -12,15 +12,15 @@ agent ────► /mcp  or  `graftdeck mcp` (stdio)
           ├─ session.Manager  sessions on any enabled backend; step deadlines; one operation per session (flock);
           │                   device check (lost/back); reaper (dead worker → closed at once); timeline
           ├─ panel            pages: overview, sessions, simulators, agents, xcode, backends, logs, settings; jobs
-          ├─ mcp              graftdeck tools + the backends' device tools bound to a session; scopes agent/team/admin
-          ├─ tokens           agent tokens (hash only, label, scope, expiry, revoke)
+          ├─ mcp              graftdeck tools + the backends' device tools bound to a session; by role
+          ├─ identity         users, organizations, roles, invitations, sessions, tokens, OAuth clients
           ├─ relay            reverse proxy to the device UI; X-Frame-Options dropped, frame-ancestors = the panel
           └─ backend          interface + optional capabilities (type assertions):
                x86sim    CLI through `command`/`shell` (local, container, VM); serve API (links, phones, audit,
                          limits); its MCP client (device tools)
                xnulinux  ssh to the hosted macOS (xcodebuild, simctl); ssh to its Linux host (module, conf,
                          framebuffer → fb2png)
-state: ~/.graftdeck/{graftdeck.json, panel.token, agent-tokens.json, sessions/<id>/, logs/graftdeck.jsonl, projects/, xcodes/}
+state: ~/.graftdeck/{graftdeck.json, identity.json, audit.jsonl, panel.token, sessions/<id>/, logs/graftdeck.jsonl, projects/, uploads/, checkouts/, xcodes/}
 ```
 
 ## Backend capabilities
