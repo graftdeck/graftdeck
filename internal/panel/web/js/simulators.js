@@ -78,8 +78,14 @@ async function newSimulator(preset = {}) {
     f.elements.runtime.innerHTML = rs.length ? rs.map((r, i) => `<option value="${esc(r.build || "")}">${esc(r.name)}${i === 0 ? " (newest)" : ""}</option>`).join("") : `<option value="">Newest installed</option>`;
   };
   const show = () => { const v = f.elements.src.value; $$("[data-src]", f).forEach(el => { el.hidden = el.dataset.src !== v; });
-    const opt = f.elements.app?.selectedOptions?.[0]; $("#nsDev", f).hidden = !(v === "lib" && opt && opt.dataset.plat === "device"); };
-  $$("[name=src]", f).forEach(r => r.onchange = show); if (f.elements.app) f.elements.app.onchange = show; if (multi) f.elements.backend.onchange = fill;
+    const opt = f.elements.app?.selectedOptions?.[0], dev = v === "lib" && opt && opt.dataset.plat === "device";
+    // a device build runs only where the engine converts it: pick such an engine, and say so when none is chosen
+    if (dev && multi && !eng().device_builds) { const ok = o.backends.find(x => x.device_builds); if (ok) { f.elements.backend.value = ok.name; fill(); } }
+    const can = !dev || !!eng().device_builds;
+    $("#nsDev", f).hidden = !dev;
+    $("#nsDev span", f).textContent = can ? DEVICE_BUILD : "Built for a real iPhone: " + be() + " installs only simulator builds. Build it for the simulator, or upload the project.";
+    $("#nsDev", f).className = "banner " + (can ? "warn" : "bad"); };
+  $$("[name=src]", f).forEach(r => r.onchange = show); if (f.elements.app) f.elements.app.onchange = show; if (multi) f.elements.backend.onchange = () => { fill(); show(); };
   fill(); show();
 }
 

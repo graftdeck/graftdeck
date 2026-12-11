@@ -278,7 +278,15 @@ func (x *X86Sim) CallDeviceTool(ctx context.Context, d Device, name string, args
 	}
 	a["phone"] = d.ID
 	if name == "batch" {
-		steps, err := x.scopeBatch(a["steps"])
+		offered := map[string]bool{}
+		tools, err := x.DeviceTools(ctx)
+		if err != nil {
+			return nil, err
+		}
+		for _, t := range tools {
+			offered[t.Name] = true
+		}
+		steps, err := x.scopeBatch(a["steps"], offered)
 		if err != nil {
 			return nil, err
 		}
@@ -289,8 +297,9 @@ func (x *X86Sim) CallDeviceTool(ctx context.Context, d Device, name string, args
 
 // scopeBatch keeps a batch on the session's device and within the offered tools: x86sim gives each step the call's
 // phone "unless it names one", and a step may name any tool, so a step's own phone is removed and a step whose tool
-// is not offered (deny_tools, or not a device tool) refuses the whole batch.
-func (x *X86Sim) scopeBatch(v any) ([]any, error) {
+// is not offered (deny_tools, or not a device tool) refuses the whole batch. offered: the device tools Graftdeck
+// passes through (DeviceTools); a tool outside it (an engine-wide one) is refused even when no deny rule names it.
+func (x *X86Sim) scopeBatch(v any, offered map[string]bool) ([]any, error) {
 	steps, ok := v.([]any)
 	if !ok {
 		return nil, errors.New("batch: steps must be a list")
@@ -306,7 +315,7 @@ func (x *X86Sim) scopeBatch(v any) ([]any, error) {
 			return nil, fmt.Errorf("batch: step %d is not an object", i+1)
 		}
 		tool, _ := m["tool"].(string)
-		if tool == "" || tool == "batch" || denied[tool] {
+		if tool == "" || tool == "batch" || denied[tool] || !offered[tool] {
 			return nil, fmt.Errorf("batch: step %d uses %q, which Graftdeck does not offer", i+1, tool)
 		}
 		c := map[string]any{}

@@ -31,6 +31,10 @@ const ProtocolVersion = "2025-06-18"
 
 var knownVersions = map[string]bool{"2025-06-18": true, "2025-03-26": true, "2024-11-05": true}
 
+// MaxHTTPSessions bounds the agent sessions kept for the HTTP endpoint: each request without a known Mcp-Session-Id
+// starts one, so an unbounded table grows with every such request. The least recently used one goes first.
+var MaxHTTPSessions = 1000
+
 // Tool is one tool: its MCP definition and the function that runs it. The function gets the caller (for the
 // timeline) and returns MCP content items.
 type Tool struct {
@@ -321,6 +325,7 @@ func (s *Server) ServeStdio(ctx context.Context, r io.Reader, w io.Writer, p ide
 func (s *Server) HTTP(who func(*http.Request) Caller) http.Handler {
 	var mu sync.Mutex
 	clients := map[string]*Caller{}
+	used := map[string]time.Time{} // when each session was last used, so a full table drops the oldest
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method {
 		case http.MethodPost:
@@ -347,8 +352,19 @@ func (s *Server) HTTP(who func(*http.Request) Caller) http.Handler {
 		if c == nil || c.key() != id.key() { // a session id never carries another principal's rights
 			sid = newSessionID()
 			c = &Caller{Client: "http", Transport: "http", P: id.P, DefaultOrg: id.DefaultOrg}
+			if len(clients) >= MaxHTTPSessions { // every POST without a known id makes one: keep the table bounded
+				oldest, at := "", time.Now()
+				for k, t := range used {
+					if t.Before(at) {
+						oldest, at = k, t
+					}
+				}
+				delete(clients, oldest)
+				delete(used, oldest)
+			}
 			clients[sid] = c
 		}
+		used[sid] = time.Now()
 		mu.Unlock()
 		w.Header().Set("Mcp-Session-Id", sid)
 		resp := s.Handle(r.Context(), c, body)

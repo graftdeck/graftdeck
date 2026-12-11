@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -76,7 +77,7 @@ func (st State) Live() bool { return st != Closed && st != Failed }
 type Store struct{ Root string }
 
 func New(root string) (*Store, error) {
-	if err := os.MkdirAll(root, 0o755); err != nil {
+	if err := os.MkdirAll(root, 0o700); err != nil {
 		return nil, err
 	}
 	return &Store{Root: root}, nil
@@ -89,13 +90,33 @@ func NewID() string {
 	return time.Now().UTC().Format("20060102-150405") + "-" + hex.EncodeToString(b)
 }
 
-func (s *Store) Dir(id string) string { return filepath.Join(s.Root, id) }
+// idRe is what a session id may look like: one name inside the sessions folder, with no path separator and no leading
+// dot, so an id can never name a folder outside it. Ids come from request paths and agents' arguments: an id like
+// "../uploads/<org>/<upload>/src" once made a member's own upload pass for a session record (security scan, 11 Dec 2026).
+var idRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`)
+
+// ValidID says whether id can be a session id.
+func ValidID(id string) bool { return idRe.MatchString(id) }
+
+// errNoSession is the answer for an id that is not a session, whatever the reason, so the answer tells nothing more.
+func errNoSession(id string) error { return fmt.Errorf("no session %q", id) }
+
+// Dir is a session's folder. An id that cannot be one maps to a name Create never makes, so every read there fails.
+func (s *Store) Dir(id string) string {
+	if !ValidID(id) {
+		return filepath.Join(s.Root, ".invalid")
+	}
+	return filepath.Join(s.Root, id)
+}
 
 // Create makes the session directory and writes the first record.
 func (s *Store) Create(x *Session) error {
+	if !ValidID(x.ID) {
+		return fmt.Errorf("session id %q: not a valid id", x.ID)
+	}
 	d := s.Dir(x.ID)
 	for _, sub := range []string{"logs", "terminal", "screenshots"} {
-		if err := os.MkdirAll(filepath.Join(d, sub), 0o755); err != nil {
+		if err := os.MkdirAll(filepath.Join(d, sub), 0o700); err != nil {
 			return err
 		}
 	}
@@ -104,29 +125,38 @@ func (s *Store) Create(x *Session) error {
 
 // Save writes session.json atomically (temp file + rename).
 func (s *Store) Save(x *Session) error {
+	if !ValidID(x.ID) {
+		return fmt.Errorf("session id %q: not a valid id", x.ID)
+	}
 	b, err := json.MarshalIndent(x, "", "  ")
 	if err != nil {
 		return err
 	}
 	p := filepath.Join(s.Dir(x.ID), "session.json")
 	tmp := p + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o644); err != nil {
+	if err := os.WriteFile(tmp, b, 0o600); err != nil {
 		return err
 	}
 	return os.Rename(tmp, p)
 }
 
 func (s *Store) Get(id string) (*Session, error) {
+	if !ValidID(id) {
+		return nil, errNoSession(id)
+	}
 	b, err := os.ReadFile(filepath.Join(s.Dir(id), "session.json"))
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return nil, fmt.Errorf("no session %q", id)
+			return nil, errNoSession(id)
 		}
 		return nil, err
 	}
 	var x Session
 	if err := json.Unmarshal(b, &x); err != nil {
 		return nil, fmt.Errorf("session %s: %w", id, err)
+	}
+	if x.ID != id { // a record is only ever the one of its own folder: Save writes under the ID inside it
+		return nil, errNoSession(id)
 	}
 	x.normalize()
 	return &x, nil
@@ -231,6 +261,9 @@ func (s *Store) Prune(maxAge time.Duration) (int, error) {
 // Update re-reads the session, applies fn and saves it, all under the session's record lock, so two processes (the
 // panel and an agent's CLI) changing the same session never write over each other's change.
 func (s *Store) Update(id string, fn func(*Session) error) (*Session, error) {
+	if !ValidID(id) {
+		return nil, errNoSession(id)
+	}
 	unlock, err := lockFile(filepath.Join(s.Dir(id), ".record.lock"), true)
 	if err != nil {
 		return nil, err
@@ -254,6 +287,9 @@ func (e ErrBusy) Error() string { return fmt.Sprintf("session %s is busy: %s", e
 // Begin takes the session's operation lock for op (build, screenshot, app actions...): one operation at a time per
 // session, across processes. It does not wait: a second caller gets ErrBusy naming the running operation.
 func (s *Store) Begin(id, op string) (func(), error) {
+	if !ValidID(id) {
+		return nil, errNoSession(id)
+	}
 	p := filepath.Join(s.Dir(id), ".op.lock")
 	unlock, err := lockFile(p, false)
 	if err != nil {
@@ -263,6 +299,6 @@ func (s *Store) Begin(id, op string) (func(), error) {
 		}
 		return nil, err
 	}
-	_ = os.WriteFile(p+".info", []byte(fmt.Sprintf("%s (pid %d) since %s", op, os.Getpid(), time.Now().UTC().Format(time.RFC3339))), 0o644)
+	_ = os.WriteFile(p+".info", []byte(fmt.Sprintf("%s (pid %d) since %s", op, os.Getpid(), time.Now().UTC().Format(time.RFC3339))), 0o600)
 	return func() { _ = os.Remove(p + ".info"); unlock() }, nil
 }

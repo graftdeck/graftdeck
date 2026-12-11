@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -104,7 +105,8 @@ func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
 		badRequest(w, "body: "+err.Error())
 		return
 	}
-	if _, err := s.Manager.Backend(req.Backend); err != nil {
+	eng, err := s.Manager.Backend(req.Backend)
+	if err != nil {
 		fail(w, err)
 		return
 	}
@@ -112,6 +114,13 @@ func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		badRequest(w, err.Error())
 		return
+	}
+	// a build for a real iPhone on an engine that installs simulator builds only: say so now, not after a boot
+	if built != nil && built.Kind == "app" {
+		if err := s.Manager.DeviceBuildProblem(eng, path.Base(built.App), built.Platform); err != nil {
+			badRequest(w, err.Error())
+			return
+		}
 	}
 	if req.Device == "" {
 		req.Device = s.DefaultDev

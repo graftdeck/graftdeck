@@ -308,6 +308,36 @@ func (m *Manager) SetPrebuilt(id, rel, bundleID string) error {
 }
 
 // Run copies the project, builds it for the simulator, installs and launches it. The build log is kept.
+// DeviceBuildProblem says why an app built for a real iPhone cannot run on this engine, naming the engines that can;
+// nil when the app is not a device build or the engine converts one.
+func (m *Manager) DeviceBuildProblem(b backend.Backend, app, platform string) error {
+	if platform != "device" {
+		return nil
+	}
+	if r, ok := b.(backend.DeviceBuildRunner); ok && r.RunsDeviceBuilds() {
+		return nil
+	}
+	can := []string{}
+	for n, o := range m.Backends {
+		if r, ok := o.(backend.DeviceBuildRunner); ok && r.RunsDeviceBuilds() {
+			can = append(can, n)
+		}
+	}
+	sort.Strings(can)
+	msg := fmt.Sprintf("%s is built for a real iPhone, and %s installs only apps built for the simulator. Build it for the simulator (Xcode: an iOS Simulator destination), or upload the project", nameOr(app, "this app"), b.Name())
+	if len(can) > 0 {
+		msg += ", or open it on " + strings.Join(can, " or ") + ", which converts device builds"
+	}
+	return errors.New(msg + ".")
+}
+
+func nameOr(s, or string) string {
+	if s == "" {
+		return or
+	}
+	return s
+}
+
 func (m *Manager) Run(ctx context.Context, actor store.Actor, id, scheme string, out io.Writer) (backend.BuildResult, error) {
 	o, err := m.begin(id, "run", actor)
 	if err != nil {
@@ -315,6 +345,18 @@ func (m *Manager) Run(ctx context.Context, actor store.Actor, id, scheme string,
 	}
 	defer o.done()
 	s, l := o.s, o.l
+	if rel, _ := s.Stats[StatPrebuiltApp].(string); rel != "" { // a device build on an engine that cannot install one
+		platform, _ := s.Stats[StatAppPlatform].(string)
+		if platform == "" && s.Project != "" {
+			if ai, err := projects.ReadAppInfo(filepath.Join(s.Project, filepath.FromSlash(rel))); err == nil {
+				platform = ai.Platform
+			}
+		}
+		if err := m.DeviceBuildProblem(o.b, path.Base(rel), platform); err != nil {
+			l.Error("app not installed", "event", "app.install", "ok", false, "err", err.Error(), "reason", "device_build")
+			return backend.BuildResult{}, err
+		}
+	}
 	logName := fmt.Sprintf("build-%s.log", time.Now().UTC().Format("150405"))
 	logFile, _ := os.Create(filepath.Join(m.Store.Dir(id), "logs", logName))
 	defer logFile.Close()

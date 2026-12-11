@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -112,5 +113,41 @@ func TestStaleFindsDeadWorkers(t *testing.T) {
 	}
 	if len(l) != 1 || l[0].ID != dead.ID {
 		t.Fatalf("stale %d sessions, want only the dead worker's", len(l))
+	}
+}
+
+// A session id is one name inside the sessions folder; the store refuses anything else in every entry point, and a
+// record is only the one of its own folder.
+func TestSessionIDsStayInsideTheSessionsFolder(t *testing.T) {
+	st, _ := New(t.TempDir())
+	for _, id := range []string{"../x", "..", ".hidden", "a/b", `a\b`, "", "x y", "/etc"} {
+		if ValidID(id) {
+			t.Errorf("%q is a valid id", id)
+		}
+		if _, err := st.Get(id); err == nil {
+			t.Errorf("Get(%q) worked", id)
+		}
+		if _, err := st.Update(id, func(*Session) error { return nil }); err == nil {
+			t.Errorf("Update(%q) worked", id)
+		}
+		if _, err := st.Begin(id, "x"); err == nil {
+			t.Errorf("Begin(%q) worked", id)
+		}
+		if err := st.Create(&Session{ID: id}); err == nil {
+			t.Errorf("Create(%q) worked", id)
+		}
+	}
+	if !ValidID(NewID()) {
+		t.Fatal("a generated id is not valid")
+	}
+	// the files are Graftdeck's own: nobody else on the machine reads them
+	x := &Session{ID: NewID()}
+	if err := st.Create(x); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{st.Dir(x.ID), filepath.Join(st.Dir(x.ID), "session.json")} {
+		if fi, err := os.Stat(p); err != nil || fi.Mode().Perm()&0o077 != 0 {
+			t.Errorf("%s: mode %v %v", p, fi.Mode().Perm(), err)
+		}
 	}
 }

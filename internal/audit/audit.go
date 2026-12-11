@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"os"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 )
@@ -29,12 +30,31 @@ type Log struct {
 	mu      sync.Mutex
 }
 
+// MaxText is the longest value an entry keeps (longer ones are cut and marked); maxLine the longest line Query reads.
+const (
+	MaxText = 300
+	maxLine = 1 << 20
+)
+
+func capText(s string) string {
+	if len(s) <= MaxText {
+		return s
+	}
+	return strings.ToValidUTF8(s[:MaxText], "") + "…"
+}
+
 func (l *Log) Add(e Entry) error {
 	if l == nil || l.Path == "" {
 		return nil
 	}
 	if e.Time.IsZero() {
 		e.Time = time.Now().UTC()
+	}
+	// values can come from a visitor (the e-mail of a failed sign-in): kept short, so nobody can rotate the history
+	// away with a few large requests
+	e.Target, e.Name = capText(e.Target), capText(e.Name)
+	for k, v := range e.Detail {
+		e.Detail[k] = capText(v)
 	}
 	b, err := json.Marshal(e)
 	if err != nil {
@@ -71,12 +91,17 @@ func (l *Log) Query(org string, limit int) ([]Entry, error) {
 		if err != nil {
 			continue
 		}
-		sc := bufio.NewScanner(f)
-		sc.Buffer(make([]byte, 64<<10), 1<<20)
-		for sc.Scan() {
-			var e Entry
-			if json.Unmarshal(sc.Bytes(), &e) == nil && (org == "" || e.Org == org) {
-				out = append(out, e)
+		rd := bufio.NewReader(f)
+		for {
+			line, err := rd.ReadBytes('\n') // a line of any length: one too long to use is skipped, the rest still read
+			if len(line) > 0 && len(line) <= maxLine {
+				var e Entry
+				if json.Unmarshal(line, &e) == nil && (org == "" || e.Org == org) {
+					out = append(out, e)
+				}
+			}
+			if err != nil {
+				break
 			}
 		}
 		f.Close()

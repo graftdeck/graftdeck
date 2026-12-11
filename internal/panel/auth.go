@@ -49,6 +49,12 @@ func principalOf(r *http.Request) identity.Principal {
 	return p
 }
 
+// maxEmail is the longest address there is (RFC 5321); maxPassword bounds the work a sign-in costs.
+const (
+	maxEmail    = 254
+	maxPassword = 1024
+)
+
 // onThisMachine: the request was made on the machine itself, not passed on by a proxy that runs there (a proxy adds
 // a forwarding header, and then the caller is whoever it forwarded for).
 func onThisMachine(r *http.Request) bool {
@@ -364,6 +370,10 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ip, email := s.clientIP(r), strings.ToLower(strings.TrimSpace(req.Email))
+	if len(email) > maxEmail || len(req.Password) > maxPassword {
+		writeError(w, http.StatusBadRequest, "e-mail or password too long")
+		return
+	}
 	keys := []string{"ip:" + ip, "email:" + email}
 	if d := s.limits.wait(keys...); d > 0 {
 		tooMany(w, d)

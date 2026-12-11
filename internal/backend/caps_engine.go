@@ -100,3 +100,10 @@ type Capacity struct {
 type CapacityReporter interface {
 	Capacity(ctx context.Context) (Capacity, error)
 }
+
+// DeviceBuildRunner is an engine that installs an app built for a real iPhone (iphoneos) by converting it for its
+// simulator, as x86sim does. An engine without it installs simulator builds only: Apple's own simulator refuses a
+// device build ("Needs to Be Updated", seen on xnulinux 11 Dec 2026), so a session refuses one before it boots.
+type DeviceBuildRunner interface {
+	RunsDeviceBuilds() bool
+}

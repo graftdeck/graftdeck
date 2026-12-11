@@ -163,6 +163,10 @@ func (x *X86Sim) Boot(ctx context.Context, d Device) error {
 	return err
 }
 
+// RunsDeviceBuilds: x86sim converts an app built for a real iPhone at install (its `install` says "a device build:
+// install converts it for the simulator").
+func (x *X86Sim) RunsDeviceBuilds() bool { return true }
+
 // ErrBootGaveUp: the engine stopped starting a device before it reached its home screen.
 type ErrBootGaveUp struct {
 	Device string
@@ -277,7 +281,7 @@ func (x *X86Sim) Build(ctx context.Context, sessionID string, _ Device, remoteDi
 	if res.App == "" {
 		return res, errors.New("x86sim dev build printed no product path")
 	}
-	out, _, err := x.sh(ctx, "/usr/bin/python3 -c 'import plistlib,sys;print(plistlib.load(open(sys.argv[1],\"rb\"))[\"CFBundleIdentifier\"])' '"+res.App+"/Info.plist'", nil, nil)
+	out, _, err := x.sh(ctx, "/usr/bin/python3 -c 'import plistlib,sys;print(plistlib.load(open(sys.argv[1],\"rb\"))[\"CFBundleIdentifier\"])' "+shellQuote(res.App+"/Info.plist"), nil, nil)
 	res.BundleID = strings.TrimSpace(out)
 	return res, err
 }

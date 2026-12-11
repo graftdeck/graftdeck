@@ -14,7 +14,7 @@ var errLocked = errors.New("locked")
 // process (or another open file in this one) holds it. The lock goes away with the process, so a crash never leaves a
 // session locked.
 func lockFile(path string, wait bool) (func(), error) {
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o644)
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return nil, err
 	}

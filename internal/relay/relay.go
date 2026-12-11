@@ -39,13 +39,19 @@ func New(target *url.URL, frameAncestors []string, opts ...Option) http.Handler 
 	}
 	p := httputil.NewSingleHostReverseProxy(target)
 	p.FlushInterval = -1 // stream answers (server-sent events, MCP's event stream) without buffering
+	direct := p.Director
+	p.Director = func(r *http.Request) {
+		direct(r)
+		DropPanelCookies(r.Header)
+	}
 	p.ModifyResponse = func(r *http.Response) error {
 		Reframe(r.Header, frameAncestors)
+		DropPanelSetCookies(r.Header)
 		return nil
 	}
 	p.ErrorHandler = func(w http.ResponseWriter, r *http.Request, err error) {
 		l.Warn("relay failed", "event", "relay.error", "method", r.Method, "path", r.URL.Path, "err", err.Error())
-		http.Error(w, "the device server does not answer: "+err.Error(), http.StatusBadGateway)
+		http.Error(w, "the device server does not answer", http.StatusBadGateway)
 	}
 	h := logRequests(l, p)
 	if o.viewer.Path == "" {
@@ -63,6 +69,46 @@ func New(target *url.URL, frameAncestors []string, opts ...Option) http.Handler 
 		}
 		h.ServeHTTP(w, r)
 	})
+}
+
+// PanelCookie is the prefix of the panel's own cookies. Browsers send a host's cookies to every port of it, so the
+// relay (another port of the panel's host) receives the panel's sign-in cookie with each request.
+const PanelCookie = "graftdeck_"
+
+// DropPanelCookies removes the panel's cookies from a request before it goes to the device server: that server is an
+// engine's, and a panel sign-in is not its to see.
+func DropPanelCookies(h http.Header) {
+	all := h.Values("Cookie")
+	if len(all) == 0 {
+		return
+	}
+	h.Del("Cookie")
+	for _, line := range all {
+		keep := []string{}
+		for _, c := range strings.Split(line, ";") {
+			if name, _, _ := strings.Cut(strings.TrimSpace(c), "="); name != "" && !strings.HasPrefix(name, PanelCookie) {
+				keep = append(keep, strings.TrimSpace(c))
+			}
+		}
+		if len(keep) > 0 {
+			h.Add("Cookie", strings.Join(keep, "; "))
+		}
+	}
+}
+
+// DropPanelSetCookies removes a device server's cookies that carry the panel's names: on the same host they would
+// replace the panel's own sign-in.
+func DropPanelSetCookies(h http.Header) {
+	all := h.Values("Set-Cookie")
+	if len(all) == 0 {
+		return
+	}
+	h.Del("Set-Cookie")
+	for _, c := range all {
+		if name, _, _ := strings.Cut(strings.TrimSpace(c), "="); !strings.HasPrefix(name, PanelCookie) {
+			h.Add("Set-Cookie", c)
+		}
+	}
 }
 
 // Reframe drops X-Frame-Options and sets frame-ancestors in Content-Security-Policy to the given origins (keeping the

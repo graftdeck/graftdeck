@@ -137,6 +137,24 @@ func (s *Server) clientInfo(ctx context.Context, id string) (name string, redire
 
 // fetchCIMD reads a client's metadata document: https only, public addresses only (no loopback, private or link-local
 // targets), 5 s, 64 KB, no redirects; cached 10 minutes.
+// maxCIMD bounds the cache of client metadata documents.
+const maxCIMD = 256
+
+// cgnat is 100.64.0.0/10: shared address space, where NetBird and Tailscale give their peers addresses.
+var cgnat = &net.IPNet{IP: net.IPv4(100, 64, 0, 0), Mask: net.CIDRMask(10, 32)}
+
+// publicIP: an address on the public internet, the only kind client metadata is fetched from.
+func publicIP(ip net.IP) bool {
+	if ip == nil || ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() ||
+		ip.IsMulticast() || ip.IsInterfaceLocalMulticast() {
+		return false
+	}
+	if v4 := ip.To4(); v4 != nil && (cgnat.Contains(v4) || v4[0] == 0 || v4[0] >= 240 || (v4[0] == 198 && v4[1]&0xfe == 18) || (v4[0] == 192 && v4[1] == 0 && v4[2] == 0)) {
+		return false // shared, "this network", reserved, benchmarking, IETF protocol assignments
+	}
+	return true
+}
+
 func (s *Server) fetchCIMD(ctx context.Context, id string) (string, []string, error) {
 	u, err := url.Parse(id)
 	if err != nil || u.Scheme != "https" || u.Path == "" || u.Path == "/" || u.Fragment != "" || u.User != nil {
@@ -150,13 +168,12 @@ func (s *Server) fetchCIMD(ctx context.Context, id string) (string, []string, er
 	s.oauth.mu.Unlock()
 	dialer := &net.Dialer{Timeout: 5 * time.Second, Control: func(_, address string, _ syscall.RawConn) error {
 		host, _, _ := net.SplitHostPort(address)
-		ip := net.ParseIP(host)
-		if ip == nil || ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() || ip.IsMulticast() {
+		if !publicIP(net.ParseIP(host)) {
 			return fmt.Errorf("refusing to fetch client metadata from %s", host)
 		}
 		return nil
 	}}
-	hc := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{DialContext: dialer.DialContext, TLSHandshakeTimeout: 5 * time.Second},
+	hc := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{DialContext: dialer.DialContext, TLSHandshakeTimeout: 5 * time.Second, DisableKeepAlives: true},
 		CheckRedirect: func(*http.Request, []*http.Request) error { return errors.New("redirects are not followed") }}
 	if s.CIMDClient != nil {
 		hc = s.CIMDClient
@@ -164,8 +181,9 @@ func (s *Server) fetchCIMD(ctx context.Context, id string) (string, []string, er
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, id, nil)
 	req.Header.Set("Accept", "application/json")
 	resp, err := hc.Do(req)
-	if err != nil {
-		return "", nil, fmt.Errorf("client metadata: %v", err)
+	if err != nil { // the cause stays in the log: the page is public, and dial errors describe the network
+		s.log.Info("client metadata not fetched", "event", "oauth.cimd", "client", id, "err", err.Error())
+		return "", nil, errors.New("client metadata could not be fetched from the client_id URL")
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != 200 {
@@ -188,7 +206,7 @@ func (s *Server) fetchCIMD(ctx context.Context, id string) (string, []string, er
 		}
 	}
 	s.oauth.mu.Lock()
-	if s.oauth.cimd == nil {
+	if s.oauth.cimd == nil || len(s.oauth.cimd) >= maxCIMD { // filled from a public page: bounded
 		s.oauth.cimd = map[string]cimdDoc{}
 	}
 	s.oauth.cimd[id] = cimdDoc{name: doc.Name, redirects: doc.RedirectURIs, fetched: time.Now()}

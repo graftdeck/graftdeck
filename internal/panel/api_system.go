@@ -127,6 +127,9 @@ func (s *Server) options(w http.ResponseWriter, r *http.Request) {
 	for _, n := range s.Manager.Names() {
 		b, _ := s.Manager.Backend(n)
 		e := map[string]any{"name": n, "default": n == s.Manager.Default, "models": []string{}, "runtimes": []any{}}
+		if dr, ok := b.(backend.DeviceBuildRunner); ok && dr.RunsDeviceBuilds() {
+			e["device_builds"] = true // it installs apps built for a real iPhone (the dialog picks it for one)
+		}
 		if tc, ok := s.backendToolchain(n, b).Val.(backend.ToolchainInfo); ok && len(tc.Runtimes) > 0 {
 			e["runtime_note"] = tc.Runtimes[0].Name // the engine picks its newest runtime for a new device
 		}

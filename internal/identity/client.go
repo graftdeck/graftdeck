@@ -157,6 +157,9 @@ func (s *Store) RefreshOAuth(refresh, client string, accessTTL, refreshTTL time.
 			return "", "", Token{}, errors.New("the account is no longer in that organization")
 		}
 	}
+	// the person approved the agent for a period: a refresh renews the tokens within it, never beyond its end
+	left := old.RefreshExpires.Sub(s.Now())
+	refreshTTL, accessTTL = min(refreshTTL, left), min(accessTTL, left)
 	return s.CreateOAuthToken(old.Org, old.User, old.Client, old.Label, old.Audience, old.Role, accessTTL, refreshTTL)
 }
 

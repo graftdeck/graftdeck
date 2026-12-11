@@ -78,8 +78,11 @@ func Register(s *Server, d Deps) {
 		if err != nil {
 			return "", err
 		}
-		if control && !c.Drives(x.Org, x.Owner) || !control && !c.Sees(x.Org, x.Owner) {
-			return "", fmt.Errorf("session %s is not yours to %s (opened by %s:%s)", id, map[bool]string{true: "drive", false: "see"}[control], x.Actor.Kind, x.Actor.Name)
+		if !c.Sees(x.Org, x.Owner) { // another organization's session: the same answer as for an id that does not exist
+			return "", fmt.Errorf("no session %q", id)
+		}
+		if control && !c.Drives(x.Org, x.Owner) {
+			return "", fmt.Errorf("session %s is not yours to drive (opened by %s:%s)", id, x.Actor.Kind, x.Actor.Name)
 		}
 		return id, nil
 	}
@@ -438,7 +441,7 @@ func Register(s *Server, d Deps) {
 			return []Content{JSON(out)}, nil
 		}})
 
-	s.Add(Tool{Name: "devices_list", ReadOnly: true, Team: true, Description: "Every backend's simulators: state, CPU, memory, and the session that owns each.",
+	s.Add(Tool{Name: "devices_list", ReadOnly: true, Admin: true, Description: "Every backend's simulators: state, CPU, memory, and the session that owns each.",
 		Schema: Object(map[string]any{}),
 		Run: func(ctx context.Context, c Caller, a map[string]any) ([]Content, error) {
 			owner := map[string]string{}
@@ -549,7 +552,7 @@ func Register(s *Server, d Deps) {
 			return []Content{JSON(map[string]any{"folder": d.XcodesDir, "xips": xs})}, nil
 		}})
 
-	s.Add(Tool{Name: "logs_query", ReadOnly: true, Team: true, Description: "Graftdeck's own log (every component), newest first, filtered.",
+	s.Add(Tool{Name: "logs_query", ReadOnly: true, Admin: true, Description: "Graftdeck's own log (every component), newest first, filtered.",
 		Schema: Object(map[string]any{"q": P("string", "text to find"), "level": P("string", "lowest level: DEBUG, INFO, WARN, ERROR"),
 			"component": P("string", "e.g. session, panel, relay, mcp, backend.x86sim"), "session": P("string", "one session's lines"),
 			"limit": P("integer", "at most N lines (default 100)")}),

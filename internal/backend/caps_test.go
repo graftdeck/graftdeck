@@ -311,7 +311,8 @@ func TestServeRevokeHubLinks(t *testing.T) {
 func TestScopeBatch(t *testing.T) {
 	x := NewX86Sim([]string{"true"}, []string{"bash", "-c"}, t.TempDir(), time.Minute)
 	x.DenyTools = []string{"sim_erase", "sim_delete"}
-	steps, err := x.scopeBatch([]any{map[string]any{"tool": "tap", "target": "OK", "phone": "someone-else"}, map[string]any{"tool": "snapshot"}})
+	offered := map[string]bool{"tap": true, "snapshot": true}
+	steps, err := x.scopeBatch([]any{map[string]any{"tool": "tap", "target": "OK", "phone": "someone-else"}, map[string]any{"tool": "snapshot"}}, offered)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -321,10 +322,12 @@ func TestScopeBatch(t *testing.T) {
 	for _, bad := range []any{
 		[]any{map[string]any{"tool": "tap"}, map[string]any{"tool": "sim_erase"}},
 		[]any{map[string]any{"tool": "batch"}},
+		// a tool no deny rule names but Graftdeck does not offer (an engine-wide one): refused all the same
+		[]any{map[string]any{"tool": "tap"}, map[string]any{"tool": "server_settings"}},
 		[]any{"tap"},
 		"tap",
 	} {
-		if _, err := x.scopeBatch(bad); err == nil {
+		if _, err := x.scopeBatch(bad, offered); err == nil {
 			t.Fatalf("accepted %v", bad)
 		}
 	}

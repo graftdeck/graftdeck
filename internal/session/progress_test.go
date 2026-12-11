@@ -110,11 +110,16 @@ func TestLaunchCheckOffOrUnableLeavesTheLaunchAsReported(t *testing.T) {
 	}
 }
 
+// deviceBuilds is an engine that converts builds for a real iPhone at install, as x86sim does.
+type deviceBuilds struct{ *stateBackend }
+
+func (deviceBuilds) RunsDeviceBuilds() bool { return true }
+
 // An uploaded build for a real iPhone that cannot load a framework: the error says what to do about it.
 func TestCrashOfADeviceBuildSaysWhatToUpload(t *testing.T) {
-	b := &stateBackend{fakeBackend: &fakeBackend{}, state: backend.AppState{Installed: true,
+	sb := &stateBackend{fakeBackend: &fakeBackend{}, state: backend.AppState{Installed: true,
 		LastExit: &backend.AppExit{How: "SIGABRT", Reason: "dyld: Library not loaded: /System/Library/Frameworks/MetalFX.framework/MetalFX"}}}
-	m := newTestManager(t, b)
+	m := newTestManager(t, deviceBuilds{sb})
 	m.LaunchCheck = time.Millisecond
 	proj := t.TempDir()
 	app := filepath.Join(proj, "Payload", "Hello.app")
@@ -140,7 +145,7 @@ func TestCrashOfADeviceBuildSaysWhatToUpload(t *testing.T) {
 		t.Fatalf("platform not recorded: %v", got.Stats)
 	}
 	// a crash that is not about a missing library gets no such advice
-	b.state.LastExit.Reason = "Fatal error: unexpectedly found nil"
+	sb.state.LastExit.Reason = "Fatal error: unexpectedly found nil"
 	if _, err := m.Run(context.Background(), agent, s.ID, "", io.Discard); err == nil || strings.Contains(err.Error(), "real iPhone") {
 		t.Fatalf("other crash: %v", err)
 	}
@@ -270,5 +275,36 @@ func TestProgressOfARealRun(t *testing.T) {
 	}
 	if _, err := m.Progress("nope"); err == nil {
 		t.Fatal("a session that does not exist has progress")
+	}
+}
+
+// An engine that installs simulator builds only refuses an app built for a real iPhone before installing it (an agent
+// reaches Run without the panel's check), and says what to do instead.
+func TestRunRefusesADeviceBuildWhereTheEngineCannotInstallIt(t *testing.T) {
+	fb := &fakeBackend{}
+	m := newTestManager(t, fb)
+	proj := t.TempDir()
+	app := filepath.Join(proj, "Payload", "Hello.app")
+	os.MkdirAll(app, 0o755)
+	plist, err := os.ReadFile(filepath.Join("..", "projects", "testdata", "Info.device.bin.plist"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(filepath.Join(app, "Info.plist"), plist, 0o644)
+	s, err := m.Up(context.Background(), agent, "", backend.Target{}, proj)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.SetPrebuilt(s.ID, "Payload/Hello.app", "dev.graftdeck.hello"); err != nil {
+		t.Fatal(err)
+	}
+	_, err = m.Run(context.Background(), agent, s.ID, "", io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "Hello.app is built for a real iPhone") || !strings.Contains(err.Error(), "installs only apps built for the simulator") {
+		t.Fatalf("run: %v", err)
+	}
+	for _, c := range fb.got() {
+		if c == "install" || c == "launch" {
+			t.Fatalf("the engine was asked to %s an app it cannot run", c)
+		}
 	}
 }

@@ -77,6 +77,8 @@ func (e *env) apps(t *testing.T, c *http.Cookie) appsAnswer {
 func TestAppLibraryListsRunsAndDeletes(t *testing.T) {
 	e := newEnv(t)
 	e.s.KeepUploads = 14 * 24 * time.Hour
+	// the library's device build runs on an engine that converts one (as x86sim does); see security_test.go for one that cannot
+	e.m.Backends["fake"] = convertingFake{&fake{}, "fake"}
 	plist, _ := os.ReadFile(filepath.Join("..", "projects", "testdata", "Info.device.bin.plist"))
 	ipa := e.sendUpload(t, e.owner, "Hello.ipa", zipWith(t, map[string][]byte{"Payload/Hello.app/Info.plist": plist}))
 	dev := e.member(t, "dev@example.com", identity.Developer)

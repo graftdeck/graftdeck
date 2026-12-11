@@ -26,10 +26,10 @@ func Init(logsDir, level, format string) error {
 	defer mu.Unlock()
 	var w io.Writer = os.Stderr
 	if logsDir != "" {
-		if err := os.MkdirAll(logsDir, 0o755); err != nil {
+		if err := os.MkdirAll(logsDir, 0o700); err != nil {
 			return err
 		}
-		f, err := os.OpenFile(filepath.Join(logsDir, "graftdeck.jsonl"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+		f, err := os.OpenFile(filepath.Join(logsDir, "graftdeck.jsonl"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 		if err != nil {
 			return err
 		}
@@ -89,7 +89,7 @@ func For(component string) *slog.Logger {
 // Session returns a logger that writes to the process log and to the session's own events.jsonl, tagged with
 // session_id and actor, so a session's history can be read on its own after it closes.
 func Session(component, sessionID, actor, sessionDir string) (*slog.Logger, func(), error) {
-	f, err := os.OpenFile(filepath.Join(sessionDir, "events.jsonl"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+	f, err := os.OpenFile(filepath.Join(sessionDir, "events.jsonl"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
 		return nil, nil, err
 	}

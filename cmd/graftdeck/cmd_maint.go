@@ -12,6 +12,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -22,6 +23,22 @@ import (
 )
 
 // ---------- update ----------
+
+// updateURLOK: releases come over https, or from this machine itself. The checksum is fetched from the same address
+// as the binary, so over plain http whoever is on the path could replace both.
+func updateURLOK(base string) error {
+	u, err := url.Parse(base)
+	if err != nil || u.Host == "" {
+		return fmt.Errorf("update address %q is not a URL", base)
+	}
+	if u.Scheme == "https" {
+		return nil
+	}
+	if ip := net.ParseIP(u.Hostname()); u.Scheme == "http" && (u.Hostname() == "localhost" || ip != nil && ip.IsLoopback()) {
+		return nil
+	}
+	return fmt.Errorf("update address %q: updates are fetched over https only (or from this machine)", base)
+}
 
 // cmdUpdate replaces this binary with the release at update.url (or --url): BASE/VERSION names the newest version,
 // BASE/graftdeck-<os>-<arch> is the binary and BASE/graftdeck-<os>-<arch>.sha256 its checksum (scripts/release.sh
@@ -63,6 +80,9 @@ func cmdUpdate(cfg config.Config, args []string) error {
 	}
 	if *base == "" {
 		return errors.New("no update address: set update.url in the configuration or pass --url BASE")
+	}
+	if err := updateURLOK(*base); err != nil {
+		return err
 	}
 	newest, err := updateGet(*base+"/VERSION", 1<<10)
 	if err != nil {
