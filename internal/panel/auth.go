@@ -51,6 +51,10 @@ func (s *Server) resolve(r *http.Request) (p identity.Principal, bearer bool, er
 		if err != nil {
 			return identity.Principal{}, true, fmt.Errorf("token: %w", err)
 		}
+		// a token from the MCP sign-in is for the MCP endpoint (and the uploads an agent sends), nothing else
+		if t.Audience == "mcp" && r.URL.Path != "/mcp" && !strings.HasPrefix(r.URL.Path, "/api/uploads") {
+			return identity.Principal{}, true, errors.New("token: this token is for the MCP endpoint only")
+		}
 		return s.Identity.ForToken(t, u), true, nil
 	}
 	if c, err := r.Cookie(sessionCookie); err == nil && c.Value != "" {
@@ -102,7 +106,9 @@ func (s *Server) guard(perm identity.Perm, mode int, next http.HandlerFunc) http
 				return
 			}
 		}
-		if r.Method != http.MethodGet && r.Method != http.MethodHead && !bearer && !s.sameOrigin(r) {
+		// the OAuth endpoints are called by MCP clients themselves (no cookie, no Origin): no cross-site risk there
+		oauthEndpoint := perm == identity.PermPublic && strings.HasPrefix(r.URL.Path, "/oauth/")
+		if r.Method != http.MethodGet && r.Method != http.MethodHead && !bearer && !oauthEndpoint && !s.sameOrigin(r) {
 			writeError(w, http.StatusForbidden, "actions are accepted only from the panel's own page ("+s.PublicURL+")")
 			return
 		}

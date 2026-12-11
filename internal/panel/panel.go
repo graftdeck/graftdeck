@@ -57,6 +57,9 @@ type Server struct {
 	KeepUploads      time.Duration   // uploads and checkouts older than this are removed (0: kept)
 	MaxXipBytes      int64           // largest Xcode .xip the library takes
 	HTTPClient       *http.Client    // for downloads (nil: http.DefaultClient)
+	CIMDClient       *http.Client    // fetches OAuth client metadata documents (nil: a guarded client; tests set one)
+	OAuthAccessTTL   time.Duration   // lifetime of an access token from the MCP sign-in (refresh tokens renew it)
+	MaxTokenDays     int             // longest lifetime of a token or an MCP sign-in
 
 	XcodesDir   string // Xcode_*.xip files
 	CacheDir    string // prepared Xcode parts
@@ -67,6 +70,7 @@ type Server struct {
 	DevicePublicURL string // the device UI relay as browsers open it ("" = no relay)
 	AllowExec       bool
 	Refresh         time.Duration
+	HealthEvery     time.Duration // how often an engine's health check may run
 
 	ConfigFile string            // the file the settings page edits
 	ConfigJSON func() any        // the effective configuration (shown read-only next to the file)
@@ -80,9 +84,11 @@ type Server struct {
 	jobs       jobs
 	routes     []routeInfo
 	limits     throttle
+	oauth      oauthState
 }
 
-const healthTTL = 30 * time.Second
+// defaultHealthEvery is used when HealthEvery is not set.
+const defaultHealthEvery = 2 * time.Minute
 
 // LoadToken reads the panel token, creating a random one (0600) the first time.
 func LoadToken(path string) (string, error) {
@@ -211,11 +217,21 @@ func (s *Server) Handler() http.Handler {
 	h("GET /api/backends/{name}/ui", identity.PermInstance, s.backendUI)
 	h("GET /api/backends/{name}/extras", identity.PermInstance, s.backendExtras)
 	h("GET /api/backends/{name}/screen", identity.PermInstance, s.hostedScreen)
+	h("GET /api/backends/{name}/log", identity.PermInstance, s.hostedLog)
 	h("POST /api/backends/{name}/links/{id}/revoke", identity.PermInstance, s.revokeBackendLink)
 	h("GET /api/config", identity.PermInstance, s.getConfig)
 	h("PUT /api/config", identity.PermInstance, s.putConfig)
 	h("POST /api/restart", identity.PermInstance, s.restart)
 	h("GET /api/logs", identity.PermInstance, s.graftdeckLog)
+	// MCP sign-in (OAuth 2.1): public discovery and token endpoints, the consent page's API for signed-in users
+	h("GET /.well-known/oauth-protected-resource", pub, s.resourceMetadata)
+	h("GET /.well-known/oauth-protected-resource/mcp", pub, s.resourceMetadata)
+	h("GET /.well-known/oauth-authorization-server", pub, s.authServerMetadata)
+	h("POST /oauth/register", pub, s.oauthRegister)
+	h("GET /oauth/authorize", pub, s.oauthAuthorize)
+	h("POST /oauth/token", pub, s.oauthToken)
+	h("POST /api/oauth/consent", in, s.oauthConsentInfo)
+	h("POST /api/oauth/decide", in, s.oauthDecide)
 	if s.MCP != nil {
 		mux.HandleFunc("POST /mcp", s.mcpAuth(s.MCP.ServeHTTP))
 		mux.HandleFunc("DELETE /mcp", s.mcpAuth(s.MCP.ServeHTTP))
@@ -264,12 +280,11 @@ func (s *Server) mcpAuth(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		p, bearer, err := s.resolve(r)
 		if !bearer || p.Kind == "" {
-			msg := "an MCP client needs a token: Authorization: Bearer <token> (Agents page)"
+			msg := "sign in: your MCP client opens the browser, or use a token from the Agents page (Authorization: Bearer <token>)"
 			if err != nil {
 				msg = err.Error()
 			}
-			w.Header().Set("WWW-Authenticate", `Bearer realm="graftdeck"`)
-			writeError(w, http.StatusUnauthorized, msg)
+			s.challenge401(w, r, msg)
 			return
 		}
 		c := mcp.Caller{P: p, DefaultOrg: s.Identity.FirstOrg()}

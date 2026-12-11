@@ -77,7 +77,11 @@ func (c *cache) forget(prefix string) {
 }
 
 func (s *Server) backendHealth(name string, b backend.Backend) cached {
-	return slow.get("health/"+name, healthTTL, func(ctx context.Context) (any, error) { return b.Health(ctx) })
+	every := s.HealthEvery
+	if every <= 0 {
+		every = defaultHealthEvery
+	}
+	return slow.get("health/"+name, every, func(ctx context.Context) (any, error) { return b.Health(ctx) })
 }
 
 func (s *Server) backendToolchain(name string, b backend.Backend) cached {
@@ -561,4 +565,27 @@ func extraFor(p identity.Principal, extra map[string]string) map[string]string {
 		return map[string]string{}
 	}
 	return extra
+}
+
+// hostedLog is the hosted system's kernel log lines (and its service journal).
+func (s *Server) hostedLog(w http.ResponseWriter, r *http.Request) {
+	b, err := s.Manager.Backend(r.PathValue("name"))
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	h, ok := b.(backend.HostedOS)
+	if !ok {
+		fail(w, backend.ErrUnsupported{Backend: b.Name(), Op: "show a hosted system's log", Why: "it runs no hosted system"})
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	defer cancel()
+	n, _ := strconv.Atoi(r.URL.Query().Get("lines"))
+	out, err := h.HostedLog(ctx, n)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	writeJSON(w, map[string]any{"log": out})
 }

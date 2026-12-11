@@ -4,11 +4,14 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -871,5 +874,162 @@ func TestXcodeLibraryAndRuntimes(t *testing.T) {
 	}
 	if code, _ := e.do(t, "DELETE", "/api/xcodes/files/Xcode_27.2.xip", nil); code != 200 {
 		t.Fatalf("delete %d", code)
+	}
+}
+
+// MCP sign-in: a client finds the authorization server from a 401, registers, the user approves on the consent
+// page, the client trades the code (PKCE, resource) for tokens, calls /mcp, refreshes; mistakes are refused.
+func TestMCPSignInWithOAuth(t *testing.T) {
+	e := newEnv(t)
+	e.s.MaxTokenDays = 30
+	nocookie := func(method, path, ctype, body string) (*http.Response, []byte) {
+		req, _ := http.NewRequest(method, e.srv.URL+path, strings.NewReader(body))
+		if ctype != "" {
+			req.Header.Set("Content-Type", ctype)
+		}
+		cl := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+		resp, err := cl.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		return resp, b
+	}
+	// 1. the challenge names the resource metadata
+	resp, _ := nocookie("POST", "/mcp", "application/json", `{"jsonrpc":"2.0","id":1,"method":"ping"}`)
+	wa := resp.Header.Get("WWW-Authenticate")
+	if resp.StatusCode != 401 || !strings.Contains(wa, `resource_metadata="`+e.srv.URL+`/.well-known/oauth-protected-resource/mcp"`) {
+		t.Fatalf("challenge %d %q", resp.StatusCode, wa)
+	}
+	_, b := nocookie("GET", "/.well-known/oauth-protected-resource/mcp", "", "")
+	var prm struct {
+		Resource string   `json:"resource"`
+		AS       []string `json:"authorization_servers"`
+	}
+	json.Unmarshal(b, &prm)
+	if prm.Resource != e.srv.URL+"/mcp" || len(prm.AS) != 1 || prm.AS[0] != e.srv.URL {
+		t.Fatalf("resource metadata %s", b)
+	}
+	_, b = nocookie("GET", "/.well-known/oauth-authorization-server", "", "")
+	var asm map[string]any
+	json.Unmarshal(b, &asm)
+	if asm["issuer"] != e.srv.URL || asm["client_id_metadata_document_supported"] != true || !strings.Contains(string(b), `"S256"`) {
+		t.Fatalf("AS metadata %s", b)
+	}
+	// 2. dynamic registration (no cookie, no Origin: a CLI)
+	resp, b = nocookie("POST", "/oauth/register", "application/json", `{"client_name":"Claude Code","redirect_uris":["http://localhost:51234/callback"]}`)
+	var reg struct {
+		ClientID string `json:"client_id"`
+	}
+	json.Unmarshal(b, &reg)
+	if resp.StatusCode != 201 || !strings.HasPrefix(reg.ClientID, "gdc_") {
+		t.Fatalf("register %d %s", resp.StatusCode, b)
+	}
+	if resp, _ := nocookie("POST", "/oauth/register", "application/json", `{"redirect_uris":["http://evil.example/cb"]}`); resp.StatusCode != 400 {
+		t.Fatalf("plain http redirect registered: %d", resp.StatusCode)
+	}
+	// 3. authorize: bad redirect shows an error, good request goes to the consent page
+	verifier := "a-very-long-verifier-string-that-is-random-enough-0123456789"
+	sum := sha256.Sum256([]byte(verifier))
+	q := url.Values{"response_type": {"code"}, "client_id": {reg.ClientID}, "redirect_uri": {"http://localhost:60000/callback"}, "state": {"xyz"},
+		"code_challenge": {base64.RawURLEncoding.EncodeToString(sum[:])}, "code_challenge_method": {"S256"}, "resource": {e.srv.URL + "/mcp"}}
+	bad := url.Values{}
+	for k, v := range q {
+		bad[k] = v
+	}
+	bad.Set("redirect_uri", "https://attacker.example/cb")
+	if resp, _ := nocookie("GET", "/oauth/authorize?"+bad.Encode(), "", ""); resp.StatusCode != 400 {
+		t.Fatalf("unregistered redirect: %d", resp.StatusCode)
+	}
+	resp, _ = nocookie("GET", "/oauth/authorize?"+q.Encode(), "", "")
+	if resp.StatusCode != 302 || !strings.HasPrefix(resp.Header.Get("Location"), "/#/authorize?") {
+		t.Fatalf("authorize %d %q", resp.StatusCode, resp.Header.Get("Location"))
+	}
+	// 4. the owner approves on the consent page (a loopback redirect on another port is the same client)
+	code, b := e.do(t, "POST", "/api/oauth/consent", map[string]any{"query": q.Encode()})
+	if code != 200 || !strings.Contains(string(b), "Claude Code") {
+		t.Fatalf("consent %d %s", code, b)
+	}
+	code, b = e.do(t, "POST", "/api/oauth/decide", map[string]any{"query": q.Encode(), "approve": true, "org": e.org, "role": "developer", "days": 7})
+	var dec struct{ Redirect string }
+	json.Unmarshal(b, &dec)
+	ru, _ := url.Parse(dec.Redirect)
+	authCodeV := ru.Query().Get("code")
+	if code != 200 || ru.Query().Get("state") != "xyz" || ru.Query().Get("iss") != e.srv.URL || authCodeV == "" {
+		t.Fatalf("decide %d %s", code, b)
+	}
+	// 5. token: a wrong verifier fails and burns the code
+	form := url.Values{"grant_type": {"authorization_code"}, "code": {authCodeV}, "client_id": {reg.ClientID}, "redirect_uri": {"http://localhost:60000/callback"},
+		"code_verifier": {"wrong"}, "resource": {e.srv.URL + "/mcp"}}
+	if resp, _ := nocookie("POST", "/oauth/token", "application/x-www-form-urlencoded", form.Encode()); resp.StatusCode != 400 {
+		t.Fatalf("wrong verifier: %d", resp.StatusCode)
+	}
+	form.Set("code_verifier", verifier)
+	if resp, _ := nocookie("POST", "/oauth/token", "application/x-www-form-urlencoded", form.Encode()); resp.StatusCode != 400 {
+		t.Fatal("a code worked after a failed try")
+	}
+	// a fresh code, the right verifier
+	_, b = e.do(t, "POST", "/api/oauth/decide", map[string]any{"query": q.Encode(), "approve": true, "org": e.org, "role": "developer", "days": 7})
+	json.Unmarshal(b, &dec)
+	ru, _ = url.Parse(dec.Redirect)
+	form.Set("code", ru.Query().Get("code"))
+	resp, b = nocookie("POST", "/oauth/token", "application/x-www-form-urlencoded", form.Encode())
+	var tok struct {
+		Access  string `json:"access_token"`
+		Refresh string `json:"refresh_token"`
+		Type    string `json:"token_type"`
+	}
+	json.Unmarshal(b, &tok)
+	if resp.StatusCode != 200 || tok.Type != "Bearer" || tok.Access == "" || tok.Refresh == "" {
+		t.Fatalf("token %d %s", resp.StatusCode, b)
+	}
+	bearer := func(tokv, path, body string) int {
+		req, _ := http.NewRequest("POST", e.srv.URL+path, strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+tokv)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+	if c := bearer(tok.Access, "/mcp", `{"jsonrpc":"2.0","id":1,"method":"ping"}`); c != 200 {
+		t.Fatalf("/mcp with the access token: %d", c)
+	}
+	// the token is for /mcp only
+	if c := bearer(tok.Access, "/api/admin/orgs", `{"name":"x"}`); c != 401 {
+		t.Fatalf("access token on the admin API: %d", c)
+	}
+	// 6. refresh rotates; the old refresh token then fails and revokes the new pair
+	rf := url.Values{"grant_type": {"refresh_token"}, "refresh_token": {tok.Refresh}, "client_id": {reg.ClientID}}
+	resp, b = nocookie("POST", "/oauth/token", "application/x-www-form-urlencoded", rf.Encode())
+	var tok2 struct {
+		Access string `json:"access_token"`
+	}
+	json.Unmarshal(b, &tok2)
+	if resp.StatusCode != 200 || tok2.Access == "" || tok2.Access == tok.Access {
+		t.Fatalf("refresh %d %s", resp.StatusCode, b)
+	}
+	if c := bearer(tok.Access, "/mcp", `{"jsonrpc":"2.0","id":1,"method":"ping"}`); c != 401 {
+		t.Fatalf("the rotated access token still works: %d", c)
+	}
+	if resp, _ := nocookie("POST", "/oauth/token", "application/x-www-form-urlencoded", rf.Encode()); resp.StatusCode != 400 {
+		t.Fatal("a refresh token worked twice")
+	}
+	if c := bearer(tok2.Access, "/mcp", `{"jsonrpc":"2.0","id":1,"method":"ping"}`); c != 401 {
+		t.Fatalf("replay did not revoke the new token: %d", c)
+	}
+	// 7. a viewer cannot approve with more than their role
+	viewer := e.member(t, "viewer@example.com", identity.Viewer)
+	_, b, _ = e.send(t, viewer, "POST", "/api/oauth/decide", map[string]any{"query": q.Encode(), "approve": true, "org": e.org, "role": "admin"})
+	json.Unmarshal(b, &dec)
+	ru, _ = url.Parse(dec.Redirect)
+	form.Set("code", ru.Query().Get("code"))
+	_, b = nocookie("POST", "/oauth/token", "application/x-www-form-urlencoded", form.Encode())
+	json.Unmarshal(b, &tok)
+	tk, _, err := e.s.Identity.CheckToken(tok.Access)
+	if err != nil || tk.Role != identity.Viewer {
+		t.Fatalf("viewer's sign-in role %q %v", tk.Role, err)
 	}
 }

@@ -130,6 +130,10 @@ type Token struct {
 	LastUsed *time.Time `json:"last_used,omitempty"`
 	Revoked  *time.Time `json:"revoked,omitempty"`
 	Client   string     `json:"client,omitempty"` // OAuth client that obtained it, if any
+	// OAuth tokens: valid only for Audience (the MCP endpoint), refreshed with a rotating refresh token.
+	Audience       string     `json:"audience,omitempty"`
+	RefreshHash    string     `json:"refresh_hash,omitempty"`
+	RefreshExpires *time.Time `json:"refresh_expires,omitempty"`
 }
 
 // Reset is a one-time link that sets a user's password (made by an instance admin or `graftdeck users reset`).

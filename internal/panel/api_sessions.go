@@ -33,7 +33,8 @@ func caps(b backend.Backend) map[string]bool {
 	_, models := b.(backend.Catalog)
 	_, ctl := b.(backend.DeviceControl)
 	_, tc := b.(backend.Toolchain)
-	return map[string]bool{"apps": apps, "devices": devs, "live": live && lv.DeviceUI() != "", "audit": audit, "applog": applog,
+	_, hosted := b.(backend.HostedOS)
+	return map[string]bool{"hosted": hosted, "apps": apps, "devices": devs, "live": live && lv.DeviceUI() != "", "audit": audit, "applog": applog,
 		"record": rec, "models": models, "device_control": ctl, "toolchain": tc}
 }
 

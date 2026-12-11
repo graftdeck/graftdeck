@@ -147,11 +147,15 @@ type Config struct {
 		AllowExec bool `json:"allow_exec"`
 		// Refresh: how often the page polls lists and metrics (Go duration).
 		Refresh string `json:"refresh"`
+		// HealthEvery: how often an engine's health check may run (it costs the engine CPU: x86sim check under
+		// emulation takes seconds); pages read the last answer in between.
+		HealthEvery string `json:"health_every"`
 	} `json:"panel"`
 
 	// Agents: tokens the owner gives agents for Graftdeck's MCP (panel > Agents).
 	Agents struct {
-		MaxTTLDays int `json:"max_ttl_days"` // longest lifetime of an agent token
+		MaxTTLDays  int    `json:"max_ttl_days"` // longest lifetime of a token or an MCP sign-in
+		OAuthAccess string `json:"oauth_access"` // lifetime of an access token from the MCP sign-in (refreshed by the client)
 	} `json:"agents"`
 
 	Uploads struct {
@@ -230,7 +234,9 @@ func Default() Config {
 	c.Retention.MaxArchiveGB = 50
 	c.Panel.Listen = "127.0.0.1:7390"
 	c.Panel.Refresh = "5s"
+	c.Panel.HealthEvery = "2m"
 	c.Agents.MaxTTLDays = 30
+	c.Agents.OAuthAccess = "8h"
 	c.Uploads.MaxMB = 4096
 	c.Uploads.MaxUnpackedMB = 8192
 	c.Uploads.MaxFiles = 200000
@@ -386,7 +392,7 @@ func (c Config) Validate() error {
 		"session.timeouts.sync": c.Session.Timeouts.Sync, "session.timeouts.build": c.Session.Timeouts.Build,
 		"session.timeouts.install": c.Session.Timeouts.Install, "session.timeouts.launch": c.Session.Timeouts.Launch,
 		"session.timeouts.screenshot": c.Session.Timeouts.Screenshot, "session.timeouts.app_action": c.Session.Timeouts.AppAction,
-		"session.timeouts.release": c.Session.Timeouts.Release, "panel.refresh": c.Panel.Refresh,
+		"session.timeouts.release": c.Session.Timeouts.Release, "panel.refresh": c.Panel.Refresh, "panel.health_every": c.Panel.HealthEvery, "agents.oauth_access": c.Agents.OAuthAccess,
 		"backend.x86sim.serve.link_ttl": c.Backend.X86Sim.Serve.LinkTTL} {
 		if _, err := time.ParseDuration(d); err != nil {
 			errs = append(errs, fmt.Sprintf("%s %q is not a duration (e.g. 90s, 5m, 2h)", name, d))

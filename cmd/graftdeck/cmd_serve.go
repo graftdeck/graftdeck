@@ -64,9 +64,10 @@ func cmdServe(cfg config.Config, _ []string) error {
 		Identity: ids, Audit: &audit.Log{Path: filepath.Join(cfg.Paths.Home, "audit.jsonl")}, SetupKey: tok, SetupKeyFile: cfg.Panel.TokenFile,
 		LegacyTokensFile: filepath.Join(cfg.Paths.Home, "agent-tokens.json"), Uploads: uploads, CheckoutsDir: cfg.Paths.Checkouts,
 		KeepUploads: time.Duration(cfg.Uploads.KeepDays) * 24 * time.Hour, MaxXipBytes: int64(cfg.Uploads.MaxXipMB) << 20,
+		MaxTokenDays: cfg.Agents.MaxTTLDays, OAuthAccessTTL: config.Dur(cfg.Agents.OAuthAccess),
 		XcodesDir: cfg.Paths.Xcodes, CacheDir: cfg.Paths.Cache, ProjectsDir: cfg.Paths.Projects, DefaultDev: cfg.Session.DefaultDevice,
 		PublicURL: cfg.Panel.PublicURL, DevicePublicURL: cfg.Panel.DevicePublicURL, AllowExec: cfg.Panel.AllowExec,
-		Refresh: config.Dur(cfg.Panel.Refresh), ConfigFile: cfgFile, ConfigJSON: func() any { return cfg }, Restart: restart,
+		Refresh: config.Dur(cfg.Panel.Refresh), HealthEvery: config.Dur(cfg.Panel.HealthEvery), ConfigFile: cfgFile, ConfigJSON: func() any { return cfg }, Restart: restart,
 		Host: host, CheckEvery: config.Dur(cfg.Session.DeviceCheck), MCP: ms.HTTP(panel.MCPIdentity), MCPServer: ms,
 		Extra: map[string]string{"home": cfg.Paths.Home, "config": cfgFile, "projects": cfg.Paths.Projects, "xcodes": cfg.Paths.Xcodes,
 			"sessions": cfg.Paths.Sessions, "logs": cfg.Paths.Logs, "mcp": cfg.Panel.PublicURL + "/mcp"}}

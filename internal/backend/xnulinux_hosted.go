@@ -19,6 +19,8 @@ type HostedOS interface {
 	HostedStatus(ctx context.Context) (HostedStatus, error)
 	// HostedScreen writes a PNG of the hosted system's screen.
 	HostedScreen(ctx context.Context, w io.Writer) error
+	// HostedLog is the last lines of the host kernel's log about the hosted system (xnu.ko and its service).
+	HostedLog(ctx context.Context, lines int) (string, error)
 }
 
 type HostedStatus struct {
@@ -170,3 +172,17 @@ func (x *XNULinux) Extras(ctx context.Context) (map[string]any, error) {
 }
 
 var _ Extras = (*XNULinux)(nil)
+
+// HostedLog reads the Linux host's kernel log lines of the hosted system (xnu.ko writes the hosted kernel's console
+// there) and, when the service runs under systemd, its journal.
+func (x *XNULinux) HostedLog(ctx context.Context, lines int) (string, error) {
+	if lines <= 0 || lines > 2000 {
+		lines = 200
+	}
+	svc := ""
+	if x.Service != "" {
+		svc = fmt.Sprintf(`; echo "--- journal of %[1]s ---"; journalctl -u %[1]s -n %[2]d --no-pager 2>&1 | tail -n %[2]d`, shellQuote(x.Service), lines)
+	}
+	cmd := fmt.Sprintf(`(sudo -n dmesg --ctime 2>/dev/null || dmesg 2>&1) | grep -i -E 'xnu|fki|darwin' | tail -n %d%s`, lines, svc)
+	return x.linuxHost(ctx, cmd, nil)
+}

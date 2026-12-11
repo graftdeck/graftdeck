@@ -140,12 +140,30 @@ function showAuth(kind, arg) {
       $("#af").onsubmit = async e => { e.preventDefault(); try {
         await api("/api/auth/reset/use", {method: "POST", body: {secret: arg, password: $("#aPw").value}}); toast("Password set: sign in", "ok"); location.hash = "#/login"; } catch (x) { authErr(x); } };
     })();
+  } else if (kind === "authorize") {
+    authCard("Connect an AI agent", "", `<div id="azInfo" class="empty"><span class="spin"></span></div>`);
+    (async () => {
+      let r; try { r = await api("/api/oauth/consent", {method: "POST", body: {query: arg}}); } catch (x) { $("#azInfo").innerHTML = `<div class="bad-text">${esc(x.message)}</div>`; return; }
+      const cur = S.me.org?.id;
+      $("#azInfo").outerHTML = `<div class="hint" style="margin-bottom:12px"><b>${esc(r.client)}</b> wants to use Graftdeck as you (${esc(S.me.user?.email || "")}): open sessions, run apps and drive its simulators.
+          ${r.loopback ? `It runs on your computer (it answers at ${esc(r.redirect_host)}). Approve only if you just started it.` : `It answers at <b>${esc(r.redirect_host)}</b>.`}</div>
+        <label class="f">In organization<select id="azO">${(r.orgs || []).map(o => `<option value="${esc(o.id)}" ${o.id === cur ? "selected" : ""}>${esc(o.name)} (${esc(o.role)})</option>`).join("")}</select></label>
+        <label class="f">With at most the role<select id="azR"><option value="viewer">viewer: watch only</option><option value="developer" selected>developer: run apps, drive its own sessions</option><option value="admin">admin: every session of the organization</option></select></label>
+        <label class="f">For<select id="azD"><option value="1">1 day</option><option value="7">7 days</option><option value="30" selected>${Math.min(30, r.max_days)} days</option></select></label>
+        <div class="row"><button class="btn ghost" type="button" id="azNo">Deny</button><span style="flex:1"></span><button class="btn primary" type="submit">Allow</button></div>
+        <div class="hint">You can revoke it at any time on the AI agents page.</div>`;
+      const decide = async approve => { try {
+        const d = await api("/api/oauth/decide", {method: "POST", body: {query: arg, approve, org: $("#azO")?.value, role: $("#azR")?.value, days: +($("#azD")?.value || 30)}});
+        $("#auth").innerHTML = `<div class="auth-card card"><h1>${approve ? "Connected" : "Denied"}</h1><div class="hint">${approve ? "Return to your agent: it is signed in." : "Nothing was shared."} You can close this tab.</div></div>`;
+        location.href = d.redirect; } catch (x) { authErr(x); } };
+      $("#af").onsubmit = e => { e.preventDefault(); decide(true); }; $("#azNo").onclick = () => decide(false);
+    })();
   } else {
     authCard("Sign in", "", field("aEmail", "E-mail", "email", 'autocomplete="username" required autofocus') + field("aPw", "Password", "password", 'autocomplete="current-password" required') +
       `<button class="btn primary wide" type="submit">Sign in</button><div class="hint" style="margin-top:12px">Forgot your password? Ask an admin of this installation for a reset link (Users page), or run <code>graftdeck users reset you@example.com</code> on its machine.</div>`);
     $("#af").onsubmit = async e => { e.preventDefault(); try {
       await api("/api/auth/login", {method: "POST", body: {email: $("#aEmail").value, password: $("#aPw").value}});
-      const next = new URLSearchParams(location.hash.split("?")[1] || "").get("next");
+      const next = new URLSearchParams(location.hash.slice(location.hash.indexOf("?") + 1)).get("next");
       location.hash = next ? "#/" + next : "#/home"; boot(); } catch (x) { authErr(x); } };
   }
 }
@@ -202,6 +220,7 @@ function route() {
   const [path] = h.split("?");
   S.route = (path || "home").split("/").map(decodeURIComponent);
   const p = S.route[0];
+  if (p === "authorize") { const q = h.slice(h.indexOf("?") + 1); if (!S.me) { location.hash = "#/login?next=" + encodeURIComponent("authorize?" + q); return; } return showAuth("authorize", q); }
   if (["invite", "reset", "setup", "login"].includes(p)) { if (p === "invite" || p === "reset") return showAuth(p, S.route[1]); if (S.me) { location.hash = "#/home"; return; } return showAuth(p); }
   if (!S.me) return boot();
   $(".app").hidden = false; $("#auth").hidden = true;
@@ -216,7 +235,7 @@ function route() {
 addEventListener("hashchange", route);
 async function boot() {
   const r0 = (location.hash.replace(/^#\/?/, "").split("/")[0] || "").split("?")[0];
-  if (r0 === "invite" || r0 === "reset") { try { S.me = await api("/api/me"); renderAccount(); } catch (e) { S.me = null; } return route(); }
+  if (r0 === "invite" || r0 === "reset" || r0 === "authorize") { try { S.me = await api("/api/me"); renderAccount(); } catch (e) { S.me = null; } return route(); }
   let st; try { st = await api("/api/auth/state"); } catch (e) { $("#auth").hidden = false; $("#auth").innerHTML = `<div class="auth-card card"><h1>Graftdeck is not answering</h1><div class="hint">${esc(e.message)}</div></div>`; return; }
   S.name = st.name;
   if (st.setup_needed) return showAuth("setup");
@@ -284,7 +303,7 @@ async function runDialog(withApp) {
   const multi = o.backends.length > 1;
   m.querySelector(".card").innerHTML = `<h2>${withApp ? "Run an app" : "Open a simulator"}</h2>
     ${withApp ? `<div class="srcs" role="radiogroup" aria-label="Where the app comes from">${(o.sources || [{id: "server", label: "A project on the server"}]).map((s, i) =>
-      `<label class="src"><input type="radio" name="src" value="${esc(s.id)}" ${i === 0 ? "checked" : ""}><span><b>${esc(s.label)}</b><small>${esc(s.hint || "")}</small></span></label>`).join("")}</div>
+      `<label class="srccard"><input type="radio" name="src" value="${esc(s.id)}" ${i === 0 ? "checked" : ""}><span><b>${esc(s.label)}</b><small>${esc(s.hint || "")}</small></span></label>`).join("")}</div>
       <div id="srcBox"></div>` : ""}
     <div class="grid g2">
       <label class="f">Device<select id="rdD"></select></label>
@@ -822,23 +841,31 @@ function toolchainCard(name, tc) {
 }
 
 // ---------- backends ----------
+// What an engine's own console is for (shown on its card): Graftdeck covers everyday work; the console is for the
+// engine's own settings.
+const CONSOLE_USE = {
+  x86sim: "x86sim's own panel: every device on the machine, pre-translation, feature sets, GPU and memory per device, limits, pools, its Apple Account sign-in (only from a browser on its machine) and its updates. Everyday work (running apps, live screens, agents) does not need it.",
+  xnulinux: "The hosted macOS itself: its screen, the module and service state, the host kernel's log about it. Watch only: Graftdeck cannot type or click into it yet (xnulinux's input path showed no effect when tried)."};
 function pageBackends() {
   const one = S.route[1];
-  $("#subtitle").textContent = one ? one : "the engines behind Graftdeck";
-  $("#page").innerHTML = `<div id="bk"></div>${one ? `<div id="bkUI"></div>` : ""}`;
+  $("#subtitle").textContent = one ? one : "the engines that run the simulators";
+  $("#page").innerHTML = `<div id="bk"></div>`;
   every(3 * R(), async () => {
     const bs = (await api("/api/backends")).filter(b => !one || b.name === one);
     $("#bk").innerHTML = `<div class="grid ${one ? "" : "g2"}">${bs.map(b => {
       const h = b.health || {}, v = h.value || {};
       return `<div class="card"><h2><a href="#/backends/${esc(b.name)}">${esc(b.name)}</a>${b.default ? ' <span class="chip">default</span>' : ""}<span class="sp"></span>${h.error ? pill("error") : pill(h.checking && !h.value ? "checking" : "ready")}</h2>
-        ${h.error ? `<div class="hint" style="color:var(--bad);margin-bottom:8px">${esc(h.error)}</div>` : ""}
+        ${h.error ? `<div class="hint bad-text" style="margin-bottom:8px">${esc(h.error)}</div>` : ""}
         <div class="kv">${Object.entries(v).map(([k, x]) => `<div>${esc(k)}</div><div>${esc(x)}</div>`).join("")}</div>
-        <div class="row" style="margin-top:10px">${Object.entries(b.caps || {}).map(([k, on]) => `<span class="chip" style="${on ? "" : "opacity:.45;text-decoration:line-through"}">${esc(k.replace("_", " "))}</span>`).join(" ")}</div>
-        <div class="row" style="margin-top:12px"><a class="btn" href="#/xcodes">Xcode &amp; runtimes</a><a class="btn" href="#/devices">Simulators</a>${b.device_ui ? `<a class="btn primary" href="#/backends/${esc(b.name)}">Open ${esc(b.name)}'s own panel</a>` : ""}</div></div>`;
+        <div class="row" style="margin-top:10px">${Object.entries(b.caps || {}).filter(([, on]) => on).map(([k]) => `<span class="chip">${esc(k.replace("_", " "))}</span>`).join(" ")}</div>
+        <div class="hint" style="margin-top:10px">${esc(CONSOLE_USE[b.name] || "")}</div>
+        <div class="row" style="margin-top:12px">${b.device_ui || b.caps?.hosted ? `<button class="btn primary" data-con="${esc(b.name)}">${svg("ext")}Open ${esc(b.name)} console</button>` : ""}
+          <a class="btn" href="#/xcodes">Xcode &amp; runtimes</a><a class="btn" href="#/devices">Simulators</a>${one ? "" : `<a class="btn ghost" href="#/backends/${esc(b.name)}">Details</a>`}</div></div>`;
     }).join("")}</div>`;
+    document.querySelectorAll("[data-con]").forEach(btn => btn.onclick = () => openConsole(btn.dataset.con, bs.find(b => b.name === btn.dataset.con)));
   });
   if (one) {
-    const ex = document.createElement("div"); ex.id = "bkEx"; $("#page").insertBefore(ex, $("#bkUI"));
+    const ex = document.createElement("div"); ex.id = "bkEx"; $("#page").appendChild(ex);
     const drawEx = async () => {
       let r; try { r = await api(`/api/backends/${encodeURIComponent(one)}/extras`); } catch (e) { ex.innerHTML = `<div class="card"><div class="hint">${esc(e.message)}</div></div>`; return; }
       const v = r.value || {};
@@ -847,42 +874,59 @@ function pageBackends() {
       if (v.check) h += `<div class="card"><h2>Host check<span class="sp"></span>${v.check.ready ? pill("ready") : pill("not ready")}</h2>${(v.check.checks || []).map(c =>
         `<div class="check"><span>${pill(c.level === "ok" ? "ok" : c.level)}</span><b>${esc(c.name)}</b><span class="muted">${esc(String(c.detail || "").replace(/\u0000/g, ""))}${c.fix ? `<div class="fx">→ ${esc(c.fix)}</div>` : ""}</span></div>`).join("")}</div>`;
       if (v.state) { const st = v.state, u = st.update || {}, a = (st.aot || {}).progress || {};
-        h += `<div class="card"><h2>Version and pre-translation</h2><div class="kv"><div>version</div><div>${esc(u.version)} (${esc(u.channel)})${u.release ? " · update available: " + esc(JSON.stringify(u.release)) : ""}${u.error ? ` · <span style="color:var(--bad)">${esc(u.error)}</span>` : ""}</div>
-          <div>self-update</div><div>${u.supported ? "supported" : "not on this install (update the package)"}</div><div>AOT image</div><div>${esc(a.state || "")} ${esc(a.message || "")}</div>
-          <div>running devices</div><div>${esc(st.running)} · ${mb(st.memory_mb)} in use</div><div>setup needed</div><div>${st.setup_needed ? "yes: open its panel's Setup page" : "no"}</div></div></div>`; }
-      if (v.links) h += `<div class="card"><h2>Access links<span class="sp"></span></h2><div class="hint" style="margin-bottom:8px">Every link into ${esc(one)}'s device UI and MCP. graftdeck makes its own (graftdeck-…) for live screens and closes them with the session.</div>${v.links.length ? `<table><tr><th>Label</th><th>Role</th><th>Device</th><th>Expires</th><th></th></tr>${v.links.map(l =>
+        h += `<div class="card"><h2>Version and pre-translation</h2><div class="kv"><div>version</div><div>${esc(u.version)} (${esc(u.channel)})${u.release ? " · update available: " + esc(JSON.stringify(u.release)) : ""}${u.error ? ` · <span class="bad-text">${esc(u.error)}</span>` : ""}</div>
+          <div>self-update</div><div>${u.supported ? "supported (from its console)" : "not on this install (update the package)"}</div><div>AOT image</div><div>${esc(a.state || "")} ${esc(a.message || "")}</div>
+          <div>running devices</div><div>${esc(st.running)} · ${mb(st.memory_mb)} in use</div><div>setup needed</div><div>${st.setup_needed ? "yes: open its console's Setup page" : "no"}</div></div></div>`; }
+      if (v.links) h += `<div class="card"><h2>Access links<span class="sp"></span></h2><div class="hint" style="margin-bottom:8px">Every link into ${esc(one)}'s device UI and MCP. Graftdeck makes its own (graftdeck-…) for live screens and closes them with the session.</div>${v.links.length ? `<table><tr><th>Label</th><th>Role</th><th>Device</th><th>Expires</th><th></th></tr>${v.links.map(l =>
         `<tr><td>${esc(l.label)}</td><td><span class="chip">${esc(l.role)}</span></td><td class="mono small">${esc(l.phone || "every device")}</td><td class="small">${l.expires ? dt(l.expires * 1000) : "never"}</td><td><button class="btn danger" data-lk="${esc(l.id)}">Revoke</button></td></tr>`).join("")}</table>` : `<div class="hint">none</div>`}</div>`;
       if (v.limits) { const L = v.limits, set = L.settings || {};
-        h += `<div class="card"><h2>Limits</h2><div class="hint" style="margin-bottom:8px">Host-wide limits and per-device caps (x86sim settings; change them in its own panel or its config).</div>
-          <table><tr><th>Setting</th><th>Value</th><th>Default</th><th>What it does</th></tr>${Object.entries(set).map(([k, x]) => `<tr><td class="mono">${esc(k)}</td><td class="mono">${esc((L.config || {})[k] ?? "")}</td><td class="mono">${esc(x.default)}</td><td class="muted small">${esc(x.tip)}</td></tr>`).join("")}</table>
-          ${Object.keys(L).filter(k => !["settings", "config", "owner"].includes(k)).map(k => `<details style="margin-top:8px"><summary>${esc(k)}</summary><pre>${esc(JSON.stringify(L[k], null, 2))}</pre></details>`).join("")}</div>`; }
-      if (v.pools) h += `<div class="card"><h2>Pools</h2>${v.pools.length ? `<pre>${esc(JSON.stringify(v.pools, null, 2))}</pre>` : `<div class="hint">No pool. A pool keeps devices booted for agents and CI (x86sim pool up N).</div>`}</div>`;
+        h += `<div class="card"><h2>Limits</h2><div class="hint" style="margin-bottom:8px">Host-wide limits and per-device caps (x86sim's settings; change them in its console).</div>
+          <table><tr><th>Setting</th><th>Value</th><th>Default</th><th>What it does</th></tr>${Object.entries(set).map(([k, x]) => `<tr><td class="mono">${esc(k)}</td><td class="mono">${esc((L.config || {})[k] ?? "")}</td><td class="mono">${esc(x.default)}</td><td class="muted small">${esc(x.tip)}</td></tr>`).join("")}</table></div>`; }
+      if (v.pools) h += `<div class="card"><h2>Pools</h2>${v.pools.length ? `<pre>${esc(JSON.stringify(v.pools, null, 2))}</pre>` : `<div class="hint">No pool. A pool keeps devices booted so sessions start in seconds.</div>`}</div>`;
       h += securityCard(one);
-      if ((v.errors || []).length) h += `<div class="card"><div class="hint" style="color:var(--bad)">${v.errors.map(esc).join("<br>")}</div></div>`;
+      if ((v.errors || []).length) h += `<div class="card"><div class="hint bad-text">${v.errors.map(esc).join("<br>")}</div></div>`;
       if (!v.hosted && !v.check && !(v.errors || []).length && r.checking) { ex.innerHTML = `<div class="card"><div class="empty"><span class="spin"></span> reading ${esc(one)}'s state…</div></div>`; return; }
       const key = JSON.stringify(v).replace(/"screen_updated":"[^"]*"/, "");
       if (ex.dataset.key === key) return;
-      ex.dataset.key = key;
-      ex.innerHTML = h;
-      ex.querySelectorAll("[data-lk]").forEach(b => b.onclick = async () => { if (!confirm("Revoke this link?")) return; try { await api(`/api/backends/${encodeURIComponent(one)}/links/${b.dataset.lk}/revoke`, {method: "POST"}); drawEx(); } catch (e) { toast(e.message, "bad"); } });
+      ex.dataset.key = key; ex.innerHTML = h;
+      ex.querySelectorAll("[data-lk]").forEach(b => b.onclick = async () => { if (!confirm("Revoke this link?")) return; try { await api(`/api/backends/${encodeURIComponent(one)}/links/${b.dataset.lk}/revoke`, {method: "POST"}); delete ex.dataset.key; drawEx(); } catch (e) { toast(e.message, "bad"); } });
       const img = $("#hostedImg");
       if (img) { const tick = () => { if (document.body.contains(img)) img.src = `/api/backends/${encodeURIComponent(one)}/screen?ts=` + Date.now(); }; tick(); S.timers.push(setInterval(tick, 2000)); }
     };
-    // the backend's state is read in the background: ask every 5 s (it redraws only when something changed)
     every(R(), drawEx);
-    (async () => {
-      const bs = await api("/api/backends");
-      if (!(bs.find(b => b.name === one) || {}).device_ui) return; // no panel of its own (xnulinux)
-      const el = $("#bkUI"); el.className = "card";
-      el.innerHTML = `<h2>${esc(one)}'s own panel</h2><div class="empty"><span class="spin"></span></div>`;
-      try {
-        const r = await api(`/api/backends/${encodeURIComponent(one)}/ui`);
-        el.innerHTML = `<h2>${esc(one)}'s own panel<span class="sp"></span><a class="btn" href="${esc(r.url)}" target="_blank" rel="noopener">${svg("ext")}New tab</a></h2>
-          <div class="hint" style="margin-bottom:8px">Every device, runtimes, pre-translation, pools and its own settings, through Graftdeck's relay. Link expires ${tm(r.expires)}.</div>
-          <iframe class="live-frame" src="${esc(r.url)}" allow="clipboard-read; clipboard-write; fullscreen" referrerpolicy="no-referrer"></iframe>`;
-      } catch (e) { el.innerHTML = `<h2>${esc(one)}'s own panel</h2><div class="empty">${esc(e.message)}</div>`; }
-    })();
   }
+}
+
+// openConsole shows an engine's own console over the whole window: x86sim's panel through Graftdeck's relay, or
+// the hosted macOS's screen with its state and log. Esc or "Back" returns.
+async function openConsole(name, b) {
+  const ov = document.createElement("div"); ov.className = "console";
+  ov.innerHTML = `<div class="conbar"><button class="btn" id="conBack">← Back to Graftdeck</button><b>${esc(name)} console</b><span class="hint" id="conHint"></span><span style="flex:1"></span><span id="conExt"></span></div><div class="conbody"><div class="empty"><span class="spin"></span></div></div>`;
+  document.body.appendChild(ov); document.body.style.overflow = "hidden";
+  const timers = [];
+  const close = () => { timers.forEach(clearInterval); ov.remove(); document.body.style.overflow = ""; removeEventListener("keydown", esc_); };
+  const esc_ = e => { if (e.key === "Escape" && !ov.querySelector("iframe:focus")) close(); };
+  addEventListener("keydown", esc_); $("#conBack", ov).onclick = close;
+  const body = ov.querySelector(".conbody");
+  if (b && b.device_ui) {
+    try {
+      const r = await api(`/api/backends/${encodeURIComponent(name)}/ui`);
+      $("#conHint", ov).textContent = "through Graftdeck's relay · link expires " + tm(r.expires);
+      $("#conExt", ov).innerHTML = `<a class="btn" href="${esc(r.url)}" target="_blank" rel="noopener">${svg("ext")}New tab</a>`;
+      body.innerHTML = `<iframe title="${esc(name)} console" src="${esc(r.url)}" allow="clipboard-read; clipboard-write; fullscreen" referrerpolicy="no-referrer"></iframe>`;
+    } catch (e) { body.innerHTML = `<div class="empty bad-text">${esc(e.message)}</div>`; }
+    return;
+  }
+  $("#conHint", ov).textContent = "the hosted macOS: watch only";
+  body.innerHTML = `<div class="hosted"><div class="screen"><img id="conImg" alt="hosted macOS screen"></div><div class="side"><div class="card"><h2>State</h2><div id="conSt"><span class="spin"></span></div></div><div class="card"><h2>Kernel log<span class="sp"></span><button class="btn ghost" id="conLR">${svg("refresh")}</button></h2><pre id="conLog" class="joblog" style="max-height:none;height:46vh"></pre></div></div></div>`;
+  const img = $("#conImg", ov);
+  const tick = () => { img.src = `/api/backends/${encodeURIComponent(name)}/screen?ts=` + Date.now(); };
+  tick(); timers.push(setInterval(tick, 1500));
+  const st = async () => { try { const r = await api(`/api/backends/${encodeURIComponent(name)}/extras`); const h = (r.value || {}).hosted || {};
+    $("#conSt", ov).innerHTML = `<div class="kv"><div>macOS</div><div>${esc(h.guest_os || "—")}</div><div>state</div><div>${h.guest_reachable ? pill("running") : pill(h.module_loaded ? "not answering" : "off")}</div><div>up</div><div>${esc(h.guest_uptime || "—")}</div>
+      <div>Linux host</div><div>${esc(h.linux_host || "")}</div><div>free memory</div><div>${mb(h.linux_mem_available_mb)} of ${mb(h.linux_mem_total_mb)}</div><div>service</div><div>${esc(h.service || "started by hand")}</div><div>screen</div><div>${esc(h.screen || "")}</div></div>`; } catch (e) { $("#conSt", ov).textContent = e.message; } };
+  const lg = async () => { try { const r = await api(`/api/backends/${encodeURIComponent(name)}/log?lines=300`); const el = $("#conLog", ov); el.textContent = r.log || "(empty)"; el.scrollTop = el.scrollHeight; } catch (e) { $("#conLog", ov).textContent = e.message; } };
+  st(); lg(); timers.push(setInterval(st, 8000)); $("#conLR", ov).onclick = lg;
 }
 
 function hostedCard(name, h) {
