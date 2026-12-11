@@ -158,7 +158,7 @@ func (x *XNULinux) Toolchain(ctx context.Context) (ToolchainInfo, error) {
 }
 
 func parseXNUToolchain(out string) (ToolchainInfo, error) {
-	ti := ToolchainInfo{Runtimes: []Runtime{}, XcodeSource: "the Xcode installed in the hosted macOS; install another there to change it"}
+	ti := ToolchainInfo{Runtimes: []Runtime{}, XcodeSource: "the Xcode installed in the hosted macOS"}
 	head, rest, _ := strings.Cut(out, "{")
 	l := strings.Split(strings.TrimSpace(head), "\n")
 	if len(l) < 5 {

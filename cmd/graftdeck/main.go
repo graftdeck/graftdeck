@@ -180,10 +180,11 @@ func cmdDoctor(cfg config.Config, _ []string) error {
 			}
 		}
 	}
+	// the folder is listed only: sessions build with each backend's own Xcode (graftdeck xcodes)
 	if l, err := xcodes.Scan(cfg.Paths.Xcodes, cfg.Paths.Cache); err == nil && len(l) > 0 {
-		add("ok", "xcodes", fmt.Sprintf("%d .xip in %s", len(l), cfg.Paths.Xcodes))
+		add("info", "xcodes", fmt.Sprintf("%d .xip in %s, listed only (not prepared); each backend's Xcode: graftdeck xcodes", len(l), cfg.Paths.Xcodes))
 	} else {
-		add("info", "xcodes", "no Xcode_*.xip in "+cfg.Paths.Xcodes+" (needed only to prepare a backend's SDK; a backend may have its own Xcode)")
+		add("info", "xcodes", "each backend brings its own Xcode: graftdeck xcodes")
 	}
 	for _, l := range out {
 		fmt.Printf("%-4s %-26s %s\n", l.mark, l.name, l.msg)
