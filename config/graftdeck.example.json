@@ -60,6 +60,7 @@
     "memory": "12g",
     "idle_timeout": "2h",
     "max_lifetime": "12h",
+    "build_tail_bytes": 6000,
     "max_concurrent": 2,
     "warm_pool": 0,
     "timeouts": {
@@ -103,10 +104,35 @@
         "bash",
         "-c"
       ],
-      "workspace": "/tmp/graftdeck/sessions",
+      "workspace": "~/.local/state/graftdeck/sessions",
       "boot_wait": "30m",
       "boot_off_grace": "90s",
       "shell_bin": "x86sim",
+      "mcp_event_bytes": 67108864,
+      "watch_tools": [
+        "aot_status",
+        "app_list",
+        "app_logs",
+        "app_state",
+        "ax_audit",
+        "ax_inspect",
+        "expect",
+        "feature_get",
+        "features_list",
+        "net_log",
+        "net_request",
+        "screenshot",
+        "sim_appinfo",
+        "sim_getenv",
+        "sim_processes",
+        "sim_screenshot",
+        "snapshot",
+        "wait_for",
+        "web_console",
+        "web_dom",
+        "web_network",
+        "web_targets"
+      ],
       "deny_tools": [
         "sim_start",
         "sim_stop",
@@ -134,7 +160,7 @@
       ],
       "serve": {
         "url": "",
-        "listen": "0.0.0.0:7380",
+        "listen": "127.0.0.1:7380",
         "tokens_file": "~/.config/x86sim/serve-tokens.json",
         "link_ttl": "2h",
         "log_file": "~/.local/state/x86sim/graftdeck-serve.log"
@@ -152,6 +178,9 @@
     "device_listen": "",
     "device_public_url": "",
     "device_viewer_path": "/graftdeck",
+    "relay_log_path_bytes": 256,
+    "relay_error_interval": "1m0s",
+    "relay_error_keys": 256,
     "device_viewer_timeout": "15s",
     "allow_exec": false,
     "refresh": "5s",
@@ -162,6 +191,7 @@
     "trusted_proxies": null
   },
   "agents": {
+    "client_info_bytes": 256,
     "max_ttl_days": 30,
     "oauth_access": "8h"
   },
@@ -176,6 +206,8 @@
     "keep_days": 14
   },
   "log": {
+    "max_bytes": 10485760,
+    "keep_files": 3,
     "level": "info",
     "format": "json"
   }

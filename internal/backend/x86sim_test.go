@@ -63,7 +63,11 @@ func TestAppPathFromBuildOutput(t *testing.T) {
 		{"empty", "", ""},
 	}
 	for _, c := range cases {
-		if got := appPathFromBuildOutput(c.out); got != c.want {
+		scan := buildProduct{limit: 6000}
+		for i := range len(c.out) {
+			scan.Write([]byte{c.out[i]})
+		}
+		if got := scan.path(); got != c.want {
 			t.Errorf("%s: got %q, want %q", c.name, got, c.want)
 		}
 	}
@@ -109,7 +113,7 @@ func TestX86SimBootFailureCarriesStartsOutput(t *testing.T) {
 // install then finds no device answering.
 func TestX86SimBootWaitsForTheHomeScreen(t *testing.T) {
 	dir := t.TempDir()
-	fake := filepath.Join(dir, "x86sim")
+	fake := filepath.Join(dir, "engine's x86sim")
 	calls := filepath.Join(dir, "calls")
 	script := "#!/bin/bash\necho \"$*\" >> " + calls + "\ncase \"$1 $3 $4\" in\n" +
 		"  \"start --wait \"*) echo starting ;;\n" +
@@ -118,13 +122,13 @@ func TestX86SimBootWaitsForTheHomeScreen(t *testing.T) {
 	if err := os.WriteFile(fake, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	x := NewX86Sim([]string{fake}, []string{"bash", "-c"}, filepath.Join(dir, "ws"), 90*time.Second)
+	x := NewX86Sim([]string{fake}, []string{"bash", "-c"}, filepath.Join(dir, "engine's workspace"), 90*time.Second)
 	x.ShellBin = fake
-	if err := x.Boot(context.Background(), Device{ID: "s1"}); err != nil {
+	if err := x.Boot(context.Background(), Device{ID: "John's phone"}); err != nil {
 		t.Fatal(err)
 	}
 	b, _ := os.ReadFile(calls)
-	if got, want := strings.TrimSpace(string(b)), "start s1 --wait 90\n--phone s1 wait home 90"; got != want {
+	if got, want := strings.TrimSpace(string(b)), "start John's phone --wait 90\n--phone John's phone wait home 90"; got != want {
 		t.Fatalf("x86sim calls:\n%s\nwant:\n%s", got, want)
 	}
 }
@@ -133,8 +137,8 @@ func TestX86SimBootWaitsForTheHomeScreen(t *testing.T) {
 // and the bundle id from what the build printed.
 func TestX86SimBuildReturnsAndFindsTheApp(t *testing.T) {
 	dir := t.TempDir()
-	ws := filepath.Join(dir, "ws")
-	app := filepath.Join(dir, "out", "HelloWorld.app")
+	ws := filepath.Join(dir, "engine's ws")
+	app := filepath.Join(ws, "s1", "out", "HelloWorld.app")
 	if err := os.MkdirAll(app, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -143,7 +147,7 @@ func TestX86SimBuildReturnsAndFindsTheApp(t *testing.T) {
 		t.Fatal(err)
 	}
 	fake := filepath.Join(dir, "x86sim")
-	script := "#!/bin/bash\n[ \"$1 $2\" = \"dev build\" ] || exit 2\n( sleep 20 ) &\necho Compiling\necho " + app + "\n"
+	script := "#!/bin/bash\n[ \"$1 $2\" = \"dev build\" ] || exit 2\n( sleep 20 ) &\necho Compiling\necho product: " + shellQuote(app) + "\nhead -c 100000 /dev/zero\n"
 	if err := os.WriteFile(fake, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -154,7 +158,7 @@ func TestX86SimBuildReturnsAndFindsTheApp(t *testing.T) {
 	x.ShellBin = fake
 	start := time.Now()
 	var log strings.Builder
-	res, err := x.Build(context.Background(), "s1", Device{ID: "d"}, filepath.Join(ws, "s1", "HelloWorld"), "HelloWorld", &log)
+	res, err := x.Build(context.Background(), "s1", Device{ID: "d"}, filepath.Join(ws, "s1", "John's app"), "HelloWorld", &log)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -7,9 +7,12 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"regexp"
 	"strings"
 	"text/tabwriter"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"graftdeck/internal/backend"
 	"graftdeck/internal/config"
@@ -32,10 +35,29 @@ func sessionArgs(name string, args []string, setup func(fs *flag.FlagSet)) (stri
 
 func actorFlag(fs *flag.FlagSet) string { return fs.Lookup("actor").Value.String() }
 
+func terminalField(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return '?'
+		}
+		return r
+	}, s)
+}
+
+// JSON already escapes C0 characters. Escape DEL and C1 without changing the decoded fields.
+var jsonControls = regexp.MustCompile(`[\x7f-\x{9f}]`)
+
 func printJSON(v any) error {
-	e := json.NewEncoder(os.Stdout)
-	e.SetIndent("", "  ")
-	return e.Encode(v)
+	b, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		return err
+	}
+	b = jsonControls.ReplaceAllFunc(b, func(p []byte) []byte {
+		r, _ := utf8.DecodeRune(p)
+		return fmt.Appendf(nil, `\u%04x`, r)
+	})
+	_, err = os.Stdout.Write(append(b, '\n'))
+	return err
 }
 
 func cmdSessions(cfg config.Config, args []string) error {
@@ -59,7 +81,7 @@ func cmdSessions(cfg config.Config, args []string) error {
 	w := tabwriter.NewWriter(os.Stdout, 2, 4, 2, ' ', 0)
 	fmt.Fprintln(w, "ID\tSTATE\tBACKEND\tACTOR\tDEVICE\tCREATED")
 	for _, s := range l {
-		fmt.Fprintf(w, "%s\t%s\t%s\t%s:%s\t%s\t%s\n", s.ID, s.State, s.Backend, s.Actor.Kind, s.Actor.Name, s.Device, s.Created.Local().Format("2006-01-02 15:04"))
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s:%s\t%s\t%s\n", terminalField(s.ID), terminalField(string(s.State)), terminalField(s.Backend), terminalField(s.Actor.Kind), terminalField(s.Actor.Name), terminalField(s.Device), s.Created.Local().Format("2006-01-02 15:04"))
 	}
 	return w.Flush()
 }
@@ -125,12 +147,12 @@ func cmdDevices(cfg config.Config, args []string) error {
 		}
 		ds, err := dl.Devices(ctx)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "%s: %v\n", n, err)
+			fmt.Fprintf(os.Stderr, "%s: %s\n", terminalField(n), terminalField(err.Error()))
 			continue
 		}
 		all[n] = ds
 		for _, d := range ds {
-			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%.0f%%\t%.0f MB\t%s\n", n, d.ID, d.Model, d.OS, d.State, d.CPUPct, d.MemoryMB, owner[n+"/"+d.ID])
+			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%.0f%%\t%.0f MB\t%s\n", terminalField(n), terminalField(d.ID), terminalField(d.Model), terminalField(d.OS), terminalField(d.State), d.CPUPct, d.MemoryMB, terminalField(owner[n+"/"+d.ID]))
 		}
 	}
 	if *asJSON {

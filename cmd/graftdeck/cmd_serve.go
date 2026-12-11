@@ -55,7 +55,7 @@ func cmdServe(cfg config.Config, _ []string) error {
 	}
 
 	uploads := newUploads(cfg)
-	ms := mcp.New(cfg.Name, version, mcp.Instructions)
+	ms := newMCPServer(cfg)
 	ms.AllowAdmin = true // installation tools need an instance admin's token
 	mcp.Register(ms, mcp.Deps{Manager: m, ConfigFile: cfgFile, LogsDir: cfg.Paths.Logs, XcodesDir: cfg.Paths.Xcodes, CacheDir: cfg.Paths.Cache,
 		ProjectsDir: cfg.Paths.Projects, DefaultDevice: cfg.Session.DefaultDevice, DevicePublicURL: cfg.Panel.DevicePublicURL, DeviceViewerPath: cfg.Panel.DeviceViewerPath,
@@ -108,7 +108,7 @@ func cmdServe(cfg config.Config, _ []string) error {
 			}
 			// the relay also serves Graftdeck's own device viewer, and the panel's live screens open it
 			viewer := relay.Viewer{Path: cfg.Panel.DeviceViewerPath, Timeout: config.Dur(cfg.Panel.DeviceViewerTimeout)}
-			servers = append(servers, &http.Server{Addr: cfg.Panel.DeviceListen, Handler: relay.New(u, []string{cfg.Panel.PublicURL, "http://" + cfg.Panel.Listen}, relay.WithViewer(viewer)),
+			servers = append(servers, &http.Server{Addr: cfg.Panel.DeviceListen, Handler: relay.New(u, []string{cfg.Panel.PublicURL, "http://" + cfg.Panel.Listen}, relay.WithViewer(viewer), relay.WithErrorLog(cfg.Panel.RelayLogPathBytes, cfg.Panel.RelayErrorKeys, config.Dur(cfg.Panel.RelayErrorInterval))),
 				ReadHeaderTimeout: 10 * time.Second})
 			srv.SetDeviceViewer(viewer.Path)
 			l.Info("relay", "event", "relay.start", "listen", cfg.Panel.DeviceListen, "target", target)
@@ -144,13 +144,21 @@ func cmdServe(cfg config.Config, _ []string) error {
 	return nil
 }
 
+func newMCPServer(cfg config.Config) *mcp.Server {
+	ms := mcp.New(cfg.Name, version, mcp.Instructions)
+	ms.BuildTailBytes = cfg.Session.BuildTailBytes
+	ms.ClientInfoBytes = cfg.Agents.ClientInfoBytes
+	ms.WatchTools = cfg.Backend.X86Sim.WatchTools
+	return ms
+}
+
 // cmdMCP serves Graftdeck's MCP on stdin/stdout for a local agent (claude mcp add Graftdeck -- Graftdeck mcp).
 func cmdMCP(cfg config.Config, args []string) error {
 	m, err := newManager(cfg)
 	if err != nil {
 		return err
 	}
-	ms := mcp.New(cfg.Name, version, mcp.Instructions)
+	ms := newMCPServer(cfg)
 	ms.AllowAdmin = os.Getenv("GRAFTDECK_MCP_ADMIN") == "1"
 	ids, err := openIdentity(cfg)
 	if err != nil {

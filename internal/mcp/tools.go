@@ -9,12 +9,15 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"graftdeck/internal/backend"
 	"graftdeck/internal/config"
 	"graftdeck/internal/hoststat"
+	"graftdeck/internal/identity"
 	"graftdeck/internal/logx"
 	"graftdeck/internal/projects"
 	"graftdeck/internal/relay"
@@ -117,14 +120,43 @@ func Register(s *Server, d Deps) {
 			return []Content{JSON(out)}, nil
 		}})
 
-	s.Add(Tool{Name: "backends", ReadOnly: true, Description: "Each backend's health check and toolchain: Xcode / SDK, simulator runtimes, setup checks, its host's CPUs and memory. Slow (it asks every backend).",
-		Schema: Object(map[string]any{}),
+	var checksMu sync.Mutex
+	type check struct {
+		done   chan struct{}
+		result []Content
+	}
+	var pending *check
+	var unchecked []map[string]any
+	for _, name := range m.Names() {
+		unchecked = append(unchecked, map[string]any{"name": name, "default": name == m.Default, "checked": false})
+	}
+	last := []Content{JSON(unchecked)}
+	s.Add(Tool{Name: "backends", ReadOnly: true, Description: "Last known backend health and toolchain. Installation admins can request a fresh check.",
+		Schema: Object(map[string]any{"fresh": P("boolean", "check every backend now (installation admin only)")}),
 		Run: func(ctx context.Context, c Caller, a map[string]any) ([]Content, error) {
+			checksMu.Lock()
+			if !Bool(a, "fresh") || !s.AllowAdmin || !c.P.Can(identity.PermInstance) {
+				result := last
+				checksMu.Unlock()
+				return result, nil
+			}
+			if p := pending; p != nil {
+				checksMu.Unlock()
+				select {
+				case <-p.done:
+					return p.result, nil
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
+			}
+			p := &check{done: make(chan struct{})}
+			pending = p
+			checksMu.Unlock()
 			var out []map[string]any
 			for _, n := range m.Names() {
 				b, _ := m.Backend(n)
 				hctx, cancel := context.WithTimeout(ctx, 90*time.Second)
-				e := map[string]any{"name": n, "default": n == m.Default}
+				e := map[string]any{"name": n, "default": n == m.Default, "checked": true}
 				h, err := b.Health(hctx)
 				e["health"] = h
 				if err != nil {
@@ -140,7 +172,13 @@ func Register(s *Server, d Deps) {
 				cancel()
 				out = append(out, e)
 			}
-			return []Content{JSON(out)}, nil
+			checksMu.Lock()
+			p.result = []Content{JSON(out)}
+			last = p.result
+			pending = nil
+			close(p.done)
+			checksMu.Unlock()
+			return p.result, nil
 		}})
 
 	s.Add(Tool{Name: "sessions_list", ReadOnly: true, Description: "Sessions, newest first: id, state (preparing, ready, lost, closing, closed, failed), backend, device, who opened it.",
@@ -287,18 +325,18 @@ func Register(s *Server, d Deps) {
 			if err != nil {
 				return nil, err
 			}
-			var log bytes.Buffer
+			log := logx.Tail{Limit: s.BuildTailBytes}
 			res, err := m.Run(ctx, who(c), id, Str(a, "scheme"), &log)
 			if err != nil {
-				return nil, fmt.Errorf("%v\n--- end of the build log ---\n%s", err, tail(log.String(), 6000))
+				return nil, fmt.Errorf("%v\n--- end of the build log ---\n%s", err, log.String())
 			}
 			return []Content{JSON(map[string]any{"running": res.BundleID, "app": res.App, "build_ms": res.Duration.Milliseconds()})}, nil
 		}})
 
-	s.Add(Tool{Name: "session_screenshot", ReadOnly: true, Description: "The session's screen as a PNG (also saved in the session's screenshots). For finding and acting on elements, device_snapshot is cheaper when the backend has it.",
+	s.Add(Tool{Name: "session_screenshot", Description: "The session's screen as a PNG (also saved in the session's screenshots). For finding and acting on elements, device_snapshot is cheaper when the backend has it.",
 		Schema: Object(map[string]any{"session": sessionArg()}, "session"),
 		Run: func(ctx context.Context, c Caller, a map[string]any) ([]Content, error) {
-			id, err := own(c, a, false)
+			id, err := own(c, a, true)
 			if err != nil {
 				return nil, err
 			}
@@ -542,7 +580,7 @@ func Register(s *Server, d Deps) {
 			return []Content{JSON(map[string]int{"sent": len(events)})}, nil
 		}})
 
-	s.Add(Tool{Name: "xcodes_list", ReadOnly: true, Description: "Xcode .xip files in the xcodes folder. Listed only: Graftdeck does not prepare them for a backend yet (status \"new\" = not prepared). The Xcode a session builds with is each backend's own: see the backends tool.",
+	s.Add(Tool{Name: "xcodes_list", ReadOnly: true, Admin: true, Description: "Xcode .xip files in the xcodes folder. Listed only: Graftdeck does not prepare them for a backend yet (status \"new\" = not prepared). The Xcode a session builds with is each backend's own: see the backends tool.",
 		Schema: Object(map[string]any{}),
 		Run: func(ctx context.Context, c Caller, a map[string]any) ([]Content, error) {
 			xs, err := xcodes.Scan(d.XcodesDir, d.CacheDir)
@@ -635,7 +673,7 @@ func Register(s *Server, d Deps) {
 					continue
 				}
 				seen[name] = true
-				out = append(out, deviceTool(m, name, def, who, own))
+				out = append(out, deviceTool(m, name, def, slices.Contains(s.WatchTools, def.Name), who, own))
 			}
 		}
 		return out
@@ -643,7 +681,7 @@ func Register(s *Server, d Deps) {
 }
 
 // deviceTool wraps a backend device tool: "phone" becomes "session" (Graftdeck fills in the session's device).
-func deviceTool(m *session.Manager, name string, def backend.ToolDef, who func(Caller) store.Actor, own func(Caller, map[string]any, bool) (string, error)) Tool {
+func deviceTool(m *session.Manager, name string, def backend.ToolDef, watchSafe bool, who func(Caller) store.Actor, own func(Caller, map[string]any, bool) (string, error)) Tool {
 	var schema map[string]any
 	_ = json.Unmarshal(def.InputSchema, &schema)
 	if schema == nil {
@@ -666,14 +704,13 @@ func deviceTool(m *session.Manager, name string, def backend.ToolDef, who func(C
 	}
 	schema["required"] = append(req, "session")
 	var ann struct {
-		ReadOnly    bool `json:"readOnlyHint"`
 		Destructive bool `json:"destructiveHint"`
 	}
 	_ = json.Unmarshal(def.Annotations, &ann)
 	tool := def.Name
-	return Tool{Name: name, Description: "[device] " + def.Description, Schema: schema, ReadOnly: ann.ReadOnly, Destructive: ann.Destructive,
+	return Tool{Name: name, Description: "[device] " + def.Description, Schema: schema, ReadOnly: watchSafe, Destructive: ann.Destructive,
 		Raw: func(ctx context.Context, c Caller, a map[string]any) (json.RawMessage, error) {
-			id, err := own(c, a, !ann.ReadOnly)
+			id, err := own(c, a, !watchSafe || deviceToolWrites(tool, a))
 			if err != nil {
 				return nil, err
 			}
@@ -685,6 +722,36 @@ func deviceTool(m *session.Manager, name string, def backend.ToolDef, who func(C
 			}
 			return m.CallDeviceTool(ctx, who(c), id, tool, args)
 		}}
+}
+
+// These optional arguments turn a read into a change on the device or engine.
+func deviceToolWrites(tool string, args map[string]any) bool {
+	var key string
+	switch tool {
+	case "screenshot", "sim_screenshot":
+		key = "path"
+	case "app_logs":
+		key = "relaunch"
+	case "ax_audit":
+		key = "dynamic_type"
+	case "net_log":
+		key = "clear"
+	case "web_console", "web_network":
+		key = "reload"
+	default:
+		return false
+	}
+	v, ok := args[key]
+	if !ok {
+		return false
+	}
+	switch x := v.(type) {
+	case bool:
+		return x
+	case string:
+		return x != ""
+	}
+	return true
 }
 
 func capList(b backend.Backend) []string {

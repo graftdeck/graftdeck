@@ -66,7 +66,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)
 	}
-	if err := logx.Init(cfg.Paths.Logs, cfg.Log.Level, cfg.Log.Format); err != nil {
+	if err := logx.InitRotation(cfg.Paths.Logs, cfg.Log.Level, cfg.Log.Format, cfg.Log.MaxBytes, cfg.Log.KeepFiles); err != nil {
 		fmt.Fprintln(os.Stderr, "logs:", err)
 		os.Exit(2)
 	}

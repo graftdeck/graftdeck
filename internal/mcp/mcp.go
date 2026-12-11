@@ -22,6 +22,7 @@ import (
 	"sync"
 	"time"
 
+	"graftdeck/internal/config"
 	"graftdeck/internal/identity"
 	"graftdeck/internal/logx"
 )
@@ -120,10 +121,13 @@ func (c Caller) Drives(org, owner string) bool { return c.P.CanSession(c.session
 // Server dispatches JSON-RPC requests to tools. Tools can be added and refreshed while it runs (device tools come
 // from the backends and are listed lazily).
 type Server struct {
-	Name         string
-	Version      string
-	Instructions string
-	AllowAdmin   bool
+	Name            string
+	Version         string
+	Instructions    string
+	AllowAdmin      bool
+	ClientInfoBytes int
+	BuildTailBytes  int
+	WatchTools      []string
 	// Dynamic returns tools discovered at list time (device tools); they are merged with the static ones.
 	Dynamic func(ctx context.Context) []Tool
 
@@ -133,7 +137,8 @@ type Server struct {
 }
 
 func New(name, version, instructions string) *Server {
-	return &Server{Name: name, Version: version, Instructions: instructions, tools: map[string]Tool{}, log: logx.For("mcp")}
+	cfg := config.Default()
+	return &Server{ClientInfoBytes: cfg.Agents.ClientInfoBytes, BuildTailBytes: cfg.Session.BuildTailBytes, WatchTools: cfg.Backend.X86Sim.WatchTools, Name: name, Version: version, Instructions: instructions, tools: map[string]Tool{}, log: logx.For("mcp")}
 }
 
 func (s *Server) Add(t Tool) {
@@ -171,13 +176,24 @@ func (s *Server) all(ctx context.Context, c Caller) []Tool {
 	}
 	s.mu.Unlock()
 	if s.Dynamic != nil {
-		out = append(out, s.Dynamic(ctx)...)
+		for _, t := range s.Dynamic(ctx) {
+			if c.May(t) {
+				out = append(out, t)
+			}
+		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out
 }
 
 func (s *Server) find(ctx context.Context, c Caller, name string) (Tool, bool) {
+	// A static tool can answer without discovering tools on every engine.
+	s.mu.Lock()
+	t, ok := s.tools[name]
+	s.mu.Unlock()
+	if ok {
+		return t, (!t.Admin || s.AllowAdmin) && c.May(t)
+	}
 	for _, t := range s.all(ctx, c) {
 		if t.Name == name {
 			return t, true
@@ -226,13 +242,13 @@ func (s *Server) Handle(ctx context.Context, c *Caller, raw []byte) *response {
 		}
 		_ = json.Unmarshal(req.Params, &p)
 		if p.ClientInfo.Name != "" {
-			c.Client = p.ClientInfo.Name
+			c.Client = s.clientInfo(p.ClientInfo.Name)
 		}
 		v := ProtocolVersion
 		if knownVersions[p.ProtocolVersion] {
 			v = p.ProtocolVersion
 		}
-		s.log.Info("agent connected", "event", "mcp.initialize", "client", c.Client, "client_version", p.ClientInfo.Version, "transport", c.Transport,
+		s.log.Info("agent connected", "event", "mcp.initialize", "client", c.Client, "client_version", s.clientInfo(p.ClientInfo.Version), "transport", c.Transport,
 			"agent", c.Name(), "role", string(c.P.Role), "org", c.P.Org)
 		resp.Result = map[string]any{"protocolVersion": v, "capabilities": map[string]any{"tools": map[string]any{"listChanged": false}},
 			"serverInfo": map[string]any{"name": s.Name, "version": s.Version}, "instructions": s.Instructions}
@@ -259,6 +275,13 @@ func (s *Server) Handle(ctx context.Context, c *Caller, raw []byte) *response {
 		resp.Error = &rpcError{-32601, "method not found: " + req.Method}
 	}
 	return resp
+}
+
+func (s *Server) clientInfo(value string) string {
+	if len(value) > s.ClientInfoBytes {
+		return strings.Clone(strings.ToValidUTF8(value[:s.ClientInfoBytes], ""))
+	}
+	return value
 }
 
 // call runs a tool; a tool error becomes an MCP error result (isError) the agent can read and act on.
@@ -330,8 +353,12 @@ func (s *Server) HTTP(who func(*http.Request) Caller) http.Handler {
 		switch r.Method {
 		case http.MethodPost:
 		case http.MethodDelete:
+			id, sid := who(r), r.Header.Get("Mcp-Session-Id")
 			mu.Lock()
-			delete(clients, r.Header.Get("Mcp-Session-Id"))
+			if c := clients[sid]; c != nil && c.key() == id.key() {
+				delete(clients, sid)
+				delete(used, sid)
+			}
 			mu.Unlock()
 			w.WriteHeader(http.StatusNoContent)
 			return
@@ -365,9 +392,16 @@ func (s *Server) HTTP(who func(*http.Request) Caller) http.Handler {
 			clients[sid] = c
 		}
 		used[sid] = time.Now()
+		caller := *c
+		oldName := caller.Client
 		mu.Unlock()
 		w.Header().Set("Mcp-Session-Id", sid)
-		resp := s.Handle(r.Context(), c, body)
+		resp := s.Handle(r.Context(), &caller, body)
+		if caller.Client != oldName {
+			mu.Lock()
+			c.Client = caller.Client
+			mu.Unlock()
+		}
 		if resp == nil {
 			w.WriteHeader(http.StatusAccepted)
 			return

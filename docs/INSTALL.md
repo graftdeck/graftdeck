@@ -31,6 +31,19 @@ outlives your login, x86sim's Darling layer in its system mode) are printed for 
    its machine (`x86sim account login`). Simulator runtimes download and delete there too.
 4. Open a **New simulator** with your app (Simulators), **connect an agent** (Agents), **invite people** (Team).
 
+## Security
+
+On a native install, x86sim runs under the same OS account as Graftdeck by default. Anyone who can run a build can
+read Graftdeck’s state, including its keys. For a team you do not fully trust, run the engine under its own OS
+account. Set both `backend.x86sim.command` and `backend.x86sim.shell` to run as that account and keep Graftdeck’s
+state private to the service account.
+
+Use a panel hostname on which browsers cannot reach the engine’s raw port, or block browser access to that port
+entirely. Browsers send cookies to every port on the same host.
+
+Graftdeck sends the engine’s main key to `backend.x86sim.serve.url`. Keep that address on loopback or reach it over
+a private, authenticated link.
+
 ## A server (VPS) or a desktop you share
 
 Pick an **x86-64 Linux** host for x86sim: dedicated vCPUs, 16 GB RAM or more (about 2.5–3 GB per simulator running at

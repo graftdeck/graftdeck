@@ -137,7 +137,13 @@ func updateGet(url string, max int64) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	resp, err := http.DefaultClient.Do(req)
+	client := http.Client{CheckRedirect: func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 10 {
+			return errors.New("stopped after 10 redirects")
+		}
+		return updateURLOK(req.URL.String())
+	}}
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -285,6 +291,15 @@ func readBackup(r io.Reader, home string) (int, error) {
 	if err != nil {
 		return 0, fmt.Errorf("not a backup: %w", err)
 	}
+	defer gz.Close()
+	if err := os.MkdirAll(home, 0700); err != nil {
+		return 0, err
+	}
+	root, err := os.OpenRoot(home)
+	if err != nil {
+		return 0, err
+	}
+	defer root.Close()
 	tr := tar.NewReader(gz)
 	n := 0
 	for {
@@ -295,25 +310,25 @@ func readBackup(r io.Reader, home string) (int, error) {
 		if err != nil {
 			return n, err
 		}
-		p := filepath.Join(home, filepath.FromSlash(h.Name))
-		if rel, err := filepath.Rel(home, p); err != nil || strings.HasPrefix(rel, "..") {
+		p := filepath.FromSlash(h.Name)
+		if !filepath.IsLocal(p) {
 			return n, fmt.Errorf("unsafe path %q in the backup", h.Name)
 		}
 		switch h.Typeflag {
 		case tar.TypeDir:
-			if err := os.MkdirAll(p, 0o700); err != nil {
+			if err := root.MkdirAll(p, 0o700); err != nil {
 				return n, err
 			}
 		case tar.TypeReg:
-			if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			if err := root.MkdirAll(filepath.Dir(p), 0o700); err != nil {
 				return n, err
 			}
-			out, err := os.OpenFile(p, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, os.FileMode(h.Mode)&0o700|0o600)
+			out, err := root.OpenFile(p, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, os.FileMode(h.Mode)&0o700|0o600)
 			if err != nil {
 				return n, err
 			}
 			_, err = io.Copy(out, tr)
-			out.Close()
+			err = errors.Join(err, out.Close())
 			if err != nil {
 				return n, err
 			}

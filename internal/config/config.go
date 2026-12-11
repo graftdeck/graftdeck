@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"graftdeck/internal/logx"
 	"graftdeck/internal/relay"
 )
 
@@ -58,14 +59,15 @@ type Config struct {
 	} `json:"versions"`
 
 	Session struct {
-		DefaultXcode  string `json:"default_xcode"`  // e.g. "27.2"; empty = newest ready
-		DefaultDevice string `json:"default_device"` // e.g. "iPhone 17 Pro"
-		CPUs          string `json:"cpus"`           // per-session CPU limit (container --cpus)
-		Memory        string `json:"memory"`         // per-session memory limit (container --memory)
-		IdleTimeout   string `json:"idle_timeout"`   // reap sessions idle this long (Go duration)
-		MaxLifetime   string `json:"max_lifetime"`
-		MaxConcurrent int    `json:"max_concurrent"`
-		WarmPool      int    `json:"warm_pool"` // sessions kept booted and ready per default Xcode
+		DefaultXcode   string `json:"default_xcode"`  // e.g. "27.2"; empty = newest ready
+		DefaultDevice  string `json:"default_device"` // e.g. "iPhone 17 Pro"
+		CPUs           string `json:"cpus"`           // per-session CPU limit (container --cpus)
+		Memory         string `json:"memory"`         // per-session memory limit (container --memory)
+		IdleTimeout    string `json:"idle_timeout"`   // reap sessions idle this long (Go duration)
+		MaxLifetime    string `json:"max_lifetime"`
+		BuildTailBytes int    `json:"build_tail_bytes"`
+		MaxConcurrent  int    `json:"max_concurrent"`
+		WarmPool       int    `json:"warm_pool"` // sessions kept booted and ready per default Xcode
 		// Deadlines of one step each (Go durations): a step past its deadline fails the run with that step named,
 		// instead of hanging (an install or launch on a dead simulator otherwise waits for ever).
 		Timeouts struct {
@@ -123,7 +125,9 @@ type Config struct {
 			ShellBin string `json:"shell_bin"`
 			// DenyTools: x86sim MCP device tools Graftdeck does not pass on to agents (host-level or destructive ones, and
 			// x86sim's own build pipeline: agents build with Graftdeck's session_run so the timeline stays whole).
-			DenyTools []string `json:"deny_tools"`
+			DenyTools     []string `json:"deny_tools"`
+			WatchTools    []string `json:"watch_tools"`
+			MCPEventBytes int      `json:"mcp_event_bytes"`
 			// LaunchArgs: `x86sim launch` options (default: replace a running copy, record the app's os_log).
 			LaunchArgs []string `json:"launch_args"`
 			// Serve: x86sim's own server (live screen, touch, keys, MCP for agents, the audit of agent calls).
@@ -150,8 +154,11 @@ type Config struct {
 		PublicURL string `json:"public_url"`
 		// DeviceListen: the relay to the backend's device UI (live screen, touch, MCP), e.g. 127.0.0.1:7391; empty
 		// = no relay. DevicePublicURL: its address as browsers open it (default http://<device_listen>).
-		DeviceListen    string `json:"device_listen"`
-		DevicePublicURL string `json:"device_public_url"`
+		RelayLogPathBytes  int    `json:"relay_log_path_bytes"`
+		RelayErrorInterval string `json:"relay_error_interval"`
+		RelayErrorKeys     int    `json:"relay_error_keys"`
+		DeviceListen       string `json:"device_listen"`
+		DevicePublicURL    string `json:"device_public_url"`
 		// DeviceViewerPath: where the relay serves Graftdeck's own device viewer (one device's screen and a bar of its
 		// buttons, without the device server's own page around it): one path segment the device server does not use
 		// itself. Empty = a session's live screen opens the device server's own page. DeviceViewerTimeout: how long
@@ -181,8 +188,9 @@ type Config struct {
 
 	// Agents: tokens the owner gives agents for Graftdeck's MCP (panel > Agents).
 	Agents struct {
-		MaxTTLDays  int    `json:"max_ttl_days"` // longest lifetime of a token or an MCP sign-in
-		OAuthAccess string `json:"oauth_access"` // lifetime of an access token from the MCP sign-in (refreshed by the client)
+		ClientInfoBytes int    `json:"client_info_bytes"`
+		MaxTTLDays      int    `json:"max_ttl_days"` // longest lifetime of a token or an MCP sign-in
+		OAuthAccess     string `json:"oauth_access"` // lifetime of an access token from the MCP sign-in (refreshed by the client)
 	} `json:"agents"`
 
 	// Update: where `graftdeck update` finds releases (BASE/VERSION, BASE/graftdeck-<os>-<arch> and its .sha256).
@@ -199,10 +207,15 @@ type Config struct {
 	} `json:"uploads"`
 
 	Log struct {
-		Level  string `json:"level"`  // debug | info | warn | error
-		Format string `json:"format"` // json | text
+		MaxBytes  int    `json:"max_bytes"`
+		KeepFiles int    `json:"keep_files"` // rotated copies, in addition to the active log
+		Level     string `json:"level"`      // debug | info | warn | error
+		Format    string `json:"format"`     // json | text
 	} `json:"log"`
 }
+
+const DefaultBuildTailBytes = 6000
+const DefaultMCPEventBytes = 64 << 20
 
 // Default returns the built-in defaults; a config file only needs the keys it changes.
 func Default() Config {
@@ -233,6 +246,7 @@ func Default() Config {
 	c.Session.IdleTimeout = "2h"
 	c.Session.MaxLifetime = "12h"
 	c.Session.MaxConcurrent = 2
+	c.Session.BuildTailBytes = DefaultBuildTailBytes
 	c.Session.Timeouts.Sync = "5m"
 	c.Session.Timeouts.Build = "45m"
 	// a device build of a large app is converted at install, and x86sim may first wait for its own pre-translation
@@ -255,14 +269,22 @@ func Default() Config {
 	c.Backend.X86Sim.Command = []string{"x86sim"}
 	c.Backend.X86Sim.ShellBin = "x86sim"
 	c.Backend.X86Sim.Shell = []string{"bash", "-c"}
-	c.Backend.X86Sim.Workspace = "/tmp/graftdeck/sessions"
+	c.Backend.X86Sim.Workspace = "~/.local/state/graftdeck/sessions"
 	c.Backend.X86Sim.BootWait = "30m"
 	c.Backend.X86Sim.BootOffGrace = "90s"
+	c.Backend.X86Sim.MCPEventBytes = DefaultMCPEventBytes
+	// sim_diagnose collects host logs as well as device logs.
+	c.Backend.X86Sim.WatchTools = []string{
+		"aot_status", "app_list", "app_logs", "app_state", "ax_audit", "ax_inspect",
+		"expect", "feature_get", "features_list", "net_log", "net_request", "screenshot",
+		"sim_appinfo", "sim_getenv", "sim_processes", "sim_screenshot", "snapshot", "wait_for",
+		"web_console", "web_dom", "web_network", "web_targets",
+	}
 	c.Backend.X86Sim.DenyTools = []string{"sim_start", "sim_stop", "sim_restart", "sim_erase", "sim_clone", "sim_delete", "sim_upgrade",
 		"sim_fidelity", "sim_gpu", "sim_translator", "sim_pair", "feature_set", "features_preset", "share_start", "share_link",
 		"phone_park", "phone_release", "dev_build", "dev_run"}
 	c.Backend.X86Sim.LaunchArgs = []string{"--terminate-running-process", "--oslog"}
-	c.Backend.X86Sim.Serve.Listen = "0.0.0.0:7380"
+	c.Backend.X86Sim.Serve.Listen = "127.0.0.1:7380"
 	c.Backend.X86Sim.Serve.TokensFile = "~/.config/x86sim/serve-tokens.json"
 	c.Backend.X86Sim.Serve.LinkTTL = "2h"
 	c.Backend.X86Sim.Serve.LogFile = "~/.local/state/x86sim/graftdeck-serve.log"
@@ -276,6 +298,10 @@ func Default() Config {
 	c.Panel.HostedTimeout = "15s"
 	c.Panel.DeviceViewerPath = "/graftdeck"
 	c.Panel.DeviceViewerTimeout = "15s"
+	c.Panel.RelayLogPathBytes = relay.DefaultLogPathBytes
+	c.Panel.RelayErrorKeys = relay.DefaultErrorKeys
+	c.Panel.RelayErrorInterval = relay.DefaultErrorInterval.String()
+	c.Agents.ClientInfoBytes = 256
 	c.Agents.MaxTTLDays = 30
 	c.Agents.OAuthAccess = "8h"
 	c.Uploads.MaxMB = 4096
@@ -283,6 +309,8 @@ func Default() Config {
 	c.Uploads.MaxFiles = 200000
 	c.Uploads.MaxXipMB = 20480
 	c.Uploads.KeepDays = 14
+	c.Log.MaxBytes = logx.DefaultMaxBytes
+	c.Log.KeepFiles = logx.DefaultKeepFiles
 	c.Log.Level = "info"
 	c.Log.Format = "json"
 	return c
@@ -425,6 +453,27 @@ func (c Config) Validate() error {
 	}
 	if c.Versions.X86Sim.Version == "" {
 		errs = append(errs, "versions.x86sim.version is empty")
+	}
+	for name, n := range map[string]int{
+		"session.build_tail_bytes": c.Session.BuildTailBytes, "backend.x86sim.mcp_event_bytes": c.Backend.X86Sim.MCPEventBytes,
+		"agents.client_info_bytes": c.Agents.ClientInfoBytes, "log.max_bytes": c.Log.MaxBytes, "log.keep_files": c.Log.KeepFiles,
+		"panel.relay_log_path_bytes": c.Panel.RelayLogPathBytes, "panel.relay_error_keys": c.Panel.RelayErrorKeys,
+	} {
+		if n <= 0 {
+			errs = append(errs, name+" must be positive")
+		}
+	}
+	if interval, err := time.ParseDuration(c.Panel.RelayErrorInterval); err != nil || interval <= 0 {
+		errs = append(errs, "panel.relay_error_interval must be a positive duration")
+	}
+	if c.Backend.X86Sim.Workspace == "" {
+		errs = append(errs, "backend.x86sim.workspace is empty")
+	}
+	for _, name := range c.Backend.X86Sim.WatchTools {
+		if strings.TrimSpace(name) == "" {
+			errs = append(errs, "backend.x86sim.watch_tools contains an empty tool name")
+			break
+		}
 	}
 	if c.Session.MaxConcurrent < 1 {
 		errs = append(errs, "session.max_concurrent must be ≥ 1")

@@ -14,7 +14,7 @@ func TestInstallationWideToolsAreForInstallationAdminsOnly(t *testing.T) {
 	s, _, _ := newServer(t)
 	teamAdmin := agentTok("t_ta", "ta", identity.Admin)
 	tools := toolNames(t, s, teamAdmin)
-	for _, n := range []string{"logs_query", "devices_list"} {
+	for _, n := range []string{"logs_query", "devices_list", "xcodes_list"} {
 		if _, ok := tools[n]; ok {
 			t.Errorf("a team admin's agent sees %s", n)
 		}

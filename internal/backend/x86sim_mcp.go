@@ -66,7 +66,10 @@ func (x *X86Sim) rpc(ctx context.Context, method string, params any, id int) (js
 		if err != nil {
 			return nil, err
 		}
-		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(s.URL, "/")+"/mcp", bytes.NewReader(body))
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(s.URL, "/")+"/mcp", bytes.NewReader(body))
+		if err != nil {
+			return nil, err
+		}
 		req.Header.Set("Authorization", "Bearer "+tok)
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Accept", "application/json, text/event-stream")
@@ -76,7 +79,7 @@ func (x *X86Sim) rpc(ctx context.Context, method string, params any, id int) (js
 			req.Header.Set("Mcp-Session-Id", c.session)
 		}
 		c.mu.Unlock()
-		resp, err := (&http.Client{}).Do(req) // no client timeout: long tools (wait_for, batch) run under ctx
+		resp, err := (&http.Client{CheckRedirect: refuseRedirect}).Do(req) // no client timeout: long tools (wait_for, batch) run under ctx
 		if err != nil {
 			return nil, fmt.Errorf("x86sim MCP %s: %w", method, err)
 		}
@@ -100,7 +103,7 @@ func (x *X86Sim) rpc(ctx context.Context, method string, params any, id int) (js
 		if id < 0 {
 			return nil, nil
 		}
-		return readRPCResult(resp, id)
+		return readRPCResult(resp, id, x.MCPEventBytes)
 	}
 	return nil, fmt.Errorf("x86sim MCP %s: token refused", method)
 }
@@ -108,7 +111,7 @@ func (x *X86Sim) rpc(ctx context.Context, method string, params any, id int) (js
 var errSessionGone = errors.New("x86sim MCP session expired")
 
 // readRPCResult finds the answer with the request's id in a JSON body or an event stream.
-func readRPCResult(resp *http.Response, id int) (json.RawMessage, error) {
+func readRPCResult(resp *http.Response, id, limit int) (json.RawMessage, error) {
 	type answer struct {
 		ID     *int            `json:"id"`
 		Result json.RawMessage `json:"result"`
@@ -139,14 +142,22 @@ func readRPCResult(resp *http.Response, id int) (json.RawMessage, error) {
 		return r, err
 	}
 	sc := bufio.NewScanner(resp.Body)
-	sc.Buffer(make([]byte, 1<<20), 64<<20) // screenshots come back as base64 inside one event
+	sc.Buffer(make([]byte, min(64<<10, limit)), limit)
+	size := 0
 	var data bytes.Buffer
 	for sc.Scan() {
-		line := sc.Text()
+		line := sc.Bytes()
+		if len(line) > 0 {
+			if len(line) >= limit-size {
+				return nil, fmt.Errorf("x86sim MCP event exceeds %d bytes", limit)
+			}
+			size += len(line) + 1
+		}
 		switch {
-		case strings.HasPrefix(line, "data:"):
-			data.WriteString(strings.TrimPrefix(strings.TrimPrefix(line, "data:"), " "))
-		case line == "":
+		case bytes.HasPrefix(line, []byte("data:")):
+			data.Write(bytes.TrimPrefix(line[len("data:"):], []byte(" ")))
+		case len(line) == 0:
+			size = 0
 			if data.Len() > 0 {
 				if r, ok, err := pick(data.Bytes()); ok {
 					return r, err
@@ -155,13 +166,13 @@ func readRPCResult(resp *http.Response, id int) (json.RawMessage, error) {
 			}
 		}
 	}
+	if err := sc.Err(); err != nil {
+		return nil, err
+	}
 	if data.Len() > 0 {
 		if r, ok, err := pick(data.Bytes()); ok {
 			return r, err
 		}
-	}
-	if err := sc.Err(); err != nil {
-		return nil, err
 	}
 	return nil, errors.New("x86sim MCP: the stream ended without an answer")
 }

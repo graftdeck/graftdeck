@@ -55,4 +55,4 @@ $wslScript = (wsl.exe -d $Distro -- wslpath -a ($script -replace '\\', '/')).Tri
 Say "running install.sh inside $Distro"
 wsl.exe -d $Distro -- bash $wslScript @shArgs
 if ($LASTEXITCODE -ne 0) { throw "install.sh failed inside $Distro (exit $LASTEXITCODE)" }
-Say "open the panel from Windows at http://localhost:7390/?t=<token>; the token: wsl -d $Distro -- cat ~/.graftdeck/panel.token"
+Say "open the panel from Windows at http://localhost:7390/ and follow the installation instructions above"

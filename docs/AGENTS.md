@@ -24,10 +24,10 @@ Revoke button; only its SHA-256 is stored.
 
 | Role | Tools | Sessions |
 |---|---|---|
-| viewer | read-only tools (status, sessions_list, session_get, session_timeline, session_screenshot, read-only device tools) | sees the organization's sessions |
-| developer | + session_open, session_run, upload_start, device tools that act | drives its own sessions |
-| admin | + `devices_list`, `logs_query` | drives every session of the organization |
-| installation admin (personal token of one, or stdio with `GRAFTDECK_MCP_ADMIN=1`) | + `config_get`, `config_set`, `restart`, `device_power`, `hosted_screen`, `hosted_input` | every session |
+| viewer | read-only tools (status, sessions_list, session_get, session_timeline, watch-safe device tools) | sees the organization's sessions |
+| developer | + session_open, session_run, session_screenshot, upload_start, device tools that act | drives its own sessions |
+| admin | session tools across the organization | drives every session of the organization |
+| installation admin (personal token of one, or stdio with `GRAFTDECK_MCP_ADMIN=1`) | + `xcodes_list`, `devices_list`, `logs_query`, `config_get`, `config_set`, `restart`, `device_power`, `hosted_screen`, `hosted_input` | every session |
 
 **Sign in through the browser (MCP authorization).** A client that supports it needs only the address: add
 `http://<panel>/mcp` without a header; on its first call Graftdeck answers 401 with `WWW-Authenticate: Bearer
@@ -78,7 +78,11 @@ fills in that session's device (in `batch`, every step's own `phone` is removed 
 offer refuses the call), so an agent never holds the backend's tokens. A tool's arguments were checked on 11 Dec: no
 forwarded x86sim tool names a device other than through `phone`. Tools that
 act on the host or delete devices are not offered (`backend.x86sim.deny_tools`). Their descriptions are x86sim's own;
-`tools/list` shows them all with read-only / destructive hints.
+`backend.x86sim.watch_tools` lists the tools a viewer may use. Every other device tool requires drive rights. Options
+that write a screenshot to a path, restart an app, clear a log, change text size, or reload a page also require drive rights.
+
+`backends` returns the last MCP health and toolchain check. Before the first check, each backend has `checked: false`.
+An installation admin can pass `{"fresh":true}` to refresh the results for everyone.
 
 ## What Graftdeck never does through MCP
 

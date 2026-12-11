@@ -29,7 +29,7 @@ func cmdUsers(cfg config.Config, args []string) error {
 	switch args[0] {
 	case "list":
 		if ids.NeedsSetup() {
-			fmt.Printf("No accounts yet: open %s and use the setup code in %s.\n", cfg.Panel.PublicURL, cfg.Panel.TokenFile)
+			fmt.Printf("No accounts yet: open %s and use the setup code in %s.\n", terminalField(cfg.Panel.PublicURL), terminalField(cfg.Panel.TokenFile))
 			return nil
 		}
 		w := tabwriter.NewWriter(os.Stdout, 2, 4, 2, ' ', 0)
@@ -43,7 +43,7 @@ func cmdUsers(cfg config.Config, args []string) error {
 			if u.Disabled {
 				state = "disabled"
 			}
-			fmt.Fprintf(w, "%s\t%s\t%v\t%s\t%s\n", u.Email, u.Name, u.InstanceAdmin, state, strings.Join(orgs, ", "))
+			fmt.Fprintf(w, "%s\t%s\t%v\t%s\t%s\n", terminalField(u.Email), terminalField(u.Name), u.InstanceAdmin, state, terminalField(strings.Join(orgs, ", ")))
 		}
 		return w.Flush()
 	case "reset":

@@ -71,7 +71,7 @@ func (x *X86Sim) raw(ctx context.Context, p string, limit int64) (status int, co
 	if err != nil {
 		return 0, "", nil, err
 	}
-	hc := &http.Client{Timeout: 30 * time.Second}
+	hc := &http.Client{Timeout: 30 * time.Second, CheckRedirect: refuseRedirect}
 	for attempt := 0; attempt < 2; attempt++ {
 		tok, err := x.serveToken(ctx, attempt > 0)
 		if err != nil {
@@ -206,10 +206,6 @@ func (x *X86Sim) Pretranslation(ctx context.Context) (Pretranslation, error) {
 	return h.status(), nil
 }
 
-func (x *X86Sim) pretranslationLog() string {
-	return filepath.ToSlash(filepath.Join(x.Workspace, ".pretranslation.log"))
-}
-
 // PretranslationAction starts an update (`x86sim aot update`: what changed, as x86sim runs it by itself) or stops
 // the running one (TERM to the run's own process, after checking that the pid still is an x86sim aot run).
 func (x *X86Sim) PretranslationAction(ctx context.Context, action string) error {
@@ -222,11 +218,15 @@ func (x *X86Sim) PretranslationAction(ctx context.Context, action string) error 
 		if h.running() {
 			return errors.New("a pre-translation is already running")
 		}
-		logf := x.pretranslationLog()
+		ws, err := x.workspaceDir(ctx)
+		if err != nil {
+			return err
+		}
+		logf := shellQuote(filepath.Join(ws, ".pretranslation.log"))
 		// The run outlives this shell (it keeps running inside the engine when the exec ends, as a boot does); its
 		// output goes to a file. One that ends at once says why.
-		cmd := fmt.Sprintf(`mkdir -p '%s' && { '%s' aot update > '%s' 2>&1 < /dev/null & p=$!; sleep 2; if kill -0 $p 2>/dev/null; then echo started; else wait $p; rc=$?; [ $rc -eq 0 ] && echo done || { tail -n 5 '%s'; exit $rc; }; fi; }`,
-			filepath.ToSlash(x.Workspace), x.shellBin(), logf, logf)
+		cmd := fmt.Sprintf(`{ %s aot update > %s 2>&1 < /dev/null & p=$!; sleep 2; if kill -0 $p 2>/dev/null; then echo started; else wait $p; rc=$?; [ $rc -eq 0 ] && echo done || { tail -n 5 %s; exit $rc; }; fi; }`,
+			shellQuote(x.shellBin()), logf, logf)
 		sctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
 		out, code, err := x.sh(sctx, cmd, nil, nil)

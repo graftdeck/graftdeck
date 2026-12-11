@@ -82,17 +82,18 @@ func (x *X86Sim) InstallXcode(ctx context.Context, xip string, w io.Writer) erro
 		return fmt.Errorf("%s: an Xcode file is named like Xcode_27.2.xip", name)
 	}
 	// next to the sessions' workspace, never /tmp: x86sim's own rule (on many hosts /tmp is a small tmpfs)
-	dir := path.Join(path.Dir(strings.TrimRight(x.Workspace, "/")), "graftdeck-xcode")
-	if x.Workspace == "" {
-		dir = "graftdeck-xcode"
+	ws, err := x.workspaceDir(ctx)
+	if err != nil {
+		return err
 	}
+	dir := path.Join(path.Dir(ws), "graftdeck-xcode")
 	dst := dir + "/" + name
 	fi, err := f.Stat()
 	if err != nil {
 		return err
 	}
 	// the .xip and the SDK built from it both need room: ask for twice its size
-	out, code, err := x.sh(ctx, "mkdir -p '"+dir+"' && df -Pk '"+dir+"' | awk 'NR==2{print $4}'", nil, nil)
+	out, code, err := x.sh(ctx, "mkdir -p "+shellQuote(dir)+" && df -Pk "+shellQuote(dir)+" | awk 'NR==2{print $4}'", nil, nil)
 	if err != nil || code != 0 {
 		return fmt.Errorf("checking free space in the engine failed (exit %d): %v", code, err)
 	}
@@ -101,13 +102,13 @@ func (x *X86Sim) InstallXcode(ctx context.Context, xip string, w io.Writer) erro
 		return fmt.Errorf("the engine has %d MB free in %s; installing %s (%d MB) needs about %d MB", freeKB>>10, dir, name, fi.Size()>>20, 2*fi.Size()>>20)
 	}
 	fmt.Fprintf(w, "copying %s into the engine (%s)…\n", name, dir)
-	if _, code, err := x.sh(ctx, "cat > '"+dst+"'", f, w); err != nil || code != 0 {
-		_, _, _ = x.sh(context.WithoutCancel(ctx), "rm -f '"+dst+"'", nil, io.Discard)
+	if _, code, err := x.sh(ctx, "cat > "+shellQuote(dst), f, w); err != nil || code != 0 {
+		_, _, _ = x.sh(context.WithoutCancel(ctx), "rm -f "+shellQuote(dst), nil, io.Discard)
 		return fmt.Errorf("copying the .xip into the engine failed (exit %d): %v", code, err)
 	}
 	fmt.Fprintln(w, "building the SDK from it (x86sim dev setup sdk --xip)…")
 	_, err = x.sim(ctx, w, "dev", "setup", "sdk", "--xip", dst)
-	_, _, _ = x.sh(context.WithoutCancel(ctx), "rm -f '"+dst+"'", nil, io.Discard)
+	_, _, _ = x.sh(context.WithoutCancel(ctx), "rm -f "+shellQuote(dst), nil, io.Discard)
 	return err
 }
 

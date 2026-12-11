@@ -65,6 +65,16 @@ case "$BACKEND" in
   *) die "--backend $BACKEND: auto, x86sim or xnulinux" ;;
 esac
 
+# Only a loopback download may start with plain HTTP.
+proto='=https'
+if [ -n "$URL" ]; then
+  octet='(0|[1-9][0-9]?|1[0-9]{2}|2[0-4][0-9]|25[0-5])'
+  loopback="^http://(localhost|127\\.$octet\\.$octet\\.$octet|\\[::1\\])(:[0-9]+)?(/|$)"
+  if [[ $URL =~ $loopback ]]; then proto='=http,https'
+  elif [[ $URL != https://* ]]; then die "--url requires HTTPS or loopback HTTP"
+  fi
+fi
+
 # 2. binary
 BIN="$PREFIX/graftdeck"
 TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT
@@ -74,8 +84,8 @@ if [ -n "$FROM" ]; then
 elif [ -n "$URL" ]; then
   NAME="graftdeck-$OS-$ARCH"
   say "downloading $URL/$NAME"
-  run curl -fsSL -o "$TMP/$NAME" "$URL/$NAME"
-  run curl -fsSL -o "$TMP/$NAME.sha256" "$URL/$NAME.sha256"
+  run curl -q -fsSL --globoff --proto "$proto" --proto-redir =https -o "$TMP/$NAME" "$URL/$NAME"
+  run curl -q -fsSL --globoff --proto "$proto" --proto-redir =https -o "$TMP/$NAME.sha256" "$URL/$NAME.sha256"
   if [ "$DRY" = 0 ]; then
     want=$(awk '{print $1}' "$TMP/$NAME.sha256")
     if command -v sha256sum >/dev/null; then got=$(sha256sum "$TMP/$NAME" | awk '{print $1}'); else got=$(shasum -a 256 "$TMP/$NAME" | awk '{print $1}'); fi
@@ -186,7 +196,11 @@ if [ "$DRY" = 0 ]; then
   say "graftdeck doctor"
   GRAFTDECK_HOME="$HOME_DIR" GRAFTDECK_CONFIG="$CFG" "$BIN" doctor || warn "doctor found problems (above); the panel's Backends and Xcode pages show the same checks"
   for _ in $(seq 1 20); do curl -fs "http://$LISTEN/healthz" >/dev/null 2>&1 && break; sleep 0.5; done
-  CODE=$(cat "$HOME_DIR/panel.token" 2>/dev/null || true)
+  CODE=""
+  if curl -q --noproxy '*' -fs --max-time 3 "http://$LISTEN/api/auth/state" |
+      python3 -c 'import json, sys; sys.exit(json.load(sys.stdin).get("setup_needed") is not True)' 2>/dev/null; then
+    CODE=$(cat "$HOME_DIR/panel.token" 2>/dev/null || true)
+  fi
   echo
   say "Graftdeck is installed"
   echo "    panel:  http://$LISTEN/"
@@ -194,7 +208,7 @@ if [ "$DRY" = 0 ]; then
     echo "    first visit: create the owner account with the setup code: $CODE"
     echo "                 (or open http://$LISTEN/?setup=$CODE#/setup on this machine)"
   else
-    echo "    first visit: the setup code is in $HOME_DIR/panel.token once the service started"
+    echo "    setup code file: $HOME_DIR/panel.token"
   fi
   echo "    agents: on the panel's AI agents page (one command per client; MCP clients can also sign in through the browser)"
   echo "    others: open the panel's address from their machine (a private network such as NetBird or Tailscale, or a"

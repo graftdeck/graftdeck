@@ -5,25 +5,40 @@
 package logx
 
 import (
+	"errors"
 	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
 var (
 	mu       sync.Mutex
 	base     *slog.Logger
-	baseFile *os.File
+	baseFile io.Writer
 )
+
+const DefaultMaxBytes = 10 << 20
+const DefaultKeepFiles = 3
 
 // Init sets the process-wide logger: stderr plus <logsDir>/graftdeck.jsonl (appended).
 func Init(logsDir, level, format string) error {
+	return InitRotation(logsDir, level, format, DefaultMaxBytes, DefaultKeepFiles)
+}
+
+func InitRotation(logsDir, level, format string, maxBytes, keepFiles int) error {
 	mu.Lock()
 	defer mu.Unlock()
+	if maxBytes <= 0 || keepFiles <= 0 {
+		return errors.New("log size and retention must be positive")
+	}
+	var file io.Writer
 	var w io.Writer = os.Stderr
 	if logsDir != "" {
 		if err := os.MkdirAll(logsDir, 0o700); err != nil {
@@ -33,12 +48,83 @@ func Init(logsDir, level, format string) error {
 		if err != nil {
 			return err
 		}
-		baseFile = f
-		w = io.MultiWriter(f, stderrFiltered{})
+		if err := f.Close(); err != nil {
+			return err
+		}
+		file = &rotatingLog{path: f.Name(), maxBytes: int64(maxBytes), keep: keepFiles}
+		w = io.MultiWriter(file, stderrFiltered{})
 	}
+	baseFile = file
 	base = slog.New(handler(w, level, format))
 	slog.SetDefault(base)
 	return nil
+}
+
+type rotatingLog struct {
+	path     string
+	maxBytes int64
+	keep     int
+}
+
+func (l *rotatingLog) Write(p []byte) (int, error) {
+	// The CLI and the service share the log. Lock its directory across renames.
+	dir, err := os.Open(filepath.Dir(l.path))
+	if err != nil {
+		return 0, err
+	}
+	defer dir.Close()
+	if err := syscall.Flock(int(dir.Fd()), syscall.LOCK_EX); err != nil {
+		return 0, err
+	}
+	fi, err := os.Stat(l.path)
+	if err != nil && !os.IsNotExist(err) {
+		return 0, err
+	}
+	if fi != nil && fi.Size() > 0 && fi.Size() > l.maxBytes-int64(len(p)) {
+		if err := l.rotate(dir); err != nil {
+			return 0, err
+		}
+	}
+	f, err := os.OpenFile(l.path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+	if err != nil {
+		return 0, err
+	}
+	n, err := f.Write(p)
+	return n, errors.Join(err, f.Close())
+}
+
+func (l *rotatingLog) rotate(dir *os.File) error {
+	entries, err := dir.ReadDir(-1)
+	if err != nil {
+		return err
+	}
+	var copies []int
+	for _, entry := range entries {
+		if !entry.Type().IsRegular() {
+			continue
+		}
+		suffix, ok := strings.CutPrefix(entry.Name(), filepath.Base(l.path)+".")
+		if !ok {
+			continue
+		}
+		n, err := strconv.Atoi(suffix)
+		if err == nil && n > 0 && strconv.Itoa(n) == suffix {
+			copies = append(copies, n)
+		}
+	}
+	slices.Sort(copies)
+	for _, n := range slices.Backward(copies) {
+		p := l.path + "." + strconv.Itoa(n)
+		if n >= l.keep {
+			err = os.Remove(p)
+		} else {
+			err = os.Rename(p, l.path+"."+strconv.Itoa(n+1))
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return os.Rename(l.path, l.path+".1")
 }
 
 // stderrFiltered keeps the terminal quiet: only warnings and errors reach stderr when a file is also written.
@@ -79,7 +165,9 @@ func parseLevel(s string) slog.Level {
 
 // For returns a logger tagged with a component.
 func For(component string) *slog.Logger {
+	mu.Lock()
 	l := base
+	mu.Unlock()
 	if l == nil {
 		l = slog.Default()
 	}

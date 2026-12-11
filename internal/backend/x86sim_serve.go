@@ -27,7 +27,6 @@ type X86SimServe struct {
 
 	mu    sync.Mutex
 	token string
-	hc    *http.Client
 }
 
 func (x *X86Sim) serve() (*X86SimServe, error) {
@@ -37,13 +36,15 @@ func (x *X86Sim) serve() (*X86SimServe, error) {
 	return x.Serve, nil
 }
 
-// shellPath turns "~/x" into "$HOME/x" for a double-quoted shell word (a quoted ~ is not expanded).
+// Only the leading home directory expands in the engine shell.
 func shellPath(p string) string {
-	if strings.HasPrefix(p, "~/") {
-		return `$HOME/` + strings.ReplaceAll(p[2:], `"`, ``)
+	if suffix, ok := strings.CutPrefix(p, "~/"); ok {
+		return `"${HOME:?}"/` + shellQuote(suffix)
 	}
-	return strings.ReplaceAll(p, `"`, ``)
+	return shellQuote(p)
 }
+
+func refuseRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 
 func (x *X86Sim) serveToken(ctx context.Context, refresh bool) (string, error) {
 	s, err := x.serve()
@@ -55,7 +56,7 @@ func (x *X86Sim) serveToken(ctx context.Context, refresh bool) (string, error) {
 	if s.token != "" && !refresh {
 		return s.token, nil
 	}
-	out, code, err := x.sh(ctx, `cat "`+shellPath(s.TokensFile)+`"`, nil, nil)
+	out, code, err := x.sh(ctx, "cat "+shellPath(s.TokensFile), nil, nil)
 	if err == nil && code != 0 {
 		err = fmt.Errorf("reading %s exited %d (is x86sim serve set up?)", s.TokensFile, code)
 	}
@@ -94,9 +95,7 @@ func (x *X86Sim) call(ctx context.Context, method, p string, body any, out any) 
 	if err != nil {
 		return err
 	}
-	if s.hc == nil {
-		s.hc = &http.Client{Timeout: 60 * time.Second}
-	}
+	hc := http.Client{Timeout: 60 * time.Second, CheckRedirect: refuseRedirect}
 	for attempt := 0; attempt < 2; attempt++ {
 		tok, err := x.serveToken(ctx, attempt > 0)
 		if err != nil {
@@ -116,7 +115,7 @@ func (x *X86Sim) call(ctx context.Context, method, p string, body any, out any) 
 			req.Header.Set("Content-Type", "application/json")
 			req.Header.Set("X-X86sim", "1") // x86sim's guard for state-changing calls
 		}
-		resp, err := s.hc.Do(req)
+		resp, err := hc.Do(req)
 		if err != nil {
 			return fmt.Errorf("x86sim serve %s %s: %w", method, p, err)
 		}
@@ -159,7 +158,7 @@ func (x *X86Sim) EnsureDeviceUI(ctx context.Context) error {
 	// limactl). Under FEX its parent check reports "exited" although the server runs, so the answer of /api/me below
 	// decides, not the exit code; the output goes to LogFile.
 	logf := shellPath(s.LogFile)
-	cmd := fmt.Sprintf(`mkdir -p "$(dirname "%s")" && '%s' serve --bg --listen '%s' > "%s" 2>&1 < /dev/null; true`, logf, x.shellBin(), s.Listen, logf)
+	cmd := fmt.Sprintf(`mkdir -p "$(dirname %s)" && %s serve --bg --listen %s > %s 2>&1 < /dev/null; true`, logf, shellQuote(x.shellBin()), shellQuote(s.Listen), logf)
 	sctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	_, _, err = x.sh(sctx, cmd, nil, nil)
 	cancel()
@@ -360,7 +359,7 @@ func (x *X86Sim) AppLog(ctx context.Context, d Device, bundleID string, lines in
 	if err := validBundleID(bundleID); err != nil {
 		return err
 	}
-	args := fmt.Sprintf("'%s' --phone '%s' logs '%s' --lines %d", x.shellBin(), d.ID, bundleID, lines)
+	args := fmt.Sprintf("%s --phone %s logs %s --lines %d", shellQuote(x.shellBin()), shellQuote(d.ID), shellQuote(bundleID), lines)
 	if follow {
 		limit := int(x.LogFollow.Seconds())
 		if limit <= 0 {
@@ -381,7 +380,11 @@ func (x *X86Sim) AppLog(ctx context.Context, d Device, bundleID string, lines in
 
 // RecordStart records the screen in the background into the session workspace; RecordStop stops it and streams the MP4.
 func (x *X86Sim) RecordStart(ctx context.Context, d Device, maxSecs int) error {
-	_, err := x.sim(ctx, nil, "--phone", d.ID, "record", "start", x.recordPath(d), "--max", fmt.Sprint(maxSecs))
+	p, err := x.recordPath(ctx, d)
+	if err != nil {
+		return err
+	}
+	_, err = x.sim(ctx, nil, "--phone", d.ID, "record", "start", p, "--max", fmt.Sprint(maxSecs))
 	return err
 }
 
@@ -389,9 +392,12 @@ func (x *X86Sim) RecordStop(ctx context.Context, d Device, w io.Writer) error {
 	if _, err := x.sim(ctx, nil, "--phone", d.ID, "record", "stop"); err != nil {
 		return err
 	}
-	p := x.recordPath(d)
+	p, err := x.recordPath(ctx, d)
+	if err != nil {
+		return err
+	}
 	// the encoder finishes the file after stop returns; wait until its size stops changing (at most 20 s)
-	cmd := fmt.Sprintf(`p='%s'; a=-1; for i in $(seq 1 40); do b=$(stat -c %%s "$p" 2>/dev/null || echo -1); [ "$b" -gt 0 ] && [ "$b" = "$a" ] && break; a=$b; sleep 0.5; done; cat "$p" && rm -f "$p"`, p)
+	cmd := fmt.Sprintf(`p=%s; a=-1; for i in $(seq 1 40); do b=$(stat -c %%s "$p" 2>/dev/null || echo -1); [ "$b" -gt 0 ] && [ "$b" = "$a" ] && break; a=$b; sleep 0.5; done; cat "$p" && rm -f "$p"`, shellQuote(p))
 	_, code, err := x.sh(ctx, cmd, nil, w)
 	if err == nil && code != 0 {
 		err = fmt.Errorf("reading the recording exited %d", code)
@@ -399,8 +405,12 @@ func (x *X86Sim) RecordStop(ctx context.Context, d Device, w io.Writer) error {
 	return err
 }
 
-func (x *X86Sim) recordPath(d Device) string {
-	return path.Join(x.Workspace, ".record-"+d.ID+".mp4")
+func (x *X86Sim) recordPath(ctx context.Context, d Device) (string, error) {
+	ws, err := x.workspaceDir(ctx)
+	if err != nil {
+		return "", err
+	}
+	return path.Join(ws, ".record-"+d.ID+".mp4"), nil
 }
 
 var (

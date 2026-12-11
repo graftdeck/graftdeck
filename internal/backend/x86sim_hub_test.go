@@ -220,7 +220,7 @@ func TestPretranslationStartRunsTheUpdateAndReportsOneThatFails(t *testing.T) {
 	if strings.TrimSpace(string(calls)) != "aot update" {
 		t.Fatalf("x86sim was called with %q", calls)
 	}
-	if out, _ := os.ReadFile(x.pretranslationLog()); !strings.Contains(string(out), "Nothing to do") {
+	if out, _ := os.ReadFile(filepath.Join(x.Workspace, ".pretranslation.log")); !strings.Contains(string(out), "Nothing to do") {
 		t.Fatalf("the run's output was not kept: %q", out)
 	}
 	// one that fails at once says why

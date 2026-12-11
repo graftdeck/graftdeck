@@ -10,10 +10,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"graftdeck/internal/config"
 	"graftdeck/internal/logx"
 )
 
@@ -22,11 +24,15 @@ import (
 // (["nerdctl","exec","-u","lab","xsim","/home/lab/bin/x86sim"]); Shell runs plain commands the same way
 // (["bash","-c"] or ["nerdctl","exec","-u","lab","xsim","bash","-c"]). Workspace is where projects are synced.
 type X86Sim struct {
-	Command   []string
-	Shell     []string
-	ShellBin  string // x86sim as Shell finds it (for commands that leave processes behind, see Boot)
-	Workspace string
-	BootWait  time.Duration
+	Command           []string
+	Shell             []string
+	ShellBin          string // x86sim as Shell finds it (for commands that leave processes behind, see Boot)
+	Workspace         string
+	workspaceMu       sync.Mutex
+	resolvedWorkspace string
+	BuildTailBytes    int
+	MCPEventBytes     int
+	BootWait          time.Duration
 	// BootOffGrace: a device that was starting and is then off for this long has been given up by x86sim (its own
 	// watchdog stops a boot that stalls); Boot then fails at once instead of waiting out BootWait. 0 = no check.
 	BootOffGrace time.Duration
@@ -44,7 +50,7 @@ type X86Sim struct {
 }
 
 func NewX86Sim(command, shell []string, workspace string, bootWait time.Duration) *X86Sim {
-	return &X86Sim{Command: command, Shell: shell, Workspace: workspace, BootWait: bootWait, log: logx.For("backend.x86sim")}
+	return &X86Sim{Command: command, Shell: shell, Workspace: workspace, BuildTailBytes: config.DefaultBuildTailBytes, MCPEventBytes: config.DefaultMCPEventBytes, BootWait: bootWait, log: logx.For("backend.x86sim")}
 }
 
 func (x *X86Sim) Name() string { return "x86sim" }
@@ -56,16 +62,17 @@ func (x *X86Sim) exec(ctx context.Context, argv []string, stdin io.Reader, w io.
 	// the output pipe after the command itself ended; WaitDelay closes the pipe then instead of waiting for ever
 	// (Graftdeck serve hung at start on 11 Dec, an orphaned ssh held the pipe of the x86sim serve start).
 	c.WaitDelay = x.waitDelay()
-	var buf, errb bytes.Buffer
+	var buf, stderr bytes.Buffer
+	var diagnostic fmt.Stringer = &stderr
 	capture := w == nil
+	c.Stdin = stdin
 	if capture {
-		w = &buf
-	}
-	c.Stdout, c.Stdin = w, stdin
-	if capture {
-		c.Stderr = &errb
+		c.Stdout, c.Stderr = &buf, &stderr
 	} else {
-		c.Stderr = io.MultiWriter(w, &errb)
+		w = &lockedWriter{w: w}
+		tail := &logx.Tail{Limit: 300}
+		c.Stdout, c.Stderr = w, io.MultiWriter(w, tail)
+		diagnostic = tail
 	}
 	err := c.Run()
 	code := 0
@@ -73,11 +80,23 @@ func (x *X86Sim) exec(ctx context.Context, argv []string, stdin io.Reader, w io.
 	if errors.As(err, &ee) {
 		code, err = ee.ExitCode(), nil
 	}
-	x.log.Debug("x86sim call", "event", "x86sim.exec", "argv", truncate(strings.Join(argv, " "), 300), "exit", code, logx.Since(start), "err", errString(err), "stderr", tailStr(errb.String(), 300))
+	x.log.Debug("x86sim call", "event", "x86sim.exec", "argv", truncate(strings.Join(argv, " "), 300), "exit", code, logx.Since(start), "err", errString(err), "stderr", tailStr(diagnostic.String(), 300))
 	if capture && code != 0 {
-		return buf.String() + errb.String(), code, err
+		return buf.String() + stderr.String(), code, err
 	}
 	return buf.String(), code, err
+}
+
+// exec copies stdout and stderr concurrently when stderr also goes to the log.
+type lockedWriter struct {
+	mu sync.Mutex
+	w  io.Writer
+}
+
+func (w *lockedWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.w.Write(p)
 }
 
 func (x *X86Sim) sim(ctx context.Context, w io.Writer, args ...string) (string, error) {
@@ -90,6 +109,46 @@ func (x *X86Sim) sim(ctx context.Context, w io.Writer, args ...string) (string, 
 
 func (x *X86Sim) sh(ctx context.Context, cmd string, stdin io.Reader, w io.Writer) (string, int, error) {
 	return x.exec(ctx, append(append([]string{}, x.Shell...), cmd), stdin, w)
+}
+
+// Resolve the engine's home in its own shell. Recheck permissions before each use.
+func (x *X86Sim) workspaceDir(ctx context.Context) (string, error) {
+	x.workspaceMu.Lock()
+	defer x.workspaceMu.Unlock()
+	dir := x.resolvedWorkspace
+	if dir == "" {
+		if x.Workspace == "" {
+			return "", errors.New("x86sim workspace is empty")
+		}
+		dir = x.Workspace
+		if !filepath.IsAbs(dir) {
+			word := `"$PWD"/` + shellQuote(dir)
+			if strings.HasPrefix(dir, "~/") {
+				word = shellPath(dir)
+			}
+			out, code, err := x.sh(ctx, "printf '%s' "+word, nil, nil)
+			if err != nil {
+				return "", err
+			}
+			if code != 0 || !filepath.IsAbs(out) {
+				return "", fmt.Errorf("cannot resolve x86sim workspace %q in the engine shell", dir)
+			}
+			dir = out
+		}
+		dir = filepath.Clean(dir)
+	}
+	cmd := `umask 077
+p=` + shellQuote(dir) + `
+mkdir -p "$p" && [ -n "$(find "$p" -prune -type d -user "$(id -u)" ! -perm -020 ! -perm -002 -print)" ]`
+	out, code, err := x.sh(ctx, cmd, nil, nil)
+	if err != nil {
+		return "", fmt.Errorf("checking x86sim workspace: %w", err)
+	}
+	if code != 0 {
+		return "", fmt.Errorf("x86sim workspace %q must be a directory owned by the engine user and writable only by that user: %s", dir, strings.TrimSpace(out))
+	}
+	x.resolvedWorkspace = dir
+	return dir, nil
 }
 
 func (x *X86Sim) Health(ctx context.Context) (map[string]string, error) {
@@ -137,12 +196,16 @@ func (x *X86Sim) Create(ctx context.Context, sessionID string, t Target) (Device
 // FEXServer that kept the caller's stdout/stderr (notes/upstream-issues.md #21, fixed locally), and `nerdctl exec` then
 // did not return for the whole boot_wait. Whether this is still needed with the FEX fix was not tested.
 func (x *X86Sim) Boot(ctx context.Context, d Device) error {
-	bin := x.shellBin()
-	logf := filepath.ToSlash(filepath.Join(x.Workspace, ".start-"+d.ID+".log"))
-	// `start --wait` returns once the phone is starting; installing needs the home screen, so wait for it too.
-	secs := int(x.BootWait.Seconds())
-	cmd := fmt.Sprintf("mkdir -p '%s' && { '%s' start '%s' --wait %d && '%s' --phone '%s' wait home %d; } > '%s' 2>&1 < /dev/null; rc=$?; cat '%s'; exit $rc",
-		filepath.ToSlash(x.Workspace), bin, d.ID, secs, bin, d.ID, secs, logf, logf)
+	ws, err := x.workspaceDir(ctx)
+	if err != nil {
+		return err
+	}
+	bin, id := shellQuote(x.shellBin()), shellQuote(d.ID)
+	logf := shellQuote(filepath.Join(ws, ".start-"+d.ID+".log"))
+	// Wait for the home screen before installing.
+	secs := shellQuote(fmt.Sprint(int(x.BootWait.Seconds())))
+	cmd := fmt.Sprintf("{ %s start %s --wait %s && %s --phone %s wait home %s; } > %s 2>&1 < /dev/null; rc=$?; cat %s; exit $rc",
+		bin, id, secs, bin, id, secs, logf, logf)
 	bctx, stop := context.WithCancelCause(ctx)
 	defer stop(nil)
 	if x.BootOffGrace > 0 && x.Serve != nil {
@@ -152,7 +215,7 @@ func (x *X86Sim) Boot(ctx context.Context, d Device) error {
 	var gave ErrBootGaveUp
 	if errors.As(context.Cause(bctx), &gave) {
 		// the stopped command never reached its `cat`: read what the boot wrote so far
-		if tail, _, terr := x.sh(ctx, fmt.Sprintf("tail -c 600 '%s' 2>/dev/null", logf), nil, nil); terr == nil {
+		if tail, _, terr := x.sh(ctx, fmt.Sprintf("tail -c 600 %s 2>/dev/null", logf), nil, nil); terr == nil {
 			gave.Log = strings.TrimSpace(tail)
 		}
 		return gave
@@ -232,7 +295,7 @@ func (x *X86Sim) Release(ctx context.Context, d Device) error {
 		return fmt.Errorf("device %w", err)
 	}
 	// pgrep also matches this shell (its own command line holds the patterns): skip $$
-	_, _, _ = x.sh(ctx, fmt.Sprintf(`for p in $(pgrep -f -- "--phone %s wait"; pgrep -f -- "start '%s' --wait"); do [ "$p" != "$$" ] && kill "$p" 2>/dev/null; done; true`, d.ID, d.ID), nil, nil)
+	_, _, _ = x.sh(ctx, fmt.Sprintf(`for p in $(pgrep -f -- %s; pgrep -f -- %s); do [ "$p" != "$$" ] && kill "$p" 2>/dev/null; done; true`, shellQuote("--phone "+d.ID+" wait"), shellQuote("start "+shellQuote(d.ID)+" --wait")), nil, nil)
 	_, err := x.sim(ctx, nil, "device", "delete", d.ID, "--stop")
 	return err
 }
@@ -240,7 +303,11 @@ func (x *X86Sim) Release(ctx context.Context, d Device) error {
 // Sync copies the project into <workspace>/<session>/ through the shell (works across a container boundary).
 func (x *X86Sim) Sync(ctx context.Context, sessionID, localDir string) (string, error) {
 	base := filepath.Base(localDir)
-	dst := filepath.ToSlash(filepath.Join(x.Workspace, sessionID))
+	ws, err := x.workspaceDir(ctx)
+	if err != nil {
+		return "", err
+	}
+	dst := filepath.Join(ws, sessionID)
 	tar := exec.CommandContext(ctx, "tar", "-C", filepath.Dir(localDir), "--exclude", "*.xcodeproj/xcuserdata", "-cf", "-", base)
 	var tarErr bytes.Buffer
 	tar.Stderr = &tarErr
@@ -252,7 +319,8 @@ func (x *X86Sim) Sync(ctx context.Context, sessionID, localDir string) (string, 
 	if err := tar.Start(); err != nil {
 		return "", err
 	}
-	_, code, err := x.sh(ctx, "mkdir -p '"+dst+"' && tar -C '"+dst+"' -xf -", r, io.Discard)
+	_, code, err := x.sh(ctx, "mkdir -p "+shellQuote(dst)+" && tar -C "+shellQuote(dst)+" -xf -", r, io.Discard)
+	r.Close()
 	if werr := tar.Wait(); werr != nil && err == nil {
 		err = fmt.Errorf("tar %s: %w: %s", localDir, werr, strings.TrimSpace(tailStr(tarErr.String(), 400)))
 	}
@@ -266,24 +334,57 @@ func (x *X86Sim) Build(ctx context.Context, sessionID string, _ Device, remoteDi
 	start := time.Now()
 	// Through the shell with the output in a file, as for Boot: a process left running (a FEXServer, a build service)
 	// must not be able to hold the caller's pipe open. The log is copied to w afterwards.
-	logf := filepath.ToSlash(filepath.Join(x.Workspace, sessionID, "build.log"))
-	cmd := fmt.Sprintf("'%s' dev build '%s' > '%s' 2>&1 < /dev/null; rc=$?; cat '%s'; exit $rc", x.shellBin(), remoteDir, logf, logf)
-	var buf bytes.Buffer
-	_, code, err := x.sh(ctx, cmd, nil, io.MultiWriter(w, &buf))
+	ws, err := x.workspaceDir(ctx)
+	if err != nil {
+		return BuildResult{}, err
+	}
+	dir := filepath.Join(ws, sessionID)
+	logf := filepath.Join(dir, "build.log")
+	cmd := fmt.Sprintf("%s dev build %s > %s 2>&1 < /dev/null; rc=$?; cat %s; exit $rc", shellQuote(x.shellBin()), shellQuote(remoteDir), shellQuote(logf), shellQuote(logf))
+	tail := logx.Tail{Limit: x.BuildTailBytes}
+	scan := buildProduct{limit: x.BuildTailBytes}
+	_, code, err := x.sh(ctx, cmd, nil, io.MultiWriter(w, &tail, &scan))
 	res := BuildResult{Duration: time.Since(start), LogPath: logf}
 	if err == nil && code != 0 {
-		err = fmt.Errorf("x86sim dev build exited %d (log: %s): %s", code, logf, truncate(tailStr(buf.String(), 600), 600))
+		err = fmt.Errorf("x86sim dev build exited %d (log: %s): %s", code, logf, tailStr(tail.String(), 600))
 	}
 	if err != nil {
 		return res, err
 	}
-	res.App = appPathFromBuildOutput(buf.String())
-	if res.App == "" {
+	app := scan.path()
+	if app == "" {
 		return res, errors.New("x86sim dev build printed no product path")
 	}
-	out, _, err := x.sh(ctx, "/usr/bin/python3 -c 'import plistlib,sys;print(plistlib.load(open(sys.argv[1],\"rb\"))[\"CFBundleIdentifier\"])' "+shellQuote(res.App+"/Info.plist"), nil, nil)
-	res.BundleID = strings.TrimSpace(out)
-	return res, err
+	app = filepath.Clean(app)
+	// The product is this build's: inside the session's workspace, or in the engine user's DerivedData, where x86sim's
+	// builds put it (~/Library/Developer/Xcode/DerivedData/<project>-<hash>/Build/Products/..., seen 11 Dec 2026).
+	// DerivedData is shared by every session of the engine, so a product there must also have been written by this
+	// build (not older than its start), and the build's last "product:" line is the one taken (x86sim prints its own
+	// after the project's output).
+	if rel, err := filepath.Rel(dir, app); err != nil || rel == "." || !filepath.IsLocal(rel) {
+		if !strings.Contains(app, "/Library/Developer/Xcode/DerivedData/") || !strings.Contains(app, "/Build/Products/") {
+			return res, fmt.Errorf("product %q is outside session workspace %q and the engine's DerivedData", app, dir)
+		}
+	}
+	// Resolve links on the engine before opening the plist.
+	const readPlist = `import os,plistlib,sys
+ws,dd,plist=map(os.path.realpath,sys.argv[1:4])
+since=float(sys.argv[4])
+inside=lambda root: os.path.commonpath([root,plist])==root
+if not inside(ws):
+    if not inside(dd): sys.exit("Info.plist outside session workspace and DerivedData")
+    if os.path.getmtime(os.path.dirname(plist)) < since: sys.exit("the product in DerivedData was not written by this build")
+with open(plist,"rb") as f: print(plistlib.load(f)["CFBundleIdentifier"])`
+	since := strconv.FormatInt(start.Add(-5*time.Second).Unix(), 10)
+	out, code, err := x.sh(ctx, "/usr/bin/python3 -c "+shellQuote(readPlist)+" "+shellQuote(dir)+` "$HOME"/Library/Developer/Xcode/DerivedData `+shellQuote(filepath.Join(app, "Info.plist"))+" "+since, nil, nil)
+	if err != nil {
+		return res, err
+	}
+	if code != 0 {
+		return res, fmt.Errorf("reading product Info.plist: %s", tailStr(strings.TrimSpace(out), 600))
+	}
+	res.App, res.BundleID = app, strings.TrimSpace(out)
+	return res, nil
 }
 
 func (x *X86Sim) Install(ctx context.Context, d Device, app string) error {
@@ -302,14 +403,34 @@ func (x *X86Sim) Launch(ctx context.Context, d Device, bundleID string) error {
 	return err
 }
 
-func (x *X86Sim) Screenshot(ctx context.Context, d Device, w io.Writer) error {
-	tmp := "/tmp/graftdeck-shot-" + d.ID + ".png"
-	if _, err := x.sim(ctx, nil, "--phone", d.ID, "screenshot", tmp); err != nil {
+func (x *X86Sim) Screenshot(ctx context.Context, d Device, w io.Writer) (err error) {
+	// Keep the PNG suffix for engines that choose the encoder from the filename. The template names $TMPDIR itself:
+	// a bare `mktemp -d` ignores it on macOS (it uses the per-user temp folder), where the tests run.
+	const makeTemp = `umask 077; d=$(mktemp -d "${TMPDIR:-/tmp}/graftdeck-shot.XXXXXX") || exit 1; if touch "$d/shot.png"; then printf '%s' "$d"; else rmdir "$d"; exit 1; fi`
+	out, code, err := x.sh(ctx, makeTemp, nil, nil)
+	if err != nil {
 		return err
 	}
-	_, code, err := x.sh(ctx, "cat '"+tmp+"' && rm -f '"+tmp+"'", nil, w)
+	if code != 0 {
+		return fmt.Errorf("creating screenshot file: %s", strings.TrimSpace(out))
+	}
+	dir := out
+	tmp := filepath.Join(dir, "shot.png")
+	defer func() {
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), x.waitDelay())
+		defer cancel()
+		out, code, e := x.sh(cleanup, "rm -f -- "+shellQuote(tmp)+" && rmdir -- "+shellQuote(dir), nil, nil)
+		if e == nil && code != 0 {
+			e = fmt.Errorf("removing screenshot: %s", strings.TrimSpace(out))
+		}
+		err = errors.Join(err, e)
+	}()
+	if _, err = x.sim(ctx, nil, "--phone", d.ID, "screenshot", tmp); err != nil {
+		return err
+	}
+	_, code, err = x.sh(ctx, "cat "+shellQuote(tmp), nil, w)
 	if err == nil && code != 0 {
-		err = fmt.Errorf("reading screenshot exited %d", code)
+		return fmt.Errorf("reading screenshot exited %d", code)
 	}
 	return err
 }
@@ -319,28 +440,59 @@ func (x *X86Sim) Exec(ctx context.Context, cmd string, w io.Writer) (int, error)
 	return code, err
 }
 
-var _ = os.Getenv
+// A product line can come early. Keep it even after the log tail moves on.
+type buildProduct struct {
+	limit         int
+	line          []byte
+	overflow      bool
+	product, last string
+}
 
-// appPathFromBuildOutput finds the built .app in `x86sim dev build` output: a "product: <path>" line if there is one,
-// otherwise the last non-empty line when it names a .app (docs/BUILDING-APPS.md: "the .app's path is the last line").
-func appPathFromBuildOutput(out string) string {
-	lines := strings.Split(strings.ReplaceAll(out, "\r", "\n"), "\n")
-	for _, l := range lines {
-		if p, ok := strings.CutPrefix(strings.TrimSpace(l), "product: "); ok {
-			return strings.TrimSpace(p)
+func (b *buildProduct) Write(p []byte) (int, error) {
+	n := len(p)
+	for len(p) > 0 {
+		i := bytes.IndexAny(p, "\r\n")
+		k := len(p)
+		if i >= 0 {
+			k = i
+		}
+		if k > b.limit-len(b.line) {
+			b.overflow = true
+		}
+		if !b.overflow {
+			b.line = append(b.line, p[:k]...)
+		}
+		if i < 0 {
+			break
+		}
+		b.endLine()
+		p = p[i+1:]
+	}
+	return n, nil
+}
+
+func (b *buildProduct) endLine() {
+	if b.overflow {
+		b.last = ""
+	} else if line := bytes.TrimSpace(b.line); len(line) != 0 {
+		b.last = ""
+		if p, ok := bytes.CutPrefix(line, []byte("product: ")); ok { // the last one: x86sim prints its own at the end
+			b.product = string(bytes.TrimSpace(p))
+		}
+		if p := bytes.TrimSuffix(line, []byte("/")); bytes.HasSuffix(p, []byte(".app")) {
+			b.last = string(p)
 		}
 	}
-	for i := len(lines) - 1; i >= 0; i-- {
-		l := strings.TrimSpace(lines[i])
-		if l == "" {
-			continue
-		}
-		if strings.HasSuffix(strings.TrimSuffix(l, "/"), ".app") {
-			return strings.TrimSuffix(l, "/")
-		}
-		return ""
+	b.overflow = false
+	b.line = b.line[:0]
+}
+
+func (b *buildProduct) path() string {
+	b.endLine()
+	if b.product != "" {
+		return b.product
 	}
-	return ""
+	return b.last
 }
 
 // shellBin is x86sim as the shell finds it.

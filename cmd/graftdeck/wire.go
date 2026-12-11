@@ -39,6 +39,7 @@ func newBackend(cfg config.Config, kind string) (backend.Backend, error) {
 		b := backend.NewX86Sim(x.Command, x.Shell, x.Workspace, wait)
 		b.BootOffGrace = config.Dur(x.BootOffGrace)
 		b.ShellBin = x.ShellBin
+		b.BuildTailBytes, b.MCPEventBytes = cfg.Session.BuildTailBytes, x.MCPEventBytes
 		b.LogFollow = 10 * time.Minute
 		b.DenyTools, b.LaunchArgs = x.DenyTools, x.LaunchArgs
 		if x.Serve.URL != "" {

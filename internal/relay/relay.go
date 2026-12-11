@@ -16,6 +16,7 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"graftdeck/internal/logx"
@@ -24,7 +25,19 @@ import (
 // Option changes what New builds.
 type Option func(*options)
 
-type options struct{ viewer Viewer }
+const DefaultLogPathBytes = 256
+const DefaultErrorKeys = 256
+const DefaultErrorInterval = time.Minute
+
+type options struct {
+	viewer               Viewer
+	pathBytes, errorKeys int
+	errorInterval        time.Duration
+}
+
+func WithErrorLog(pathBytes, keys int, interval time.Duration) Option {
+	return func(o *options) { o.pathBytes, o.errorKeys, o.errorInterval = pathBytes, keys, interval }
+}
 
 // WithViewer also serves Graftdeck's own device viewer under v.Path (see Viewer). A path that cannot be one is
 // reported in the log and leaves the relay without a viewer.
@@ -33,7 +46,7 @@ func WithViewer(v Viewer) Option { return func(o *options) { o.viewer = v } }
 // New returns a handler that relays every request to target and lets only frameAncestors frame its pages.
 func New(target *url.URL, frameAncestors []string, opts ...Option) http.Handler {
 	l := logx.For("relay")
-	var o options
+	o := options{pathBytes: DefaultLogPathBytes, errorKeys: DefaultErrorKeys, errorInterval: DefaultErrorInterval}
 	for _, f := range opts {
 		f(&o)
 	}
@@ -45,15 +58,35 @@ func New(target *url.URL, frameAncestors []string, opts ...Option) http.Handler 
 		DropPanelCookies(r.Header)
 	}
 	p.ModifyResponse = func(r *http.Response) error {
+		r.Header.Del("Clear-Site-Data")
 		Reframe(r.Header, frameAncestors)
 		DropPanelSetCookies(r.Header)
 		return nil
 	}
+	var mu sync.Mutex
+	recent := map[[3]string]time.Time{}
 	p.ErrorHandler = func(w http.ResponseWriter, r *http.Request, err error) {
-		l.Warn("relay failed", "event", "relay.error", "method", r.Method, "path", r.URL.Path, "err", err.Error())
+		path := shortPath(r.URL.Path, o.pathBytes)
+		key := [3]string{r.Method, path, err.Error()}
+		mu.Lock()
+		now := time.Now()
+		logIt := now.Sub(recent[key]) >= o.errorInterval
+		if logIt {
+			if _, ok := recent[key]; !ok && len(recent) >= o.errorKeys {
+				for k := range recent {
+					delete(recent, k)
+					break
+				}
+			}
+			recent[key] = now
+		}
+		mu.Unlock()
+		if logIt {
+			l.Warn("relay failed", "event", "relay.error", "method", r.Method, "path", path, "err", key[2])
+		}
 		http.Error(w, "the device server does not answer", http.StatusBadGateway)
 	}
-	h := logRequests(l, p)
+	h := logRequests(l, p, o.pathBytes)
 	if o.viewer.Path == "" {
 		return h
 	}
@@ -119,11 +152,21 @@ func Reframe(h http.Header, origins []string) {
 	if len(origins) > 0 {
 		fa = "frame-ancestors " + strings.Join(origins, " ")
 	}
-	csp := h.Get("Content-Security-Policy")
-	if csp == "" {
+	policies := h.Values("Content-Security-Policy")
+	h.Del("Content-Security-Policy")
+	if len(policies) == 0 {
 		h.Set("Content-Security-Policy", fa)
-		return
 	}
+	for _, header := range policies {
+		parts := strings.Split(header, ",")
+		for i, policy := range parts {
+			parts[i] = reframePolicy(policy, fa)
+		}
+		h.Add("Content-Security-Policy", strings.Join(parts, ", "))
+	}
+}
+
+func reframePolicy(csp, fa string) string {
 	var out []string
 	replaced := false
 	for _, d := range strings.Split(csp, ";") {
@@ -131,7 +174,7 @@ func Reframe(h http.Header, origins []string) {
 		if d == "" {
 			continue
 		}
-		if name, _, _ := strings.Cut(d, " "); strings.EqualFold(name, "frame-ancestors") {
+		if strings.EqualFold(strings.Fields(d)[0], "frame-ancestors") {
 			d, replaced = fa, true
 		}
 		out = append(out, d)
@@ -139,16 +182,23 @@ func Reframe(h http.Header, origins []string) {
 	if !replaced {
 		out = append(out, fa)
 	}
-	h.Set("Content-Security-Policy", strings.Join(out, "; "))
+	return strings.Join(out, "; ")
+}
+
+func shortPath(path string, limit int) string {
+	if len(path) > limit {
+		return strings.Clone(strings.ToValidUTF8(path[:limit], ""))
+	}
+	return path
 }
 
 // logRequests records each relayed request without its query (tokens travel there).
-func logRequests(l *slog.Logger, h http.Handler) http.Handler {
+func logRequests(l *slog.Logger, h http.Handler, pathBytes int) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
 		h.ServeHTTP(w, r)
 		if r.Header.Get("Upgrade") != "" || strings.HasPrefix(r.URL.Path, "/api/") || r.URL.Path == "/mcp" {
-			l.Debug("relayed", "event", "relay.request", "method", r.Method, "path", r.URL.Path, "upgrade", r.Header.Get("Upgrade"), logx.Since(start))
+			l.Debug("relayed", "event", "relay.request", "method", r.Method, "path", shortPath(r.URL.Path, pathBytes), "upgrade", r.Header.Get("Upgrade"), logx.Since(start))
 		}
 	})
 }
