@@ -3,6 +3,7 @@ package session
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -24,6 +25,7 @@ type fakeBackend struct {
 	launchFn  func(context.Context) // launch runs this (e.g. blocks until the deadline)
 	devices   []backend.DeviceState
 	audit     []backend.AuditEntry
+	bootErr   error
 }
 
 func (f *fakeBackend) add(c string) { f.mu.Lock(); f.calls = append(f.calls, c); f.mu.Unlock() }
@@ -40,7 +42,7 @@ func (f *fakeBackend) Create(_ context.Context, id string, _ backend.Target) (ba
 	f.add("create")
 	return backend.Device{ID: "dev-" + id}, nil
 }
-func (f *fakeBackend) Boot(context.Context, backend.Device) error { f.add("boot"); return nil }
+func (f *fakeBackend) Boot(context.Context, backend.Device) error { f.add("boot"); return f.bootErr }
 func (f *fakeBackend) Release(context.Context, backend.Device) error {
 	f.add("release")
 	return nil
@@ -456,5 +458,31 @@ func TestRunSkipsInstallOfAnUnchangedApp(t *testing.T) {
 	}
 	if got := runCalls(t, m, fb, s.ID); got != "install,launch" {
 		t.Fatalf("after uninstall: %s", got)
+	}
+}
+
+type loadedBackend struct{ *fakeBackend }
+
+func (l loadedBackend) EngineLoad(context.Context) (string, error) {
+	return "load 31.51 43.46 36.87 on 6 CPUs", nil
+}
+
+// A boot that fails records how busy the engine was, so a slow boot is told apart from a broken engine.
+func TestBootFailureRecordsEngineLoad(t *testing.T) {
+	fb := &fakeBackend{bootErr: errors.New("x86sim start exited 1")}
+	m := newTestManager(t, loadedBackend{fb})
+	s, err := m.Up(context.Background(), store.Actor{Kind: "human", Name: "t"}, "", backend.Target{}, "")
+	if err == nil {
+		t.Fatal("boot error not returned")
+	}
+	tl, _ := m.Timeline(context.Background(), s.ID)
+	found := false
+	for _, e := range tl {
+		if e.Event == "device.boot_load" && strings.Contains(fmt.Sprint(e.Fields["engine_load"]), "on 6 CPUs") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("no device.boot_load in %+v", tl)
 	}
 }

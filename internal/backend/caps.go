@@ -323,3 +323,9 @@ type AppleAccount interface {
 	// SignInHint says how a person signs in on the engine's machine.
 	SignInHint() string
 }
+
+// LoadReporter tells how busy the engine's machine is (load averages and CPUs), recorded when a boot fails so a slow
+// boot can be told apart from a broken one.
+type LoadReporter interface {
+	EngineLoad(ctx context.Context) (string, error)
+}

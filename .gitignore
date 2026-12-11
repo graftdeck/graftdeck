@@ -1,9 +1,10 @@
 # build outputs
-/bin/
-/dist/
-*.new
 # editor and OS files
-.DS_Store
+*.new
 *.swp
+.DS_Store
 .idea/
 .vscode/
+/bin/
+/dist/
+dist/

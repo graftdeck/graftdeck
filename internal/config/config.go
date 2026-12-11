@@ -158,6 +158,11 @@ type Config struct {
 		OAuthAccess string `json:"oauth_access"` // lifetime of an access token from the MCP sign-in (refreshed by the client)
 	} `json:"agents"`
 
+	// Update: where `graftdeck update` finds releases (BASE/VERSION, BASE/graftdeck-<os>-<arch> and its .sha256).
+	Update struct {
+		URL string `json:"url"`
+	} `json:"update"`
+
 	Uploads struct {
 		MaxMB         int `json:"max_mb"`          // largest file one upload may be
 		MaxUnpackedMB int `json:"max_unpacked_mb"` // largest an upload may unpack to

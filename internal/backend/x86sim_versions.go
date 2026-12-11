@@ -111,3 +111,16 @@ func (x *X86Sim) DownloadXcode(ctx context.Context, version string, w io.Writer)
 func (x *X86Sim) SignInHint() string {
 	return "Sign in once on the engine's machine: x86sim account login (password and two-factor code), or the Apple Account page of x86sim's own panel opened in a browser on that machine. Graftdeck never sees Apple credentials."
 }
+
+// EngineLoad reads /proc/loadavg and the CPU count where x86sim runs.
+func (x *X86Sim) EngineLoad(ctx context.Context) (string, error) {
+	out, code, err := x.sh(ctx, "cat /proc/loadavg; nproc", nil, nil)
+	if err != nil || code != 0 {
+		return "", fmt.Errorf("load: exit %d %v", code, err)
+	}
+	f := strings.Fields(out)
+	if len(f) < 6 {
+		return strings.TrimSpace(out), nil
+	}
+	return fmt.Sprintf("load %s %s %s on %s CPUs", f[0], f[1], f[2], f[len(f)-1]), nil
+}

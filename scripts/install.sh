@@ -78,7 +78,7 @@ elif [ -n "$URL" ]; then
   run curl -fsSL -o "$TMP/$NAME.sha256" "$URL/$NAME.sha256"
   if [ "$DRY" = 0 ]; then
     want=$(awk '{print $1}' "$TMP/$NAME.sha256")
-    got=$( (command -v sha256sum >/dev/null && sha256sum "$TMP/$NAME" || shasum -a 256 "$TMP/$NAME") | awk '{print $1}')
+    if command -v sha256sum >/dev/null; then got=$(sha256sum "$TMP/$NAME" | awk '{print $1}'); else got=$(shasum -a 256 "$TMP/$NAME" | awk '{print $1}'); fi
     [ "$want" = "$got" ] || die "checksum mismatch for $NAME (want $want, got $got)"
   fi
   SRC="$TMP/$NAME"
@@ -105,12 +105,14 @@ else
     BE="\"kind\": \"$KIND\", \"enabled\": [\"$KIND\"]"
     PANEL="\"listen\": \"$LISTEN\""
   fi
+  UPD=""; [ -n "$URL" ] && UPD=",
+  \"update\": { \"url\": \"$URL\" }"
   if [ "$DRY" = 0 ]; then
     cat > "$CFG" <<EOF
 // graftdeck configuration: only the keys that differ from the built-in defaults (panel > Settings shows them all).
 {
   "backend": { $BE },
-  "panel": { $PANEL }
+  "panel": { $PANEL }$UPD
 }
 EOF
     chmod 600 "$CFG"
@@ -184,10 +186,19 @@ if [ "$DRY" = 0 ]; then
   say "graftdeck doctor"
   GRAFTDECK_HOME="$HOME_DIR" GRAFTDECK_CONFIG="$CFG" "$BIN" doctor || warn "doctor found problems (above); the panel's Backends and Xcode pages show the same checks"
   for _ in $(seq 1 20); do curl -fs "http://$LISTEN/healthz" >/dev/null 2>&1 && break; sleep 0.5; done
-  TOKEN=$(cat "$HOME_DIR/panel.token" 2>/dev/null || true)
+  CODE=$(cat "$HOME_DIR/panel.token" 2>/dev/null || true)
   echo
   say "Graftdeck is installed"
-  if [ -n "$TOKEN" ]; then echo "    panel:  http://$LISTEN/?t=$TOKEN"; else echo "    panel:  http://$LISTEN/ (the token is in $HOME_DIR/panel.token once the service started)"; fi
-  echo "    agents: claude mcp add graftdeck -- $BIN mcp      (or HTTP: http://$LISTEN/mcp with an agent token from the panel)"
+  echo "    panel:  http://$LISTEN/"
+  if [ -n "$CODE" ]; then
+    echo "    first visit: create the owner account with the setup code: $CODE"
+    echo "                 (or open http://$LISTEN/?setup=$CODE#/setup on this machine)"
+  else
+    echo "    first visit: the setup code is in $HOME_DIR/panel.token once the service started"
+  fi
+  echo "    agents: on the panel's AI agents page (one command per client; MCP clients can also sign in through the browser)"
+  echo "    others: open the panel's address from their machine (a private network such as NetBird or Tailscale, or a"
+  echo "            reverse proxy with TLS: set panel.public_url) and join with an invitation from the Team page"
+  echo "    later:  graftdeck update (newest release) · graftdeck backup · graftdeck users reset EMAIL (forgotten password)"
   echo "    config: $CFG"
 fi

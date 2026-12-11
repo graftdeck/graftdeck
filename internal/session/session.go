@@ -180,6 +180,14 @@ func (m *Manager) Start(ctx context.Context, actor store.Actor, id string) (*sto
 	l.Info("device created", "event", "device.created", "device", d.ID, logx.Since(start))
 	start = time.Now()
 	if err := b.Boot(ctx, d); err != nil {
+		// how busy the engine was: a boot that ran out of time on a loaded machine is not a broken engine
+		if lr, ok := b.(backend.LoadReporter); ok {
+			lctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+			if load, lerr := lr.EngineLoad(lctx); lerr == nil {
+				l.Warn("boot failed on a machine this busy", "event", "device.boot_load", "engine_load", load)
+			}
+			cancel()
+		}
 		return s, m.fail(s, l, "boot", err)
 	}
 	l.Info("device booted", "event", "device.booted", "device", d.ID, logx.Since(start))
