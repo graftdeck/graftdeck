@@ -81,6 +81,10 @@ func (p Principal) Can(perm Perm) bool {
 	case PermInstance:
 		return p.InstanceAdmin
 	}
+	// an installation admin has every organization permission (also before any organization exists: the setup key)
+	if p.InstanceAdmin {
+		return true
+	}
 	if p.Org == "" {
 		return false
 	}

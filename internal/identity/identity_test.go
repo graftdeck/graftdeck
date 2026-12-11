@@ -388,4 +388,8 @@ func TestPrincipals(t *testing.T) {
 	if l := Local(o.ID, "stdio"); !l.Can(PermInstance) || l.Subject() != "local" {
 		t.Fatalf("local %+v", l)
 	}
+	// before any organization exists, this machine's key still sees and manages everything
+	if l := Local("", "setup-key"); !l.Can(PermView) || !l.Can(PermManage) || !l.CanSession("", "x", true) {
+		t.Fatalf("local before setup %+v", l)
+	}
 }
