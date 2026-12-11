@@ -115,7 +115,7 @@ async function engMac(name, b, el) {
   img.onload = img.onerror = next; tick();
   const fact = (k, v) => v ? `<dt>${k}</dt><dd>${esc(v)}</dd>` : "";
   every(4000, async () => { const h = ((await api(base + "/extras")).value || {}).hosted; if (!h) return; // still being read
-    $("#macSt").innerHTML = `<dt>State</dt><dd>${chip(h.guest_reachable ? "running" : "off", h.guest_reachable ? "running" : h.module_loaded ? "not answering" : "off")}</dd>${fact("macOS", h.guest_os)}${fact("Up for", h.guest_uptime)}
+    $("#macSt").innerHTML = `<dt>State</dt><dd>${chip(h.guest_reachable ? "running" : "off", h.guest_reachable ? "running" : h.module_loaded ? "not answering" : "off")}</dd>${fact("macOS", h.guest_os)}${fact("Up for", (/up\s+([^,]+)/.exec(h.guest_uptime || "") || [])[1] || h.guest_uptime)}
       ${fact("Runs on", h.linux_host)}${fact("Memory", h.linux_mem_total_mb ? mb(h.linux_mem_available_mb) + " free of " + mb(h.linux_mem_total_mb) : "")}${fact("Screen", h.screen)}`; });
   if (!can.input) { $("#macHint").textContent = "Watch only: this engine takes no mouse or keyboard from here."; return; }
   $("#macHint").textContent = "Click the screen to use the mouse and the keyboard in macOS. The picture follows about a second behind.";

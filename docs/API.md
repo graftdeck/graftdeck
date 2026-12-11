@@ -83,6 +83,9 @@ Secrets travel in bodies, never in paths (the access log records paths).
 | GET | `/api/engines/{name}/overview` | one engine on one screen (below) |
 | GET | `/api/devices` · POST `/api/devices/{backend}/{id}/{start\|stop}` | every engine's simulators |
 | GET | `/api/backends` · `/api/backends/{name}/extras` · `/screen` · `/log` · `/ui` | engines: health, own state, hosted screen and kernel log, console link |
+| GET | `/api/backends/{name}/hosted` | what the engine's hosted system offers a page: `{screen, frame, input}` |
+| GET | `/api/backends/{name}/hosted/frame?q=70` | the hosted screen as `image/jpeg` (quality 30 to 90), never cached |
+| POST | `/api/backends/{name}/hosted/input` | mouse and keyboard into the hosted system (below) → `{"sent": N}` |
 | POST | `/api/backends/{name}/links/{id}/revoke` | revoke an engine access link |
 | GET | `/api/agents` | agents seen in the engines' MCP audits |
 | GET | `/api/logs?q=&level=&component=&session=&limit=` | Graftdeck's own log, newest first |
@@ -134,6 +137,23 @@ session from it counts as use. An upload is unpacked and recognized once, when i
 `pretranslation.stalled` when it began. `actions` are what the engine takes now: x86sim `start` (translate what
 changed, `x86sim aot update`) while idle and `stop` (ends the run's own process) while running. `error` is set
 when the engine does not answer.
+
+**Input into a hosted system** (`POST /api/backends/{name}/hosted/input`, xnulinux's macOS): `{"events": [...]}`, sent
+in order; one wrong event and nothing is sent. Points are pixels of the hosted screen (the frame's natural size).
+
+```json
+{"events": [{"type": "click", "x": 640, "y": 400},
+            {"type": "down", "x": 100, "y": 100}, {"type": "move", "x": 300, "y": 100}, {"type": "up"},
+            {"type": "scroll", "dy": 1},
+            {"type": "key", "keys": ["cmd", "space"]},
+            {"type": "key", "keys": ["ShiftLeft"], "press": "down"},
+            {"type": "text", "text": "hello"}]}
+```
+
+`button` is `left` (default), `right` or `middle`; `count: 2` makes a double click. `keys` take names (`cmd`, `return`,
+`a`) or a browser's `KeyboardEvent.code` (`MetaLeft`, `KeyA`); `press` `down` or `up` does one half of a key press.
+`text` is typed on a US layout. One wheel notch per event (macOS scales distance by rate). The pointer's image is not
+in the frame: a page draws its own. `panel.hosted_timeout` (default `15s`) bounds one frame or one batch.
 
 **An engine** (`GET /api/engines/{name}/overview`): `name`, `default`, `caps`, `health` (`ok`, `error`, `checked`,
 `checking`, `facts`), `toolchain` (`xcode`, `version`, `runtimes`, `checks`, and `problems`: the checks that are not

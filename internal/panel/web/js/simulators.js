@@ -3,7 +3,7 @@
 // on the left, activity, logs, apps, files and info on the right).
 
 // appName is what a simulator runs: the uploaded file's or repository's name, else the project folder's
-const appName = s => { if (s.stats?.source) return s.stats.source; const n = s.project ? s.project.split("/").pop() : "";
+const appName = s => { if (s.stats?.source) return s.stats.source.replace(/\.(app\.zip|zip|ipa|tar\.gz|tgz|tar|git)$/i, ""); const n = s.project ? s.project.split("/").pop() : "";
   return n === "src" ? s.stats?.prebuilt_bundle || s.stats?.app || "Uploaded app" : n; }; // "src" is where an upload unpacks
 const simTitle = s => appName(s) || "Empty simulator";
 const actorName = s => (s.mine ? "You" : s.actor?.name || "") + (s.actor?.kind === "agent" ? " (agent)" : "");

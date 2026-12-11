@@ -29,7 +29,7 @@ outlives your login, x86sim's Darling layer in its system mode) are printed for 
    developer.apple.com with your Apple account) to the Xcode library by upload, link or a path on the machine, then
    "Install on <engine>". An engine with its own Apple Account (x86sim) can download Xcode itself once you signed in on
    its machine (`x86sim account login`). Simulator runtimes download and delete there too.
-4. **Run an app** from the Home page, **connect an agent** on the AI agents page, **invite people** on the Team page.
+4. Open a **New simulator** with your app (Simulators), **connect an agent** (Agents), **invite people** (Team).
 
 ## A server (VPS) or a desktop you share
 
@@ -51,7 +51,12 @@ Then make the panel reachable for the people who use it, one of:
 | A private network: NetBird, Tailscale, ZeroTier, a LAN | `panel.listen` and `panel.device_listen` on the private address (e.g. `100.x.y.z:7390` / `:7391`), `panel.public_url` and `panel.device_public_url` to the same addresses |
 | A reverse proxy with TLS (Caddy, nginx, Traefik) | proxy `https://deck.example.com` to `127.0.0.1:7390` and `https://screen.deck.example.com` to `127.0.0.1:7391`; set `panel.public_url` and `panel.device_public_url` to those https addresses (cookies become Secure) |
 
-Invitation links and MCP sign-in use the address the panel was opened at. Then invite people from the Team page: each
+The live screen of a simulator is Graftdeck's own viewer, which the device relay serves under `panel.device_viewer_path`
+(default `/graftdeck`) on the relay's address. Behind a proxy that path must reach the relay like the rest of it. Set
+the key to `""` to show x86sim's own device page instead (for example if a future x86sim no longer ships the script
+the viewer loads).
+
+Invitation links and MCP sign-in use the address the panel was opened at. Then invite people from Team › Invite: each
 chooses their own password; you pick their role and can remove them at any time.
 
 ## Updates, backups, a forgotten password

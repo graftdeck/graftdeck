@@ -27,14 +27,14 @@ Revoke button; only its SHA-256 is stored.
 | viewer | read-only tools (status, sessions_list, session_get, session_timeline, session_screenshot, read-only device tools) | sees the organization's sessions |
 | developer | + session_open, session_run, upload_start, device tools that act | drives its own sessions |
 | admin | + `devices_list`, `logs_query` | drives every session of the organization |
-| installation admin (personal token of one, or stdio with `GRAFTDECK_MCP_ADMIN=1`) | + `config_get`, `config_set`, `restart`, `device_power` | every session |
+| installation admin (personal token of one, or stdio with `GRAFTDECK_MCP_ADMIN=1`) | + `config_get`, `config_set`, `restart`, `device_power`, `hosted_screen`, `hosted_input` | every session |
 
 **Sign in through the browser (MCP authorization).** A client that supports it needs only the address: add
 `http://<panel>/mcp` without a header; on its first call Graftdeck answers 401 with `WWW-Authenticate: Bearer
 resource_metadata=".../.well-known/oauth-protected-resource/mcp"`, the client registers (Client ID Metadata Document or
 dynamic registration), opens the panel's consent page, and you choose the organization, the highest role and how long
 it lasts. Access tokens last `agents.oauth_access` (8 h) and are refreshed by the client (rotating refresh tokens); they
-work only at `/mcp` and the upload endpoints. Revoke them on the AI agents page. The flow follows the MCP specification
+work only at `/mcp` and the upload endpoints. Disconnect them under Agents. The flow follows the MCP specification
 revision 2026-07-28 and is covered by tests; it was not tried with a real client's browser flow here.
 
 ## The loop
@@ -67,7 +67,8 @@ session_close {session}
 Graftdeck's own tools: `status`, `backends`, `sessions_list`, `session_open`, `session_wait`, `session_get`,
 `session_run`, `session_screenshot` (PNG), `session_apps`, `session_app` (launch, terminate, uninstall),
 `session_app_log`, `session_timeline`, `session_live_link` (a browser link to the live screen for a person),
-`session_record` (MP4), `session_close`, `devices_models`, `devices_list`, `device_power`, `xcodes_list`,
+`session_record` (MP4), `session_close`, `devices_models`, `devices_list`, `device_power`, `hosted_screen` and `hosted_input` (the macOS that xnulinux hosts: its screen as a
+picture, and mouse and keyboard events into it), `xcodes_list`,
 `logs_query`, `config_get`, `config_set`, `restart`, and `session_exec` when `panel.allow_exec` is on.
 
 Device tools (`device_*`): the backend's own MCP tools that act on one device (x86sim: about a hundred: `snapshot`,

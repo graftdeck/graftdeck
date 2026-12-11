@@ -24,6 +24,9 @@ import (
 )
 
 // Deps is what the tools act on. Everything comes from the running Graftdeck (serve) or the CLI's config.
+// hostedFrameQuality is the JPEG quality of hosted_screen's picture: readable text at a size an agent can take.
+const hostedFrameQuality = 70
+
 type Deps struct {
 	Manager         *session.Manager
 	ConfigFile      string
@@ -481,6 +484,59 @@ func Register(s *Server, d Deps) {
 				return nil, dc.StartDevice(ctx, Str(a, "device"))
 			}
 			return nil, dc.StopDevice(ctx, Str(a, "device"))
+		}})
+
+	s.Add(Tool{Name: "hosted_screen", Admin: true, ReadOnly: true, Description: "The screen of the system a backend hosts (xnulinux: its macOS), as a picture. The pointer's image is not in it. The picture is renewed about once a second: after hosted_input, wait a second before looking.",
+		Schema: Object(map[string]any{"backend": P("string", "backend name (backends lists them)")}, "backend"),
+		Run: func(ctx context.Context, c Caller, a map[string]any) ([]Content, error) {
+			b, err := m.Backend(Str(a, "backend"))
+			if err != nil {
+				return nil, err
+			}
+			var buf bytes.Buffer
+			if f, ok := b.(backend.HostedFramer); ok {
+				if err := f.HostedFrame(ctx, &buf, hostedFrameQuality); err != nil {
+					return nil, err
+				}
+				return []Content{{Type: "image", Data: base64.StdEncoding.EncodeToString(buf.Bytes()), MimeType: "image/jpeg"}}, nil
+			}
+			h, ok := b.(backend.HostedOS)
+			if !ok {
+				return nil, fmt.Errorf("%s hosts no system with a screen", b.Name())
+			}
+			if err := h.HostedScreen(ctx, &buf); err != nil {
+				return nil, err
+			}
+			return []Content{{Type: "image", Data: base64.StdEncoding.EncodeToString(buf.Bytes()), MimeType: "image/png"}}, nil
+		}})
+
+	s.Add(Tool{Name: "hosted_input", Admin: true, Description: "Mouse and keyboard into the system a backend hosts (xnulinux: its macOS), in order; one wrong event and nothing is sent. Points are pixels of hosted_screen's picture. Events: {type:\"click\",x,y,button?,count?} · {type:\"down\"|\"up\"|\"move\",x,y} (a drag is down, move, up) · {type:\"scroll\",dy} (one notch; positive shows what is further down) · {type:\"key\",keys:[\"cmd\",\"space\"]} (names or KeyboardEvent.code values, modifiers first) · {type:\"text\",text} (typed on a US layout).",
+		Schema: Object(map[string]any{"backend": P("string", "backend name (backends lists them)"),
+			"events": map[string]any{"type": "array", "minItems": 1, "items": map[string]any{"type": "object"}, "description": "the events, in order"}}, "backend", "events"),
+		Run: func(ctx context.Context, c Caller, a map[string]any) ([]Content, error) {
+			b, err := m.Backend(Str(a, "backend"))
+			if err != nil {
+				return nil, err
+			}
+			in, ok := b.(backend.HostedInput)
+			if !ok {
+				return nil, fmt.Errorf("%s hosts no system that takes mouse or keyboard input", b.Name())
+			}
+			raw, err := json.Marshal(a["events"])
+			if err != nil {
+				return nil, err
+			}
+			var events []backend.InputEvent
+			if err := json.Unmarshal(raw, &events); err != nil {
+				return nil, fmt.Errorf("events: %w", err)
+			}
+			if len(events) == 0 {
+				return nil, errors.New("events: nothing to send")
+			}
+			if err := in.HostedInput(ctx, events); err != nil {
+				return nil, err
+			}
+			return []Content{JSON(map[string]int{"sent": len(events)})}, nil
 		}})
 
 	s.Add(Tool{Name: "xcodes_list", ReadOnly: true, Description: "Xcode .xip files in the xcodes folder. Listed only: Graftdeck does not prepare them for a backend yet (status \"new\" = not prepared). The Xcode a session builds with is each backend's own: see the backends tool.",

@@ -56,11 +56,12 @@ This file is the working plan and its status. Each slice ends with tests, a run 
 | 1 | Accounts: setup, login, organizations, members, invites, roles, sessions owned by users, audit log | done (b1f7507) |
 | 2 | Home: Run an app / Open a simulator, uploads (zip, .app/.ipa), git URL, live screen | done; on x86sim (11 Dec 19:24–19:32) Run an app from the panel booted, built, installed and launched HelloWorld with its live screen; a viewer got a watch-only link (engine role view) and was refused driving; a developer uploaded the built HelloWorld.app (zip) and it installed without a build (install 82 s, launch 19 s); earlier 3 boots ran out of time while another simulator ran; git source tested on fakes only |
 | 3 | Xcode library: add (.xip upload, URL, server path), install on engine as a job; runtimes; device models | done (da6d2fd); real Xcode install and runtime download not run on the lab engine |
-| 4 | Engine consoles full page (admin): x86sim hub, xnulinux screen + service + log | done (7dc375c); xnulinux input not wired (no visible effect when tried) |
+| 4 | Engine consoles full page (admin): x86sim hub, xnulinux screen + service + log | done (7dc375c); xnulinux input works since 7ab1843 (the earlier try only looked for the pointer's image, which is not in the screen dump) |
 | 5 | Tokens per organization, MCP sign-in (OAuth 2.1), per-client connect commands, real client tests | done (7dc375c); Claude Code and Codex tested with tokens; Gemini not signed in here; browser sign-in tested by tests only |
 | 6 | Fast start: warm simulators (x86sim pool) | not started: one running simulator already saturates the lab's 6-vCPU engine VM; failed boots now log the engine load and the reaper releases devices a failed session left |
 | 7 | Install and maintenance: release script with SHA256SUMS, one-line installers, container + compose, update and rollback, backup, diagnose, retention | release, update/rollback, backup/restore, retention done (8c38f36); container not built |
-| 8 | Standards: versioned API with OpenAPI, problem+json errors, Prometheus metrics, security headers | not started |
+| 8 | Standards: versioned API with OpenAPI, problem+json errors, Prometheus metrics, security headers | security headers done (7ab1843: content security policy, nosniff, no framing); the rest not started |
+| 9 | Panel rebuilt after [UI.md](UI.md): Simulators, Apps, Agents, Team, Xcode & iOS, Engines, Settings; phone layout; own device viewer; apps library; crash-after-launch check; progress and thumbnails; pre-translation state; macOS mouse and keyboard | done (7ab1843); checked in a browser on the lab engines (what was run is in that commit's follow-up notes below) |
 
 ## Not verifiable on this Mac
 

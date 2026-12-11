@@ -11,7 +11,7 @@ AI agents, from any browser.
 [Quick start](#quick-start) · [The panel](#the-panel) · [Teams and access](#teams-and-access) ·
 [For AI agents](#for-ai-agents) · [Engines](#engines) · [How it works](#how-it-works) · [Documentation](#documentation)
 
-<img src="docs/screens/01-home.png" alt="Graftdeck's home page: Run an app and Open a simulator, a getting-started list, your sessions and the team's live sessions" width="100%">
+<img src="docs/screens/03-simulator.png" alt="A simulator in Graftdeck: the iPhone's live screen with its buttons on the left, the activity of the session on the right, and Run again, Screenshot, Record, Share and Stop on top" width="100%">
 
 </div>
 
@@ -54,10 +54,11 @@ powershell -ExecutionPolicy Bypass -File scripts\install.ps1 -From C:\path\graft
 The installer prints the panel's address and a **setup code**. Open the address:
 
 1. **Create the owner account** with the setup code (it is also in `~/.graftdeck/panel.token`). You name your team.
-2. **Run an app**: upload a project (.zip), a built `.app` or `.ipa`, give a git repository, or pick a folder on the
-   server; choose a device; press Run. The live screen opens when the simulator is up.
-3. **Connect an AI agent** (AI agents page): one command for your client.
-4. **Invite your team** (Team page): send a link; they choose their own password.
+2. **New simulator**: pick the app (upload a project as .zip, a built `.app` or an `.ipa`; a git repository; a folder
+   on the server; or none), a device and an iOS version. The screen opens when the simulator is up, and the page
+   shows each step while you wait.
+3. **Connect an AI agent** (Agents › Connect an agent): the dialog ends with the finished command for your client.
+4. **Invite your team** (Team › Invite): send the link; they choose their own password.
 
 From a terminal on the machine the same loop is:
 
@@ -71,45 +72,62 @@ graftdeck down $id                                                 # release the
 
 ## The panel
 
-<table>
-<tr>
-<td width="50%"><img src="docs/screens/02-run.png" alt="The Run an app dialog: upload, git repository or a folder on the server, device, iOS version and engine"><br><b>Run an app</b>: from an upload (resumable), a git repository or the server; a built app installs without a build.</td>
-<td width="50%"><img src="docs/screens/03-session.png" alt="A session's live screen: HelloWorld running on an iPhone 17 Pro (iOS 27.2) in x86sim, with Build and run, Screenshot, Record and Close"><br><b>Sessions</b>: the live screen with touch and keys (here HelloWorld on x86sim), apps, timeline, logs, media.</td>
-</tr>
-</table>
-
-- **Live screen** with touch, keyboard, paste and the hardware buttons (x86sim's device view, relayed). The agent and
-  the person see and use the same device. Whoever may only watch gets a watch-only screen.
-- **Timeline**: every step with who did it (a person, an agent token, this machine), how long it took and whether it
-  failed; agents' device tool calls with their arguments. **Apps**, **Logs** (build logs, the app's own log and crash
-  report, live), **Media** (screenshots, MP4 recordings).
-
-### Xcode, runtimes and the engines
+Seven entries: **Simulators**, **Apps**, **Agents**, **Team**, and for the installation's admins **Xcode & iOS**,
+**Engines** and **Settings**. The rules behind the layout are in [docs/UI.md](docs/UI.md).
 
 <table>
 <tr>
-<td width="50%"><img src="docs/screens/08-xcode.png" alt="The Xcode page: the Xcode each engine uses, the Xcode library with upload, link or server path, and simulator runtimes"><br><b>Xcode</b>: what each engine builds with; an Xcode library (upload an .xip, a link or a file on the machine) and "Install on engine"; an engine's own Apple Account download; simulator runtimes to download or delete.</td>
-<td width="50%"><img src="docs/screens/09-engines.png" alt="The Engines page: each engine's state, what it can do and a button to open its own console"><br><b>Engines</b>: state, host checks and each engine's own <b>console</b> over the whole window: x86sim's panel, or the hosted macOS screen with its kernel log.</td>
+<td width="50%"><img src="docs/screens/01-simulators.png" alt="Simulators: one card per running simulator with a small picture of its screen, and the New simulator button"><br><b>Simulators</b>: what is running, with a picture of each screen; the history with logs and recordings.</td>
+<td width="50%"><img src="docs/screens/02-new-simulator.png" alt="The New simulator dialog: the app from Apps, an upload, a git repository or the server, then the device and the iOS version"><br><b>New simulator</b>: the app, the device, the iOS version. The engine is under Advanced.</td>
+</tr>
+<tr>
+<td width="50%"><img src="docs/screens/04-apps.png" alt="Apps: the team's uploads with their kind (project, simulator app, device build), size, who added them, and Run"><br><b>Apps</b>: what the team uploaded; drop a file to add one, <b>Run</b> opens it on a new simulator.</td>
+<td width="50%"><img src="docs/screens/09-xcode-ios.png" alt="Xcode and iOS: an engine switch, the Xcode in use with Change Xcode, the simulator versions installed and available, and the Xcode files"><br><b>Xcode &amp; iOS</b>: one engine at a time: its Xcode, its simulator versions (installed, then downloadable), the Xcode files.</td>
 </tr>
 </table>
 
-<img src="docs/screens/10-console-x86sim.png" alt="x86sim's own panel over the whole window, with a Back to Graftdeck button" width="100%">
+- **A simulator's screen** is Graftdeck's own viewer: the device alone with Home, Lock, Volume, Rotate and "Type
+  text", touch and keyboard. The agent and the person see and use the same device; whoever may only watch gets a
+  watch-only screen. **Share** gives a link to that screen.
+- **Activity**: every step with who did it (a person, an agent, this machine) and how long it took. **Logs** (build
+  logs, the app's own log and crash report, live), **Apps** on the device, **Files** (screenshots, MP4 recordings).
+- **An app that closes right after it opens is reported as a crash with its reason**, not as running; a device build
+  (an .ipa made for a real iPhone) is marked before you run it.
+- **Phones**: a tab bar at the bottom, lists instead of tables, dialogs as sheets.
 
-**When do you need an engine's console?** Rarely. Graftdeck covers everyday work. x86sim's own panel is for its
-engine-wide settings: pre-translation, feature sets, GPU and memory per device, limits, pools, its updates and its
-Apple Account sign-in (which x86sim allows only from a browser on its own machine). xnulinux's console shows the hosted
-macOS itself: its screen, state and kernel log.
+<table>
+<tr>
+<td width="50%"><img src="docs/screens/15-phone-simulators.png" alt="Simulators on a phone, with the tab bar at the bottom"></td>
+<td width="50%"><img src="docs/screens/16-phone-xcode-ios.png" alt="Xcode and iOS on a phone"></td>
+</tr>
+</table>
+
+### Engines
+
+<table>
+<tr>
+<td width="50%"><img src="docs/screens/10-engine.png" alt="An engine's overview: version, host, memory and load, how many more simulators fit, pre-translation state, optional set-up items"><br><b>An engine</b>: host, memory and load, how many more simulators fit, x86sim's pre-translation (state, progress, stop when stuck), devices.</td>
+<td width="50%"><img src="docs/screens/11-devices.png" alt="An engine's devices: each with its state, CPU, memory, who uses it, and Start or Stop"><br><b>Devices</b>: every device of the engine, who uses it, start and stop.</td>
+</tr>
+</table>
+
+**The hosted macOS** (xnulinux) has its own tab: its screen in the panel, and a click on it sends the mouse and the
+keyboard to macOS; "Type text" and "Send keys" cover what a browser keeps for itself (⌘ Space, ⌘ Tab, ⌘ W).
+
+x86sim's own page stays one click away ("Its own console") for its inspector and network tools. Its Versions,
+Pre-translate and Settings pages are open only to x86sim's owner, so Graftdeck shows versions and pre-translation
+itself.
 
 ## Teams and access
 
 <table>
 <tr>
-<td width="50%"><img src="docs/screens/05-team.png" alt="The Team page: invite with a role, members with their roles, open invitations and activity"><br><b>Team</b>: invitation links with a role and expiry, members and roles, the organization's activity.</td>
-<td width="50%"><img src="docs/screens/12-users.png" alt="Users and organizations: every account, installation admins, reset links, organizations with their limits"><br><b>Users &amp; organizations</b> (installation admins): every account, reset links, organizations and their limits.</td>
+<td width="50%"><img src="docs/screens/05-team.png" alt="Team: members and open invitations in one list, each with a role"><br><b>Team</b>: members and open invitations in one list; activity as sentences.</td>
+<td width="50%"><img src="docs/screens/06-invite.png" alt="The Invite dialog: e-mail, role as four choices with one line each, how long the link works"><br><b>Invite</b>: e-mail (optional), role, how long the link works. The result is the link to send.</td>
 </tr>
 <tr>
-<td width="50%"><img src="docs/screens/13-signin.png" alt="The sign-in page"><br><b>Sign-in</b>: e-mail and password; invitation, reset and first-account pages look the same.</td>
-<td width="50%"><img src="docs/screens/07-consent.png" alt="An MCP client asking to connect: organization, highest role and how long"><br><b>An agent signing in</b> through the browser: you pick the organization, the highest role and how long.</td>
+<td width="50%"><img src="docs/screens/12-people.png" alt="Settings, People: every account with its teams, and Add person"><br><b>Settings › People</b> (admins): every account, password links, teams and their limits.</td>
+<td width="50%"><img src="docs/screens/14-consent.png" alt="An MCP client asking to connect: what it may do and for how long"><br><b>An agent signing in</b> through the browser: you choose what it may do and for how long.</td>
 </tr>
 </table>
 
@@ -125,21 +143,26 @@ macOS itself: its screen, state and kernel log.
   repeated failures, every change from a browser checked against the panel's own origin.
 - **Everyone sees only their organization.** A user can be in several and switch between them.
 - **Sharing with friends**: install on a VPS or your desktop, make the panel reachable (NetBird, Tailscale, a LAN, or a
-  reverse proxy with TLS and `panel.public_url`), and send an invitation from the Team page.
+  reverse proxy with TLS and `panel.public_url`), and send an invitation from Team › Invite.
 - **Forgotten password**: an installation admin makes a reset link; on the machine, `graftdeck users reset EMAIL`.
 - **Activity**: sign-ins, invitations, role changes, tokens, Xcode and runtime changes go to an audit log.
 - **Limits**: an installation admin can cap an organization's live sessions.
 
 ## For AI agents
 
-<img src="docs/screens/06-agents.png" alt="The AI agents page: make a token, the command for Claude Code, Codex, Gemini CLI, Cursor or any MCP client, tokens and the tools" width="100%">
+<table>
+<tr>
+<td width="50%"><img src="docs/screens/07-agents.png" alt="Agents: the connected agents with role, last use and expiry"><br><b>Agents</b>: what is connected, when it was last used, disconnect.</td>
+<td width="50%"><img src="docs/screens/08-connect.png" alt="Connect an agent: the client, a name, how long it works, acting as you or as a team agent"><br><b>Connect an agent</b>: pick the client; the dialog ends with the finished command, token included.</td>
+</tr>
+</table>
 
 ```bash
-# Claude Code: a token from the AI agents page (the same server entry was tested through --mcp-config)
+# Claude Code: Agents › Connect an agent gives this line with the token in it (tested through --mcp-config)
 claude mcp add --transport http graftdeck http://<panel>/mcp --header "Authorization: Bearer <token>"
 # Codex (tested with -c overrides): ~/.codex/config.toml
 #   [mcp_servers.graftdeck]  url = "http://<panel>/mcp"  bearer_token_env_var = "GRAFTDECK_TOKEN"
-# Gemini CLI (httpUrl + headers), VS Code (.vscode/mcp.json "servers"): the AI agents page has each one
+# Gemini CLI (httpUrl + headers), VS Code (.vscode/mcp.json "servers"): the same dialog has each one
 # any MCP client: Streamable HTTP at http://<panel>/mcp with "Authorization: Bearer <token>"
 # or no token at all: the client opens the browser and you approve it (MCP authorization)
 ```
