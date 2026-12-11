@@ -111,9 +111,21 @@ func (x *X86Sim) InstallXcode(ctx context.Context, xip string, w io.Writer) erro
 	return err
 }
 
+// AccountStatus is `x86sim account status`; it exits 1 when nobody is signed in, which is a state, not a failure.
 func (x *X86Sim) AccountStatus(ctx context.Context) (string, error) {
 	out, err := x.sim(ctx, nil, "account", "status")
-	return strings.TrimSpace(out), err
+	var lines []string
+	for _, l := range strings.Split(out, "\n") {
+		if strings.Contains(l, "level=fatal") || strings.TrimSpace(l) == "" {
+			continue // nerdctl's note about the exit code
+		}
+		lines = append(lines, l)
+	}
+	st := strings.Join(lines, "\n")
+	if strings.Contains(st, "Apple Account:") {
+		return st, nil
+	}
+	return st, err
 }
 
 func (x *X86Sim) DownloadXcode(ctx context.Context, version string, w io.Writer) error {

@@ -14,7 +14,8 @@ async function api(path, opts = {}) {
   const r = await fetch(path, o);
   const ct = r.headers.get("content-type") || "";
   const body = ct.includes("json") ? await r.json() : await r.text();
-  if (r.status === 401 && S.me && !path.startsWith("/api/auth/")) { S.me = null; showAuth("login"); }
+  // signed out meanwhile: back to the sign-in page, unless this is already a page for signed-out visitors
+  if (r.status === 401 && S.me && !path.startsWith("/api/auth/") && !/^#\/(invite|reset|setup|login|authorize)/.test(location.hash)) { S.me = null; showAuth("login"); }
   if (!r.ok) throw new HTTPError((body && body.error) || (typeof body === "string" ? body : r.statusText) || r.status, r.status);
   return body;
 }
@@ -188,7 +189,7 @@ function meter(el, label, pct, text) {
   el.innerHTML = `${label} <span class="bar"><i style="width:${Math.max(0, Math.min(100, pct || 0)).toFixed(0)}%"></i></span> ${text}`;
 }
 async function refreshInfo() {
-  if (!S.me) return;
+  if (!S.me || !$("#auth").hidden) return; // nothing to refresh behind a sign-in, invitation or reset page
   try {
     S.info = await api("/api/info");
     const i = S.info;
