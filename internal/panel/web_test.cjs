@@ -35,7 +35,7 @@ test("onboarding links all unfinished steps and requires a successful app launch
   assert.match(el.innerHTML, /1 of 6 done/);
   assert.match(el.innerHTML, /href="#\/engines\/engine%2Ftest">Check the engine host/);
   assert.match(el.innerHTML, /href="#\/versions\/engine%2Ftest">Download an iOS runtime/);
-  assert.match(el.innerHTML, /href="#\/versions\/engine%2Ftest">Install SDK/);
+  assert.match(el.innerHTML, /href="#\/versions\/engine%2Ftest">Install Xcode/);
   assert.match(el.innerHTML, /href="#\/simulators">Run a first app/);
   assert.match(el.innerHTML, /href="#\/team">Invite your team/);
   backend.health = {checked: "2026-12-12T12:00:00Z"};
@@ -67,7 +67,7 @@ test("engine setup shows host-side instructions and source builds require the SD
   });
   run('engOverview("x86sim", {}, el)');
   await rendered;
-  assert.match(el.innerHTML, /iOS SDK<\/b> · required for source builds/);
+  assert.match(el.innerHTML, /iOS SDK<\/b> · from your Xcode: every simulator needs its parts/);
   assert.match(el.innerHTML, /Screen recording<\/b> · missing/);
   assert.match(el.innerHTML, /http:\/\/127\.0\.0\.1:7380\//);
   assert.match(el.innerHTML, /ssh -L 7380:127.0.0.1:7380 &lt;engine-host>/);

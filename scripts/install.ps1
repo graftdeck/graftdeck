@@ -4,13 +4,21 @@
 #   powershell -ExecutionPolicy Bypass -File "C:\path\to\install.ps1" [-Distro Ubuntu-24.04]
 #       [-From "C:\path\to\graftdeck-linux-amd64" | -Url BASE | -Repo OWNER/NAME [-Version latest|vX.Y.Z]]
 #       [-X86Sim auto|yes|no] [-X86SimFrom "C:\path\to\x86sim-*.AppImage" | -X86SimUrl BASE |
-#        -X86SimRepo OWNER/NAME [-X86SimVersion latest|vX.Y.Z]] [-X86SimDir DIR] [-DryRun]
+#        -X86SimRepo OWNER/NAME [-X86SimVersion latest|vX.Y.Z]] [-X86SimDir DIR]
+#       [-LinuxUser NAME] [-UbuntuImageBase https://...] [-NoKeepRunning] [-NoBrowser] [-DryRun]
 #
 # Steps, each checked (the script stops with the reason when one fails):
-#   1. WSL2 and the distro. Installing WSL needs an administrator PowerShell and may need a restart: the script says so
-#      and stops; after the restart, open Ubuntu once to create your Linux user, then run this script again.
-#   2. systemd inside the distro ([boot] systemd=true in /etc/wsl.conf; WSL restarts, which stops every running distro),
-#      and linger for your Linux user, so graftdeck's user service keeps running without an open Ubuntu window.
+#   1. WSL2 and the distro. Installing WSL itself needs an administrator PowerShell and may need a restart: the script
+#      says so and stops; after the restart, open Ubuntu once to create your Linux user, then run this script again.
+#      When WSL is there but the distro is not and the PowerShell is not an administrator's (wsl --install -d then fails
+#      with Wsl/0x800705b3), it imports Ubuntu's own WSL image instead: the newest *-wsl-amd64.wsl listed in
+#      UbuntuImageBase/SHA256SUMS (default https://releases.ubuntu.com/24.04), checked against it, into
+#      %LOCALAPPDATA%\graftdeck\wsl, with a Linux user named after the Windows one (or -LinuxUser) as its default.
+#   2. Keeps the distro running when no window is open (WSL stops an idle distro after 15 s and its VM after 60 s, and
+#      graftdeck's service with them): instanceIdleTimeout=-1 under [general] and vmIdleTimeout=-1 under [wsl2] in your
+#      %USERPROFILE%\.wslconfig, unless the file already sets them (-NoKeepRunning skips this). It applies to every
+#      distro of this Windows user. Then systemd inside the distro ([boot] systemd=true in /etc/wsl.conf; WSL restarts,
+#      which stops every running distro), and linger for your Linux user.
 #   3. install.sh inside WSL with the same options (Windows paths are turned into WSL paths). install.sh is taken from
 #      next to this script, or from the GitHub release named by -Repo when it is not there. Windows line endings in it
 #      are removed first.
@@ -27,6 +35,10 @@ param(
   [string]$X86SimRepo = "",
   [string]$X86SimVersion = "",
   [string]$X86SimDir = "",
+  [string]$LinuxUser = "",
+  [string]$UbuntuImageBase = "https://releases.ubuntu.com/24.04",
+  [switch]$NoKeepRunning,
+  [switch]$NoBrowser,
   [switch]$DryRun
 )
 $ErrorActionPreference = "Stop"
@@ -43,6 +55,60 @@ function Wsl([string[]]$a, [switch]$Root) {
   $code = $LASTEXITCODE
   return @{ Code = $code; Out = (Clean $out) }
 }
+# Ubuntu's own WSL image, imported for this Windows user: no administrator rights needed (checked on a standard user,
+# 12 Dec 2026: wsl --install -d answered Wsl/0x800705b3, this import took 11 s).
+function ImportUbuntu {
+  $base = $UbuntuImageBase.TrimEnd('/')
+  if ($base -notmatch '^https://') { Fail "-UbuntuImageBase must be an https:// address" }
+  Say "importing $Distro from Ubuntu's WSL image at $base (no administrator rights needed)"
+  if ($DryRun) { Write-Host "    [dry-run] download $base/SHA256SUMS and the newest *-wsl-amd64.wsl it lists, check it, wsl --import $Distro"; return }
+  $tmp = Join-Path $env:TEMP ("graftdeck-" + [guid]::NewGuid().ToString("N"))
+  New-Item -ItemType Directory -Path $tmp | Out-Null
+  & curl.exe -q -fsSL --proto =https --proto-redir =https -o "$tmp\SHA256SUMS" "$base/SHA256SUMS"
+  if ($LASTEXITCODE -ne 0) { Fail "could not download $base/SHA256SUMS (curl exit $LASTEXITCODE)" }
+  $pattern = '^([0-9a-f]{64}) [ *]?(ubuntu-([0-9.]+)-wsl-amd64\.wsl)$'
+  $line = Get-Content "$tmp\SHA256SUMS" | Where-Object { $_ -match $pattern } |
+    Sort-Object { [version]($_ -replace $pattern, '$3') } | Select-Object -Last 1
+  if (-not $line -or $line -notmatch $pattern) { Fail "$base/SHA256SUMS lists no ubuntu-<version>-wsl-amd64.wsl" }
+  $want = $Matches[1]; $img = $Matches[2]
+  Say "downloading $img"
+  & curl.exe -q -fsSL --proto =https --proto-redir =https -o "$tmp\$img" "$base/$img"
+  if ($LASTEXITCODE -ne 0) { Fail "could not download $base/$img (curl exit $LASTEXITCODE)" }
+  $got = (Get-FileHash -Algorithm SHA256 "$tmp\$img").Hash.ToLower()
+  if ($got -ne $want) { Remove-Item -Recurse -Force $tmp; Fail "checksum mismatch for $img (want $want, got $got); nothing was imported" }
+  $target = Join-Path $env:LOCALAPPDATA "graftdeck\wsl\$Distro"
+  New-Item -ItemType Directory -Force -Path $target | Out-Null
+  & wsl.exe --import $Distro $target "$tmp\$img" --version 2
+  $code = $LASTEXITCODE
+  Remove-Item -Recurse -Force $tmp
+  if ($code -ne 0) { Fail "wsl --import $Distro failed (exit $code)" }
+  # the image has no first-start screen: make the Linux user and the distro's default
+  $lu = $LinuxUser
+  if ($lu -eq "") { $lu = $env:USERNAME.ToLower() -replace '[^a-z0-9_-]', '-' }
+  if ($lu -notmatch '^[a-z_][a-z0-9_-]{0,31}$') { Fail "Linux user name '$lu' is not valid: pass -LinuxUser NAME" }
+  $r = Wsl -Root @("useradd", "-m", "-s", "/bin/bash", $lu)
+  if ($r.Code -ne 0 -and $r.Code -ne 9) { Fail "could not make the Linux user $lu`: $($r.Out)" }
+  $r = Wsl -Root @("sh", "-c", "grep -q ^default= /etc/wsl.conf || { echo; echo '[user]'; echo default=$lu; } >> /etc/wsl.conf")
+  if ($r.Code -ne 0) { Fail "could not set $lu as the default user: $($r.Out)" }
+  & wsl.exe --terminate $Distro | Out-Null
+  Say "$Distro imported, Linux user $lu"
+}
+# Sets KEY=VALUE under [SECTION] of an ini file unless the file sets KEY already (the user's own value wins).
+# Answers whether the file changed.
+function SetIni([string]$path, [string]$section, [string]$key, [string]$value) {
+  $lines = @()
+  if (Test-Path -LiteralPath $path) { $lines = @(Get-Content -LiteralPath $path) }
+  if ($lines | Where-Object { $_ -match "^\s*$([regex]::Escape($key))\s*=" }) { return $false }
+  $out = New-Object System.Collections.Generic.List[string]
+  $added = $false
+  foreach ($l in $lines) {
+    $out.Add($l)
+    if (-not $added -and $l -match "^\s*\[\s*$([regex]::Escape($section))\s*\]\s*$") { $out.Add("$key=$value"); $added = $true }
+  }
+  if (-not $added) { if ($out.Count -gt 0) { $out.Add("") }; $out.Add("[$section]"); $out.Add("$key=$value") }
+  if (-not $DryRun) { Set-Content -LiteralPath $path -Value $out -Encoding ascii }
+  return $true
+}
 function WinToWsl([string]$p) {
   if (-not (Test-Path -LiteralPath $p)) { Fail "$p does not exist" }
   $full = (Resolve-Path -LiteralPath $p).Path
@@ -58,7 +124,13 @@ if (-not (Get-Command wsl.exe -ErrorAction SilentlyContinue)) {
 $have = (Clean (& wsl.exe -l -q 2>$null)) -split "\r?\n" | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne "" }
 if (-not ($have -contains $Distro)) {
   $admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
-  if (-not $admin) { Fail "$Distro is not installed. Run this script once in an administrator PowerShell to install WSL2 and $Distro." }
+  & wsl.exe --status *> $null
+  $wslReady = ($LASTEXITCODE -eq 0)
+  if (-not $admin -and -not $wslReady) { Fail "WSL is not set up on this Windows yet. Run this script once in an administrator PowerShell to install it." }
+}
+if (-not ($have -contains $Distro) -and -not $admin) {
+  ImportUbuntu
+} elseif (-not ($have -contains $Distro)) {
   Say "installing WSL2 with $Distro (Windows may ask for a restart)"
   if ($DryRun) { Write-Host "    [dry-run] wsl --install -d $Distro" } else {
     & wsl.exe --install -d $Distro
@@ -80,10 +152,19 @@ if ($list -match "(?m)^\*?\s*$([regex]::Escape($Distro))\s+\S+\s+1\s*$") {
 $user = (Wsl @("id", "-un")).Out
 if ($user -eq "" -or $user -eq "root") { Fail "$Distro has no Linux user yet: open $Distro once from the Start menu, create one, then run this script again" }
 
-# 2. systemd and linger. The [boot] section is updated in place (a commented or false setting counts as missing).
+# 2. Keep the distro running with no window open (see the header), then systemd and linger. The [boot] section of
+# /etc/wsl.conf is updated in place (a commented or false setting counts as missing).
+$restart = $false
+if (-not $NoKeepRunning) {
+  $cfg = Join-Path $env:USERPROFILE ".wslconfig"
+  $a = SetIni $cfg "general" "instanceIdleTimeout" "-1"
+  $b = SetIni $cfg "wsl2" "vmIdleTimeout" "-1"
+  if ($a -or $b) { Say "keeping WSL running when no window is open (${cfg}: instanceIdleTimeout=-1, vmIdleTimeout=-1)"; $restart = $true }
+}
 $pid1 = (Wsl @("ps", "-p", "1", "-o", "comm=")).Out
 if ($pid1 -ne "systemd") {
   Say "turning on systemd in $Distro (/etc/wsl.conf), then restarting WSL (this stops every running distro)"
+  $restart = $false
   if (-not $DryRun) {
     # drop any systemd= line inside [boot], then put systemd=true right under [boot] (or add the section)
     $edit = 'f=/etc/wsl.conf; touch $f && sed -i ''/^\[boot\]/,/^\[/{/^[[:space:]]*systemd[[:space:]]*=/d}'' $f && if grep -q ''^\[boot\]'' $f; then sed -i ''/^\[boot\]/a systemd=true'' $f; else printf ''\n[boot]\nsystemd=true\n'' >> $f; fi'
@@ -94,6 +175,11 @@ if ($pid1 -ne "systemd") {
     $pid1 = (Wsl @("ps", "-p", "1", "-o", "comm=")).Out
     if ($pid1 -ne "systemd") { Fail "systemd is still not running in $Distro after the restart (PID 1 is '$pid1'); WSL 0.67.6 or later is needed: run 'wsl --update'" }
   }
+}
+if ($restart -and -not $DryRun) {
+  Say "restarting WSL so the new .wslconfig applies (this stops every running distro of this Windows user)"
+  & wsl.exe --shutdown
+  if ($LASTEXITCODE -ne 0) { Fail "wsl --shutdown failed (exit $LASTEXITCODE)" }
 }
 Say "systemd runs in $Distro"
 if (-not $DryRun) {
@@ -112,6 +198,9 @@ if ($X86SimUrl -ne "") { $shArgs += @("--x86sim-url", $X86SimUrl) }
 if ($X86SimRepo -ne "") { $shArgs += @("--x86sim-repo", $X86SimRepo) }
 if ($X86SimVersion -ne "") { $shArgs += @("--x86sim-version", $X86SimVersion) }
 if ($X86SimDir -ne "") { $shArgs += @("--x86sim-dir", $X86SimDir) }
+# install.sh opens the setup page in Windows' browser on a first install; not when this PowerShell runs over SSH
+# (WSL does not see SSH_CONNECTION) or with -NoBrowser
+if ($NoBrowser -or $env:SSH_CONNECTION) { $shArgs += "--no-browser" }
 if ($DryRun) { $shArgs += "--dry-run" }
 
 $tmp = (Wsl @("mktemp", "-d")).Out
@@ -135,5 +224,6 @@ Say "running install.sh inside $Distro"
 $code = $LASTEXITCODE
 & wsl.exe -d $Distro --exec rm -rf $tmp 2>$null | Out-Null
 if ($code -ne 0) { Fail "install.sh failed inside $Distro (exit $code); its messages are above" }
-Say "open the panel from Windows at http://127.0.0.1:7390/ (use 127.0.0.1, not localhost: the live screens are allowed only there)"
+Say "open the panel from Windows at http://127.0.0.1:7390/ (localhost works too)"
+Say "x86sim's own page for its Setup: http://127.0.0.1:7380/ in this Windows browser"
 Say "graftdeck's commands run inside $Distro, for example: wsl -d $Distro -- bash -lc 'graftdeck doctor'"

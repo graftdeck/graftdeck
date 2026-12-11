@@ -273,3 +273,47 @@ func TestReleaseStampsTheRepository(t *testing.T) {
 		t.Error("accepted REPO=a/b/c")
 	}
 }
+
+// On a first install the setup page opens in this machine's browser with the code in its address (the page fills the
+// field in and hides it); the code is then not printed. Not in an SSH session, and not with --no-browser.
+func TestInstallerOpensTheSetupPage(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		env    []string
+		args   []string
+		opened bool
+	}{
+		{"local", nil, nil, true},
+		{"ssh session", []string{"SSH_CONNECTION=10.0.0.1 50000 10.0.0.2 22"}, nil, false},
+		{"--no-browser", nil, []string{"--no-browser"}, false},
+	} {
+		dir := t.TempDir()
+		put := func(name, s string) {
+			t.Helper()
+			must(t, os.WriteFile(filepath.Join(dir, name), []byte(s), 0o700))
+		}
+		put("curl", "#!/bin/sh\ncase \"$*\" in */api/auth/state*) printf '{\"setup_needed\":true}';; esac\n")
+		for _, opener := range []string{"open", "xdg-open", "explorer.exe"} {
+			put(opener, "#!/bin/sh\nprintf '%s\\n' \"$1\" >> \"$OPENER_LOG\"\n")
+		}
+		put("fake", "#!/bin/sh\nexit 0\n")
+		put("panel.token", "code-for-this-test")
+		opened := filepath.Join(dir, "opened")
+		args := append([]string{"install.sh", "--from", filepath.Join(dir, "fake"), "--home", dir, "--prefix", filepath.Join(dir, "bin"),
+			"--backend", "none", "--no-service"}, c.args...)
+		cmd := exec.CommandContext(t.Context(), "bash", args...)
+		cmd.Env = append(os.Environ(), "PATH="+dir+":"+os.Getenv("PATH"), "OPENER_LOG="+opened, "DISPLAY=:0", "HOME="+dir, "SSH_CONNECTION=", "SSH_TTY=")
+		cmd.Env = append(cmd.Env, c.env...)
+		out, err := cmd.CombinedOutput()
+		got, _ := os.ReadFile(opened)
+		wantURL := "http://127.0.0.1:7390/?setup=code-for-this-test#/setup"
+		switch {
+		case err != nil:
+			t.Errorf("%s: %v\n%s", c.name, err, out)
+		case c.opened && (strings.TrimSpace(string(got)) != wantURL || strings.Contains(string(out), "code-for-this-test\n") || !strings.Contains(string(out), "filled in")):
+			t.Errorf("%s: opened %q\n%s", c.name, got, out)
+		case !c.opened && (len(got) > 0 || !strings.Contains(string(out), "setup code: code-for-this-test")):
+			t.Errorf("%s: opened %q, code printed %v\n%s", c.name, got, strings.Contains(string(out), "setup code: code-for-this-test"), out)
+		}
+	}
+}

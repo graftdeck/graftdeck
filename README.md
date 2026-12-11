@@ -101,11 +101,14 @@ After the install, the installer prints the panel's address and a **setup code**
    signs in to an Apple Account only from a browser on its own machine. From a terminal on the machine instead:
    `x86sim aot setup check`, then `x86sim aot setup install-darling`. On Ubuntu, where unprivileged user namespaces
    are blocked, the Darling step asks for your password once.
-3. **Open a New simulator.** Pick the app (upload a project as `.zip`, a built `.app` or an `.ipa`; a git repository; a
+3. **Add Xcode** (**Xcode & iOS › Change Xcode**: upload your own `Xcode_<version>.xip`, give a link or a path on the
+   machine). Every simulator needs it: x86sim takes Apple's simulator parts (touch and keyboard input) from it, and
+   source builds use its SDK. Graftdeck and x86sim never ship Apple software.
+4. **Open a New simulator.** Pick the app (upload a project as `.zip`, a built `.app` or an `.ipa`; a git repository; a
    folder on the server; or none), a device and an iOS version. The screen opens when the simulator is ready, and the
    page shows each step while you wait.
-4. **Connect an AI agent** (**Agents › Connect an agent**): the dialog ends with the command for your client.
-5. **Invite your team** (**Team › Invite**): send the link; each person chooses their own password.
+5. **Connect an AI agent** (**Agents › Connect an agent**): the dialog ends with the command for your client.
+6. **Invite your team** (**Team › Invite**): send the link; each person chooses their own password.
 
 From a terminal on the machine, the same loop is:
 

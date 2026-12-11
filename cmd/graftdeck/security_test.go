@@ -188,7 +188,7 @@ func TestInstallerOnlyPrintsFirstAccountCode(t *testing.T) {
 		put("curl", "#!/bin/sh\ncase \"$*\" in */api/auth/state*) printf '%s' \"$STATE\";; esac\n")
 		put("fake", "#!/bin/sh\nexit 0\n")
 		put("panel.token", "code-for-this-test")
-		cmd := exec.CommandContext(t.Context(), "bash", "../../scripts/install.sh", "--from", filepath.Join(dir, "fake"), "--home", dir, "--prefix", filepath.Join(dir, "bin"), "--backend", "none", "--no-service")
+		cmd := exec.CommandContext(t.Context(), "bash", "../../scripts/install.sh", "--from", filepath.Join(dir, "fake"), "--home", dir, "--prefix", filepath.Join(dir, "bin"), "--backend", "none", "--no-service", "--no-browser")
 		cmd.Env = append(os.Environ(), "PATH="+dir+":"+os.Getenv("PATH"), "STATE="+state)
 		out, err := cmd.CombinedOutput()
 		first := state == `{"setup_needed":true}`

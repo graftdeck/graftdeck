@@ -142,7 +142,7 @@ async function setupStrip(el) {
   const suffix = engine ? "/" + encodeURIComponent(engine.name) : "";
   const steps = [[healthy.length > 0, "Check the engine host", "#/engines" + suffix],
     [usable.length > 0, "Download an iOS runtime", "#/versions" + suffix],
-    [engine && sdk(engine), "Install SDK (for source builds)", "#/versions" + suffix],
+    [engine && sdk(engine), "Install Xcode (every simulator needs its parts)", "#/versions" + suffix],
     [hist.some(s => s.stats?.app_launched === true || s.stats?.app && !s.stats.crash), "Run a first app", "#/simulators"],
     [(tok.agent || []).length + (tok.personal || []).length > 0, "Connect an agent", "#/agents"], [(org.members || []).length > 1, "Invite your team", "#/team"]];
   const left = steps.filter(s => !s[0]);

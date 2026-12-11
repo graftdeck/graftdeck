@@ -215,9 +215,11 @@ systemctl --user restart graftdeck
 
 Open **Settings** in the panel, change `backend.x86sim.serve.listen` and `backend.x86sim.serve.url` together to an unused port, and restart Graftdeck.
 
-## 6. Install an Xcode SDK (only for building from source)
+## 6. Install Xcode (every simulator needs it)
 
-Skip this step if you only run already-built `.app` or `.ipa` files.
+x86sim takes Apple's own simulator parts (SimulatorHID, CoreSimulatorBridge) from your Xcode: without them a device
+boots with no touch or keyboard input, and the engine check fails ("Apple's simulator parts"). The same Xcode gives the
+SDK for building from source. Graftdeck and x86sim never ship it: you bring your own copy.
 
 1. Download your own `Xcode_<version>.xip` file from `developer.apple.com`.
 2. Make sure the host has free disk space for both the `.xip` file and its unpacked copy.

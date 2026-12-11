@@ -5,7 +5,7 @@
 #   bash install.sh [--from FILE | --url BASE | --repo OWNER/NAME [--version latest|vX.Y.Z]] [--prefix DIR] [--home DIR]
 #                   [--backend auto|x86sim|xnulinux|none] [--x86sim auto|yes|no] [--x86sim-dir DIR]
 #                   [--x86sim-from FILE | --x86sim-url BASE | --x86sim-repo OWNER/NAME [--x86sim-version latest|vX.Y.Z]]
-#                   [--listen ADDR] [--device-listen ADDR] [--no-service] [--dry-run]
+#                   [--listen ADDR] [--device-listen ADDR] [--no-service] [--no-browser] [--dry-run]
 #
 # What it does, in order (every step is printed; --dry-run only prints):
 #   1. picks the graftdeck binary for this OS/CPU: a local file (--from), BASE/graftdeck-<os>-<arch> with its .sha256
@@ -22,7 +22,9 @@
 #      xnulinux is not installed (a kernel module, a reboot and a macOS disk made on a Mac): its host checks are shown.
 #   4. writes a configuration for the backend this host can run, unless one exists (never overwritten)
 #   5. installs a user service (systemd --user on Linux, a LaunchAgent on macOS) running `graftdeck serve`
-#   6. runs `graftdeck doctor` and prints the panel's address
+#   6. runs `graftdeck doctor`, prints the panel's address and, on a first install, opens the setup page in this
+#      machine's browser with the setup code filled in (Windows' browser under WSL; not in an SSH session, without
+#      a display, or with --no-browser): only the owner's email, password and team are left to type
 # The service gets the PATH of the shell that ran the installer (launchd and systemd start services with a bare PATH,
 # and a backend's command may be a tool such as limactl or nerdctl).
 # It installs no Apple software and asks for no Apple account: Xcode and simulator runtimes are the user's own
@@ -33,7 +35,7 @@ FROM="" URL="${GRAFTDECK_BASE_URL:-}" PREFIX="$HOME/.local/bin" HOME_DIR="${GRAF
 REPO="${GRAFTDECK_REPO:-}" VERSION="${GRAFTDECK_VERSION:-latest}"
 X86SIM=auto X86SIM_FROM="" X86SIM_URL="${GRAFTDECK_X86SIM_URL:-}" X86SIM_REPO="${GRAFTDECK_X86SIM_REPO:-x86sim/x86sim}"
 X86SIM_VERSION="${GRAFTDECK_X86SIM_VERSION:-latest}" X86SIM_DIR="${GRAFTDECK_X86SIM_DIR:-$HOME/.local/share/graftdeck/x86sim}"
-BACKEND=auto LISTEN="127.0.0.1:7390" DEVICE_LISTEN="127.0.0.1:7391" SERVICE=1 DRY=0
+BACKEND=auto LISTEN="127.0.0.1:7390" DEVICE_LISTEN="127.0.0.1:7391" SERVICE=1 DRY=0 BROWSER=1
 while [ $# -gt 0 ]; do
   case "$1" in
     --from) FROM=$2; shift ;;
@@ -52,6 +54,7 @@ while [ $# -gt 0 ]; do
     --listen) LISTEN=$2; shift ;;
     --device-listen) DEVICE_LISTEN=$2; shift ;;
     --no-service) SERVICE=0 ;;
+    --no-browser) BROWSER=0 ;;
     --dry-run) DRY=1 ;;
     -h|--help) awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$0"; exit 0 ;;
     *) echo "unknown option $1 (--help)" >&2; exit 2 ;;
@@ -362,9 +365,24 @@ if [ "$DRY" = 0 ]; then
     else echo "    why: tail -50 $(printf '%q' "$HOME_DIR/logs/serve.out")"; fi
   fi
   echo "    panel:  http://$LISTEN/"
-  if [ -n "$CODE" ]; then
+  # the setup page reads the code from its address and hides the field (web/js/auth.js), so a browser on this machine
+  # needs nobody to copy it; the code still guards the owner account against anyone else who reaches the panel first
+  host=${LISTEN%:*} port=${LISTEN##*:}
+  case "$host" in 0.0.0.0|"[::]"|"") host=127.0.0.1 ;; esac
+  SETUP_URL="http://$host:$port/?setup=$CODE#/setup"
+  OPENED=0
+  if [ -n "$CODE" ] && [ "$BROWSER" = 1 ] && [ -z "${SSH_CONNECTION:-}${SSH_TTY:-}" ]; then
+    if [ $WSL = 1 ] && command -v explorer.exe >/dev/null; then explorer.exe "$SETUP_URL" >/dev/null 2>&1; OPENED=1  # explorer.exe exits 1 even when it opened it
+    elif [ "$OS" = darwin ] && command -v open >/dev/null; then open "$SETUP_URL" >/dev/null 2>&1 && OPENED=1
+    elif [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ] && command -v xdg-open >/dev/null; then xdg-open "$SETUP_URL" >/dev/null 2>&1 && OPENED=1
+    fi
+  fi
+  if [ "$OPENED" = 1 ]; then
+    echo "    first visit: your browser shows the setup page with the setup code filled in: choose the owner's email,"
+    echo "                 password and team (the code is also in $HOME_DIR/panel.token)"
+  elif [ -n "$CODE" ]; then
     echo "    first visit: create the owner account with the setup code: $CODE"
-    echo "                 (or open http://$LISTEN/?setup=$CODE#/setup on this machine)"
+    echo "                 (or open $SETUP_URL on this machine)"
   else
     echo "    setup code file: $HOME_DIR/panel.token"
   fi
