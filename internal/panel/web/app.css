@@ -184,3 +184,4 @@ input:focus-visible,select:focus-visible,button:focus-visible,a:focus-visible,te
 .conbody .screen img{max-width:100%;max-height:100%;object-fit:contain}
 .conbody .side{display:flex;flex-direction:column;gap:16px;min-height:0;overflow:auto}
 @media (max-width:900px){.conbody .hosted{grid-template-columns:1fr}}
+.btn,.chip{white-space:nowrap}

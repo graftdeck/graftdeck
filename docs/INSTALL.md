@@ -20,16 +20,54 @@ outlives your login, x86sim's Darling layer in its system mode) are printed for 
 
 ## After installing
 
-1. Open the panel: the address the installer printed (`http://127.0.0.1:7390/?t=<token>`; the token is in
-   `~/.graftdeck/panel.token`). From another machine, forward the port over SSH (`ssh -L 7390:127.0.0.1:7390 -L
-   7391:127.0.0.1:7391 host`) rather than listening on a public address.
-2. Backends page: the host check of each backend, with the command that fixes each warning. x86sim's own first-run
-   setup (Darling, the iOS runtime from Apple's catalogue) is in its own panel, opened from there.
-3. Xcode page: which Xcode each backend builds with. Each backend brings its own: x86sim's setup builds its SDK from an
-   `Xcode_*.xip` you download from developer.apple.com with your Apple account (`x86sim dev setup sdk --xip`); xnulinux
-   has Xcode installed in its macOS. Graftdeck lists .xip files in `~/.graftdeck/xcodes/` but does not prepare them yet.
-4. Agents page: make a token for each agent and add Graftdeck's MCP to it (`docs/AGENTS.md`).
-5. Settings page: every setting with its default; saving validates first and keeps the old file.
+1. **Open the panel** at the address the installer printed and **create the owner account** with the setup code it
+   printed (also in `~/.graftdeck/panel.token`; `http://<panel>/?setup=<code>#/setup` fills it in). The setup code works
+   for the first account only; afterwards it is a local admin key for `Authorization: Bearer` clients on the machine.
+2. **Engines** page: each engine's host check with the command that fixes each warning, and its own console (x86sim's
+   first-run setup, Darling and the iOS runtime, is in its console).
+3. **Xcode** page: which Xcode each engine builds with. To change it, add an `Xcode_<version>.xip` (downloaded from
+   developer.apple.com with your Apple account) to the Xcode library by upload, link or a path on the machine, then
+   "Install on <engine>". An engine with its own Apple Account (x86sim) can download Xcode itself once you signed in on
+   its machine (`x86sim account login`). Simulator runtimes download and delete there too.
+4. **Run an app** from the Home page, **connect an agent** on the AI agents page, **invite people** on the Team page.
+
+## A server (VPS) or a desktop you share
+
+Pick an **x86-64 Linux** host for x86sim: dedicated vCPUs, 16 GB RAM or more (about 2.5–3 GB per simulator running at
+once), 60 GB+ disk, Ubuntu 24.04+ (glibc 2.39), kernel 6.11+ recommended; no KVM or nested virtualization is needed
+(x86sim translates, it does not virtualize). xnulinux needs ARM64 hardware with special kernel settings: not a typical
+VPS.
+
+```bash
+# on the server
+bash install.sh --url https://<where releases are>        # or --from graftdeck-linux-amd64
+```
+
+Then make the panel reachable for the people who use it, one of:
+
+| Way | Settings |
+|---|---|
+| SSH tunnel (just you) | `ssh -L 7390:127.0.0.1:7390 -L 7391:127.0.0.1:7391 user@server`; nothing to change |
+| A private network: NetBird, Tailscale, ZeroTier, a LAN | `panel.listen` and `panel.device_listen` on the private address (e.g. `100.x.y.z:7390` / `:7391`), `panel.public_url` and `panel.device_public_url` to the same addresses |
+| A reverse proxy with TLS (Caddy, nginx, Traefik) | proxy `https://deck.example.com` to `127.0.0.1:7390` and `https://screen.deck.example.com` to `127.0.0.1:7391`; set `panel.public_url` and `panel.device_public_url` to those https addresses (cookies become Secure) |
+
+Invitation links and MCP sign-in use the address the panel was opened at. Then invite people from the Team page: each
+chooses their own password; you pick their role and can remove them at any time.
+
+## Updates, backups, a forgotten password
+
+```bash
+graftdeck update --check            # is there a newer release at update.url?
+graftdeck update                    # install it (checksum verified); the previous binary stays as graftdeck.prev
+graftdeck update --rollback         # back to the previous one
+graftdeck backup                    # accounts, configuration, setup key, sessions, audit; not Xcode files or uploads
+graftdeck restore FILE.tar.gz       # with Graftdeck stopped
+graftdeck users list | reset EMAIL | admin EMAIL on | enable EMAIL
+```
+
+Restart the service after an update (`systemctl --user restart graftdeck`, on macOS
+`launchctl kickstart -k gui/$(id -u)/dev.graftdeck.serve`). Uploads and git checkouts older than `uploads.keep_days`
+(14) are removed unless a live session uses them.
 
 ## Requirements (from the backends' own documentation)
 

@@ -51,16 +51,16 @@ This file is the working plan and its status. Each slice ends with tests, a run 
 
 ## Status
 
-| # | Slice | State |
+| # | Slice | State (11 Dec 2026, evening) |
 |---|---|---|
-| 1 | Accounts: setup, login, organizations, members, invites, roles, sessions owned by users, audit log | in progress |
-| 2 | Home: Run an app / Open a simulator, uploads (zip, .app/.ipa), git URL, live screen | |
-| 3 | Xcode library: add (.xip upload, URL, server path), install on engine as a job; runtimes; device models | |
-| 4 | Engine consoles full page (admin): x86sim hub, xnulinux screen + service + log | |
-| 5 | Tokens per organization, MCP sign-in (OAuth 2.1), per-client connect commands, real client tests | |
-| 6 | Fast start: warm simulators (x86sim pool) | |
-| 7 | Install and maintenance: release script with SHA256SUMS, one-line installers, container + compose, update and rollback, backup, diagnose, retention | |
-| 8 | Standards: versioned API with OpenAPI, problem+json errors, Prometheus metrics, security headers | |
+| 1 | Accounts: setup, login, organizations, members, invites, roles, sessions owned by users, audit log | done (b1f7507) |
+| 2 | Home: Run an app / Open a simulator, uploads (zip, .app/.ipa), git URL, live screen | done (b1f7507); live screen needs a booted x86sim device |
+| 3 | Xcode library: add (.xip upload, URL, server path), install on engine as a job; runtimes; device models | done (da6d2fd); real Xcode install and runtime download not run on the lab engine |
+| 4 | Engine consoles full page (admin): x86sim hub, xnulinux screen + service + log | done (7dc375c); xnulinux input not wired (no visible effect when tried) |
+| 5 | Tokens per organization, MCP sign-in (OAuth 2.1), per-client connect commands, real client tests | done (7dc375c); Claude Code and Codex tested with tokens; Gemini not signed in here; browser sign-in tested by tests only |
+| 6 | Fast start: warm simulators (x86sim pool) | not started: one running simulator already saturates the lab's 6-vCPU engine VM |
+| 7 | Install and maintenance: release script with SHA256SUMS, one-line installers, container + compose, update and rollback, backup, diagnose, retention | release, update/rollback, backup/restore, retention done (8c38f36); container not built |
+| 8 | Standards: versioned API with OpenAPI, problem+json errors, Prometheus metrics, security headers | not started |
 
 ## Not verifiable on this Mac
 

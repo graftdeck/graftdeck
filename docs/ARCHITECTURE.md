@@ -38,14 +38,39 @@ step and an event per step (install and launch apart), holding the session's ope
 hung run never blocks a close), revokes the session's live links, stops leftover boot waiters and releases the device.
 
 ## Who did what
-Every event carries the actor of that call: `human:<name>` from the panel or the CLI, `agent:<token label>` from MCP,
-`system:device-check` / `system:reaper` from housekeeping. Device tool calls are events too (`tool.<name>`, arguments
-summarised), and the backend's own audit of MCP calls is merged into the timeline.
+Every session belongs to an organization and an owner (`user:<id>`, `token:<id>` for an agent token, or `local`). Every
+event carries the actor of that call: the signed-in person's name, the token's name (`agent`), or `system:device-check`
+/ `system:reaper` from housekeeping. Device tool calls are events too (`tool.<name>`, arguments summarised), and the
+backend's own audit of MCP calls is merged into the timeline. Changes to accounts, roles, tokens, Xcode and runtimes go
+to `audit.jsonl`.
+
+## Accounts and access (internal/identity, internal/panel/auth.go)
+Users, organizations, members with a role, invitations, browser sessions, personal and agent tokens, OAuth clients and
+reset links live in one JSON document (`identity.json`, 0600) written atomically under a file lock, so the serving
+process and `graftdeck users` on the machine never overwrite each other. Secrets are stored as SHA-256 (tokens,
+links, sessions) or PBKDF2-SHA256 (passwords). A request resolves to a principal (a user in the organization their
+browser works in, a token with its role, or this machine's setup key); every route declares the permission it needs
+and session routes also check the session's organization and owner (deny by default; a test walks every route). The
+MCP server gets the same principal, so an agent sees exactly what its role allows.
+
+## Apps for sessions (internal/projects)
+A file comes in by resumable chunks (`Upload-Offset`), is unpacked with every path and link checked to stay inside its
+folder and with size and file-count limits, then recognized: a project (built by the engine) or a built `.app` /
+`.ipa` (bundle id read from its Info.plist, XML or binary; installed without a build). A git repository is a shallow
+https clone. Uploads and checkouts are removed after `uploads.keep_days` unless a live session uses them.
+
+## MCP sign-in (internal/panel/oauth.go)
+Graftdeck is the protected resource and its own OAuth 2.1 authorization server (MCP revision 2026-07-28): resource and
+server metadata, Client ID Metadata Documents (fetched with SSRF guards) and dynamic registration, PKCE S256, resource
+indicators, `iss` in the redirect, rotating refresh tokens. Its access tokens are accepted at `/mcp` and the upload
+endpoints only.
 
 ## Security
-The panel token is the owner's (0600, made on first start). Agents get their own tokens; an agent-scope token reaches
-only the sessions it opened. Browser actions must come from the panel's origin. The relay keeps the backend's own token
-checks and allows only the panel to frame its pages. Listen addresses default to loopback.
+The setup key (`panel.token`, 0600) creates the first account and stays a local bearer key for the machine. Browser
+actions must come from the panel's origin; cookies are HttpOnly, SameSite=Lax and Secure behind https. Sign-in, setup,
+invitation and reset tries are throttled per address and e-mail. The relay keeps the engine's own token checks, hands
+out watch-only links to those who may only watch, and allows only the panel to frame its pages. Listen addresses
+default to loopback.
 
 ## Measured costs that shaped the design (lab, x86sim under FEX, 11 Dec)
 A new build's install takes 29–39 s and its first launch 16–22 s; relaunching the same build takes 2.5 s. So `Run`
@@ -53,10 +78,9 @@ fingerprints the built app and skips the install when it matches the last instal
 the launch then fails, and forgetting the fingerprint when Graftdeck uninstalls the app).
 
 ## Not done yet (open)
-- x86sim's hub (`x86sim serve`) once restarted a slow first boot under FEX and the restarted boot stalled; another
-  boot with the hub running and one without it finished (notes/upstream-issues.md #24, one case, cause not verified).
-  simbox's docs report ~26 s boots on a native x86 laptop (not measured by us).
-- x86sim's own pools, limits editing and runtime downloads are reached through its hub (embedded), not rebuilt.
-- MCP progress notifications, cancellation and file upload URLs (x86sim has them; Graftdeck passes results only).
-- xnulinux live input (its stream page needs GStreamer webrtc on the Linux host); the panel shows its framebuffer.
-- Upgrades (`graftdeck upgrade`, verify, rollback) and Xcode .xip preparation into a backend.
+- Warm simulators through x86sim's pools; with one simulator running, a second cold boot on the lab's 6-vCPU FEX VM ran
+  past 15 minutes (load 31–67). A failed boot now records the engine's load in the timeline.
+- xnulinux input (xnulinux's `xnu-input.py` events showed no visible effect when tried); its console is watch only.
+- OpenID Connect sign-in, two-factor codes, a container image, an OpenAPI document, Prometheus metrics.
+- MCP progress notifications and cancellation (x86sim has them; Graftdeck passes results only).
+- Xcode `.xip` preparation by Graftdeck itself for engines that have no installer of their own.

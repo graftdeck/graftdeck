@@ -6,21 +6,35 @@ panel (and can take over: the live screen in the panel is the same device).
 
 ## Connect
 
-| Where the agent runs | How |
+Make a token on the panel's **AI agents** page (or let the client sign in through the browser, below), then:
+
+| Client | How (tested on 11 Dec 2026 where marked) |
 |---|---|
-| On the Graftdeck machine | `claude mcp add graftdeck -- graftdeck mcp` (stdio; every session, no installation tools; `GRAFTDECK_MCP_ADMIN=1` adds them) |
-| Anywhere that reaches the panel | `claude mcp add --transport http graftdeck http://<panel>/mcp --header "Authorization: Bearer <agent token>"` |
-| Any MCP client | `{"mcpServers":{"graftdeck":{"type":"http","url":"http://<panel>/mcp","headers":{"Authorization":"Bearer <agent token>"}}}}` |
+| Claude Code | `claude mcp add --transport http graftdeck http://<panel>/mcp --header "Authorization: Bearer <token>"` (tested through `--mcp-config` with the same server entry: `status` answered) |
+| Codex | `~/.codex/config.toml`: `[mcp_servers.graftdeck]` `url = "http://<panel>/mcp"` `bearer_token_env_var = "GRAFTDECK_TOKEN"` (tested with `-c` overrides: `status` answered) |
+| Gemini CLI | `~/.gemini/settings.json`: `{"mcpServers": {"graftdeck": {"httpUrl": "http://<panel>/mcp", "headers": {"Authorization": "Bearer <token>"}}}}` (not tested: no Gemini sign-in on the lab machine) |
+| Cursor, VS Code, any MCP client | Streamable HTTP at `http://<panel>/mcp` with `Authorization: Bearer <token>` |
+| On the Graftdeck machine | `claude mcp add graftdeck -- graftdeck mcp` (stdio: an admin of the first organization, `GRAFTDECK_ORG` picks another; installation tools only with `GRAFTDECK_MCP_ADMIN=1`) |
 
-Agent tokens are made in the panel (Agents > Agent tokens): one per agent, with a label (the name the timelines show),
-a scope, an expiry (at most `agents.max_ttl_days`, 30 by default) and a Revoke button. The panel token also works
-(scope owner) but is the installation's master key: do not give it to agents.
+**Tokens.** A *personal* token acts as you: your role in the organization (or less, if you cap it), your sessions.
+An *agent* token (made by an organization's admin) is a team member of its own with a role: viewer, developer or
+admin. Every token has a name (shown in every timeline), an expiry (at most `agents.max_ttl_days`, 30 by default) and a
+Revoke button; only its SHA-256 is stored.
 
-| Scope | Tools | Sessions |
+| Role | Tools | Sessions |
 |---|---|---|
-| agent | session and device tools | only the ones this token opened |
-| team | + `devices_list`, `logs_query` | every session |
-| admin | + `config_get`, `config_set`, `restart`, `device_power` | every session |
+| viewer | read-only tools (status, sessions_list, session_get, session_timeline, session_screenshot, read-only device tools) | sees the organization's sessions |
+| developer | + session_open, session_run, upload_start, device tools that act | drives its own sessions |
+| admin | + `devices_list`, `logs_query` | drives every session of the organization |
+| installation admin (personal token of one, or stdio with `GRAFTDECK_MCP_ADMIN=1`) | + `config_get`, `config_set`, `restart`, `device_power` | every session |
+
+**Sign in through the browser (MCP authorization).** A client that supports it needs only the address: add
+`http://<panel>/mcp` without a header; on its first call Graftdeck answers 401 with `WWW-Authenticate: Bearer
+resource_metadata=".../.well-known/oauth-protected-resource/mcp"`, the client registers (Client ID Metadata Document or
+dynamic registration), opens the panel's consent page, and you choose the organization, the highest role and how long
+it lasts. Access tokens last `agents.oauth_access` (8 h) and are refreshed by the client (rotating refresh tokens); they
+work only at `/mcp` and the upload endpoints. Revoke them on the AI agents page. The flow follows the MCP specification
+revision 2026-07-28 and is covered by tests; it was not tried with a real client's browser flow here.
 
 ## The loop
 
@@ -35,7 +49,11 @@ session_app_log {session, bundle_id}                          -> os_log and the 
 session_close {session}
 ```
 
-- `project` is a folder under Graftdeck's projects folder (`paths.projects`) or an absolute path.
+- The app comes from `upload` (see below), `git` (an https repository, `git_ref` for a branch or tag) or `project` (a
+  folder under Graftdeck's projects folder; an absolute path only for an installation admin).
+- **Sending your app**: `upload_start {name: "MyApp.zip", size}` returns an address; PUT the file there with your
+  `Authorization` header and `Upload-Offset: 0` (chunks of at most 64 MB, each with the bytes already sent; a GET tells
+  where to resume). A project (.zip, .tar.gz) is built; a built `.app` (zipped) or `.ipa` is installed as it is.
 - `session_run` copies the project again every time (only changed files rebuild), builds for the session's own
   simulator, installs and launches it. A build failure returns the end of the build log.
 - Every step has a deadline (`session.timeouts.*`); a dead simulator makes the session **lost** (the tools say so)

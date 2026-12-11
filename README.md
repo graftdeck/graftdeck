@@ -5,13 +5,13 @@
 ### iOS development for people and AI agents without a Mac.
 
 One control panel and one MCP server over the open-source engines that run Apple's simulator and tools on Linux.
-Install it with one command on a server or a PC, open a session, and build, run, watch, touch and test your iOS app,
-by hand or through an AI agent, from any browser.
+Install it on a server or a PC, invite your team, and build, run, watch, touch and test iOS apps, by hand or through
+AI agents, from any browser.
 
-[Quick start](#quick-start) · [The panel](#the-panel) · [For AI agents](#for-ai-agents) · [Backends](#backends) ·
-[How it works](#how-it-works) · [Documentation](#documentation)
+[Quick start](#quick-start) · [The panel](#the-panel) · [Teams and access](#teams-and-access) ·
+[For AI agents](#for-ai-agents) · [Engines](#engines) · [How it works](#how-it-works) · [Documentation](#documentation)
 
-<img src="docs/screens/02-live.png" alt="Graftdeck's panel showing a session's live iPhone 17 Pro screen (iOS 27.2) with the app built in it, its hardware buttons, and the session's actions: build and run, screenshot, record, close" width="100%">
+<img src="docs/screens/01-home.png" alt="Graftdeck's home page: Run an app and Open a simulator, a getting-started list, your sessions and the team's live sessions" width="100%">
 
 </div>
 
@@ -19,20 +19,22 @@ by hand or through an AI agent, from any browser.
 
 Apple ships Xcode and its device simulators for Macs only. Two open-source projects run them elsewhere:
 [x86sim](https://github.com/x86sim/x86sim) runs Apple's own iOS simulator on x86-64 Linux, and
-[xnulinux](#backends) runs real macOS and Xcode inside an ARM64 Linux kernel. Each is powerful on its own, and each
+[xnulinux](#engines) runs real macOS and Xcode inside an ARM64 Linux kernel. Each is powerful on its own, and each
 is a different world to install, drive and watch.
 
-**Graftdeck puts one product on top of them.** A session gives you (or your agent) a fresh simulator on whichever engine
-the machine runs, your project copied in, and a build that installs and launches the app. Everything that happens in
-the session, every build, tap and log line, and who did it, is recorded, visible live in the panel, and kept after the
-session closes.
+**Graftdeck puts one product on top of them.** Pick an app and a device, press Run: a fresh simulator starts on
+whichever engine the machine runs, the app is built (or, if you sent a built app, installed as it is) and opens, and
+you get its live screen. Everything that happens, every build, tap and log line, and who did it, is recorded.
 
 - **No Mac.** Graftdeck runs on Linux (and on Windows through WSL2). The engines run Apple's real simulator runtimes.
-- **One panel for everything.** Sessions with a live, touchable screen, every engine's simulators and hosted macOS,
-  the agents and what they did, Xcode versions and runtimes, logs, and the configuration.
-- **Built for agents.** An MCP server with the whole loop (open, build, run, read the screen, tap, read logs, close),
-  scoped tokens per agent, and a timeline of every call. A person can watch the agent's device and take over.
-- **One command to install.** A user service, a configuration that matches the machine, and a health check.
+- **For a team.** Accounts, organizations, roles (owner, admin, developer, viewer) and invitation links. Install it on
+  a VPS or your desktop, open it to friends over NetBird, Tailscale or a reverse proxy, and hand out access.
+- **Built for agents.** An MCP server with the whole loop. Claude Code, Codex, Gemini CLI or any MCP client connect with
+  one command, or sign in through the browser (MCP authorization, OAuth 2.1). A person can watch the agent's device and
+  take over.
+- **Everything from the panel.** Run apps, upload builds, add Xcode versions, download simulator runtimes, open each
+  engine's own console, manage members and tokens, read every log.
+- **Easy to run.** One install command, `graftdeck update` with checksum and rollback, `graftdeck backup`.
 - **Not tied to one platform.** Engines plug in behind one backend interface. Apple platforms today; another platform
   (Android) can join the same panel, sessions and MCP tools.
 - **Open source.** Ships nothing of Apple's and asks for no Apple account.
@@ -43,19 +45,21 @@ session closes.
 
 ```bash
 # Linux (x86-64 or arm64) or macOS: installs the binary, writes a config, starts a user service
-bash scripts/install.sh --from graftdeck-linux-amd64
+bash scripts/install.sh --from graftdeck-linux-amd64        # or --url BASE once releases are published
 
 # Windows 10/11: sets up WSL2 (Ubuntu) with systemd, then runs the same installer inside it
 powershell -ExecutionPolicy Bypass -File scripts\install.ps1 -From C:\path\graftdeck-linux-amd64
 ```
 
-The installer prints the panel's address (`http://127.0.0.1:7390/?t=<token>`). Open it, then:
+The installer prints the panel's address and a **setup code**. Open the address:
 
-1. **Backends**: each engine's host check, with the command that fixes every warning.
-2. **Sessions › New**: pick an engine, a device and a project folder; the device boots and the app runs.
-3. **Agents › Agent tokens**: give each agent its own token and connect it (`docs/AGENTS.md`).
+1. **Create the owner account** with the setup code (it is also in `~/.graftdeck/panel.token`). You name your team.
+2. **Run an app**: upload a project (.zip), a built `.app` or `.ipa`, give a git repository, or pick a folder on the
+   server; choose a device; press Run. The live screen opens when the simulator is up.
+3. **Connect an AI agent** (AI agents page): one command for your client.
+4. **Invite your team** (Team page): send a link; they choose their own password.
 
-From a terminal the same loop is:
+From a terminal on the machine the same loop is:
 
 ```bash
 id=$(graftdeck up -device "iPhone 17 Pro" -project ~/code/MyApp)   # a fresh simulator with the project
@@ -67,71 +71,75 @@ graftdeck down $id                                                 # release the
 
 ## The panel
 
-The panel is the control room of one installation: one page, served by Graftdeck itself on `127.0.0.1`, protected by a
-token, built to stay open on a second screen while agents and people work.
-
-### Sessions: the live device, its apps and everything that happened
-
-<img src="docs/screens/03-timeline.png" alt="A session's timeline: project synced, build started and done in 10.8 s, the app install skipped because the build did not change, the app launched in 5.2 s, each step with who did it" width="100%">
-
-- **Live screen** with touch, keyboard, paste and the hardware buttons, inside the panel (x86sim's device view,
-  relayed). The agent and the person see and use the same device.
-- **Build & run**, **Screenshot**, **Record** (MP4) and **Close** for the session.
-- **Timeline**: every step of the session, oldest to newest, with who did it (`human:panel`, `agent:<name>`,
-  `system:device-check`), how long it took and whether it failed. Agents' device tool calls (tap, type, snapshot…)
-  appear with their arguments.
-- **Apps**: installed apps, with launch, stop, uninstall and their log. **Logs**: build logs and the app's own log
-  (os_log and the crash report of its last run), live. **Media**: screenshots and recordings.
-
 <table>
 <tr>
-<td width="50%"><img src="docs/screens/04-apps.png" alt="The Apps tab: the app built in this session with launch, stop, uninstall and log buttons"></td>
-<td width="50%"><img src="docs/screens/05-media.png" alt="The Media tab: a screen recording and screenshots of the session"></td>
+<td width="50%"><img src="docs/screens/02-run.png" alt="The Run an app dialog: upload, git repository or a folder on the server, device, iOS version and engine"><br><b>Run an app</b>: from an upload (resumable), a git repository or the server; a built app installs without a build.</td>
+<td width="50%"><img src="docs/screens/03-session.png" alt="A session: its device, actions and tabs (live screen, apps, timeline, logs, media, details)"><br><b>Sessions</b>: the live screen with touch and keys, apps, timeline, logs, screenshots and recordings.</td>
 </tr>
 </table>
 
-### Simulators, agents, Xcode
+- **Live screen** with touch, keyboard, paste and the hardware buttons (x86sim's device view, relayed). The agent and
+  the person see and use the same device. Whoever may only watch gets a watch-only screen.
+- **Timeline**: every step with who did it (a person, an agent token, this machine), how long it took and whether it
+  failed; agents' device tool calls with their arguments. **Apps**, **Logs** (build logs, the app's own log and crash
+  report, live), **Media** (screenshots, MP4 recordings).
+
+### Xcode, runtimes and the engines
 
 <table>
 <tr>
-<td width="50%"><img src="docs/screens/06-simulators.png" alt="Every engine's simulators with state, CPU, memory, uptime and the session that owns each"><br><b>Simulators</b>: every engine's devices, which session owns each, start and stop.</td>
-<td width="50%"><img src="docs/screens/07-agents.png" alt="The Agents page: how to connect an agent over MCP and the list of tools"><br><b>Agents</b>: connection commands, agent tokens, the tools, the agents' latest calls.</td>
-</tr>
-<tr>
-<td width="50%"><img src="docs/screens/08-xcode.png" alt="Xcode, SDK, runtimes and setup checks of each engine"><br><b>Xcode</b>: each engine's Xcode or SDK, its runtimes and setup checks with the fix for each.</td>
-<td width="50%"><img src="docs/screens/11-logs.png" alt="Graftdeck's own log, filtered and followed live"><br><b>Logs</b>: Graftdeck's own log, every component, filtered and followed live.</td>
+<td width="50%"><img src="docs/screens/08-xcode.png" alt="The Xcode page: the Xcode each engine uses, the Xcode library with upload, link or server path, and simulator runtimes"><br><b>Xcode</b>: what each engine builds with; an Xcode library (upload an .xip, a link or a file on the machine) and "Install on engine"; an engine's own Apple Account download; simulator runtimes to download or delete.</td>
+<td width="50%"><img src="docs/screens/09-engines.png" alt="The Engines page: each engine's state, what it can do and a button to open its own console"><br><b>Engines</b>: state, host checks and each engine's own <b>console</b> over the whole window: x86sim's panel, or the hosted macOS screen with its kernel log.</td>
 </tr>
 </table>
 
-### Backends: the engines themselves, including a real macOS
+**When do you need an engine's console?** Rarely. Graftdeck covers everyday work. x86sim's own panel is for its
+engine-wide settings: pre-translation, feature sets, GPU and memory per device, limits, pools, its updates and its
+Apple Account sign-in (which x86sim allows only from a browser on its own machine). xnulinux's console shows the hosted
+macOS itself: its screen, state and kernel log.
+
+## Teams and access
 
 <table>
 <tr>
-<td width="50%"><img src="docs/screens/09-backend-x86sim.png" alt="The x86sim page: host check, version, pre-translation, access links, limits, pools, security notes and x86sim's own panel"></td>
-<td width="50%"><img src="docs/screens/10-backend-xnulinux.png" alt="The xnulinux page: the hosted macOS's screen, its version, the Linux host, the module's parameters and its configuration"></td>
+<td width="50%"><img src="docs/screens/05-team.png" alt="The Team page: invite with a role, members with their roles, open invitations and activity"><br><b>Team</b>: invitation links with a role and expiry, members and roles, the organization's activity.</td>
+<td width="50%"><img src="docs/screens/12-users.png" alt="Users and organizations: every account, installation admins, reset links, organizations with their limits"><br><b>Users &amp; organizations</b> (installation admins): every account, reset links, organizations and their limits.</td>
 </tr>
 </table>
 
-- **x86sim**: its host check (CPU, kernel, memory, disk, GPU, Darling, runtimes) with the fix for each warning, its
-  version and pre-translation state, its access links (revocable), limits, pools, and **x86sim's own panel** embedded.
-- **xnulinux**: the hosted **macOS's screen**, its version, Xcode and memory, the Linux host, the module and its
-  configuration.
-- **Settings**: the configuration file with every effective value and default; saving validates it first (unknown keys
-  and bad values are refused), keeps a backup, and can restart graftdeck.
+| Role | May |
+|---|---|
+| viewer | watch the organization's sessions (watch-only live screen), timelines, logs |
+| developer | run apps, open simulators, drive their own sessions, make personal tokens, connect agents as themselves |
+| admin | also drive and close every session, invite and manage members, make agent tokens, read the activity |
+| owner | also rename the organization and manage owners |
+| installation admin | engines, Xcode, runtimes, simulators, settings, users, organizations, logs |
+
+- **Sign-in**: e-mail and password (PBKDF2-SHA256, 600 000 iterations), an HttpOnly session cookie, throttling after
+  repeated failures, every change from a browser checked against the panel's own origin.
+- **Everyone sees only their organization.** A user can be in several and switch between them.
+- **Sharing with friends**: install on a VPS or your desktop, make the panel reachable (NetBird, Tailscale, a LAN, or a
+  reverse proxy with TLS and `panel.public_url`), and send an invitation from the Team page.
+- **Forgotten password**: an installation admin makes a reset link; on the machine, `graftdeck users reset EMAIL`.
+- **Activity**: sign-ins, invitations, role changes, tokens, Xcode and runtime changes go to an audit log.
+- **Limits**: an installation admin can cap an organization's live sessions.
 
 ## For AI agents
 
-Graftdeck's MCP server gives an agent the whole loop in one connection, on its own device, recorded.
+<img src="docs/screens/06-agents.png" alt="The AI agents page: make a token, the command for Claude Code, Codex, Gemini CLI, Cursor or any MCP client, tokens and the tools" width="100%">
 
 ```bash
-# an agent on the Graftdeck machine
-claude mcp add graftdeck -- graftdeck mcp
-# an agent anywhere that reaches the panel, with its own token (Agents › Agent tokens)
-claude mcp add --transport http graftdeck http://<panel>/mcp --header "Authorization: Bearer <agent token>"
+# Claude Code (tested): a token from the AI agents page
+claude mcp add --transport http graftdeck http://<panel>/mcp --header "Authorization: Bearer <token>"
+# Codex (tested): ~/.codex/config.toml
+#   [mcp_servers.graftdeck]  url = "http://<panel>/mcp"  bearer_token_env_var = "GRAFTDECK_TOKEN"
+# any MCP client: Streamable HTTP at http://<panel>/mcp with "Authorization: Bearer <token>"
+# or no token at all: the client opens the browser and you approve it (MCP authorization)
 ```
 
 ```
-session_open {project: "MyApp"}   → {"session": "…", "state": "preparing"}
+upload_start {name: "MyApp.zip", size}   → an address to PUT the file to
+session_open {upload} or {git} or {project}  → {"session": "…", "state": "preparing"}
 session_wait {session}            → ready
 session_run  {session}            → {"running": "com.me.MyApp", "build_ms": 14346}   (the build log's end on failure)
 device_snapshot {session}         → the screen as elements: @e3 text "Edited by an agent" (201,451)
@@ -140,100 +148,107 @@ session_app_log {session, bundle_id}
 session_close {session}
 ```
 
-- **About 100 tools.** Graftdeck's own (sessions, builds, screenshots, apps, logs, recordings, devices, Xcode, logs,
-  configuration) plus the engine's device tools (x86sim: snapshot, tap, type, swipe, scroll, wait_for, expect, batch,
-  web and accessibility inspectors, debugger, XCTest…), each bound to the agent's session: Graftdeck fills in the device,
-  so an agent never holds the engine's keys and stays on its own device.
-- **Scoped tokens.** `agent`: only the sessions it opened. `team`: every session. `admin`: also configuration, restart
-  and devices outside sessions. Each token has a label (its name in every timeline), an expiry and a revoke button.
-- **A person in the loop.** `session_live_link` gives a browser link to the agent's device; the panel shows its
-  timeline as it happens.
-- **Fast iterations.** A build that produced the same app as the last install is relaunched without installing again.
+- **About 100 tools.** Graftdeck's own (sessions, uploads, builds, screenshots, apps, logs, recordings, Xcode) plus the
+  engine's device tools (x86sim: snapshot, tap, type, swipe, scroll, wait_for, expect, batch, web and accessibility
+  inspectors, debugger, XCTest…), each bound to the agent's own session.
+- **Tokens like the rest of the team.** A personal token acts as you; an agent token is a team member of its own with a
+  role. Each has a name (shown in every timeline), an expiry and a revoke button.
+- **Sign in through the browser.** Graftdeck is its own OAuth 2.1 authorization server for MCP (protected resource and
+  authorization server metadata, Client ID Metadata Documents, dynamic registration, PKCE, resource indicators,
+  rotating refresh tokens). You choose the organization, the highest role and how long it lasts.
+- **A person in the loop.** `session_live_link` gives a browser link to the agent's device.
 
 Details: [docs/AGENTS.md](docs/AGENTS.md).
 
-## Backends
+## Engines
 
 | | x86sim | xnulinux |
 |---|---|---|
 | What runs | Apple's iOS, iPadOS, tvOS, watchOS, visionOS simulators on Darling, translated to x86-64 | real macOS 27 with real Xcode 27 and its Simulator, as a module of the Linux kernel |
 | Host | x86-64 Linux (bare metal, a VM, WSL2); ARM64 Linux through FEX-Emu (lab) | ARM64 Linux with pointer authentication, 4K pages, kernel at EL1 (DGX Spark, an Apple Silicon Mac's Linux VM) |
 | Build | Xcode-compatible (Swift Build, the Xcode SDK) | `xcodebuild` |
-| In the panel | live screen with touch, device tools for agents, app logs, recordings, agent audit | macOS screen, apps, app logs, Xcode and runtimes |
+| In the panel | live screen with touch, device tools for agents, app logs, recordings, Xcode installs, runtimes, its console | macOS screen (watch only), apps, app logs, Xcode and runtimes, its console |
 
 One installation can run both (`backend.enabled`); a session picks one.
 
 ## How it works
 
 ```
-browser ──► panel :7390 ── JSON API · page · /mcp (agents)
+browser ──► panel :7390 ── page · JSON API (accounts, roles) · /mcp + OAuth (agents)
             relay :7391 ──► the engine's own device UI (live screen, touch, keys)
 agent ────► /mcp  or  `graftdeck mcp` (stdio)
                  │
           graftdeck (one Go binary, standard library only)
+          ├─ identity   users, organizations, roles, invitations, sessions, tokens, OAuth clients (one JSON file)
           ├─ sessions   any enabled engine · a deadline per step · one operation per session · device health
-          ├─ panel      pages, background jobs, agent tokens
-          ├─ mcp        graftdeck's tools + the engine's device tools, bound to a session, scoped per token
+          ├─ projects   resumable uploads, safe unpacking, built apps, git
+          ├─ panel      pages, background jobs with logs, audit log, Xcode library
+          ├─ mcp        graftdeck's tools + the engine's device tools, bound to a session, by role
           ├─ relay      the engine's device UI inside the panel (framing allowed for the panel only)
           └─ backends   x86sim (its CLI, its server's API and MCP) · xnulinux (ssh to macOS and to its Linux host)
-state: ~/.graftdeck/{graftdeck.json, sessions/<id>/{session.json, events.jsonl, logs, screenshots, recordings}, logs/}
+state: ~/.graftdeck/{graftdeck.json, identity.json, audit.jsonl, panel.token, sessions/, uploads/, xcodes/, logs/}
 ```
 
-A session's story is its `events.jsonl`: JSON lines with fixed fields (`ts level msg component session_id actor event
-duration_ms err`), kept after the session closes. Design: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+Every API route declares the permission it needs; a test walks all of them. Design:
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Measured
 
-On the lab machine (x86sim under FEX-Emu in an ARM64 VM on an Apple Silicon Mac, HelloWorld), 11 Dec 2026:
+On the lab machine (x86sim under FEX-Emu in an ARM64 VM with 6 vCPUs on an Apple Silicon Mac, HelloWorld), 11 Dec 2026:
 
 | Step | Time |
 |---|---|
-| Fresh simulator ready (cold) | 362–470 s |
+| Fresh simulator ready (cold, nothing else running) | 362–470 s |
+| Fresh simulator with another simulator already running on the same VM | over 15 min (2 tries, load 31–67) |
 | Build after a one-line edit | 8.8–14.3 s |
 | Install a new build / first launch of it | 29.6–38.7 s / 16.5–22.5 s |
 | A run whose build did not change (install skipped) | 17 s in all (launch 5.2 s) |
 | A stopped simulator noticed (session marked lost) | 12.6 s |
 
 FEX translation and the VM cost most of this; on a native x86-64 Linux host the same engine boots in about half a
-minute (x86sim's and simbox's own figures, not measured here). Methods and raw logs: `notes/LOOP-TIMING.md`,
-`notes/RESULTS.md` in the lab.
+minute (x86sim's and simbox's own figures, not measured here). Size an x86sim host for the simulators it runs at
+once: x86sim's CI notes about 2.5–3 GB of memory per booted device.
 
 ## Requirements
 
-- **x86sim host:** x86-64 Linux, glibc 2.39+, kernel 6.11+ recommended, 16 GB RAM (a session peaks near 14 GB, about
-  6 GB idle), ~45 GB free while a runtime unpacks and ~27 GB per runtime. A GPU with Vulkan is optional. `ffmpeg` for
-  recordings.
-- **xnulinux host:** ARM64 Linux with pointer authentication, 4K pages and EL1, at least 16 GB RAM (24 GB for macOS
-  with a simulator and a build); the macOS system disk is made on a Mac (xnulinux's README).
-- **Graftdeck:** any of those hosts, or macOS reaching them in VMs (the lab setup). Windows through WSL2 (not yet tested).
+- **x86sim host:** x86-64 Linux, glibc 2.39+, kernel 6.11+ recommended, 16 GB RAM, ~45 GB free while a runtime
+  unpacks and ~27 GB per runtime, no KVM needed. A GPU with Vulkan is optional. `ffmpeg` for recordings; `git` for
+  sessions from a repository.
+- **xnulinux host:** ARM64 Linux with pointer authentication, 4K pages and EL1, at least 16 GB RAM; the macOS system
+  disk is made on a Mac (xnulinux's README). Not a typical VPS.
+- **Graftdeck:** any of those hosts, or macOS reaching them in VMs (the lab setup). Windows through WSL2 (not tested).
 
-## Security
+## Maintenance
 
-- The panel listens on `127.0.0.1` and needs its token (`~/.graftdeck/panel.token`, mode 0600). Actions from a browser
-  must come from the panel's own page. From another machine, forward the port over SSH.
-- Agents get their own tokens (only a SHA-256 is stored); an `agent` token reaches only the sessions it opened.
-- The relay lets only the panel frame the engine's pages and keeps the engine's own token checks.
-- A project an agent names must be inside the projects folder.
-- No tool takes an Apple ID, a password or signing keys.
+```bash
+graftdeck update            # the newest release from update.url, checksum verified; --check, --rollback
+graftdeck backup            # accounts, configuration, setup key, sessions, audit (not Xcode files or uploads)
+graftdeck restore FILE      # with Graftdeck stopped
+graftdeck users reset EMAIL # a password link when nobody can sign in
+graftdeck doctor            # every engine's checks with the fix for each
+```
+
+Releases: `scripts/release.sh VERSION` builds every OS/CPU with checksums; publish the folder and install with
+`install.sh --url BASE`.
 
 ## What doesn't work yet
 
 - **Windows** (WSL2) and a **native x86-64 host** have not been run end to end yet.
-- **xnulinux**: the macOS screen is watch-only in the panel (input goes through SSH or the engine's tools); a guest of
-  4 CPUs / 7.9 GB runs out of memory with a simulator and a build.
-- **MCP**: no progress notifications, cancellation or file uploads yet.
-- **x86sim's own limits, pools and runtime downloads** are managed in its embedded panel, not rebuilt in Graftdeck's.
-- Known engine issues found here are written up for their projects (recording encoder choice, the hub's boot
-  watchdog, `serve status` under FEX).
+- **Warm simulators**: x86sim's pools (devices kept booted so a session starts in seconds) are not used yet.
+- **xnulinux**: the macOS screen is watch only; a guest of 4 CPUs / 7.9 GB can run out of memory with a simulator and
+  a build (the hosted kernel stopped during a build on 11 Dec).
+- **Sign-in with OpenID Connect** (Google, Microsoft, Keycloak) and two-factor codes are not there yet.
+- **Container image** and published releases: not built yet.
 
 ## Documentation
 
 | | |
 |---|---|
-| [docs/INSTALL.md](docs/INSTALL.md) | installing on Linux, Windows (WSL2) and macOS (lab), what each host needs |
-| [docs/AGENTS.md](docs/AGENTS.md) | connecting agents, scopes, the loop, every tool |
+| [docs/INSTALL.md](docs/INSTALL.md) | installing on a server, a desktop, Windows (WSL2) and macOS (lab); opening it to others |
+| [docs/AGENTS.md](docs/AGENTS.md) | connecting agents, roles, sign-in, the loop, every tool |
 | [docs/API.md](docs/API.md) | the panel's JSON API |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | the design, capabilities of the engines, what shaped it |
+| [docs/PLAN.md](docs/PLAN.md) | the plan and its status |
 | [config/graftdeck.example.json](config/graftdeck.example.json) | every setting with its default |
 
 ## Commands
@@ -241,7 +256,7 @@ minute (x86sim's and simbox's own figures, not measured here). Methods and raw l
 ```
 graftdeck serve                      panel, live-screen relay, MCP endpoint, housekeeping
 graftdeck mcp                        MCP server on stdio for a local agent
-graftdeck doctor | backends | devices | xcodes | config | version
+graftdeck users | update | backup | restore | doctor | backends | devices | xcodes | config | version
 graftdeck up [-backend B] [-device NAME] [-project DIR] [-actor kind:name]
 graftdeck run | screenshot | apps | live | timeline | down  SESSION
 graftdeck app SESSION launch|terminate|uninstall BUNDLEID
@@ -249,15 +264,15 @@ graftdeck logs SESSION BUNDLEID [-follow]
 graftdeck record SESSION start|stop
 ```
 
-Settings live in one JSON file (`$GRAFTDECK_CONFIG`, default `~/.graftdeck/graftdeck.json`) on top of built-in defaults; any
-key can be overridden by `GRAFTDECK_<SECTION>_<KEY>`.
+Settings live in one JSON file (`$GRAFTDECK_CONFIG`, default `~/.graftdeck/graftdeck.json`) on top of built-in defaults;
+any key can be overridden by `GRAFTDECK_<SECTION>_<KEY>`.
 
 ## Building from source
 
 ```bash
-go build ./cmd/graftdeck                                    # Go 1.27, standard library only
-GOOS=linux GOARCH=amd64 go build -o graftdeck-linux-amd64 ./cmd/graftdeck
-go test -race ./...                                      # fake engines cover sessions, the panel, MCP scopes, the relay
+go build ./cmd/graftdeck                 # Go 1.27, standard library only
+scripts/release.sh 0.3.0                 # every OS/CPU with SHA256SUMS into dist/0.3.0
+go test -race ./...                      # fake engines cover accounts, roles, sessions, uploads, the panel, MCP, OAuth
 ```
 
 ## License and credits
