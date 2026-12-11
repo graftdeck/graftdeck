@@ -732,7 +732,7 @@ function jobBox(el, ids, onEnd) {
     const rows = [];
     for (const id of ids()) { try { rows.push(await api("/api/jobs/" + id)); } catch (e) {} }
     el.innerHTML = rows.length ? rows.map(j => `<div class="job"><div class="row">${pill(j.state)}<b>${esc(j.title)}</b><span class="muted small">${ago(j.started)}${j.ended ? " · took " + dur(new Date(j.ended) - new Date(j.started)) : ""}</span></div>
-      ${j.error ? `<div class="hint bad-text">${esc(j.error)}</div>` : ""}${(j.log || []).length ? `<pre class="joblog">${esc(j.log.slice(-60).join("\n"))}</pre>` : ""}</div>`).join("") : "";
+      ${j.error ? `<div class="hint bad-text">${esc(j.error)}</div>` : ""}${(j.log || []).length ? `<pre class="joblog">${esc(j.log.slice(-60).join("\n"))}</pre>` : ""}</div>`).join("") : `<div class="hint">Downloads and installs you start on this page show their progress here.</div>`;
     rows.filter(j => j.state !== "running" && !j._seen).forEach(j => { j._seen = 1; if (onEnd) onEnd(j); });
   };
   every(3000, draw);

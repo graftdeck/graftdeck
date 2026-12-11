@@ -73,6 +73,7 @@ type Server struct {
 	AllowExec       bool
 	Refresh         time.Duration
 	HealthEvery     time.Duration // how often an engine's health check may run
+	EngineTimeout   time.Duration // longest background query of an engine (0: 3 minutes)
 
 	ConfigFile string            // the file the settings page edits
 	ConfigJSON func() any        // the effective configuration (shown read-only next to the file)
@@ -110,6 +111,9 @@ func LoadToken(path string) (string, error) {
 
 func (s *Server) Handler() http.Handler {
 	s.log = logx.For("panel")
+	if s.EngineTimeout > 0 {
+		engineTimeout = s.EngineTimeout
+	}
 	mux := http.NewServeMux()
 	sub, _ := fs.Sub(webFS, "web")
 	files := http.FileServer(http.FS(sub))

@@ -52,7 +52,7 @@ func (c *cache) get(key string, ttl time.Duration, fn func(ctx context.Context) 
 	if time.Since(v.At) > ttl && !v.Checking {
 		v.Checking = true
 		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+			ctx, cancel := context.WithTimeout(context.Background(), engineTimeout)
 			defer cancel()
 			val, err := fn(ctx)
 			c.mu.Lock()
@@ -589,3 +589,6 @@ func (s *Server) hostedLog(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, map[string]any{"log": out})
 }
+
+// engineTimeout bounds one background query of an engine (health, toolchain, catalogues): panel.engine_timeout.
+var engineTimeout = 3 * time.Minute

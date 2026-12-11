@@ -150,6 +150,9 @@ type Config struct {
 		// HealthEvery: how often an engine's health check may run (it costs the engine CPU: x86sim check under
 		// emulation takes seconds); pages read the last answer in between.
 		HealthEvery string `json:"health_every"`
+		// EngineTimeout: the longest an engine query in the background may take (health, toolchain, catalogues);
+		// under emulation and with simulators running, x86sim's check can take minutes.
+		EngineTimeout string `json:"engine_timeout"`
 		// TrustedProxies: reverse proxies (IPs or CIDRs) whose X-Forwarded-For names the visitor (sign-in throttling,
 		// audit). Empty: the connection's address is the visitor's.
 		TrustedProxies []string `json:"trusted_proxies"`
@@ -243,6 +246,7 @@ func Default() Config {
 	c.Panel.Listen = "127.0.0.1:7390"
 	c.Panel.Refresh = "5s"
 	c.Panel.HealthEvery = "2m"
+	c.Panel.EngineTimeout = "3m"
 	c.Agents.MaxTTLDays = 30
 	c.Agents.OAuthAccess = "8h"
 	c.Uploads.MaxMB = 4096
@@ -400,7 +404,7 @@ func (c Config) Validate() error {
 		"session.timeouts.sync": c.Session.Timeouts.Sync, "session.timeouts.build": c.Session.Timeouts.Build,
 		"session.timeouts.install": c.Session.Timeouts.Install, "session.timeouts.launch": c.Session.Timeouts.Launch,
 		"session.timeouts.screenshot": c.Session.Timeouts.Screenshot, "session.timeouts.app_action": c.Session.Timeouts.AppAction,
-		"session.timeouts.release": c.Session.Timeouts.Release, "panel.refresh": c.Panel.Refresh, "panel.health_every": c.Panel.HealthEvery, "agents.oauth_access": c.Agents.OAuthAccess,
+		"session.timeouts.release": c.Session.Timeouts.Release, "panel.refresh": c.Panel.Refresh, "panel.health_every": c.Panel.HealthEvery, "panel.engine_timeout": c.Panel.EngineTimeout, "agents.oauth_access": c.Agents.OAuthAccess,
 		"backend.x86sim.serve.link_ttl": c.Backend.X86Sim.Serve.LinkTTL} {
 		if _, err := time.ParseDuration(d); err != nil {
 			errs = append(errs, fmt.Sprintf("%s %q is not a duration (e.g. 90s, 5m, 2h)", name, d))

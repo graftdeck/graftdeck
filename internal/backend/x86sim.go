@@ -99,7 +99,24 @@ func (x *X86Sim) Health(ctx context.Context) (map[string]string, error) {
 		}
 	}
 	if err != nil {
-		return h, fmt.Errorf("x86sim check failed: %s", truncate(tailStr(out, 400), 400))
+		// the failing checks say why; without output (killed at its deadline, the engine not reachable) the error does
+		var fails []string
+		for _, l := range strings.Split(out, "\n") {
+			if strings.HasPrefix(l, "FAIL") {
+				fails = append(fails, strings.TrimSpace(l[4:]))
+			}
+		}
+		why := strings.Join(fails, "; ")
+		if why == "" {
+			why = strings.TrimSpace(tailStr(out, 400))
+		}
+		if why == "" {
+			why = err.Error()
+			if ctx.Err() != nil {
+				why = "no answer before the deadline (" + ctx.Err().Error() + "): the engine's machine may be busy"
+			}
+		}
+		return h, fmt.Errorf("x86sim check failed: %s", truncate(why, 400))
 	}
 	return h, nil
 }
