@@ -1,172 +1,429 @@
 # Installing Graftdeck
 
-Graftdeck is one binary (`graftdeck`, Go, no dependencies) plus a backend that runs Apple's tools. The installer puts the
-binary in place, writes a configuration, starts Graftdeck as a user service and prints the panel's address.
+Graftdeck is a self-hosted control panel and MCP server over x86sim (which runs Apple's iOS simulator on x86-64 Linux) and the experimental xnulinux engine. Graftdeck itself is one Go binary (`graftdeck`) with no dependencies.
 
-| Host | Backend | Command |
-|---|---|---|
-| x86-64 Linux (bare metal, a VPS with dedicated cores, a VM) | x86sim | `bash install.sh --from graftdeck-linux-amd64` |
-| Windows 10 2004+ / 11 | x86sim in WSL2 (Ubuntu) | `powershell -ExecutionPolicy Bypass -File install.ps1 -From C:\path\graftdeck-linux-amd64` |
-| arm64 Linux with pointer authentication (DGX Spark, Graviton bare metal) | xnulinux | `bash install.sh --from graftdeck-linux-arm64 --backend xnulinux` |
-| Apple Silicon Mac | both, in Linux VMs (lab) | see "macOS" below |
+The installer puts `graftdeck` and x86sim in place, writes a configuration, starts Graftdeck as a user service, and prints the panel address and a setup code. It never runs `sudo` and installs no Apple software. Any step that needs root is printed for you.
 
-`--url BASE` instead of `--from FILE` downloads `BASE/graftdeck-<os>-<arch>` and checks it against its `.sha256`.
-Other options: `--prefix DIR` (default `~/.local/bin`), `--home DIR` (default `~/.graftdeck`), `--listen ADDR`
-(default `127.0.0.1:7390`), `--device-listen ADDR` (the live-screen relay, default `127.0.0.1:7391`), `--no-service`,
-`--dry-run` (prints every step, changes nothing).
+## 1. Pick a host
 
-The installer never runs sudo and installs no Apple software. Steps that need root (enabling linger so the service
-outlives your login, x86sim's Darling layer in its system mode) are printed for you.
+Choose one of the supported hosts:
 
-## After installing
+- **x86-64 Linux:** Ubuntu 24.04 or later, Debian 13, or Fedora 39 or later (glibc 2.39 or newer; kernel 6.11 or newer recommended). No KVM or nested virtualization is needed because x86sim translates rather than virtualizing.
+- **Windows:** Windows 11, or Windows 10 version 2004 or later, with WSL2.
 
-1. **Open the panel** at the address the installer printed and **create the owner account** with the setup code it
-   printed (also in `~/.graftdeck/panel.token`; `http://<panel>/?setup=<code>#/setup` fills it in). The setup code works
-   for the first account only; afterwards it is a local admin key for `Authorization: Bearer` clients on the machine.
-2. **Engines** shows the host check. For x86sim's first-run Setup, open `http://127.0.0.1:7380/` in a browser on the
-   engine's machine, or use `ssh -L 7380:127.0.0.1:7380 <engine-host>` and open that address locally. You can also run
-   `x86sim aot setup check` and `x86sim aot setup install-darling` on that machine. Install Darling and sign in to your
-   Apple Account through x86sim's own browser page. Download an iOS runtime before opening a simulator.
-3. **Xcode** page: which Xcode each engine builds with. To change it, add an `Xcode_<version>.xip` (downloaded from
-   developer.apple.com with your Apple account) to the Xcode library by upload, link or a path on the machine, then
-   "Install on <engine>". x86sim can download Xcode itself after you sign in to your Apple Account on its own browser
-   page. Simulator runtimes download and delete from **Xcode & iOS** too.
-4. Open a **New simulator** with your app or the [HelloWorld example](../examples/HelloWorld/README.md). Then
-   **connect an agent** (Agents) and **invite people** (Team).
+See [Requirements](#requirements) for RAM and disk space. For arm64 Linux, see [xnulinux (experimental)](#xnulinux-experimental). For Apple Silicon Macs, see [macOS (lab)](#macos-lab).
+
+## 2. Install
+
+In the commands below, `OWNER/graftdeck` is a placeholder because the final release repository has not been decided yet.
+
+### Linux
+
+From a release:
+
+1. Download the installer:
+
+```bash
+curl -fsSLO https://github.com/OWNER/graftdeck/releases/latest/download/install.sh
+```
+
+2. Run the installer:
+
+```bash
+bash install.sh
+```
+
+To install a specific release, pass `--repo` and `--version`:
+
+```bash
+bash install.sh --repo OWNER/graftdeck --version vX.Y.Z
+```
+
+To install from a local git checkout or your own build instead:
+
+```bash
+bash scripts/install.sh --from graftdeck-linux-amd64
+```
+
+You can also pass `--url BASE` to download `BASE/graftdeck-<os>-<arch>` and verify its `.sha256` file.
+
+### Windows
+
+On Windows, Graftdeck and x86sim run inside WSL2 (Ubuntu 24.04), and the panel opens in your Windows browser.
+
+1. Put `install.ps1` and `install.sh` in the same folder. Both files are release assets. A git checkout keeps `install.sh` with LF line endings through `.gitattributes`.
+2. Run `install.ps1` in PowerShell with quoted paths.
+
+From a release:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File "$HOME\Downloads\graftdeck\install.ps1" -Repo OWNER/graftdeck
+```
+
+Or from a local build:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File "$HOME\Downloads\graftdeck\install.ps1" -From "$HOME\Downloads\graftdeck\graftdeck-linux-amd64"
+```
+
+3. If WSL is not installed yet, the first run needs an administrator PowerShell and may require a Windows restart. After the restart, open Ubuntu once from the Start menu to create your Linux user. Then run the same script again in an ordinary PowerShell.
+4. The installer enables systemd inside WSL (`[boot] systemd=true` in `/etc/wsl.conf`), which restarts WSL (`wsl --shutdown` stops every running distro). It also enables linger for your Linux user so the Graftdeck service runs without an open Ubuntu window. Whether WSL keeps running after every window is closed and after Windows restarts is being tested now.
+5. Run Graftdeck's CLI commands inside the WSL distro, for example:
+
+```powershell
+wsl -d Ubuntu-24.04 -- bash -lc 'graftdeck doctor'
+```
+
+6. Open the panel in your Windows browser at `http://127.0.0.1:7390/`. `http://localhost:7390/` works too for a panel on this machine.
+
+### Installer options
+
+The Linux installer (`install.sh`) accepts these x86sim options:
+
+- `--x86sim auto|yes|no`: `auto` (default) installs x86sim on x86-64 Linux when none is found; `yes` reinstalls it; `no` skips it.
+- `--x86sim-repo OWNER/NAME`: GitHub repository for x86sim releases (default `x86sim/x86sim`).
+- `--x86sim-version latest|vX.Y.Z`: x86sim release tag (default `latest`).
+- `--x86sim-url BASE`: mirror folder holding `SHA256SUMS` and the AppImage.
+- `--x86sim-from FILE`: local x86sim AppImage file.
+- `--x86sim-dir DIR`: install directory (default `~/.local/share/graftdeck/x86sim`).
+
+The installer checks downloads against `SHA256SUMS`, installs the AppImage to `DIR/x86sim.AppImage` (a version-less name so x86sim updates itself in place), links it at `PREFIX/x86sim`, and writes `backend.x86sim.command` and `shell_bin` into the configuration. Its host checks only warn.
+
+Other `install.sh` options:
+
+- `--prefix DIR`: binary install directory (default `~/.local/bin`).
+- `--home DIR`: Graftdeck home directory (default `~/.graftdeck`).
+- `--backend auto|x86sim|xnulinux|none`: engine backend selection.
+- `--listen ADDR`: panel listen address (default `127.0.0.1:7390`).
+- `--device-listen ADDR`: live-screen relay listen address (default `127.0.0.1:7391`).
+- `--no-service`: skip installing the user service.
+- `--dry-run`: print every step without making changes.
+
+On Windows, `install.ps1` supports matching flags: `-Distro`, `-From`, `-Url`, `-Repo`, `-Version`, `-X86Sim`, `-X86SimFrom`, `-X86SimUrl`, `-X86SimRepo`, `-X86SimVersion`, `-X86SimDir`, and `-DryRun`.
+
+If you use `--home` with a path other than `~/.graftdeck`, the maintenance commands the installer prints include `GRAFTDECK_HOME` and `GRAFTDECK_CONFIG`. Use those commands as printed.
+
+## 3. Reach the panel from other machines
+
+Do this before inviting people or connecting remote agents. Invitation and agent links use the panel's address.
+
+By default, Graftdeck listens on loopback only (`127.0.0.1:7390` for the panel and `127.0.0.1:7391` for the live-screen relay). Choose one way to reach it from other machines:
+
+### Private network (NetBird, Tailscale, WireGuard)
+
+Install with the machine's private-network address for both ports, for example:
+
+```bash
+bash install.sh --listen 100.64.0.5:7390 --device-listen 100.64.0.5:7391
+```
+
+Allow ports `7390` and `7391` from that private network only. If Graftdeck is already installed, set `panel.listen`, `panel.device_listen`, `panel.public_url`, and `panel.device_public_url` to those addresses and restart the service.
+
+### SSH tunnel
+
+Keep Graftdeck on loopback and forward both ports from your computer:
+
+```bash
+ssh -L 7390:127.0.0.1:7390 -L 7391:127.0.0.1:7391 user@machine
+```
+
+Then open `http://127.0.0.1:7390/` in your browser. No Graftdeck settings need to change.
+
+### Reverse proxy with TLS
+
+Proxy your panel URL (for example `https://deck.example.com`) to `127.0.0.1:7390` and your device relay URL (for example `https://screen.deck.example.com`) to `127.0.0.1:7391`.
+
+1. Open **Settings** in the panel and set `panel.public_url` and `panel.device_public_url` to those HTTPS addresses.
+2. Restart the Graftdeck service.
+
+The device relay serves Graftdeck's live-screen viewer under `panel.device_viewer_path` (default `/graftdeck`). Route that path and WebSocket traffic to the relay. Set `panel.device_viewer_path` to `""` to show x86sim's own device page instead.
+
+## 4. Sign in the first time
+
+1. Open the panel address printed by the installer (by default `http://127.0.0.1:7390/`).
+2. Enter the setup code printed by the installer. The code is also saved in the `panel.token` file inside your Graftdeck home (default `~/.graftdeck/panel.token`).
+3. Create the owner account and name your team.
+
+The setup code works for the first account only. After that, it acts as a local admin key for `Authorization: Bearer` clients on the machine.
+
+## 5. Finish x86sim's Setup
+
+x86sim's Setup checks the computer, makes Darling usable, and downloads an iOS runtime from Apple (about 8 GB).
+
+### Using a browser
+
+x86sim installs Darling and signs in to an Apple Account only from a browser on its own machine.
+
+- On the host machine (or in your Windows browser when using WSL2), open `http://127.0.0.1:7380/`.
+- From another computer, forward port `7380` over SSH first:
+
+```bash
+ssh -L 7380:127.0.0.1:7380 user@machine
+```
+
+Then open `http://127.0.0.1:7380/` in your local browser.
+
+On Ubuntu, where unprivileged user namespaces are blocked, the Darling step asks for your password once.
+
+### Using a terminal on the machine
+
+1. Run the host check:
+
+```bash
+x86sim aot setup check
+```
+
+2. Install Darling:
+
+```bash
+x86sim aot setup install-darling
+```
+
+Then download iOS on x86sim's page (Setup, "Get iOS") or from the panel's **Xcode & iOS** page. Simulator runtimes come
+from Apple's public catalogue; no Apple Account is needed for them.
+
+### If the AppImage cannot mount (no FUSE)
+
+Install `fuse3`:
+
+```bash
+sudo apt install fuse3
+```
+
+Alternatively, run x86sim with `APPIMAGE_EXTRACT_AND_RUN=1`. To apply that setting to the Graftdeck user service:
+
+1. Open the systemd override for the service:
+
+```bash
+systemctl --user edit graftdeck
+```
+
+2. Add these lines and save:
+
+```ini
+[Service]
+Environment=APPIMAGE_EXTRACT_AND_RUN=1
+```
+
+3. Restart the service:
+
+```bash
+systemctl --user restart graftdeck
+```
+
+### If port 7380 is already in use
+
+Open **Settings** in the panel, change `backend.x86sim.serve.listen` and `backend.x86sim.serve.url` together to an unused port, and restart Graftdeck.
+
+## 6. Install an Xcode SDK (only for building from source)
+
+Skip this step if you only run already-built `.app` or `.ipa` files.
+
+1. Download your own `Xcode_<version>.xip` file from `developer.apple.com`.
+2. Make sure the host has free disk space for both the `.xip` file and its unpacked copy.
+3. In the panel, go to **Xcode & iOS > Change Xcode > Upload and install** and upload the `.xip` file.
+
+The same dialog offers two alternatives:
+
+- A direct download link that works without signing in.
+- A path on the server: a Linux path (on Windows, a file inside WSL or under `/mnt/c/...`).
+
+You can also manage simulator runtimes from **Xcode & iOS**. After signing in to your Apple Account on x86sim's browser page, x86sim can download Xcode itself.
+
+## 7. Run a first app
+
+To verify the setup with the sample app in this repository ([examples/HelloWorld](../examples/HelloWorld/README.md)).
+It is a source project, so it needs the SDK from step 6:
+
+1. Zip the `examples/HelloWorld` folder.
+2. In the panel, open **New simulator > Upload** and upload the zip file.
+3. Choose a device and an iOS version, then wait for the simulator to boot. The screen shows `"Hello, World!"`.
+
+You can also upload a zipped `.app` bundle or an `.ipa` file on the same screen.
+
+## 8. Invite people and connect agents
+
+- **Invite people:** open **Team > Invite** and send the invite link. Each person chooses their own password. You pick their role and can remove them at any time.
+- **Connect agents:** open **Agents > Connect an agent**. The dialog gives you the connection command in both Bash and PowerShell forms.
 
 ## Security
 
-Each engine is one trust boundary. Anyone who can run builds on an engine can reach every other team’s work
-on it. This applies to both x86sim and xnulinux. The default SSH user for xnulinux is root. Give teams that
-must not see each other’s work separate engines.
+Each engine is one trust boundary. Anyone who can run builds on an engine can reach every other team's work on it. This applies to both x86sim and xnulinux. The default SSH user for xnulinux is `root`. Give teams that must not see each other's work separate engines.
 
-On a native install, x86sim runs under the same OS account as Graftdeck by default. Anyone who can run a build can
-read Graftdeck’s state, including its keys. For a team you do not fully trust, run the engine under its own OS
-account. Set both `backend.x86sim.command` and `backend.x86sim.shell` to run as that account and keep Graftdeck’s
-state private to the service account.
+On a native install, x86sim runs under the same OS account as Graftdeck by default. Anyone who can run a build can read Graftdeck's state, including its keys. For a team you do not fully trust, run the engine under its own OS account. Set both `backend.x86sim.command` and `backend.x86sim.shell` to run as that account and keep Graftdeck's state private to the service account.
 
-Use a panel hostname on which browsers cannot reach the engine’s raw port, or block browser access to that port
-entirely. Browsers send cookies to every port on the same host.
+Use a panel hostname on which browsers cannot reach the engine's raw port, or block browser access to that port entirely. Browsers send cookies to every port on the same host.
 
-Graftdeck sends the engine’s main key to `backend.x86sim.serve.url`. Keep that address on loopback or reach it over
-a private, authenticated link.
-
-## A server (VPS) or a desktop you share
-
-Pick an **x86-64 Linux** host for x86sim: dedicated vCPUs, 16 GB RAM or more (about 2.5–3 GB per simulator running at
-once), 60 GB+ disk, Ubuntu 24.04+ (glibc 2.39), kernel 6.11+ recommended; no KVM or nested virtualization is needed
-(x86sim translates, it does not virtualize). xnulinux needs ARM64 hardware with special kernel settings: not a typical
-VPS.
-
-```bash
-# on the server
-bash install.sh --url https://<where releases are>        # or --from graftdeck-linux-amd64
-```
-
-Then make the panel reachable for the people who use it, one of:
-
-| Way | Settings |
-|---|---|
-| SSH tunnel (just you) | `ssh -L 7390:127.0.0.1:7390 -L 7391:127.0.0.1:7391 user@server`; nothing to change |
-| A private network: NetBird, Tailscale, ZeroTier, a LAN | `panel.listen` and `panel.device_listen` on the private address (e.g. `100.x.y.z:7390` / `:7391`), `panel.public_url` and `panel.device_public_url` to the same addresses |
-| A reverse proxy with TLS (Caddy, nginx, Traefik) | proxy `https://deck.example.com` to `127.0.0.1:7390` and `https://screen.deck.example.com` to `127.0.0.1:7391`; set `panel.public_url` and `panel.device_public_url` to those https addresses (cookies become Secure) |
-
-The live screen of a simulator is Graftdeck's own viewer, which the device relay serves under `panel.device_viewer_path`
-(default `/graftdeck`) on the relay's address. Behind a proxy that path must reach the relay like the rest of it. Set
-the key to `""` to show x86sim's own device page instead (for example if a future x86sim no longer ships the script
-the viewer loads).
-
-Use **Team › Invite** to send a link. Each person chooses their own password. You pick their role and can remove them
-at any time.
+Graftdeck sends the engine's main key to `backend.x86sim.serve.url`. Keep that address on loopback or reach it over a private, authenticated link.
 
 ## Upgrading
 
-- **Sign in again on HTTPS.** The browser session cookie now uses the secure `__Host-` prefix. If the panel reports
-  conflicting cookies on HTTP, clear site cookies for the panel and its parent domain, then sign in again.
-- **Rotate old agent tokens.** On first opening the account database, Graftdeck gives previously non-expiring agent
-  tokens a deadline of `agents.legacy_ttl` (default `720h`, or 30 days). The `tokens.expiry` warning records the
-  count and UTC deadline. Replace these credentials in CI and MCP clients before that date. Restarts keep the deadline.
-- **Check the link address** on Agents and in the Invite dialog. An explicit `panel.public_url` wins for invitations,
-  password resets, MCP sign-in and agent uploads. Set it to the address remote clients can reach. With it unset, the
-  panel uses a matching request address on its own port, including a wildcard listener’s actual destination IP.
-  A local panel with no public URL accepts `localhost`, `127.0.0.1` and `[::1]` as frame ancestors on that port.
-  Set `panel.device_public_url` for a proxied relay, including its path prefix. The proxy must also route the
-  engine’s WebSocket traffic to the relay.
-- **Live screens renew automatically.** Control links last `panel.control_ttl` (15 minutes by default). Watch-only
-  frames and shares use `backend.x86sim.serve.link_ttl` (2 hours). The panel keeps the current screen while the next
-  connects. The bundled viewer signals when video is live. An engine’s own page switches when it finishes loading.
-- **Builds no longer receive `.git` by default.** If version stamping runs Git during a build, set
-  `"sync_git": true` inside `session` and restart. This sends Git metadata to both kinds of build host for all
-  projects. Enable it only for trusted sources and engines. Redacting a cloned origin leaves other settings,
-  credentials, hooks and history in server folders and uploaded repositories. A shallow clone still has limited history.
-- **Check source limits.** Panel and restricted MCP projects must resolve inside `paths.projects`. Move externally
-  linked repositories inside that folder or use a Git source. Only installation admins can use outside paths in
-  MCP, including local stdio with `GRAFTDECK_MCP_ADMIN=1`. Dangling internal archive links are allowed. Directories,
-  symlinks and skipped metadata count toward `uploads.max_files`. The tar byte budget includes headers and padding.
-  Increase `uploads.max_unpacked_mb` for archives close to that limit. Git has a separate `uploads.checkout_bytes`
-  budget (8 GiB, including `.git` and temporary packs). `uploads.max_clones` defaults to two per serving process
-  across all teams. A busy request waits up to five seconds for a slot before asking you to retry.
-- **Recover pending releases locally.** Graftdeck retries `release_pending` sessions and keeps their slots reserved.
-  If the engine has been removed, first verify that the device is gone and its links are invalid. Only then run
-  `graftdeck down SESSION --confirm-released DEVICE_ID` with the exact `pending_device` from the session record.
-  This records your confirmation and frees the slot without contacting the engine.
-- **Repair unreadable sessions.** A session directory with an unreadable record can block new sessions. The
-  installation admin sees its name in the admission error. Restore the record from a backup or, after checking
-  for a live device, move the incomplete directory outside `paths.sessions`. Hidden staging directories are ignored.
+- **Sign in again on HTTPS.** The browser session cookie now uses the secure `__Host-` prefix. If the panel reports conflicting cookies on HTTP, clear site cookies for the panel and its parent domain, then sign in again.
+- **Rotate old agent tokens.** On first opening the account database, Graftdeck gives previously non-expiring agent tokens a deadline of `agents.legacy_ttl` (default `720h`, or 30 days). The `tokens.expiry` warning records the count and UTC deadline. Replace these credentials in CI and MCP clients before that date. Restarts keep the deadline.
+- **Check the link address** on Agents and in the Invite dialog. An explicit `panel.public_url` wins for invitations, password resets, MCP sign-in and agent uploads. Set it to the address remote clients can reach. With it unset, the panel uses a matching request address on its own port, including a wildcard listener's actual destination IP. A local panel with no public URL accepts `localhost`, `127.0.0.1` and `[::1]` as frame ancestors on that port. Set `panel.device_public_url` for a proxied relay, including its path prefix. The proxy must also route the engine's WebSocket traffic to the relay.
+- **Live screens renew automatically.** Control links last `panel.control_ttl` (15 minutes by default). Watch-only frames and shares use `backend.x86sim.serve.link_ttl` (2 hours). The panel keeps the current screen while the next connects. The bundled viewer signals when video is live. An engine's own page switches when it finishes loading.
+- **Builds no longer receive `.git` by default.** If version stamping runs Git during a build, set `"sync_git": true` inside `session` and restart. This sends Git metadata to both kinds of build host for all projects. Enable it only for trusted sources and engines. Redacting a cloned origin leaves other settings, credentials, hooks and history in server folders and uploaded repositories. A shallow clone still has limited history.
+- **Check source limits.** Panel and restricted MCP projects must resolve inside `paths.projects`. Move externally linked repositories inside that folder or use a Git source. Only installation admins can use outside paths in MCP, including local stdio with `GRAFTDECK_MCP_ADMIN=1`. Dangling internal archive links are allowed. Directories, symlinks and skipped metadata count toward `uploads.max_files`. The tar byte budget includes headers and padding. Increase `uploads.max_unpacked_mb` for archives close to that limit. Git has a separate `uploads.checkout_bytes` budget (8 GiB, including `.git` and temporary packs). `uploads.max_clones` defaults to two per serving process across all teams. A busy request waits up to five seconds for a slot before asking you to retry.
+- **Recover pending releases locally.** Graftdeck retries `release_pending` sessions and keeps their slots reserved. If the engine has been removed, first verify that the device is gone and its links are invalid. Only then run the command below with the exact `pending_device` from the session record. This records your confirmation and frees the slot without contacting the engine.
+
+```bash
+graftdeck down SESSION --confirm-released DEVICE_ID
+```
+
+- **Repair unreadable sessions.** A session directory with an unreadable record can block new sessions. The installation admin sees its name in the admission error. Restore the record from a backup or, after checking for a live device, move the incomplete directory outside `paths.sessions`. Hidden staging directories are ignored.
 
 ## Updates, backups, a forgotten password
 
+If you installed with `--home` other than `~/.graftdeck`, include the `GRAFTDECK_HOME` and `GRAFTDECK_CONFIG` variables printed by the installer when you run these commands. On Windows, run them inside the WSL distro.
+
+### Updates
+
+Check whether a newer release is available at `update.url`:
+
 ```bash
-graftdeck update --check            # is there a newer release at update.url?
-graftdeck update                    # install it (checksum verified); the previous binary stays as graftdeck.prev
-graftdeck update --rollback         # back to the previous one
+graftdeck update --check
+```
+
+Install the update (checksum verified; the previous binary stays as `graftdeck.prev`):
+
+```bash
+graftdeck update
+```
+
+Install an equal or older version:
+
+```bash
+graftdeck update --force
+```
+
+Roll back to the previous binary:
+
+```bash
+graftdeck update --rollback
+```
+
+A `--from` install has no update address until you set `update.url`. Use a moving latest-release address whose `VERSION`, binary, and checksum advance together.
+
+Restart the service after an update.
+
+On Linux:
+
+```bash
+systemctl --user restart graftdeck
+```
+
+On macOS:
+
+```bash
+launchctl kickstart -k gui/$(id -u)/dev.graftdeck.serve
+```
+
+### Backups and restore
+
+Create a backup archive:
+
+```bash
 graftdeck backup
+```
+
+Create a smaller backup that skips screenshots and recordings:
+
+```bash
+graftdeck backup --small
+```
+
+Restore from a backup archive (stop the Graftdeck service first):
+
+```bash
 graftdeck restore FILE.tar.gz
+```
+
+Overwrite existing files during restore:
+
+```bash
+graftdeck restore --force FILE.tar.gz
+```
+
+The backup contains regular files under `paths.home`, including the account database, audit log, and any configuration, setup key, sessions, and logs stored there. The command names configured recovery paths it omits, such as a configuration or session directory outside home. Back those up separately, and restore them at the paths your configuration expects before restarting.
+
+The archive excludes symlinks, lock files, the Xcode library, caches, uploads, and git checkouts. x86sim's runtimes and SDK live on the engine and are outside this recovery boundary. Uploads and git checkouts older than `uploads.keep_days` (14) are removed unless a live session uses them.
+
+### Users and a forgotten password
+
+List users:
+
+```bash
 graftdeck users list
+```
+
+Reset a user's password:
+
+```bash
 graftdeck users reset EMAIL
+```
+
+Grant admin rights to a user:
+
+```bash
 graftdeck users admin EMAIL on
+```
+
+Re-enable a disabled user:
+
+```bash
 graftdeck users enable EMAIL
 ```
 
-A `--from` install has no update address until you set `update.url`. Use a moving latest-release address whose
-`VERSION`, binary and checksum advance together. Pass `graftdeck update --force` to install an equal or older version.
+## Requirements
 
-The backup contains regular files under `paths.home`, including the account database, audit log, and any configuration,
-setup key, sessions and logs stored there. The command names configured recovery paths it omits, such as a configuration
-or session directory outside home. Back those up separately. `--small` skips screenshots and recordings. The archive
-excludes symlinks, lock files, the Xcode library, caches, uploads and git checkouts. x86sim's runtimes and SDK live on
-the engine and are outside this recovery boundary.
+- **x86sim (x86-64 Linux):** Ubuntu 24.04 or later, Debian 13, or Fedora 39 or later (glibc 2.39 or newer), kernel 6.11 or newer recommended, dedicated vCPUs, 16 GB RAM or more recommended (about 6 GB idle, 2.5–3 GB per running simulator; a session peaks near 14 GB under FEX), 60 GB or more free disk space (about 45 GB free while a runtime unpacks and about 27 GB per runtime, plus room for an Xcode `.xip` and its unpacked copy if building from source). A GPU with Vulkan is optional; without one, the simulator draws on the CPU. No KVM or nested virtualization is needed.
+- **Windows:** Windows 11, or Windows 10 version 2004 or later, with WSL2 and systemd (`install.ps1` turns systemd on).
+- **xnulinux (experimental):** arm64 Linux with pointer authentication (PAC), 4K pages, and the kernel at EL1; at least 16 GB RAM (24 GB for the hosted macOS with a simulator and a build); a macOS system disk made on a Mac.
 
-Stop the Graftdeck service before restoring. Use `graftdeck restore --force FILE.tar.gz` to overwrite existing files.
-Restore separately backed-up files at the paths your configuration expects before restarting.
+## xnulinux (experimental)
 
-Restart the service after an update (`systemctl --user restart graftdeck`, on macOS
-`launchctl kickstart -k gui/$(id -u)/dev.graftdeck.serve`). Uploads and git checkouts older than `uploads.keep_days`
-(14) are removed unless a live session uses them.
+xnulinux runs macOS on arm64 Linux. It requires:
 
-## Requirements (from the backends' own documentation)
+- An arm64 Linux host with pointer authentication (PAC), 4K pages, and the kernel running at EL1.
+- At least 16 GB RAM (24 GB with a simulator and a build).
+- A kernel module and a reboot for its memory carve-out.
+- A macOS system disk made on a Mac.
 
-- x86sim: x86-64 Linux with glibc 2.39+, kernel 6.11+ recommended, 16 GB RAM recommended (a session peaks near
-  14 GB under FEX; about 6 GB idle), about 45 GB free disk while a runtime unpacks and about 27 GB per runtime. A GPU
-  with Vulkan is optional (without it the phone draws on the CPU).
-- xnulinux: arm64 Linux with pointer authentication, 4K pages and the kernel at EL1, at least 16 GB RAM (24 GB for the
-  hosted macOS with a simulator and a build). The macOS system disk is made on a Mac (xnulinux's README).
-- Windows: WSL2 with systemd (`install.ps1` turns it on). x86sim inside WSL2 has not been tested yet.
+Installing Graftdeck with `--backend xnulinux` only checks the host and points to this section:
+
+```bash
+bash install.sh --from graftdeck-linux-arm64 --backend xnulinux
+```
+
+The engine itself (its kernel module, the memory carve-out and reboot, the kernel collection and the macOS disk) is
+set up by following xnulinux's own README. Graftdeck drives it once it runs (`backend.xnulinux`: the hosted macOS over
+SSH and its Linux host).
+
+macOS itself is licensed for Apple hardware only.
+
+xnulinux will remain experimental until it has:
+
+- A repeatable install on more than one kind of host.
+- A published guide for creating the macOS system disk.
+- The same end-to-end tests as x86sim.
 
 ## macOS (lab)
 
-On an Apple Silicon Mac Graftdeck runs natively and reaches its backends in Linux VMs: x86sim in an amd64 container
-under FEX-Emu in an arm64 VM, xnulinux in another arm64 VM. `lab/graftdeck-mac.json` in the lab is that configuration
-(`backend.x86sim.command` and `shell` go through `limactl shell`, `backend.xnulinux.ssh_options` through the VM's ssh
-config). This path is for development and testing; it is slower than a native Linux host.
+This setup is unsupported and is for development and testing only. It is slower than a native Linux host.
 
-macOS asks for permission when a background service (the LaunchAgent) opens files in `~/Documents`, `~/Desktop` or
-`~/Downloads`, and asks again for every new build of Graftdeck (a new binary is a new program to macOS). Until someone
-answers, the service waits (seen 11 Dec: the panel did not start, its process blocked in `open()`). Keep
-`GRAFTDECK_HOME`, the projects folder and the VMs outside those folders, or answer the dialog once per build.
+On an Apple Silicon Mac, Graftdeck runs natively and reaches its backends in Linux VMs:
+
+- x86sim in an amd64 container under FEX-Emu in an arm64 VM.
+- xnulinux in another arm64 VM.
+
+`lab/graftdeck-mac.json` holds this configuration (`backend.x86sim.command` and `backend.x86sim.shell` go through `limactl shell`, and `backend.xnulinux.ssh_options` goes through the VM's SSH config).
+
+macOS asks for permission when a background service (the LaunchAgent) opens files in `~/Documents`, `~/Desktop`, or `~/Downloads`, and asks again for every new build of Graftdeck because macOS treats a new binary as a new program. Until someone answers the dialog, the service waits and the panel does not start. Keep `GRAFTDECK_HOME`, the projects folder, and the VMs outside those folders, or answer the dialog once per build.
 
 ## Licences
 
-Graftdeck is open source and ships nothing of Apple's. Running Apple's SDK, simulator runtimes or macOS on hardware that is
-not Apple's is outside Apple's licence terms; that is the user's decision and responsibility. x86sim (GPL-3.0) and
-xnulinux are separate programs Graftdeck drives.
+Graftdeck is open source and ships nothing from Apple. Graftdeck's licence has not been decided yet.
+
+x86sim is licensed under GPL-3.0-or-later, and xnulinux is a separate program that Graftdeck drives.
+
+Apple's licence terms allow Apple's SDKs, simulator runtimes, and macOS only on Apple-branded computers. Running them on hardware that is not Apple's is outside Apple's licence terms and is the user's decision and responsibility.
