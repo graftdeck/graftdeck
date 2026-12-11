@@ -54,7 +54,7 @@ This file is the working plan and its status. Each slice ends with tests, a run 
 | # | Slice | State (11 Dec 2026, evening) |
 |---|---|---|
 | 1 | Accounts: setup, login, organizations, members, invites, roles, sessions owned by users, audit log | done (b1f7507) |
-| 2 | Home: Run an app / Open a simulator, uploads (zip, .app/.ipa), git URL, live screen | done; on x86sim (11 Dec 19:24–19:32) Run an app from the panel booted, built, installed and launched HelloWorld with its live screen; a viewer got a watch-only link (engine role view) and was refused driving; earlier 3 boots ran out of time while another simulator ran; git source tested on fakes only |
+| 2 | Home: Run an app / Open a simulator, uploads (zip, .app/.ipa), git URL, live screen | done; on x86sim (11 Dec 19:24–19:32) Run an app from the panel booted, built, installed and launched HelloWorld with its live screen; a viewer got a watch-only link (engine role view) and was refused driving; a developer uploaded the built HelloWorld.app (zip) and it installed without a build (install 82 s, launch 19 s); earlier 3 boots ran out of time while another simulator ran; git source tested on fakes only |
 | 3 | Xcode library: add (.xip upload, URL, server path), install on engine as a job; runtimes; device models | done (da6d2fd); real Xcode install and runtime download not run on the lab engine |
 | 4 | Engine consoles full page (admin): x86sim hub, xnulinux screen + service + log | done (7dc375c); xnulinux input not wired (no visible effect when tried) |
 | 5 | Tokens per organization, MCP sign-in (OAuth 2.1), per-client connect commands, real client tests | done (7dc375c); Claude Code and Codex tested with tokens; Gemini not signed in here; browser sign-in tested by tests only |

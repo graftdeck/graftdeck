@@ -208,6 +208,7 @@ On the lab machine (x86sim under FEX-Emu in an ARM64 VM with 6 vCPUs on an Apple
 | Fresh simulator ready (cold, nothing else running) | 362–470 s; 359 s from the panel on 11 Dec evening |
 | Fresh simulator with another simulator already running on the same VM | over 15–30 min (3 tries, load 31–67) |
 | First build of HelloWorld in a new session / install / launch (11 Dec evening, panel) | 51 s / 48 s / 31 s |
+| Uploaded built `.app` (zip): install without a build / launch (11 Dec evening) | 82 s / 19 s |
 | Build after a one-line edit | 8.8–14.3 s |
 | Install a new build / first launch of it | 29.6–38.7 s / 16.5–22.5 s |
 | A run whose build did not change (install skipped) | 17 s in all (launch 5.2 s) |
