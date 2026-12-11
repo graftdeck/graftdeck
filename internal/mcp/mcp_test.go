@@ -11,9 +11,9 @@ import (
 	"testing"
 	"time"
 
-	"applab/internal/backend"
-	"applab/internal/session"
-	"applab/internal/store"
+	"graftdeck/internal/backend"
+	"graftdeck/internal/session"
+	"graftdeck/internal/store"
 )
 
 // fake is a backend with device tools (like x86sim's MCP): it records the device each call went to.
@@ -58,9 +58,9 @@ func newServer(t *testing.T) (*Server, *session.Manager, *fake) {
 	m := &session.Manager{Store: st, Backends: map[string]backend.Backend{"fake": fb}, Default: "fake"}
 	projects := t.TempDir()
 	os.MkdirAll(filepath.Join(projects, "App"), 0o755)
-	s := New("applab", "test", Instructions)
+	s := New("graftdeck", "test", Instructions)
 	s.AllowAdmin = true
-	Register(s, Deps{Manager: m, ProjectsDir: projects, DefaultDevice: "iPhone 17 Pro", ConfigFile: filepath.Join(t.TempDir(), "applab.json")})
+	Register(s, Deps{Manager: m, ProjectsDir: projects, DefaultDevice: "iPhone 17 Pro", ConfigFile: filepath.Join(t.TempDir(), "graftdeck.json")})
 	return s, m, fb
 }
 

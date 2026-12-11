@@ -1,5 +1,5 @@
 "use strict";
-// applab control panel. One page, hash routes: #/overview, #/sessions[/<id>[/<tab>]], #/devices, #/agents, #/xcodes,
+// Graftdeck control panel. One page, hash routes: #/overview, #/sessions[/<id>[/<tab>]], #/devices, #/agents, #/xcodes,
 // #/backends[/<name>], #/logs, #/settings. Everything comes from /api/* (same origin; the cookie set by ?t= logs in).
 
 // ---------- helpers ----------
@@ -13,7 +13,7 @@ async function api(path, opts = {}) {
   const o = {...opts, headers: {...(opts.headers || {})}};
   if (o.body && typeof o.body !== "string") { o.body = JSON.stringify(o.body); o.headers["Content-Type"] = "application/json"; }
   const t = params.get("t");
-  const url = t && !document.cookie.includes("applab") ? path + (path.includes("?") ? "&" : "?") + "t=" + encodeURIComponent(t) : path;
+  const url = t && !document.cookie.includes("graftdeck") ? path + (path.includes("?") ? "&" : "?") + "t=" + encodeURIComponent(t) : path;
   const r = await fetch(url, o);
   const ct = r.headers.get("content-type") || "";
   const body = ct.includes("json") ? await r.json() : await r.text();
@@ -61,7 +61,7 @@ function conn(e) {
   const el = $("#conn"); if (!el) return;
   if (!e) { el.style.display = "none"; return; }
   const m = String(e.message || e);
-  el.textContent = m.startsWith("unauthorized") ? "signed out: open the panel's link (with ?t=) again" : /fetch|network|refused/i.test(m) ? "applab is not answering" : m.slice(0, 120);
+  el.textContent = m.startsWith("unauthorized") ? "signed out: open the panel's link (with ?t=) again" : /fetch|network|refused/i.test(m) ? "Graftdeck is not answering" : m.slice(0, 120);
   el.style.display = "";
 }
 // the page's refresh interval comes from the configuration (panel.refresh)
@@ -71,12 +71,12 @@ const PAGES = [["overview","Overview"],["sessions","Sessions"],["devices","Simul
 
 // ---------- theme ----------
 (function theme() {
-  let t = null; try { t = localStorage.getItem("applab-theme"); } catch (e) {}
+  let t = null; try { t = localStorage.getItem("graftdeck-theme"); } catch (e) {}
   if (t) document.documentElement.dataset.theme = t;
   $("#themeBtn").onclick = () => {
     const cur = document.documentElement.dataset.theme || (matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark");
     const n = cur === "light" ? "dark" : "light"; document.documentElement.dataset.theme = n;
-    try { localStorage.setItem("applab-theme", n); } catch (e) {}
+    try { localStorage.setItem("graftdeck-theme", n); } catch (e) {}
   };
 })();
 
@@ -307,9 +307,9 @@ function tabTimeline(id, d) {
   let last = [];
   const draw = () => {
     const ag = $("#tlAgent").checked, det = $("#tlDebug").checked;
-    const rows = last.filter(e => ag || e.source === "applab" && !String(e.event).startsWith("tool.")).slice().reverse();
+    const rows = last.filter(e => ag || e.source === "graftdeck" && !String(e.event).startsWith("tool.")).slice().reverse();
     $("#tlL").innerHTML = rows.length ? rows.map(e => {
-      const src = e.source === "mcp" ? "mcp" : String(e.event).startsWith("tool.") ? "tool" : "applab";
+      const src = e.source === "mcp" ? "mcp" : String(e.event).startsWith("tool.") ? "tool" : "graftdeck";
       const f = Object.assign({}, e.fields || {}); delete f.msg;
       const full = [e.msg, e.ok === false ? "failed" : "", f.err || "", f.args ? "args: " + f.args : "", f.bundle_id || "", f.reason || "", f.file || "", f.log ? "log: " + f.log : ""].filter(Boolean).join(" · ");
       // a long error (a tool's whole stderr) is cut here; "details" shows it whole
@@ -385,11 +385,11 @@ function pageAgents() {
   $("#subtitle").textContent = "AI agents connected through MCP, and who opened sessions";
   const panel = location.origin;
   $("#page").innerHTML = `<div class="card"><h2>Connect an agent</h2>
-      <div class="grid g2"><div><div class="hint">applab's MCP server gives an agent the whole loop: open a session, build and run, read and drive the screen (device_* tools, bound to its own session), logs, timeline, close. Every call lands in the session's timeline.</div>
-        <h2 class="muted small" style="margin-top:14px">CLAUDE CODE (HTTP)</h2><pre>claude mcp add --transport http applab ${esc(panel)}/mcp \\
-  --header "Authorization: Bearer $(cat ${esc(S.info?.extra?.home || "~/.applab")}/panel.token)"</pre>
-        <h2 class="muted small" style="margin-top:14px">ON THIS MACHINE (STDIO)</h2><pre>claude mcp add applab -- applab mcp</pre>
-        <h2 class="muted small" style="margin-top:14px">ANY MCP CLIENT</h2><pre>{"mcpServers":{"applab":{"type":"http","url":"${esc(panel)}/mcp",
+      <div class="grid g2"><div><div class="hint">Graftdeck's MCP server gives an agent the whole loop: open a session, build and run, read and drive the screen (device_* tools, bound to its own session), logs, timeline, close. Every call lands in the session's timeline.</div>
+        <h2 class="muted small" style="margin-top:14px">CLAUDE CODE (HTTP)</h2><pre>claude mcp add --transport http graftdeck ${esc(panel)}/mcp \\
+  --header "Authorization: Bearer $(cat ${esc(S.info?.extra?.home || "~/.graftdeck")}/panel.token)"</pre>
+        <h2 class="muted small" style="margin-top:14px">ON THIS MACHINE (STDIO)</h2><pre>claude mcp add graftdeck -- graftdeck mcp</pre>
+        <h2 class="muted small" style="margin-top:14px">ANY MCP CLIENT</h2><pre>{"mcpServers":{"graftdeck":{"type":"http","url":"${esc(panel)}/mcp",
   "headers":{"Authorization":"Bearer &lt;agent token&gt;"}}}}</pre></div>
       <div><h2 class="muted small">TOOLS</h2><div id="agTools" class="small"><span class="spin"></span></div></div></div></div>
     <div class="card"><h2>Agent tokens<span class="sp"></span></h2>
@@ -403,10 +403,10 @@ function pageAgents() {
     try {
       const r = await fetch("/mcp", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({jsonrpc: "2.0", id: 1, method: "tools/list"})});
       const j = await r.json(); const tools = j.result?.tools || [];
-      // the backends' device tools say so in their description; applab's own device_power is an applab tool
+      // the backends' device tools say so in their description; Graftdeck's own device_power is a Graftdeck tool
       const isDev = t => String(t.description || "").startsWith("[device]");
       const own = tools.filter(t => !isDev(t)), dev = tools.filter(isDev);
-      $("#agTools").innerHTML = `<div class="hint">${tools.length} tools: ${own.length} applab tools, ${dev.length} device tools.</div><table>${own.map(t => `<tr><td class="mono" style="white-space:nowrap">${esc(t.name)}</td><td class="muted">${esc(t.description)}</td></tr>`).join("")}</table>
+      $("#agTools").innerHTML = `<div class="hint">${tools.length} tools: ${own.length} Graftdeck tools, ${dev.length} device tools.</div><table>${own.map(t => `<tr><td class="mono" style="white-space:nowrap">${esc(t.name)}</td><td class="muted">${esc(t.description)}</td></tr>`).join("")}</table>
         <details style="margin-top:8px"><summary>${dev.length} device tools</summary><div class="row" style="margin-top:8px">${dev.map(t => `<span class="chip" title="${esc(t.description)}">${esc(t.name)}</span>`).join(" ")}</div></details>`;
     } catch (e) { $("#agTools").textContent = e.message; }
   })();
@@ -423,7 +423,7 @@ function pageAgents() {
     try {
       const r = await api("/api/agent-tokens", {method: "POST", body: {label: $("#tkL").value.trim(), scope: $("#tkS").value, ttl_days: +$("#tkT").value}});
       $("#tkNew").innerHTML = `<div class="card" style="margin-top:10px;background:var(--card2)"><b>Token for ${esc(r.record.label)}</b> <span class="hint">shown once: copy it now</span>
-        <pre style="margin-top:8px">${esc(r.token)}</pre><pre style="margin-top:8px">claude mcp add --transport http applab ${esc(panel)}/mcp --header "Authorization: Bearer ${esc(r.token)}"</pre></div>`;
+        <pre style="margin-top:8px">${esc(r.token)}</pre><pre style="margin-top:8px">claude mcp add --transport http graftdeck ${esc(panel)}/mcp --header "Authorization: Bearer ${esc(r.token)}"</pre></div>`;
       $("#tkL").value = ""; tokens();
     } catch (e) { toast(e.message, "bad"); }
   };
@@ -442,7 +442,7 @@ function pageXcodes() {
   $("#page").innerHTML = `<div class="card" id="xcX"><h2>Xcode .xip files</h2></div><div id="xcB"></div>`;
   every(2 * R(), async () => {
     const x = await api("/api/xcodes");
-    $("#xcX").innerHTML = `<h2>Xcode .xip files</h2><div class="hint" style="margin-bottom:8px">Download Xcode from developer.apple.com and put the .xip into <code>${esc(x.folder)}</code>; applab notices it.</div>` +
+    $("#xcX").innerHTML = `<h2>Xcode .xip files</h2><div class="hint" style="margin-bottom:8px">Download Xcode from developer.apple.com and put the .xip into <code>${esc(x.folder)}</code>; graftdeck notices it.</div>` +
       (x.xips.length ? `<table><tr><th>Version</th><th>Status</th><th>Size</th><th>File</th></tr>${x.xips.map(v => `<tr><td><b>${esc(v.Version || v.version)}</b></td><td>${pill(v.Status || v.status)}</td><td>${((v.Size || v.size || 0) / 1e9).toFixed(1)} GB</td><td class="mono small">${esc(v.File || v.file)}</td></tr>`).join("")}</table>` : `<div class="empty">No Xcode .xip in the folder.</div>`) +
       (x.error ? `<div class="hint" style="color:var(--bad)">${esc(x.error)}</div>` : "");
     $("#xcB").innerHTML = `<div class="grid g2">${x.backends.map(b => toolchainCard(b.backend, b.toolchain)).join("")}</div>`;
@@ -461,7 +461,7 @@ function toolchainCard(name, tc) {
 // ---------- backends ----------
 function pageBackends() {
   const one = S.route[1];
-  $("#subtitle").textContent = one ? one : "the engines behind applab";
+  $("#subtitle").textContent = one ? one : "the engines behind Graftdeck";
   $("#page").innerHTML = `<div id="bk"></div>${one ? `<div id="bkUI"></div>` : ""}`;
   every(3 * R(), async () => {
     const bs = (await api("/api/backends")).filter(b => !one || b.name === one);
@@ -487,7 +487,7 @@ function pageBackends() {
         h += `<div class="card"><h2>Version and pre-translation</h2><div class="kv"><div>version</div><div>${esc(u.version)} (${esc(u.channel)})${u.release ? " · update available: " + esc(JSON.stringify(u.release)) : ""}${u.error ? ` · <span style="color:var(--bad)">${esc(u.error)}</span>` : ""}</div>
           <div>self-update</div><div>${u.supported ? "supported" : "not on this install (update the package)"}</div><div>AOT image</div><div>${esc(a.state || "")} ${esc(a.message || "")}</div>
           <div>running devices</div><div>${esc(st.running)} · ${mb(st.memory_mb)} in use</div><div>setup needed</div><div>${st.setup_needed ? "yes: open its panel's Setup page" : "no"}</div></div></div>`; }
-      if (v.links) h += `<div class="card"><h2>Access links<span class="sp"></span></h2><div class="hint" style="margin-bottom:8px">Every link into ${esc(one)}'s device UI and MCP. applab makes its own (applab-…) for live screens and closes them with the session.</div>${v.links.length ? `<table><tr><th>Label</th><th>Role</th><th>Device</th><th>Expires</th><th></th></tr>${v.links.map(l =>
+      if (v.links) h += `<div class="card"><h2>Access links<span class="sp"></span></h2><div class="hint" style="margin-bottom:8px">Every link into ${esc(one)}'s device UI and MCP. graftdeck makes its own (graftdeck-…) for live screens and closes them with the session.</div>${v.links.length ? `<table><tr><th>Label</th><th>Role</th><th>Device</th><th>Expires</th><th></th></tr>${v.links.map(l =>
         `<tr><td>${esc(l.label)}</td><td><span class="chip">${esc(l.role)}</span></td><td class="mono small">${esc(l.phone || "every device")}</td><td class="small">${l.expires ? dt(l.expires * 1000) : "never"}</td><td><button class="btn danger" data-lk="${esc(l.id)}">Revoke</button></td></tr>`).join("")}</table>` : `<div class="hint">none</div>`}</div>`;
       if (v.limits) { const L = v.limits, set = L.settings || {};
         h += `<div class="card"><h2>Limits</h2><div class="hint" style="margin-bottom:8px">Host-wide limits and per-device caps (x86sim settings; change them in its own panel or its config).</div>
@@ -515,7 +515,7 @@ function pageBackends() {
       try {
         const r = await api(`/api/backends/${encodeURIComponent(one)}/ui`);
         el.innerHTML = `<h2>${esc(one)}'s own panel<span class="sp"></span><a class="btn" href="${esc(r.url)}" target="_blank" rel="noopener">${svg("ext")}New tab</a></h2>
-          <div class="hint" style="margin-bottom:8px">Every device, runtimes, pre-translation, pools and its own settings, through applab's relay. Link expires ${tm(r.expires)}.</div>
+          <div class="hint" style="margin-bottom:8px">Every device, runtimes, pre-translation, pools and its own settings, through Graftdeck's relay. Link expires ${tm(r.expires)}.</div>
           <iframe class="live-frame" src="${esc(r.url)}" allow="clipboard-read; clipboard-write; fullscreen" referrerpolicy="no-referrer"></iframe>`;
       } catch (e) { el.innerHTML = `<h2>${esc(one)}'s own panel</h2><div class="empty">${esc(e.message)}</div>`; }
     })();
@@ -535,8 +535,8 @@ function hostedCard(name, h) {
 }
 function securityCard(name) {
   const notes = {
-    x86sim: ["A full agent link (or the owner token) acts on this machine as the user x86sim runs as: it can build, install and read files. applab gives agents its own scoped tokens instead.",
-      "x86sim serve listens on plain HTTP; a LAN address or a public tunnel exposes it. applab's relay listens on 127.0.0.1 unless configured otherwise.",
+    x86sim: ["A full agent link (or the owner token) acts on this machine as the user x86sim runs as: it can build, install and read files. Graftdeck gives agents its own scoped tokens instead.",
+      "x86sim serve listens on plain HTTP; a LAN address or a public tunnel exposes it. Graftdeck's relay listens on 127.0.0.1 unless configured otherwise.",
       "Apple Account sign-in and Apple's licence acceptance stay with the person at the machine; no tool asks for Apple credentials."],
     xnulinux: ["One hosted macOS per Linux host (or VM): it is the tenant boundary.",
       "The hosted macOS runs with Apple's code-signing checks, SIP and file privacy relaxed; treat it as a lab system.",
@@ -548,7 +548,7 @@ function securityCard(name) {
 
 // ---------- logs ----------
 function pageLogs() {
-  $("#subtitle").textContent = "applab's own log: every component, every session";
+  $("#subtitle").textContent = "Graftdeck's own log: every component, every session";
   $("#page").innerHTML = `<div class="card"><div class="row" style="margin-bottom:10px"><input type="search" id="lq" placeholder="text" style="flex:1">
       <select id="ll"><option value="">all levels</option><option>INFO</option><option>WARN</option><option>ERROR</option><option>DEBUG</option></select>
       <input type="text" id="lc" placeholder="component (session, panel, mcp, relay, backend.x86sim…)"><input type="text" id="ls" placeholder="session id">
@@ -576,9 +576,9 @@ async function pageSettings() {
   $("#page").innerHTML = `<div class="grid g2"><div class="card"><h2>Configuration file<span class="sp"></span><span class="mono small" style="text-transform:none;letter-spacing:0">${esc(c.file)}</span></h2>
       <div class="hint" style="margin-bottom:8px">JSON with // comment lines. Saving validates it first (unknown keys and bad values are refused) and keeps the old file as .bak. Changes apply after a restart.</div>
       <textarea id="cfgT" spellcheck="false"></textarea>
-      <div class="row" style="margin-top:10px"><button class="btn" id="cfgV">Check</button><button class="btn primary" id="cfgS">Save</button><button class="btn" id="cfgSR">Save and restart</button><span class="sp" style="flex:1"></span><button class="btn ghost" id="cfgR">Restart applab</button></div>
+      <div class="row" style="margin-top:10px"><button class="btn" id="cfgV">Check</button><button class="btn primary" id="cfgS">Save</button><button class="btn" id="cfgSR">Save and restart</button><span class="sp" style="flex:1"></span><button class="btn ghost" id="cfgR">Restart graftdeck</button></div>
       <div id="cfgMsg" class="hint" style="margin-top:8px"></div></div>
-    <div class="card"><h2>Effective settings</h2><div class="hint" style="margin-bottom:8px">defaults + the file + APPLAB_* environment${(c.env_overrides || []).length ? ` (set here: ${c.env_overrides.map(esc).join(", ")})` : ""}. Copy a key into the file to change it.</div><div id="cfgE" class="small"></div></div></div>
+    <div class="card"><h2>Effective settings</h2><div class="hint" style="margin-bottom:8px">defaults + the file + GRAFTDECK_* environment${(c.env_overrides || []).length ? ` (set here: ${c.env_overrides.map(esc).join(", ")})` : ""}. Copy a key into the file to change it.</div><div id="cfgE" class="small"></div></div></div>
     <div class="card"><h2>Built-in defaults</h2><details><summary>show</summary><pre>${esc(JSON.stringify(c.defaults, null, 2))}</pre></details></div>`;
   $("#cfgT").value = starter;
   const tree = (o, path) => Object.entries(o || {}).map(([k, v]) => {
@@ -591,8 +591,8 @@ async function pageSettings() {
   $("#cfgV").onclick = async () => { try { await api("/api/config", {method: "PUT", body: {text: $("#cfgT").value, dry_run: true}}); msg("valid"); } catch (e) { msg(e.message, true); } };
   const save = async restart => { try { const r = await api("/api/config", {method: "PUT", body: {text: $("#cfgT").value, restart}}); msg("saved " + r.file + (restart ? " · restarting…" : " · restart to apply")); if (restart) waitBack(); } catch (e) { msg(e.message, true); } };
   $("#cfgS").onclick = () => save(false); $("#cfgSR").onclick = () => save(true);
-  $("#cfgR").onclick = async () => { if (!confirm("Restart applab? Sessions keep running.")) return; try { await api("/api/restart", {method: "POST"}); msg("restarting…"); waitBack(); } catch (e) { msg(e.message, true); } };
+  $("#cfgR").onclick = async () => { if (!confirm("Restart Graftdeck? Sessions keep running.")) return; try { await api("/api/restart", {method: "POST"}); msg("restarting…"); waitBack(); } catch (e) { msg(e.message, true); } };
 }
 function waitBack() {
-  let n = 0; const t = setInterval(async () => { n++; try { await api("/api/info"); clearInterval(t); toast("applab is back", "ok"); route(); } catch (e) { if (n > 60) clearInterval(t); } }, 1500);
+  let n = 0; const t = setInterval(async () => { n++; try { await api("/api/info"); clearInterval(t); toast("Graftdeck is back", "ok"); route(); } catch (e) { if (n > 60) clearInterval(t); } }, 1500);
 }

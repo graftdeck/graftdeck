@@ -1,9 +1,9 @@
-// Package mcp is applab's MCP server for AI agents: everything the control panel does, as tools. An agent opens a
+// Package mcp is Graftdeck's MCP server for AI agents: everything the control panel does, as tools. An agent opens a
 // session, builds and runs its project, reads the screen and acts on it (the backend's own device tools, bound to the
 // agent's session), reads logs and the timeline, and closes the session. Operators' agents can also manage the
-// installation: backends, simulators, Xcode versions, applab's log and its configuration.
+// installation: backends, simulators, Xcode versions, Graftdeck's log and its configuration.
 //
-// Transports: stdio (`applab mcp`, newline-delimited JSON-RPC) and Streamable HTTP at the panel's /mcp (one JSON
+// Transports: stdio (`graftdeck mcp`, newline-delimited JSON-RPC) and Streamable HTTP at the panel's /mcp (one JSON
 // answer per POST, bearer token = the panel token). Every call is logged with the caller's name.
 package mcp
 
@@ -22,7 +22,7 @@ import (
 	"sync"
 	"time"
 
-	"applab/internal/logx"
+	"graftdeck/internal/logx"
 )
 
 // ProtocolVersion is the MCP revision this server speaks (it answers the client's when it is one it knows).
@@ -39,7 +39,7 @@ type Tool struct {
 	ReadOnly    bool
 	Destructive bool
 	Admin       bool // changes the installation (config, restart, devices outside sessions): admin scope only
-	Team        bool // sees across sessions (applab's log): team scope or higher
+	Team        bool // sees across sessions (Graftdeck's log): team scope or higher
 	Run         func(ctx context.Context, c Caller, args map[string]any) ([]Content, error)
 	// Raw, when set, returns a complete MCP result (device tools pass the backend's answer through as it is).
 	Raw func(ctx context.Context, c Caller, args map[string]any) (json.RawMessage, error)

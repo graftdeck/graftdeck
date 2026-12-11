@@ -8,10 +8,10 @@ import (
 	"strings"
 	"time"
 
-	"applab/internal/backend"
-	"applab/internal/config"
-	"applab/internal/session"
-	"applab/internal/store"
+	"graftdeck/internal/backend"
+	"graftdeck/internal/config"
+	"graftdeck/internal/session"
+	"graftdeck/internal/store"
 )
 
 // newBackend builds one backend from its config section.
@@ -55,7 +55,7 @@ func newManager(cfg config.Config) (*session.Manager, error) {
 		return nil, err
 	}
 	m := &session.Manager{Store: st, Backends: map[string]backend.Backend{}, Default: cfg.Backend.Kind,
-		Versions: map[string]string{"applab": version, "x86sim": cfg.Versions.X86Sim.Version}, LinkTTL: config.Dur(cfg.Backend.X86Sim.Serve.LinkTTL)}
+		Versions: map[string]string{"graftdeck": version, "x86sim": cfg.Versions.X86Sim.Version}, LinkTTL: config.Dur(cfg.Backend.X86Sim.Serve.LinkTTL)}
 	t := cfg.Session.Timeouts
 	m.Timeouts = session.Timeouts{Sync: config.Dur(t.Sync), Build: config.Dur(t.Build), Install: config.Dur(t.Install),
 		Launch: config.Dur(t.Launch), Screenshot: config.Dur(t.Screenshot), AppAction: config.Dur(t.AppAction), Release: config.Dur(t.Release)}
@@ -73,10 +73,10 @@ func ctxFor(d time.Duration) (context.Context, context.CancelFunc) {
 	return context.WithTimeout(context.Background(), d)
 }
 
-// parseActor reads "kind:name"; the default comes from $APPLAB_ACTOR or the user running the command.
+// parseActor reads "kind:name"; the default comes from $GRAFTDECK_ACTOR or the user running the command.
 func parseActor(s string) store.Actor {
 	if s == "" {
-		s = os.Getenv("APPLAB_ACTOR")
+		s = os.Getenv("GRAFTDECK_ACTOR")
 	}
 	if s == "" {
 		s = "human:" + os.Getenv("USER")

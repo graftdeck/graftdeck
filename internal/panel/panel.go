@@ -1,7 +1,7 @@
-// Package panel is applab's control panel: the one place the person who installed applab manages everything. It shows
+// Package panel is Graftdeck's control panel: the one place the person who installed Graftdeck manages everything. It shows
 // and drives sessions (live screen with touch, apps, timeline of every step an agent or a person took, logs, media),
 // every backend's simulators and hosted macOS, the agents connected through the backends' MCP servers, the Xcode
-// versions and runtimes, applab's own log, and its configuration (edited and validated here).
+// versions and runtimes, Graftdeck's own log, and its configuration (edited and validated here).
 //
 // Access needs the token in <home>/panel.token (made on first start). Actions (POST, PUT) also need the browser's
 // Origin to be the panel's own (panel.public_url): another page on the same machine cannot act through the cookie.
@@ -26,13 +26,13 @@ import (
 	"strings"
 	"time"
 
-	"applab/internal/backend"
-	"applab/internal/hoststat"
-	"applab/internal/logx"
-	"applab/internal/mcp"
-	"applab/internal/session"
-	"applab/internal/store"
-	"applab/internal/tokens"
+	"graftdeck/internal/backend"
+	"graftdeck/internal/hoststat"
+	"graftdeck/internal/logx"
+	"graftdeck/internal/mcp"
+	"graftdeck/internal/session"
+	"graftdeck/internal/store"
+	"graftdeck/internal/tokens"
 )
 
 //go:embed web
@@ -58,11 +58,11 @@ type Server struct {
 
 	ConfigFile string            // the file the settings page edits
 	ConfigJSON func() any        // the effective configuration (shown read-only next to the file)
-	Restart    func() error      // restarts applab serve with the saved configuration
-	Host       *hoststat.Reader  // the machine applab runs on
+	Restart    func() error      // restarts Graftdeck serve with the saved configuration
+	Host       *hoststat.Reader  // the machine Graftdeck runs on
 	CheckEvery time.Duration     // device check interval (housekeeping)
 	Extra      map[string]string // shown on the overview (paths, versions)
-	MCP        http.Handler      // applab's MCP endpoint for agents (bearer token), mounted at /mcp
+	MCP        http.Handler      // Graftdeck's MCP endpoint for agents (bearer token), mounted at /mcp
 	Tokens     *tokens.Store     // agent tokens (accepted at /mcp only)
 	log        *slog.Logger
 	jobs       jobs
@@ -140,7 +140,7 @@ func (s *Server) Handler() http.Handler {
 	a("GET /api/config", s.getConfig)
 	a("PUT /api/config", s.putConfig)
 	a("POST /api/restart", s.restart)
-	a("GET /api/logs", s.applabLog)
+	a("GET /api/logs", s.graftdeckLog)
 	a("GET /api/agent-tokens", s.listTokens)
 	a("POST /api/agent-tokens", s.createToken)
 	a("POST /api/agent-tokens/{id}/revoke", s.revokeToken)
@@ -149,7 +149,7 @@ func (s *Server) Handler() http.Handler {
 		mux.HandleFunc("DELETE /mcp", s.mcpAuth(s.MCP.ServeHTTP))
 		mux.HandleFunc("GET /mcp", func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Allow", "POST, DELETE")
-			http.Error(w, "applab MCP: POST JSON-RPC here with Authorization: Bearer <token>", http.StatusMethodNotAllowed)
+			http.Error(w, "Graftdeck MCP: POST JSON-RPC here with Authorization: Bearer <token>", http.StatusMethodNotAllowed)
 		})
 	}
 	return s.access(mux)
@@ -198,7 +198,7 @@ func (s *Server) auth(next http.HandlerFunc) http.HandlerFunc {
 		if t := r.URL.Query().Get("t"); t != "" {
 			tries = append(tries, t)
 		}
-		if c, err := r.Cookie("applab_token"); err == nil {
+		if c, err := r.Cookie("graftdeck_token"); err == nil {
 			tries = append(tries, c.Value)
 		}
 		ok := false
@@ -216,7 +216,7 @@ func (s *Server) auth(next http.HandlerFunc) http.HandlerFunc {
 			http.Error(w, "forbidden: actions are accepted only from the panel's own page ("+s.PublicURL+")", http.StatusForbidden)
 			return
 		}
-		http.SetCookie(w, &http.Cookie{Name: "applab_token", Value: s.Token, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode})
+		http.SetCookie(w, &http.Cookie{Name: "graftdeck_token", Value: s.Token, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode})
 		next(w, r)
 	}
 }
@@ -300,9 +300,9 @@ func badRequest(w http.ResponseWriter, msg string) {
 	_ = json.NewEncoder(w).Encode(map[string]string{"error": msg})
 }
 
-// actor is who acts from the panel: a person, named by the panel's ?as= / X-Applab-Actor (default "panel").
+// actor is who acts from the panel: a person, named by the panel's ?as= / X-Graftdeck-Actor (default "panel").
 func actor(r *http.Request) store.Actor {
-	name := r.Header.Get("X-Applab-Actor")
+	name := r.Header.Get("X-Graftdeck-Actor")
 	if name == "" {
 		name = "panel"
 	}

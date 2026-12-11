@@ -13,14 +13,14 @@ import (
 	"syscall"
 	"time"
 
-	"applab/internal/backend"
-	"applab/internal/config"
-	"applab/internal/hoststat"
-	"applab/internal/logx"
-	"applab/internal/mcp"
-	"applab/internal/panel"
-	"applab/internal/relay"
-	"applab/internal/tokens"
+	"graftdeck/internal/backend"
+	"graftdeck/internal/config"
+	"graftdeck/internal/hoststat"
+	"graftdeck/internal/logx"
+	"graftdeck/internal/mcp"
+	"graftdeck/internal/panel"
+	"graftdeck/internal/relay"
+	"graftdeck/internal/tokens"
 )
 
 // cmdServe runs the control panel, the relay to the device UI, the MCP endpoint and housekeeping until stopped.
@@ -102,7 +102,7 @@ func cmdServe(cfg config.Config, _ []string) error {
 		go func(hs *http.Server, ln net.Listener) { errc <- hs.Serve(ln) }(hs, ln)
 	}
 	fmt.Printf("%s panel: %s/?t=<token in %s>\n", cfg.Name, cfg.Panel.PublicURL, cfg.Panel.TokenFile)
-	fmt.Printf("MCP for agents: %s/mcp (Authorization: Bearer <the same token>) or `applab mcp` on stdio\n", cfg.Panel.PublicURL)
+	fmt.Printf("MCP for agents: %s/mcp (Authorization: Bearer <the same token>) or `graftdeck mcp` on stdio\n", cfg.Panel.PublicURL)
 	l.Info("serving", "event", "panel.start", "listen", cfg.Panel.Listen, "public", cfg.Panel.PublicURL, "backends", m.Names())
 	select {
 	case <-ctx.Done():
@@ -120,14 +120,14 @@ func cmdServe(cfg config.Config, _ []string) error {
 	return nil
 }
 
-// cmdMCP serves applab's MCP on stdin/stdout for a local agent (claude mcp add applab -- applab mcp).
+// cmdMCP serves Graftdeck's MCP on stdin/stdout for a local agent (claude mcp add Graftdeck -- Graftdeck mcp).
 func cmdMCP(cfg config.Config, args []string) error {
 	m, err := newManager(cfg)
 	if err != nil {
 		return err
 	}
 	ms := mcp.New(cfg.Name, version, mcp.Instructions)
-	ms.AllowAdmin = os.Getenv("APPLAB_MCP_ADMIN") == "1"
+	ms.AllowAdmin = os.Getenv("GRAFTDECK_MCP_ADMIN") == "1"
 	mcp.Register(ms, mcp.Deps{Manager: m, ConfigFile: config.Path(configFlag), LogsDir: cfg.Paths.Logs, XcodesDir: cfg.Paths.Xcodes,
 		CacheDir: cfg.Paths.Cache, ProjectsDir: cfg.Paths.Projects, DefaultDevice: cfg.Session.DefaultDevice,
 		DevicePublicURL: cfg.Panel.DevicePublicURL, PanelURL: cfg.Panel.PublicURL, Host: &hoststat.Reader{Dir: cfg.Paths.Home, TTL: 3 * time.Second},

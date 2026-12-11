@@ -12,16 +12,16 @@ import (
 	"strings"
 	"time"
 
-	"applab/internal/backend"
-	"applab/internal/config"
-	"applab/internal/hoststat"
-	"applab/internal/logx"
-	"applab/internal/session"
-	"applab/internal/store"
-	"applab/internal/xcodes"
+	"graftdeck/internal/backend"
+	"graftdeck/internal/config"
+	"graftdeck/internal/hoststat"
+	"graftdeck/internal/logx"
+	"graftdeck/internal/session"
+	"graftdeck/internal/store"
+	"graftdeck/internal/xcodes"
 )
 
-// Deps is what the tools act on. Everything comes from the running applab (serve) or the CLI's config.
+// Deps is what the tools act on. Everything comes from the running Graftdeck (serve) or the CLI's config.
 type Deps struct {
 	Manager         *session.Manager
 	ConfigFile      string
@@ -33,12 +33,12 @@ type Deps struct {
 	DevicePublicURL string // the relay, for live links ("" = none)
 	PanelURL        string
 	Host            *hoststat.Reader
-	Restart         func() error // nil in the stdio server (it is not the long-running applab)
+	Restart         func() error // nil in the stdio server (it is not the long-running Graftdeck)
 	AllowExec       bool
 }
 
-// Instructions tell an agent how to use applab in a few lines (sent at initialize).
-const Instructions = `applab gives you an iOS simulator and an Xcode build on a machine that may not be a Mac.
+// Instructions tell an agent how to use Graftdeck in a few lines (sent at initialize).
+const Instructions = `Graftdeck gives you an iOS simulator and an Xcode build on a machine that may not be a Mac.
 Typical loop: session_open (backend, device, project folder) -> session_wait until ready -> session_run (sync, build,
 install, launch; returns the build log's tail on failure) -> look with device_snapshot (elements with refs, cheap) or
 session_screenshot (pixels) -> act with device_tap / device_type / device_swipe ... (every device_* tool acts on your
@@ -52,7 +52,7 @@ func sessionArg() map[string]any {
 	return P("string", "the session id (from session_open or sessions_list)")
 }
 
-// Register adds applab's own tools; device tools are added through s.Dynamic.
+// Register adds Graftdeck's own tools; device tools are added through s.Dynamic.
 func Register(s *Server, d Deps) {
 	m := d.Manager
 	who := func(c Caller) store.Actor { return store.Actor{Kind: "agent", Name: c.Name()} }
@@ -76,7 +76,7 @@ func Register(s *Server, d Deps) {
 		return id, nil
 	}
 
-	s.Add(Tool{Name: "status", ReadOnly: true, Description: "applab at a glance: enabled backends (default first) and what each can do, live sessions, the host's CPU, memory and disk.",
+	s.Add(Tool{Name: "status", ReadOnly: true, Description: "graftdeck at a glance: enabled backends (default first) and what each can do, live sessions, the host's CPU, memory and disk.",
 		Schema: Object(map[string]any{}),
 		Run: func(ctx context.Context, c Caller, a map[string]any) ([]Content, error) {
 			var bs []map[string]any
@@ -311,7 +311,7 @@ func Register(s *Server, d Deps) {
 			return []Content{Text(tail(buf.String(), 60000))}, nil
 		}})
 
-	s.Add(Tool{Name: "session_timeline", ReadOnly: true, Description: "Everything that happened in a session, oldest first: applab's steps (who did each, how long it took) and the agents' device tool calls.",
+	s.Add(Tool{Name: "session_timeline", ReadOnly: true, Description: "Everything that happened in a session, oldest first: Graftdeck's steps (who did each, how long it took) and the agents' device tool calls.",
 		Schema: Object(map[string]any{"session": sessionArg(), "limit": P("integer", "only the last N entries (default 100)")}, "session"),
 		Run: func(ctx context.Context, c Caller, a map[string]any) ([]Content, error) {
 			id, err := own(c, a)
@@ -452,19 +452,19 @@ func Register(s *Server, d Deps) {
 			return []Content{JSON(map[string]any{"folder": d.XcodesDir, "xips": xs})}, nil
 		}})
 
-	s.Add(Tool{Name: "logs_query", ReadOnly: true, Team: true, Description: "applab's own log (every component), newest first, filtered.",
+	s.Add(Tool{Name: "logs_query", ReadOnly: true, Team: true, Description: "Graftdeck's own log (every component), newest first, filtered.",
 		Schema: Object(map[string]any{"q": P("string", "text to find"), "level": P("string", "lowest level: DEBUG, INFO, WARN, ERROR"),
 			"component": P("string", "e.g. session, panel, relay, mcp, backend.x86sim"), "session": P("string", "one session's lines"),
 			"limit": P("integer", "at most N lines (default 100)")}),
 		Run: func(ctx context.Context, c Caller, a map[string]any) ([]Content, error) {
-			lines, err := logx.Query(filepath.Join(d.LogsDir, "applab.jsonl"), Str(a, "q"), Str(a, "level"), Str(a, "component"), Str(a, "session"), clamp(Int(a, "limit", 100), 1, 2000))
+			lines, err := logx.Query(filepath.Join(d.LogsDir, "graftdeck.jsonl"), Str(a, "q"), Str(a, "level"), Str(a, "component"), Str(a, "session"), clamp(Int(a, "limit", 100), 1, 2000))
 			if err != nil {
 				return nil, err
 			}
 			return []Content{Text(strings.Join(lines, "\n"))}, nil
 		}})
 
-	s.Add(Tool{Name: "config_get", ReadOnly: true, Admin: true, Description: "applab's configuration: the file's text (what config_set replaces) and the effective settings (defaults + file + APPLAB_* environment).",
+	s.Add(Tool{Name: "config_get", ReadOnly: true, Admin: true, Description: "Graftdeck's configuration: the file's text (what config_set replaces) and the effective settings (defaults + file + GRAFTDECK_* environment).",
 		Schema: Object(map[string]any{}),
 		Run: func(ctx context.Context, c Caller, a map[string]any) ([]Content, error) {
 			text, _ := os.ReadFile(d.ConfigFile)
@@ -476,7 +476,7 @@ func Register(s *Server, d Deps) {
 			return []Content{JSON(out)}, nil
 		}})
 
-	s.Add(Tool{Name: "config_set", Admin: true, Destructive: true, Description: "Replace applab's configuration file with text (JSON, // comment lines allowed). It is validated first and the old file kept as .bak; it takes effect after restart. dry_run only validates.",
+	s.Add(Tool{Name: "config_set", Admin: true, Destructive: true, Description: "Replace Graftdeck's configuration file with text (JSON, // comment lines allowed). It is validated first and the old file kept as .bak; it takes effect after restart. dry_run only validates.",
 		Schema: Object(map[string]any{"text": P("string", "the whole file"), "dry_run": P("boolean", "only check it")}, "text"),
 		Run: func(ctx context.Context, c Caller, a map[string]any) ([]Content, error) {
 			text := Str(a, "text")
@@ -493,7 +493,7 @@ func Register(s *Server, d Deps) {
 		}})
 
 	if d.Restart != nil {
-		s.Add(Tool{Name: "restart", Admin: true, Description: "Restart applab (panel, relay, MCP) with the saved configuration. Sessions survive; this connection drops for a few seconds.",
+		s.Add(Tool{Name: "restart", Admin: true, Description: "Restart Graftdeck (panel, relay, MCP) with the saved configuration. Sessions survive; this connection drops for a few seconds.",
 			Schema: Object(map[string]any{}),
 			Run: func(ctx context.Context, c Caller, a map[string]any) ([]Content, error) {
 				go func() { time.Sleep(500 * time.Millisecond); _ = d.Restart() }()
@@ -542,7 +542,7 @@ func Register(s *Server, d Deps) {
 	}
 }
 
-// deviceTool wraps a backend device tool: "phone" becomes "session" (applab fills in the session's device).
+// deviceTool wraps a backend device tool: "phone" becomes "session" (Graftdeck fills in the session's device).
 func deviceTool(m *session.Manager, name string, def backend.ToolDef, who func(Caller) store.Actor, own func(Caller, map[string]any) (string, error)) Tool {
 	var schema map[string]any
 	_ = json.Unmarshal(def.InputSchema, &schema)

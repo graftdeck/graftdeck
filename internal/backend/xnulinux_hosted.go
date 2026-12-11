@@ -145,7 +145,7 @@ func (x *XNULinux) HostedScreen(ctx context.Context, w io.Writer) error {
 	}
 	p := "/sys/module/xnu/parameters"
 	cmd := fmt.Sprintf(`f=$(cat %s/fb_dump) && W=$(cat %s/fb_width) && H=$(cat %s/fb_height) && [ -n "$f" ] && [ "$W" != 0 ] || { echo "no framebuffer dump (xnu.ko fb_dump, fb_width)" >&2; exit 3; }; `+
-		`o=$(mktemp /tmp/applab-fb.XXXXXX.png) && python3 %s "$f" "$W" "$H" "$o" && cat "$o"; rc=$?; rm -f "$o"; exit $rc`, p, p, p, shellQuote(x.ToolsDir+"/fb2png.py"))
+		`o=$(mktemp /tmp/graftdeck-fb.XXXXXX.png) && python3 %s "$f" "$W" "$H" "$o" && cat "$o"; rc=$?; rm -f "$o"; exit $rc`, p, p, p, shellQuote(x.ToolsDir+"/fb2png.py"))
 	var buf bytes.Buffer
 	if _, err := x.linuxHost(ctx, cmd, &buf); err != nil {
 		return err

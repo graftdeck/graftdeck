@@ -15,7 +15,7 @@ import (
 	"strings"
 	"time"
 
-	"applab/internal/logx"
+	"graftdeck/internal/logx"
 )
 
 // XNULinux drives a hosted macOS (xnulinux) over SSH: real Xcode, real simctl.
@@ -24,8 +24,8 @@ type XNULinux struct {
 	Host      string           // e.g. 192.168.77.37 (the hosted macOS on the Linux host's xnu0 network)
 	User      string           // e.g. root
 	KeyFile   string           // private key accepted by the hosted macOS
-	Jump      string           // optional ssh -J (when applab runs outside the Linux host)
-	Workspace string           // e.g. /var/root/applab/sessions
+	Jump      string           // optional ssh -J (when Graftdeck runs outside the Linux host)
+	Workspace string           // e.g. /var/root/graftdeck/sessions
 	SSHBin    string           // ssh binary (default "ssh")
 	SSHOpts   []string         // extra ssh arguments (config: ssh_options), e.g. -F <lima ssh.config>
 	LinuxHost string           // ssh target of the Linux host that runs the hosted macOS (default: Jump)
@@ -147,7 +147,7 @@ func (x *XNULinux) Health(ctx context.Context) (map[string]string, error) {
 var udidRe = regexp.MustCompile(`[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}`)
 
 func (x *XNULinux) Create(ctx context.Context, sessionID string, t Target) (Device, error) {
-	name := "applab-" + sessionID
+	name := "graftdeck-" + sessionID
 	rt := "" // empty: simctl picks the newest runtime for the device type
 	if t.Runtime != "" {
 		rt = shellQuote(t.Runtime)
@@ -234,7 +234,7 @@ func (x *XNULinux) Launch(ctx context.Context, d Device, bundleID string) error 
 }
 
 func (x *XNULinux) Screenshot(ctx context.Context, d Device, w io.Writer) error {
-	_, code, err := x.run(ctx, "f=$(mktemp -t applab).png; xcrun simctl io "+d.ID+" screenshot \"$f\" >/dev/null 2>&1 && cat \"$f\"; rc=$?; rm -f \"$f\"; exit $rc", nil, w)
+	_, code, err := x.run(ctx, "f=$(mktemp -t graftdeck).png; xcrun simctl io "+d.ID+" screenshot \"$f\" >/dev/null 2>&1 && cat \"$f\"; rc=$?; rm -f \"$f\"; exit $rc", nil, w)
 	if err == nil && code != 0 {
 		err = fmt.Errorf("screenshot exited %d", code)
 	}

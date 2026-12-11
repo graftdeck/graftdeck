@@ -1,18 +1,18 @@
-# applab architecture (11 Dec 2026)
+# Graftdeck architecture (11 Dec 2026)
 
-Working name "applab" (config `name`). Goal: iOS development for people and AI agents without a Mac, on any host,
+Working name "graftdeck" (config `name`). Goal: iOS development for people and AI agents without a Mac, on any host,
 managed from one panel by whoever installed it.
 
 ```
 browser ──► panel :7390 ─────────────┐  JSON API (docs/API.md), page (web/), /mcp (agents, docs/AGENTS.md)
             relay :7391 ──► backend device UI (x86sim serve: live screen, touch, keys, its hub)   [frames: panel only]
-agent ────► /mcp  or  `applab mcp` (stdio)
+agent ────► /mcp  or  `graftdeck mcp` (stdio)
                  │
-          applab (one Go binary, stdlib only)
+          graftdeck (one Go binary, stdlib only)
           ├─ session.Manager  sessions on any enabled backend; step deadlines; one operation per session (flock);
           │                   device check (lost/back); reaper (dead worker → closed at once); timeline
           ├─ panel            pages: overview, sessions, simulators, agents, xcode, backends, logs, settings; jobs
-          ├─ mcp              applab tools + the backends' device tools bound to a session; scopes agent/team/admin
+          ├─ mcp              graftdeck tools + the backends' device tools bound to a session; scopes agent/team/admin
           ├─ tokens           agent tokens (hash only, label, scope, expiry, revoke)
           ├─ relay            reverse proxy to the device UI; X-Frame-Options dropped, frame-ancestors = the panel
           └─ backend          interface + optional capabilities (type assertions):
@@ -20,7 +20,7 @@ agent ────► /mcp  or  `applab mcp` (stdio)
                          limits); its MCP client (device tools)
                xnulinux  ssh to the hosted macOS (xcodebuild, simctl); ssh to its Linux host (module, conf,
                          framebuffer → fb2png)
-state: ~/.applab/{applab.json, panel.token, agent-tokens.json, sessions/<id>/, logs/applab.jsonl, projects/, xcodes/}
+state: ~/.graftdeck/{graftdeck.json, panel.token, agent-tokens.json, sessions/<id>/, logs/graftdeck.jsonl, projects/, xcodes/}
 ```
 
 ## Backend capabilities
@@ -50,13 +50,13 @@ checks and allows only the panel to frame its pages. Listen addresses default to
 ## Measured costs that shaped the design (lab, x86sim under FEX, 11 Dec)
 A new build's install takes 29–39 s and its first launch 16–22 s; relaunching the same build takes 2.5 s. So `Run`
 fingerprints the built app and skips the install when it matches the last install (falling back to an install when
-the launch then fails, and forgetting the fingerprint when applab uninstalls the app).
+the launch then fails, and forgetting the fingerprint when Graftdeck uninstalls the app).
 
 ## Not done yet (open)
 - x86sim's hub (`x86sim serve`) once restarted a slow first boot under FEX and the restarted boot stalled; another
   boot with the hub running and one without it finished (notes/upstream-issues.md #24, one case, cause not verified).
   simbox's docs report ~26 s boots on a native x86 laptop (not measured by us).
 - x86sim's own pools, limits editing and runtime downloads are reached through its hub (embedded), not rebuilt.
-- MCP progress notifications, cancellation and file upload URLs (x86sim has them; applab passes results only).
+- MCP progress notifications, cancellation and file upload URLs (x86sim has them; Graftdeck passes results only).
 - xnulinux live input (its stream page needs GStreamer webrtc on the Linux host); the panel shows its framebuffer.
-- Upgrades (`applab upgrade`, verify, rollback) and Xcode .xip preparation into a backend.
+- Upgrades (`graftdeck upgrade`, verify, rollback) and Xcode .xip preparation into a backend.

@@ -1,4 +1,4 @@
-# applab panel API
+# Graftdeck panel API
 
 The panel is a page over this JSON API; scripts and agents can use it directly. Authentication: `Authorization:
 Bearer <panel token>` (or the cookie a browser gets from `?t=<token>`). Actions (POST, PUT) from a browser must come
@@ -15,7 +15,7 @@ Long actions answer `202` with a job (`{"id","kind","session_id","title","state"
 | GET | `/api/sessions[?live=1]` | sessions, newest first |
 | POST | `/api/sessions` | `{backend, device, project, run, scheme}` → 202 job (the session exists at once, preparing) |
 | GET | `/api/sessions/{id}` | record, files (logs, screenshots, recordings), jobs, the backend's capabilities |
-| GET | `/api/sessions/{id}/timeline` | applab events and the agents' MCP calls on its device, oldest first |
+| GET | `/api/sessions/{id}/timeline` | Graftdeck events and the agents' MCP calls on its device, oldest first |
 | GET | `/api/sessions/{id}/events[?follow=1]` | raw events.jsonl (SSE with follow) |
 | POST | `/api/sessions/{id}/run` | `{scheme}` → 202 job: sync, build, install, launch |
 | POST | `/api/sessions/{id}/screenshot` | → `{file}` |
@@ -44,7 +44,7 @@ Long actions answer `202` with a job (`{"id","kind","session_id","title","state"
 | GET | `/api/agents` | agents seen in the backends' MCP audits, latest calls, who opened sessions |
 | GET, POST | `/api/agent-tokens` | list; `{label, scope: agent\|team\|admin, ttl_days}` → `{token, record}` (shown once) |
 | POST | `/api/agent-tokens/{id}/revoke` | |
-| GET | `/api/logs?q=&level=&component=&session=&limit=` | applab's own log, newest first |
+| GET | `/api/logs?q=&level=&component=&session=&limit=` | Graftdeck's own log, newest first |
 | GET, PUT | `/api/config` | the file, effective settings, defaults; PUT `{text, dry_run, restart}` validates then saves (.bak kept) |
-| POST | `/api/restart` | restart applab with the saved configuration |
-| POST | `/mcp` | applab's MCP server (docs/AGENTS.md) |
+| POST | `/api/restart` | restart Graftdeck with the saved configuration |
+| POST | `/mcp` | Graftdeck's MCP server (docs/AGENTS.md) |

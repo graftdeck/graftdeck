@@ -1,4 +1,4 @@
-// Package hoststat reads the load of the machine applab runs on: CPU use, memory and the disk that holds applab's
+// Package hoststat reads the load of the machine Graftdeck runs on: CPU use, memory and the disk that holds Graftdeck's
 // state. The panel shows it next to each backend's own numbers. Linux reads /proc; macOS asks sysctl and vm_stat.
 package hoststat
 
@@ -25,7 +25,7 @@ type Stat struct {
 // Reader caches a reading for ttl (a CPU reading compares two samples, so the first one after a long pause is
 // taken over a short interval).
 type Reader struct {
-	Dir string // the disk to report (applab's home)
+	Dir string // the disk to report (Graftdeck's home)
 	TTL time.Duration
 
 	mu   sync.Mutex

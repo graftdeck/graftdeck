@@ -1,5 +1,5 @@
-// Command applab: a disposable Apple development environment for AI agents, people without a Mac and CI.
-// See docs/ARCHITECTURE.md. Every setting comes from internal/config (applab.json + APPLAB_* env).
+// Command Graftdeck: a disposable Apple development environment for AI agents, people without a Mac and CI.
+// See docs/ARCHITECTURE.md. Every setting comes from internal/config (graftdeck.json + GRAFTDECK_* env).
 package main
 
 import (
@@ -13,10 +13,10 @@ import (
 	"text/tabwriter"
 	"time"
 
-	"applab/internal/backend"
-	"applab/internal/config"
-	"applab/internal/logx"
-	"applab/internal/xcodes"
+	"graftdeck/internal/backend"
+	"graftdeck/internal/config"
+	"graftdeck/internal/logx"
+	"graftdeck/internal/xcodes"
 )
 
 var version = "0.2.0-dev" // set with -ldflags "-X main.version=..."
@@ -49,12 +49,12 @@ func commands() []command {
 		{"timeline", "the session's steps and its agents' MCP calls: timeline SESSION [-json]", cmdTimeline},
 		{"down", "close a session and archive it: down SESSION", cmdDown},
 		{"serve", "run the control panel, the device relay, the MCP endpoint and housekeeping", cmdServe},
-		{"mcp", "MCP server for AI agents on stdin/stdout (claude mcp add applab -- applab mcp)", cmdMCP},
+		{"mcp", "MCP server for AI agents on stdin/stdout (claude mcp add graftdeck -- graftdeck mcp)", cmdMCP},
 	}
 }
 
 func main() {
-	flag.StringVar(&configFlag, "config", "", "config file (default $APPLAB_CONFIG or <home>/applab.json)")
+	flag.StringVar(&configFlag, "config", "", "config file (default $GRAFTDECK_CONFIG or <home>/graftdeck.json)")
 	flag.Usage = usage
 	flag.Parse()
 	cfg, used, err := config.Load(configFlag)
@@ -97,7 +97,7 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintf(os.Stderr, "usage: applab [-config FILE] <command> [args]\n\ncommands:\n")
+	fmt.Fprintf(os.Stderr, "usage: graftdeck [-config FILE] <command> [args]\n\ncommands:\n")
 	for _, c := range commands() {
 		fmt.Fprintf(os.Stderr, "  %-10s %s\n", c.name, c.usage)
 	}
@@ -117,7 +117,7 @@ func cmdConfig(cfg config.Config, _ []string) error {
 	return nil
 }
 
-// cmdDoctor checks what applab needs and prints one line per check: folders, the panel token, every enabled backend
+// cmdDoctor checks what Graftdeck needs and prints one line per check: folders, the panel token, every enabled backend
 // (its health and its own setup checks), the relay and the Xcode folder. It fails when a backend fails.
 func cmdDoctor(cfg config.Config, _ []string) error {
 	type line struct{ mark, name, msg string }
@@ -134,7 +134,7 @@ func cmdDoctor(cfg config.Config, _ []string) error {
 	if _, err := os.Stat(cfg.Panel.TokenFile); err == nil {
 		add("ok", "panel token", cfg.Panel.TokenFile)
 	} else {
-		add("info", "panel token", "made on the first `applab serve`")
+		add("info", "panel token", "made on the first `graftdeck serve`")
 	}
 	m, err := newManager(cfg)
 	if err != nil {

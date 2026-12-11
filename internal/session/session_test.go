@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"applab/internal/backend"
-	"applab/internal/store"
+	"graftdeck/internal/backend"
+	"graftdeck/internal/store"
 )
 
 // fakeBackend records which lifecycle calls a session made; hooks let a test hold a step open.
@@ -322,7 +322,7 @@ func TestCheckDevicesMarksLostAndBack(t *testing.T) {
 	}
 }
 
-// The timeline shows the agent's MCP calls on this session's device during its life, between applab's own events.
+// The timeline shows the agent's MCP calls on this session's device during its life, between Graftdeck's own events.
 func TestTimelineMergesTheDevicesAuditedCalls(t *testing.T) {
 	fb := &fakeBackend{}
 	m := newTestManager(t, fb)
@@ -335,7 +335,7 @@ func TestTimelineMergesTheDevicesAuditedCalls(t *testing.T) {
 		{Time: now.Add(-time.Hour), Tool: "snapshot", Device: s.Endpoints["device"]}, // before the session
 		{Time: now, Event: "session started", Device: s.Endpoints["device"]},         // not a call
 	}
-	// a call applab made itself is an event already: the backend's audit of it must not show twice
+	// a call Graftdeck made itself is an event already: the backend's audit of it must not show twice
 	l, done := m.logger(s, agent)
 	l.Info("device tool", "event", "tool.swipe", "ok", true)
 	done()
@@ -445,12 +445,12 @@ func TestRunSkipsInstallOfAnUnchangedApp(t *testing.T) {
 	if got := runCalls(t, m, fb, s.ID); got != "install,launch" {
 		t.Fatalf("changed app: %s", got)
 	}
-	// removed outside applab: the launch fails, applab installs and launches again
+	// removed outside Graftdeck: the launch fails, Graftdeck installs and launches again
 	fb.launchFail = 1
 	if got := runCalls(t, m, fb, s.ID); got != "launch,install,launch" {
 		t.Fatalf("app gone: %s", got)
 	}
-	// removed through applab: the next run installs
+	// removed through Graftdeck: the next run installs
 	if err := m.AppAction(context.Background(), agent, s.ID, "uninstall", "lab.x"); err != nil {
 		t.Fatal(err)
 	}

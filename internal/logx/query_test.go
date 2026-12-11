@@ -8,7 +8,7 @@ import (
 )
 
 func TestQueryFiltersNewestFirst(t *testing.T) {
-	p := filepath.Join(t.TempDir(), "applab.jsonl")
+	p := filepath.Join(t.TempDir(), "graftdeck.jsonl")
 	lines := []string{
 		`{"ts":"1","level":"INFO","component":"panel","msg":"a"}`,
 		`{"ts":"2","level":"WARN","component":"relay","msg":"b","session_id":"S1"}`,

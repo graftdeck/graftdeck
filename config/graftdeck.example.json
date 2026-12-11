@@ -1,19 +1,19 @@
-// applab example configuration: every key with its built-in default. A real file needs only the keys it changes.
-// Paths default to <paths.home>/...; any key can be overridden by APPLAB_<SECTION>_<KEY> (e.g. APPLAB_PANEL_LISTEN).
+// Graftdeck example configuration: every key with its built-in default. A real file needs only the keys it changes.
+// Paths default to <paths.home>/...; any key can be overridden by GRAFTDECK_<SECTION>_<KEY> (e.g. GRAFTDECK_PANEL_LISTEN).
 {
-  "name": "applab",
+  "name": "Graftdeck",
   "paths": {
-    "home": "~/.applab",
-    "xcodes": "~/.applab/xcodes",
-    "cache": "~/.applab/cache",
-    "sessions": "~/.applab/sessions",
-    "logs": "~/.applab/logs",
-    "projects": "~/.applab/projects"
+    "home": "~/.graftdeck",
+    "xcodes": "~/.graftdeck/xcodes",
+    "cache": "~/.graftdeck/cache",
+    "sessions": "~/.graftdeck/sessions",
+    "logs": "~/.graftdeck/logs",
+    "projects": "~/.graftdeck/projects"
   },
   "engine": {
     "runtime": "docker",
     "platform": "linux/amd64",
-    "image": "applab/toolchain",
+    "image": "graftdeck/toolchain",
     "security_opts": [
       "seccomp=unconfined",
       "apparmor=unconfined"
@@ -86,7 +86,7 @@
       "conf_file": "/etc/xnulinux.conf",
       "tools_dir": "/usr/share/xnulinux/tools/hosted",
       "service": "xnulinux",
-      "workspace": "/var/root/applab/sessions",
+      "workspace": "/var/root/graftdeck/sessions",
       "stderr_ignore": [
         "^XnuCpuMetal: ",
         "^metal2vulkan: "
@@ -100,7 +100,7 @@
         "bash",
         "-c"
       ],
-      "workspace": "/tmp/applab/sessions",
+      "workspace": "/tmp/graftdeck/sessions",
       "boot_wait": "30m",
       "shell_bin": "x86sim",
       "deny_tools": [
@@ -133,7 +133,7 @@
         "listen": "0.0.0.0:7380",
         "tokens_file": "~/.config/x86sim/serve-tokens.json",
         "link_ttl": "2h",
-        "log_file": "~/.local/state/x86sim/applab-serve.log"
+        "log_file": "~/.local/state/x86sim/graftdeck-serve.log"
       }
     }
   },
@@ -143,7 +143,7 @@
   },
   "panel": {
     "listen": "127.0.0.1:7390",
-    "token_file": "~/.applab/panel.token",
+    "token_file": "~/.graftdeck/panel.token",
     "public_url": "http://127.0.0.1:7390",
     "device_listen": "",
     "device_public_url": "",

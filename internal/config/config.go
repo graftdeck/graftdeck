@@ -1,5 +1,5 @@
-// Package config loads applab's single configuration: built-in defaults, then a JSON file, then APPLAB_* environment
-// overrides. Nothing else in applab hard-codes a version, path, port or limit; every package reads it from here.
+// Package config loads Graftdeck's single configuration: built-in defaults, then a JSON file, then GRAFTDECK_* environment
+// overrides. Nothing else in Graftdeck hard-codes a version, path, port or limit; every package reads it from here.
 package config
 
 import (
@@ -21,8 +21,8 @@ type Component struct {
 	SHA256  string `json:"sha256,omitempty"` // empty = not checked (warned by doctor)
 }
 
-// Config is the whole of applab's settings. Field names are the JSON keys; env overrides use
-// APPLAB_<SECTION>_<FIELD> in upper case (APPLAB_PANEL_LISTEN, APPLAB_SESSION_CPUS, ...).
+// Config is the whole of Graftdeck's settings. Field names are the JSON keys; env overrides use
+// GRAFTDECK_<SECTION>_<FIELD> in upper case (GRAFTDECK_PANEL_LISTEN, GRAFTDECK_SESSION_CPUS, ...).
 type Config struct {
 	Name string `json:"name"` // product/CLI name shown in the UI and logs (working title, changeable)
 
@@ -31,7 +31,7 @@ type Config struct {
 		Xcodes   string `json:"xcodes"`   // drop Xcode_*.xip files here
 		Cache    string `json:"cache"`    // prepared Apple parts per Xcode build (never shipped)
 		Sessions string `json:"sessions"` // live and archived sessions
-		Logs     string `json:"logs"`     // applab's own logs
+		Logs     string `json:"logs"`     // Graftdeck's own logs
 		Projects string `json:"projects"` // default project root mounted into sessions
 	} `json:"paths"`
 
@@ -87,7 +87,7 @@ type Config struct {
 			Host    string `json:"host"`     // hosted macOS address on the Linux host's xnu0 network
 			User    string `json:"user"`     // SSH user in the hosted macOS
 			KeyFile string `json:"key_file"` // SSH private key
-			Jump    string `json:"jump"`     // optional ssh -J hop (applab outside the Linux host)
+			Jump    string `json:"jump"`     // optional ssh -J hop (Graftdeck outside the Linux host)
 			// SSHOptions: extra ssh arguments, e.g. ["-F", "<lima>/xnuhost/ssh.config"] so Jump can name a Lima VM
 			SSHOptions []string `json:"ssh_options"`
 			// The Linux host that runs the hosted macOS: its ssh target (default: jump), xnulinux's configuration file,
@@ -110,15 +110,15 @@ type Config struct {
 			// file, so a process left running (under FEX: a FEXServer holding the caller's pipes, issue #21) cannot keep
 			// the call from returning.
 			ShellBin string `json:"shell_bin"`
-			// DenyTools: x86sim MCP device tools applab does not pass on to agents (host-level or destructive ones, and
-			// x86sim's own build pipeline: agents build with applab's session_run so the timeline stays whole).
+			// DenyTools: x86sim MCP device tools Graftdeck does not pass on to agents (host-level or destructive ones, and
+			// x86sim's own build pipeline: agents build with Graftdeck's session_run so the timeline stays whole).
 			DenyTools []string `json:"deny_tools"`
 			// LaunchArgs: `x86sim launch` options (default: replace a running copy, record the app's os_log).
 			LaunchArgs []string `json:"launch_args"`
 			// Serve: x86sim's own server (live screen, touch, keys, MCP for agents, the audit of agent calls).
 			Serve struct {
-				URL        string `json:"url"`         // where applab reaches it, e.g. http://127.0.0.1:7381
-				Listen     string `json:"listen"`      // where x86sim serve listens on its side (started by applab if down)
+				URL        string `json:"url"`         // where Graftdeck reaches it, e.g. http://127.0.0.1:7381
+				Listen     string `json:"listen"`      // where x86sim serve listens on its side (started by Graftdeck if down)
 				TokensFile string `json:"tokens_file"` // x86sim's serve-tokens.json as the shell sees it
 				LinkTTL    string `json:"link_ttl"`    // lifetime of a per-session screen link (Go duration)
 				LogFile    string `json:"log_file"`    // x86sim serve's output, as the shell sees it
@@ -147,7 +147,7 @@ type Config struct {
 		Refresh string `json:"refresh"`
 	} `json:"panel"`
 
-	// Agents: tokens the owner gives agents for applab's MCP (panel > Agents).
+	// Agents: tokens the owner gives agents for Graftdeck's MCP (panel > Agents).
 	Agents struct {
 		MaxTTLDays int `json:"max_ttl_days"` // longest lifetime of an agent token
 	} `json:"agents"`
@@ -161,17 +161,17 @@ type Config struct {
 // Default returns the built-in defaults; a config file only needs the keys it changes.
 func Default() Config {
 	var c Config
-	c.Name = "applab"
-	home := os.Getenv("APPLAB_HOME")
+	c.Name = "Graftdeck"
+	home := os.Getenv("GRAFTDECK_HOME")
 	if home == "" {
 		if h, err := os.UserHomeDir(); err == nil {
-			home = filepath.Join(h, ".applab")
+			home = filepath.Join(h, ".graftdeck")
 		}
 	}
 	c.Paths.Home = home
 	c.Engine.Runtime = "docker"
 	c.Engine.Platform = "linux/amd64"
-	c.Engine.Image = "applab/toolchain"
+	c.Engine.Image = "graftdeck/toolchain"
 	c.Engine.Security = []string{"seccomp=unconfined", "apparmor=unconfined"}
 	c.Versions.Base = Component{Version: "ubuntu:24.04"}
 	c.Versions.X86Sim = Component{Version: "0.12.6", URL: "https://github.com/x86sim/x86sim/releases/download/v{version}/x86sim-{version}-x86_64.AppImage"}
@@ -198,7 +198,7 @@ func Default() Config {
 	c.Backend.Kind = "xnulinux"
 	c.Backend.XNULinux.Host = "192.168.77.37"
 	c.Backend.XNULinux.User = "root"
-	c.Backend.XNULinux.Workspace = "/var/root/applab/sessions"
+	c.Backend.XNULinux.Workspace = "/var/root/graftdeck/sessions"
 	c.Backend.XNULinux.StderrIgnore = []string{`^XnuCpuMetal: `, `^metal2vulkan: `}
 	c.Backend.XNULinux.ConfFile = "/etc/xnulinux.conf"
 	c.Backend.XNULinux.ToolsDir = "/usr/share/xnulinux/tools/hosted"
@@ -206,7 +206,7 @@ func Default() Config {
 	c.Backend.X86Sim.Command = []string{"x86sim"}
 	c.Backend.X86Sim.ShellBin = "x86sim"
 	c.Backend.X86Sim.Shell = []string{"bash", "-c"}
-	c.Backend.X86Sim.Workspace = "/tmp/applab/sessions"
+	c.Backend.X86Sim.Workspace = "/tmp/graftdeck/sessions"
 	c.Backend.X86Sim.BootWait = "30m"
 	c.Backend.X86Sim.DenyTools = []string{"sim_start", "sim_stop", "sim_restart", "sim_erase", "sim_clone", "sim_delete", "sim_upgrade",
 		"sim_fidelity", "sim_gpu", "sim_translator", "sim_pair", "feature_set", "features_preset", "share_start", "share_link",
@@ -215,7 +215,7 @@ func Default() Config {
 	c.Backend.X86Sim.Serve.Listen = "0.0.0.0:7380"
 	c.Backend.X86Sim.Serve.TokensFile = "~/.config/x86sim/serve-tokens.json"
 	c.Backend.X86Sim.Serve.LinkTTL = "2h"
-	c.Backend.X86Sim.Serve.LogFile = "~/.local/state/x86sim/applab-serve.log"
+	c.Backend.X86Sim.Serve.LogFile = "~/.local/state/x86sim/graftdeck-serve.log"
 	c.Retention.ArchiveDays = 30
 	c.Retention.MaxArchiveGB = 50
 	c.Panel.Listen = "127.0.0.1:7390"
@@ -227,7 +227,7 @@ func Default() Config {
 }
 
 // Load reads defaults, then the file (if any), then env overrides, fills derived paths and validates.
-// The file is the first that exists of: explicit path, $APPLAB_CONFIG, <home>/applab.json.
+// The file is the first that exists of: explicit path, $GRAFTDECK_CONFIG, <home>/graftdeck.json.
 func Load(path string) (Config, string, error) {
 	c := Default()
 	path = Path(path)
@@ -250,13 +250,13 @@ func Path(explicit string) string {
 	if explicit != "" {
 		return explicit
 	}
-	if p := os.Getenv("APPLAB_CONFIG"); p != "" {
+	if p := os.Getenv("GRAFTDECK_CONFIG"); p != "" {
 		return p
 	}
-	return filepath.Join(Default().Paths.Home, "applab.json")
+	return filepath.Join(Default().Paths.Home, "graftdeck.json")
 }
 
-// Parse builds the effective configuration from a config file's bytes (nil = none): defaults, the file, APPLAB_*
+// Parse builds the effective configuration from a config file's bytes (nil = none): defaults, the file, GRAFTDECK_*
 // environment overrides, derived paths, then validation. The panel's settings page saves only what Parse accepts.
 func Parse(file []byte) (Config, error) {
 	c := Default()
@@ -267,7 +267,7 @@ func Parse(file []byte) (Config, error) {
 			return c, err
 		}
 	}
-	if err := applyEnv(reflect.ValueOf(&c).Elem(), "APPLAB"); err != nil {
+	if err := applyEnv(reflect.ValueOf(&c).Elem(), "GRAFTDECK"); err != nil {
 		return c, err
 	}
 	c.fillPaths()
@@ -338,7 +338,7 @@ func (c *Config) fillPaths() {
 func (c Config) Validate() error {
 	var errs []string
 	if c.Paths.Home == "" {
-		errs = append(errs, "paths.home is empty (set APPLAB_HOME)")
+		errs = append(errs, "paths.home is empty (set GRAFTDECK_HOME)")
 	}
 	switch c.Engine.Runtime {
 	case "docker", "nerdctl", "podman":

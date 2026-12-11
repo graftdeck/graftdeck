@@ -17,8 +17,8 @@ import (
 	"sync"
 	"time"
 
-	"applab/internal/backend"
-	"applab/internal/store"
+	"graftdeck/internal/backend"
+	"graftdeck/internal/store"
 )
 
 // caps says which features a backend has, so the page shows only what works there and says why for the rest.

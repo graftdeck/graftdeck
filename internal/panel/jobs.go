@@ -8,7 +8,7 @@ import (
 	"sync"
 	"time"
 
-	"applab/internal/logx"
+	"graftdeck/internal/logx"
 )
 
 // A job is a long action started from the panel (open a session, build and run, close, start a device). The request

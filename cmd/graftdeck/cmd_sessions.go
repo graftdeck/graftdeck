@@ -11,14 +11,14 @@ import (
 	"text/tabwriter"
 	"time"
 
-	"applab/internal/backend"
-	"applab/internal/config"
+	"graftdeck/internal/backend"
+	"graftdeck/internal/config"
 )
 
 // sessionArgs splits "SESSION [flags]" (the id first, as agents write it) and parses the flags.
 func sessionArgs(name string, args []string, setup func(fs *flag.FlagSet)) (string, *flag.FlagSet, error) {
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
-	actor := fs.String("actor", "", "who acts: agent:NAME | human:NAME | ci:NAME (default $APPLAB_ACTOR or human:$USER)")
+	actor := fs.String("actor", "", "who acts: agent:NAME | human:NAME | ci:NAME (default $GRAFTDECK_ACTOR or human:$USER)")
 	_ = actor
 	if setup != nil {
 		setup(fs)
@@ -283,7 +283,7 @@ func cmdLive(cfg config.Config, args []string) error {
 	if err != nil {
 		return err
 	}
-	fmt.Printf("%s%s\n(expires %s; applab serve must be running for the relay)\n", cfg.Panel.DevicePublicURL, l.Path, l.Expires.Local().Format("15:04"))
+	fmt.Printf("%s%s\n(expires %s; graftdeck serve must be running for the relay)\n", cfg.Panel.DevicePublicURL, l.Path, l.Expires.Local().Format("15:04"))
 	return nil
 }
 

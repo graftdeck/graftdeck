@@ -52,9 +52,9 @@ type LiveLink struct {
 	Expires time.Time `json:"expires"`
 }
 
-// LiveViewer gives a person a device's live screen through the backend's own device UI (relayed by applab).
+// LiveViewer gives a person a device's live screen through the backend's own device UI (relayed by Graftdeck).
 type LiveViewer interface {
-	// DeviceUI is the base URL applab reaches the device UI at (the relay's target).
+	// DeviceUI is the base URL Graftdeck reaches the device UI at (the relay's target).
 	DeviceUI() string
 	// EnsureDeviceUI starts the device UI when it does not answer.
 	EnsureDeviceUI(ctx context.Context) error

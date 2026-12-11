@@ -14,11 +14,11 @@ import (
 	"sync"
 	"time"
 
-	"applab/internal/backend"
-	"applab/internal/config"
-	"applab/internal/logx"
-	"applab/internal/store"
-	"applab/internal/xcodes"
+	"graftdeck/internal/backend"
+	"graftdeck/internal/config"
+	"graftdeck/internal/logx"
+	"graftdeck/internal/store"
+	"graftdeck/internal/xcodes"
 )
 
 // cache keeps the last answer of a slow backend query (health, toolchain) and refreshes it in the background, so a
@@ -296,7 +296,7 @@ func (s *Server) agents(w http.ResponseWriter, r *http.Request) {
 	if calls == nil {
 		calls = []call{}
 	}
-	// people and agents that opened sessions through applab itself (CLI, panel)
+	// people and agents that opened sessions through Graftdeck itself (CLI, panel)
 	actors := map[string]map[string]int{}
 	if all, err := s.Manager.Store.List(false); err == nil {
 		for _, x := range all {
@@ -378,8 +378,8 @@ func (s *Server) backendUI(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
-	_ = lv.RevokeLinks(ctx, backend.Device{}, "applab-panel") // the previous page's link ends with this one
-	l, err := lv.LiveLink(ctx, backend.Device{}, "applab-panel", s.Manager.LinkTTL)
+	_ = lv.RevokeLinks(ctx, backend.Device{}, "graftdeck-panel") // the previous page's link ends with this one
+	l, err := lv.LiveLink(ctx, backend.Device{}, "graftdeck-panel", s.Manager.LinkTTL)
 	if err != nil {
 		fail(w, err)
 		return
@@ -393,7 +393,7 @@ func (s *Server) getConfig(w http.ResponseWriter, r *http.Request) {
 	exists := err == nil
 	var env []string
 	for _, kv := range os.Environ() {
-		if k, _, _ := strings.Cut(kv, "="); strings.HasPrefix(k, "APPLAB_") {
+		if k, _, _ := strings.Cut(kv, "="); strings.HasPrefix(k, "GRAFTDECK_") {
 			env = append(env, k)
 		}
 	}
@@ -461,15 +461,15 @@ func (s *Server) restartSoon() {
 	}()
 }
 
-// applabLog returns the newest lines of applab's own log (all components), filtered by text, level, component and
+// graftdeckLog returns the newest lines of Graftdeck's own log (all components), filtered by text, level, component and
 // session.
-func (s *Server) applabLog(w http.ResponseWriter, r *http.Request) {
+func (s *Server) graftdeckLog(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	limit, _ := strconv.Atoi(q.Get("limit"))
 	if limit <= 0 || limit > 5000 {
 		limit = 500
 	}
-	lines, err := logx.Query(filepath.Join(s.LogsDir, "applab.jsonl"), q.Get("q"), q.Get("level"), q.Get("component"), q.Get("session"), limit)
+	lines, err := logx.Query(filepath.Join(s.LogsDir, "graftdeck.jsonl"), q.Get("q"), q.Get("level"), q.Get("component"), q.Get("session"), limit)
 	if err != nil {
 		fail(w, err)
 		return

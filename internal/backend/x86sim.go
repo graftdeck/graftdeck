@@ -14,7 +14,7 @@ import (
 	"sync"
 	"time"
 
-	"applab/internal/logx"
+	"graftdeck/internal/logx"
 )
 
 // X86Sim drives x86sim (Apple's iOS simulator on x86-64 Linux) through its CLI. Command is the argv prefix that runs
@@ -31,7 +31,7 @@ type X86Sim struct {
 	Serve *X86SimServe
 	// LogFollow bounds one followed app log (the follower ends by itself after it).
 	LogFollow time.Duration
-	// DenyTools: x86sim MCP tools applab does not offer agents (config backend.x86sim.deny_tools).
+	// DenyTools: x86sim MCP tools Graftdeck does not offer agents (config backend.x86sim.deny_tools).
 	DenyTools []string
 	// LaunchArgs: options of `x86sim launch` before the bundle id (config backend.x86sim.launch_args).
 	LaunchArgs []string
@@ -51,7 +51,7 @@ func (x *X86Sim) exec(ctx context.Context, argv []string, stdin io.Reader, w io.
 	c := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	// A process the command leaves behind (through limactl: the ssh it ran; through nerdctl exec: a daemon) can hold
 	// the output pipe after the command itself ended; WaitDelay closes the pipe then instead of waiting for ever
-	// (applab serve hung at start on 11 Dec, an orphaned ssh held the pipe of the x86sim serve start).
+	// (Graftdeck serve hung at start on 11 Dec, an orphaned ssh held the pipe of the x86sim serve start).
 	c.WaitDelay = x.waitDelay()
 	var buf, errb bytes.Buffer
 	capture := w == nil
@@ -131,7 +131,7 @@ func (x *X86Sim) Boot(ctx context.Context, d Device) error {
 }
 
 // Release stops the device's own boot waiters first: a boot started through `nerdctl exec` keeps running inside the
-// container when applab's side of the exec ends (a closed or failed session left `x86sim start --wait` and
+// container when Graftdeck's side of the exec ends (a closed or failed session left `x86sim start --wait` and
 // `wait home` running for their whole boot_wait, seen 11 Dec), then deletes the device.
 func (x *X86Sim) Release(ctx context.Context, d Device) error {
 	if err := validBundleID(d.ID); err != nil {
@@ -209,7 +209,7 @@ func (x *X86Sim) Launch(ctx context.Context, d Device, bundleID string) error {
 }
 
 func (x *X86Sim) Screenshot(ctx context.Context, d Device, w io.Writer) error {
-	tmp := "/tmp/applab-shot-" + d.ID + ".png"
+	tmp := "/tmp/graftdeck-shot-" + d.ID + ".png"
 	if _, err := x.sim(ctx, nil, "--phone", d.ID, "screenshot", tmp); err != nil {
 		return err
 	}

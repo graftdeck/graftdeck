@@ -1,4 +1,4 @@
-// Package session runs the lifecycle of applab sessions on the configured backends and records every step: the session
+// Package session runs the lifecycle of Graftdeck sessions on the configured backends and records every step: the session
 // record (store), its events (events.jsonl, via logx.Session) and its artefacts (build logs, screenshots, recordings).
 //
 // Every step has a deadline (config session.timeouts), one operation runs per session at a time (across processes:
@@ -19,9 +19,9 @@ import (
 	"strings"
 	"time"
 
-	"applab/internal/backend"
-	"applab/internal/logx"
-	"applab/internal/store"
+	"graftdeck/internal/backend"
+	"graftdeck/internal/logx"
+	"graftdeck/internal/store"
 )
 
 // Timeouts bounds each step; zero means no deadline for that step.
@@ -315,7 +315,7 @@ func (m *Manager) Run(ctx context.Context, actor store.Actor, id, scheme string,
 	start := time.Now()
 	err = launch()
 	if err != nil && skipped && ctx.Err() == nil {
-		// the app may have been removed outside applab (a device tool, the device's own UI): install it and retry once
+		// the app may have been removed outside Graftdeck (a device tool, the device's own UI): install it and retry once
 		l.Warn("launch without install failed: installing", "event", "app.launch", "ok", false, "bundle_id", res.BundleID, "err", err.Error(), logx.Since(start))
 		if ierr := install(); ierr != nil {
 			return res, ierr
@@ -458,7 +458,7 @@ func (m *Manager) LiveLink(ctx context.Context, actor store.Actor, id string) (b
 	return link, nil
 }
 
-func linkLabel(id string) string { return "applab-" + id }
+func linkLabel(id string) string { return "graftdeck-" + id }
 
 // RecordStart starts a screen recording; RecordStop saves it into the session's recordings folder.
 func (m *Manager) RecordStart(ctx context.Context, actor store.Actor, id string, maxSecs int) error {
@@ -649,10 +649,10 @@ func (m *Manager) setDeviceState(s *store.Session, to store.State, event, why st
 	}
 }
 
-// Entry is one line of a session's timeline: an applab event or an agent's call through the backend's MCP server.
+// Entry is one line of a session's timeline: an Graftdeck event or an agent's call through the backend's MCP server.
 type Entry struct {
 	Time   time.Time      `json:"ts"`
-	Source string         `json:"source"` // applab | mcp
+	Source string         `json:"source"` // Graftdeck | mcp
 	Level  string         `json:"level"`
 	Event  string         `json:"event"`
 	Actor  string         `json:"actor,omitempty"`
@@ -673,8 +673,8 @@ func (m *Manager) Timeline(ctx context.Context, id string) ([]Entry, error) {
 	if err != nil {
 		return nil, err
 	}
-	// applab's own device tool calls are already events (tool.<name>, with the agent's name); the backend audits the
-	// same calls under applab's key, so those are left out: what remains is agents that went to the backend directly
+	// Graftdeck's own device tool calls are already events (tool.<name>, with the agent's name); the backend audits the
+	// same calls under Graftdeck's key, so those are left out: what remains is agents that went to the backend directly
 	mine := map[string][]time.Time{}
 	for _, e := range out {
 		if strings.HasPrefix(e.Event, "tool.") {
@@ -728,7 +728,7 @@ func (m *Manager) events(id string) ([]Entry, error) {
 		if json.Unmarshal(line, &raw) != nil {
 			continue
 		}
-		e := Entry{Source: "applab", Fields: map[string]any{}}
+		e := Entry{Source: "graftdeck", Fields: map[string]any{}}
 		for k, v := range raw {
 			switch k {
 			case "ts":

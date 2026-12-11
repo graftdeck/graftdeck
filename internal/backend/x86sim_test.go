@@ -166,7 +166,7 @@ func TestX86SimBuildReturnsAndFindsTheApp(t *testing.T) {
 	}
 }
 
-// Release ends the device's boot waiters left inside the container (they outlive applab's side of the exec) and then
+// Release ends the device's boot waiters left inside the container (they outlive Graftdeck's side of the exec) and then
 // deletes the device; it never kills its own shell, and leaves other devices' waiters alone.
 func TestX86SimReleaseStopsLeftoverWaiters(t *testing.T) {
 	dir := t.TempDir()

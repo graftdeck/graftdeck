@@ -1,8 +1,8 @@
-// Package tokens keeps the agent tokens of an applab installation: one per agent (or agent team), with a label, a
+// Package tokens keeps the agent tokens of an Graftdeck installation: one per agent (or agent team), with a label, a
 // scope, an expiry and a revocation, so the owner never hands the panel token to an agent.
 //
 // Scopes:
-//   - agent: applab's session tools and the device tools, only on sessions this token opened (the sessions' actor is
+//   - agent: Graftdeck's session tools and the device tools, only on sessions this token opened (the sessions' actor is
 //     agent:<label>); no installation tools (configuration, restart, devices outside sessions).
 //   - team:  as agent, on every session.
 //   - admin: everything the panel token can do through MCP.
@@ -114,7 +114,7 @@ func (s *Store) Create(label, scope string, ttl time.Duration) (string, Token, e
 	if _, err := rand.Read(raw); err != nil {
 		return "", Token{}, err
 	}
-	tok := "alab_" + hex.EncodeToString(raw)
+	tok := "gdk_" + hex.EncodeToString(raw)
 	id := make([]byte, 4)
 	_, _ = rand.Read(id)
 	now := time.Now().UTC()

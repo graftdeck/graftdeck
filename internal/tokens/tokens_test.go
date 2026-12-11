@@ -14,7 +14,7 @@ func TestCreateCheckRevoke(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasPrefix(tok, "alab_") || rec.Expires == nil || rec.Expires.Sub(rec.Created) != 30*24*time.Hour {
+	if !strings.HasPrefix(tok, "gdk_") || rec.Expires == nil || rec.Expires.Sub(rec.Created) != 30*24*time.Hour {
 		t.Fatalf("token %q record %+v (no ttl must get the max)", tok, rec)
 	}
 	b, _ := os.ReadFile(s.Path)

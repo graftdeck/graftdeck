@@ -13,7 +13,7 @@ var (
 	locks     = map[string]*sync.Mutex{}
 )
 
-// lockFile without flock (not a Unix host): one process at a time only. applab runs on Linux (WSL2 on Windows).
+// lockFile without flock (not a Unix host): one process at a time only. Graftdeck runs on Linux (WSL2 on Windows).
 func lockFile(path string, wait bool) (func(), error) {
 	locksMu.Lock()
 	m := locks[path]

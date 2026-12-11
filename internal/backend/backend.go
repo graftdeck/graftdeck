@@ -1,4 +1,4 @@
-// Package backend is the seam between applab's sessions and the machine that runs Apple's tools. Two backends exist:
+// Package backend is the seam between Graftdeck's sessions and the machine that runs Apple's tools. Two backends exist:
 //
 //   - xnulinux: real macOS + real Xcode inside an ARM64 Linux (PAC, Linux 7.x) host; reached over SSH.
 //   - x86sim:   Apple's iOS simulator on x86-64 Linux (Darling + dynarmic) with an Xcode-compatible build (Swift Build).

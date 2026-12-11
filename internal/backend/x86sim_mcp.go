@@ -22,9 +22,9 @@ type ToolDef struct {
 	Annotations json.RawMessage `json:"annotations,omitempty"`
 }
 
-// DeviceTools is a backend whose own MCP server drives devices (snapshot, tap, type, swipe, app logs, ...). applab
+// DeviceTools is a backend whose own MCP server drives devices (snapshot, tap, type, swipe, app logs, ...). Graftdeck
 // offers those tools to agents through its own MCP endpoint, bound to the agent's session: the agent names a session,
-// applab fills in the device, so an agent never holds the backend's tokens and can only reach its own device.
+// Graftdeck fills in the device, so an agent never holds the backend's tokens and can only reach its own device.
 type DeviceTools interface {
 	DeviceTools(ctx context.Context) ([]ToolDef, error)
 	// CallDeviceTool calls a tool on device d and returns the MCP result object (content list, isError).
@@ -70,7 +70,7 @@ func (x *X86Sim) rpc(ctx context.Context, method string, params any, id int) (js
 		req.Header.Set("Authorization", "Bearer "+tok)
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Accept", "application/json, text/event-stream")
-		req.Header.Set("User-Agent", "applab")
+		req.Header.Set("User-Agent", "graftdeck")
 		c.mu.Lock()
 		if c.session != "" && method != "initialize" {
 			req.Header.Set("Mcp-Session-Id", c.session)
@@ -175,7 +175,7 @@ func (x *X86Sim) mcpInit(ctx context.Context) error {
 		return nil
 	}
 	params := map[string]any{"protocolVersion": "2025-06-18", "capabilities": map[string]any{},
-		"clientInfo": map[string]any{"name": "applab", "version": "1"}}
+		"clientInfo": map[string]any{"name": "graftdeck", "version": "1"}}
 	if _, err := x.rpc(ctx, "initialize", params, x.nextID()); err != nil {
 		return err
 	}
@@ -211,7 +211,7 @@ func (x *X86Sim) mcpCall(ctx context.Context, method string, params any) (json.R
 }
 
 // DeviceTools lists x86sim's tools that act on one device (they take `phone`), without those in DenyTools (host
-// level or destructive ones applab does itself: start, stop, erase, delete, sharing, its own build pipeline).
+// level or destructive ones Graftdeck does itself: start, stop, erase, delete, sharing, its own build pipeline).
 func (x *X86Sim) DeviceTools(ctx context.Context) ([]ToolDef, error) {
 	c := x.mcp()
 	c.mu.Lock()
@@ -270,7 +270,7 @@ func (x *X86Sim) CallDeviceTool(ctx context.Context, d Device, name string, args
 		ok = ok || t.Name == name
 	}
 	if !ok {
-		return nil, fmt.Errorf("%s is not a device tool applab offers (see backend.x86sim.deny_tools)", name)
+		return nil, fmt.Errorf("%s is not a device tool Graftdeck offers (see backend.x86sim.deny_tools)", name)
 	}
 	a := map[string]any{}
 	for k, v := range args {
@@ -307,7 +307,7 @@ func (x *X86Sim) scopeBatch(v any) ([]any, error) {
 		}
 		tool, _ := m["tool"].(string)
 		if tool == "" || tool == "batch" || denied[tool] {
-			return nil, fmt.Errorf("batch: step %d uses %q, which applab does not offer", i+1, tool)
+			return nil, fmt.Errorf("batch: step %d uses %q, which Graftdeck does not offer", i+1, tool)
 		}
 		c := map[string]any{}
 		for k, val := range m {

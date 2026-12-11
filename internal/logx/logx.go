@@ -1,4 +1,4 @@
-// Package logx is applab's structured logging: JSON lines (log/slog) with fixed field names so the panel and humans
+// Package logx is Graftdeck's structured logging: JSON lines (log/slog) with fixed field names so the panel and humans
 // can search them. Every record carries component; session records also carry session_id and actor.
 //
 // Field contract (stable, see docs/LOGGING.md): ts, level, msg, component, session_id, actor, event, duration_ms, err.
@@ -20,7 +20,7 @@ var (
 	baseFile *os.File
 )
 
-// Init sets the process-wide logger: stderr plus <logsDir>/applab.jsonl (appended).
+// Init sets the process-wide logger: stderr plus <logsDir>/graftdeck.jsonl (appended).
 func Init(logsDir, level, format string) error {
 	mu.Lock()
 	defer mu.Unlock()
@@ -29,7 +29,7 @@ func Init(logsDir, level, format string) error {
 		if err := os.MkdirAll(logsDir, 0o755); err != nil {
 			return err
 		}
-		f, err := os.OpenFile(filepath.Join(logsDir, "applab.jsonl"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+		f, err := os.OpenFile(filepath.Join(logsDir, "graftdeck.jsonl"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
 		if err != nil {
 			return err
 		}

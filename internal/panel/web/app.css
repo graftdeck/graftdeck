@@ -92,7 +92,7 @@ tr.click{cursor:pointer}tr.click:hover td{background:var(--card2)}
 @media (max-width:900px){.ev{grid-template-columns:70px 1fr;}.ev .src,.ev .act,.ev .ms{display:none}}
 .src{font-size:11px;padding:1px 7px;border-radius:5px;background:var(--card2);border:1px solid var(--line);font-family:var(--mono);justify-self:start}
 .src.mcp,.src.tool{color:var(--violet);border-color:color-mix(in srgb,var(--violet) 40%,transparent)}
-.src.applab{color:var(--info);border-color:color-mix(in srgb,var(--info) 35%,transparent)}
+.src.graftdeck{color:var(--info);border-color:color-mix(in srgb,var(--info) 35%,transparent)}
 pre,.pre{font-family:var(--mono);font-size:12px;white-space:pre-wrap;overflow-wrap:anywhere;background:var(--bg2);border:1px solid var(--line);padding:12px;border-radius:10px;margin:0;max-height:520px;overflow:auto}
 textarea{width:100%;min-height:420px;font-family:var(--mono);font-size:12.5px;background:var(--bg2);color:var(--fg);border:1px solid var(--line2);border-radius:10px;padding:12px;resize:vertical}
 input[type=text],input[type=search],select{background:var(--bg2);color:var(--fg);border:1px solid var(--line2);border-radius:9px;padding:7px 10px;font:inherit;font-size:13px;min-width:0}

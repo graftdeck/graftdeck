@@ -12,12 +12,12 @@ import (
 	"testing"
 	"time"
 
-	"applab/internal/backend"
-	"applab/internal/logx"
-	"applab/internal/mcp"
-	"applab/internal/session"
-	"applab/internal/store"
-	"applab/internal/tokens"
+	"graftdeck/internal/backend"
+	"graftdeck/internal/logx"
+	"graftdeck/internal/mcp"
+	"graftdeck/internal/session"
+	"graftdeck/internal/store"
+	"graftdeck/internal/tokens"
 )
 
 // fake is a backend that answers instantly, so the panel can be tested without a simulator.
@@ -72,10 +72,10 @@ func newEnv(t *testing.T) *env {
 	m := &session.Manager{Store: st, Backends: map[string]backend.Backend{"fake": &fake{}}, Default: "fake"}
 	projects := filepath.Join(home, "projects")
 	os.MkdirAll(filepath.Join(projects, "HelloWorld"), 0o755)
-	ms := mcp.New("applab", "test", mcp.Instructions)
+	ms := mcp.New("graftdeck", "test", mcp.Instructions)
 	mcp.Register(ms, mcp.Deps{Manager: m, ProjectsDir: projects, LogsDir: logs, DefaultDevice: "iPhone 17 Pro"})
-	s := &Server{Name: "applab", Version: "test", Manager: m, Token: token, LogsDir: logs, ProjectsDir: projects, DefaultDev: "iPhone 17 Pro",
-		ConfigFile: filepath.Join(home, "applab.json"), MCP: ms.HTTP(MCPIdentity), AllowExec: true,
+	s := &Server{Name: "graftdeck", Version: "test", Manager: m, Token: token, LogsDir: logs, ProjectsDir: projects, DefaultDev: "iPhone 17 Pro",
+		ConfigFile: filepath.Join(home, "graftdeck.json"), MCP: ms.HTTP(MCPIdentity), AllowExec: true,
 		Tokens: &tokens.Store{Path: filepath.Join(home, "agent-tokens.json")}}
 	srv := httptest.NewServer(s.Handler())
 	s.PublicURL = srv.URL
@@ -92,7 +92,7 @@ func (e *env) do(t *testing.T, method, path string, body any) (int, []byte) {
 		rd = strings.NewReader(string(b))
 	}
 	req, _ := http.NewRequest(method, e.srv.URL+path, rd)
-	req.AddCookie(&http.Cookie{Name: "applab_token", Value: token})
+	req.AddCookie(&http.Cookie{Name: "graftdeck_token", Value: token})
 	if method != http.MethodGet {
 		req.Header.Set("Origin", e.srv.URL)
 	}
@@ -127,13 +127,13 @@ func TestAuthTokenCookieAndOrigin(t *testing.T) {
 		t.Fatalf("no token: %d", resp.StatusCode)
 	}
 	resp, _ = http.Get(e.srv.URL + "/api/info?t=" + token)
-	if resp.StatusCode != 200 || !strings.Contains(resp.Header.Get("Set-Cookie"), "applab_token=") {
+	if resp.StatusCode != 200 || !strings.Contains(resp.Header.Get("Set-Cookie"), "graftdeck_token=") {
 		t.Fatalf("?t: %d %q", resp.StatusCode, resp.Header.Get("Set-Cookie"))
 	}
 	// an action with the cookie but from another page (no or foreign Origin) is refused
 	for _, origin := range []string{"", "http://127.0.0.1:9999"} {
 		req, _ := http.NewRequest("POST", e.srv.URL+"/api/restart", nil)
-		req.AddCookie(&http.Cookie{Name: "applab_token", Value: token})
+		req.AddCookie(&http.Cookie{Name: "graftdeck_token", Value: token})
 		if origin != "" {
 			req.Header.Set("Origin", origin)
 		}
@@ -258,7 +258,7 @@ func TestDevicesShowTheirOwnerSession(t *testing.T) {
 	}
 }
 
-// The settings page saves only a configuration applab accepts, and keeps the previous file.
+// The settings page saves only a configuration Graftdeck accepts, and keeps the previous file.
 func TestConfigValidateAndSave(t *testing.T) {
 	e := newEnv(t)
 	code, b := e.do(t, "PUT", "/api/config", map[string]any{"text": `{"panel":{"listn":"x"}}`})
@@ -306,7 +306,7 @@ func TestLogsFilter(t *testing.T) {
 	}
 }
 
-// The panel's /mcp is applab's MCP server: an agent with the token opens a session and closes it.
+// The panel's /mcp is Graftdeck's MCP server: an agent with the token opens a session and closes it.
 func TestMCPOverHTTP(t *testing.T) {
 	e := newEnv(t)
 	call := func(sid string, body string) (map[string]any, string) {

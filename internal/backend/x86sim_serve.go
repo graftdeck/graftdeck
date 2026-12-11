@@ -17,13 +17,13 @@ import (
 )
 
 // X86SimServe is x86sim's own server (`x86sim serve`): the device UI (live screen with touch, keys and buttons), the MCP
-// endpoint agents use, and the audit of their calls. applab talks to its HTTP API with the server's control token, read
-// from the tokens file through the backend's shell (the token never leaves applab's memory and is never logged).
+// endpoint agents use, and the audit of their calls. Graftdeck talks to its HTTP API with the server's control token, read
+// from the tokens file through the backend's shell (the token never leaves Graftdeck's memory and is never logged).
 type X86SimServe struct {
-	URL        string // e.g. http://127.0.0.1:7381 (as applab reaches it)
+	URL        string // e.g. http://127.0.0.1:7381 (as Graftdeck reaches it)
 	Listen     string // e.g. 0.0.0.0:7380 (where it listens on x86sim's side; used to start it)
 	TokensFile string // e.g. ~/.config/x86sim/serve-tokens.json (as the shell sees it)
-	LogFile    string // where a serve applab started writes its output
+	LogFile    string // where a serve Graftdeck started writes its output
 
 	mu    sync.Mutex
 	token string

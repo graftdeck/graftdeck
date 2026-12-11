@@ -1,6 +1,6 @@
-// Package xcodes manages the user's Xcode downloads: Xcode_*.xip files dropped into the xcodes folder. applab never
+// Package xcodes manages the user's Xcode downloads: Xcode_*.xip files dropped into the xcodes folder. Graftdeck never
 // ships Apple files; it prepares each .xip once (the iOS SDK and the matching simulator runtime) into the cache and
-// records the result in <cache>/<version>/prepared.json. Preparation is started as soon as a .xip appears (applab
+// records the result in <cache>/<version>/prepared.json. Preparation is started as soon as a .xip appears (Graftdeck
 // serve watches the folder), so `up` normally finds it ready.
 package xcodes
 

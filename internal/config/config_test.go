@@ -10,11 +10,11 @@ import (
 func TestLoadFileEnvAndValidation(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("HOME", dir)
-	t.Setenv("APPLAB_HOME", "")
-	f := filepath.Join(dir, "applab.json")
+	t.Setenv("GRAFTDECK_HOME", "")
+	f := filepath.Join(dir, "graftdeck.json")
 	os.WriteFile(f, []byte("// comment line\n{\"paths\":{\"home\":\"~/lab\"},\"session\":{\"cpus\":\"6\"}}\n"), 0o644)
-	t.Setenv("APPLAB_PANEL_LISTEN", "0.0.0.0:9999")
-	t.Setenv("APPLAB_SESSION_MAX_CONCURRENT", "3")
+	t.Setenv("GRAFTDECK_PANEL_LISTEN", "0.0.0.0:9999")
+	t.Setenv("GRAFTDECK_SESSION_MAX_CONCURRENT", "3")
 	c, used, err := Load(f)
 	if err != nil || used != f {
 		t.Fatalf("load: %v used=%q", err, used)
@@ -28,12 +28,12 @@ func TestLoadFileEnvAndValidation(t *testing.T) {
 	if c.Versions.X86Sim.Expand() == c.Versions.X86Sim.URL {
 		t.Fatal("{version} not expanded in component URL")
 	}
-	t.Setenv("APPLAB_ENGINE_RUNTIME", "bogus")
+	t.Setenv("GRAFTDECK_ENGINE_RUNTIME", "bogus")
 	if _, _, err := Load(f); err == nil {
 		t.Fatal("invalid runtime must fail validation")
 	}
-	t.Setenv("APPLAB_ENGINE_RUNTIME", "docker")
-	t.Setenv("APPLAB_SESSION_MAX_CONCURRENT", "x")
+	t.Setenv("GRAFTDECK_ENGINE_RUNTIME", "docker")
+	t.Setenv("GRAFTDECK_SESSION_MAX_CONCURRENT", "x")
 	if _, _, err := Load(f); err == nil {
 		t.Fatal("non-numeric int env must fail")
 	}
@@ -60,19 +60,19 @@ func TestParseRejectsUnknownKeysBadDurationsAndDisabledDefault(t *testing.T) {
 }
 
 func TestBoolFromEnv(t *testing.T) {
-	t.Setenv("APPLAB_PANEL_ALLOW_EXEC", "true")
+	t.Setenv("GRAFTDECK_PANEL_ALLOW_EXEC", "true")
 	c, err := Parse(nil)
 	if err != nil || !c.Panel.AllowExec {
 		t.Fatalf("allow_exec %v %v", c.Panel.AllowExec, err)
 	}
-	t.Setenv("APPLAB_PANEL_ALLOW_EXEC", "maybe")
+	t.Setenv("GRAFTDECK_PANEL_ALLOW_EXEC", "maybe")
 	if _, err := Parse(nil); err == nil {
 		t.Fatal("a non-boolean was accepted")
 	}
 }
 
 func TestSaveKeepsABackupAndRefusesBadFiles(t *testing.T) {
-	p := filepath.Join(t.TempDir(), "applab.json")
+	p := filepath.Join(t.TempDir(), "graftdeck.json")
 	os.WriteFile(p, []byte("{}"), 0o600)
 	if _, err := Save(p, []byte(`{"nope":1}`)); err == nil {
 		t.Fatal("saved an invalid file")

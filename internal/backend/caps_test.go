@@ -106,7 +106,7 @@ func TestParseAudit(t *testing.T) {
 
 func TestParseSimctlDevices(t *testing.T) {
 	in := `{"devices":{"com.apple.CoreSimulator.SimRuntime.iOS-27-2":[
-	 {"udid":"AAAAAAAA-0000-0000-0000-000000000001","name":"applab-x","state":"Booted","isAvailable":true},
+	 {"udid":"AAAAAAAA-0000-0000-0000-000000000001","name":"graftdeck-x","state":"Booted","isAvailable":true},
 	 {"udid":"AAAAAAAA-0000-0000-0000-000000000002","name":"old","state":"Shutdown","isAvailable":true},
 	 {"udid":"AAAAAAAA-0000-0000-0000-000000000003","name":"gone","state":"Shutdown","isAvailable":false}]}}`
 	ds, err := parseSimctlDevices([]byte(in))
@@ -207,14 +207,14 @@ func TestServeLiveLinkAndRevoke(t *testing.T) {
 	f := &fakeServe{}
 	x, _ := newServeBackend(t, f)
 	ctx := context.Background()
-	l, err := x.LiveLink(ctx, Device{ID: "s1"}, "applab-S1", time.Hour)
+	l, err := x.LiveLink(ctx, Device{ID: "s1"}, "graftdeck-S1", time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if l.Path != "/?t=T2&phone=device-a64-s1" || l.Expires.Unix() != 1796986785 {
 		t.Fatalf("link = %+v (the local URL's path and query, no host)", l)
 	}
-	if err := x.RevokeLinks(ctx, Device{ID: "s1"}, "applab-S1"); err != nil {
+	if err := x.RevokeLinks(ctx, Device{ID: "s1"}, "graftdeck-S1"); err != nil {
 		t.Fatal(err)
 	}
 	if len(f.revoked) != 1 || f.revoked[0] != "l1" {
@@ -222,7 +222,7 @@ func TestServeLiveLinkAndRevoke(t *testing.T) {
 	}
 	// another session's label is left alone
 	f.revoked = nil
-	if err := x.RevokeLinks(ctx, Device{ID: "s1"}, "applab-OTHER"); err != nil || len(f.revoked) != 0 {
+	if err := x.RevokeLinks(ctx, Device{ID: "s1"}, "graftdeck-OTHER"); err != nil || len(f.revoked) != 0 {
 		t.Fatalf("revoked %v err %v", f.revoked, err)
 	}
 }
@@ -295,9 +295,9 @@ func errorsAs(err error, target *ErrUnsupported) bool {
 func TestServeRevokeHubLinks(t *testing.T) {
 	f := &fakeServe{}
 	x, _ := newServeBackend(t, f)
-	f.links = append(f.links, map[string]any{"id": "h1", "label": "link:applab-panel", "phone": nil, "role": "control"},
+	f.links = append(f.links, map[string]any{"id": "h1", "label": "link:graftdeck-panel", "phone": nil, "role": "control"},
 		map[string]any{"id": "h2", "label": "link:someone", "phone": nil, "role": "control"})
-	if err := x.RevokeLinks(context.Background(), Device{}, "applab-panel"); err != nil {
+	if err := x.RevokeLinks(context.Background(), Device{}, "graftdeck-panel"); err != nil {
 		t.Fatal(err)
 	}
 	if len(f.revoked) != 1 || f.revoked[0] != "h1" {

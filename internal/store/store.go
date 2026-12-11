@@ -54,7 +54,7 @@ type Session struct {
 	Reason     string            `json:"reason,omitempty"` // why it closed / failed
 	Container  string            `json:"container,omitempty"`
 	// Worker is the process (host:pid) doing a long step (opening, closing); a session preparing or closing whose
-	// worker died (applab restarted, killed) is finished at once by housekeeping instead of waiting for idle_timeout.
+	// worker died (Graftdeck restarted, killed) is finished at once by housekeeping instead of waiting for idle_timeout.
 	Worker     string            `json:"worker,omitempty"`
 	Endpoints  map[string]string `json:"endpoints,omitempty"` // mcp, hub (tokens never stored here)
 	Created    time.Time         `json:"created"`

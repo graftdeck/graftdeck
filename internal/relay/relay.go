@@ -1,5 +1,5 @@
 // Package relay passes the backend's own device UI (x86sim serve: live screen, touch, keys, buttons, its MCP endpoint
-// for agents) through applab, so the panel can show a session's screen inside its own page.
+// for agents) through Graftdeck, so the panel can show a session's screen inside its own page.
 //
 // x86sim's pages refuse to be framed (X-Frame-Options: DENY, Content-Security-Policy frame-ancestors 'none'). The relay
 // drops X-Frame-Options and sets frame-ancestors to the panel's origin only, so no other page can frame the screen.
@@ -15,7 +15,7 @@ import (
 	"strings"
 	"time"
 
-	"applab/internal/logx"
+	"graftdeck/internal/logx"
 )
 
 // New returns a handler that relays every request to target and lets only frameAncestors frame its pages.

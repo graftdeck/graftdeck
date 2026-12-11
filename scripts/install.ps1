@@ -1,10 +1,10 @@
-# applab installer for Windows: applab and its backend run in WSL2 (Ubuntu); the panel opens in the Windows browser
+# graftdeck installer for Windows: graftdeck and its backend run in WSL2 (Ubuntu); the panel opens in the Windows browser
 # at http://localhost:7390 (WSL2 forwards localhost). Run in PowerShell:
 #
-#   powershell -ExecutionPolicy Bypass -File install.ps1 [-Distro Ubuntu-24.04] [-From C:\path\applab-linux-amd64] [-Url BASE]
+#   powershell -ExecutionPolicy Bypass -File install.ps1 [-Distro Ubuntu-24.04] [-From C:\path\graftdeck-linux-amd64] [-Url BASE]
 #
 # Steps: 1. WSL2 and the distro (installing WSL needs an administrator PowerShell and may need a restart: the script
-# says so and stops); 2. systemd inside the distro (so applab runs as a user service); 3. install.sh inside WSL with
+# says so and stops); 2. systemd inside the distro (so graftdeck runs as a user service); 3. install.sh inside WSL with
 # the same options; 4. prints the panel's address. Nothing here installs Apple software or asks for an Apple account.
 param(
   [string]$Distro = "Ubuntu-24.04",
@@ -33,7 +33,7 @@ if ((wsl.exe -l -v | Out-String) -replace "`0", "" -match "$Distro\s+\S+\s+1") {
   if (-not $DryRun) { wsl.exe --set-version $Distro 2 }
 }
 
-# systemd in the distro: applab's service and x86sim's per-device limits use it
+# systemd in the distro: Graftdeck's service and x86sim's per-device limits use it
 $conf = wsl.exe -d $Distro -- cat /etc/wsl.conf 2>$null
 if (-not ($conf -match "systemd\s*=\s*true")) {
   Say "turning on systemd in $Distro (/etc/wsl.conf), then restarting WSL"
@@ -55,4 +55,4 @@ $wslScript = (wsl.exe -d $Distro -- wslpath -a ($script -replace '\\', '/')).Tri
 Say "running install.sh inside $Distro"
 wsl.exe -d $Distro -- bash $wslScript @shArgs
 if ($LASTEXITCODE -ne 0) { throw "install.sh failed inside $Distro (exit $LASTEXITCODE)" }
-Say "open the panel from Windows at http://localhost:7390/?t=<token>; the token: wsl -d $Distro -- cat ~/.applab/panel.token"
+Say "open the panel from Windows at http://localhost:7390/?t=<token>; the token: wsl -d $Distro -- cat ~/.graftdeck/panel.token"

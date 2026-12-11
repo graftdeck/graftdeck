@@ -1,6 +1,6 @@
 <div align="center">
 
-# applab
+# Graftdeck
 
 ### iOS development for people and AI agents without a Mac.
 
@@ -11,40 +11,42 @@ by hand or through an AI agent, from any browser.
 [Quick start](#quick-start) · [The panel](#the-panel) · [For AI agents](#for-ai-agents) · [Backends](#backends) ·
 [How it works](#how-it-works) · [Documentation](#documentation)
 
-<img src="docs/screens/02-live.png" alt="applab's panel showing a session's live iPhone 17 Pro screen (iOS 27.2) with the app built in it, its hardware buttons, and the session's actions: build and run, screenshot, record, close" width="100%">
+<img src="docs/screens/02-live.png" alt="Graftdeck's panel showing a session's live iPhone 17 Pro screen (iOS 27.2) with the app built in it, its hardware buttons, and the session's actions: build and run, screenshot, record, close" width="100%">
 
 </div>
 
-> **Working name.** "applab" is a placeholder until the product is named. Local experiment, not published.
-
-## What is applab?
+## What is Graftdeck?
 
 Apple ships Xcode and its device simulators for Macs only. Two open-source projects run them elsewhere:
 [x86sim](https://github.com/x86sim/x86sim) runs Apple's own iOS simulator on x86-64 Linux, and
 [xnulinux](#backends) runs real macOS and Xcode inside an ARM64 Linux kernel. Each is powerful on its own, and each
 is a different world to install, drive and watch.
 
-**applab puts one product on top of them.** A session gives you (or your agent) a fresh simulator on whichever engine
+**Graftdeck puts one product on top of them.** A session gives you (or your agent) a fresh simulator on whichever engine
 the machine runs, your project copied in, and a build that installs and launches the app. Everything that happens in
 the session, every build, tap and log line, and who did it, is recorded, visible live in the panel, and kept after the
 session closes.
 
-- **No Mac.** applab runs on Linux (and on Windows through WSL2). The engines run Apple's real simulator runtimes.
+- **No Mac.** Graftdeck runs on Linux (and on Windows through WSL2). The engines run Apple's real simulator runtimes.
 - **One panel for everything.** Sessions with a live, touchable screen, every engine's simulators and hosted macOS,
   the agents and what they did, Xcode versions and runtimes, logs, and the configuration.
 - **Built for agents.** An MCP server with the whole loop (open, build, run, read the screen, tap, read logs, close),
   scoped tokens per agent, and a timeline of every call. A person can watch the agent's device and take over.
 - **One command to install.** A user service, a configuration that matches the machine, and a health check.
+- **Not tied to one platform.** Engines plug in behind one backend interface. Apple platforms today; another platform
+  (Android) can join the same panel, sessions and MCP tools.
 - **Open source.** Ships nothing of Apple's and asks for no Apple account.
+
+> Status: a local project, not published yet.
 
 ## Quick start
 
 ```bash
 # Linux (x86-64 or arm64) or macOS: installs the binary, writes a config, starts a user service
-bash scripts/install.sh --from applab-linux-amd64
+bash scripts/install.sh --from graftdeck-linux-amd64
 
 # Windows 10/11: sets up WSL2 (Ubuntu) with systemd, then runs the same installer inside it
-powershell -ExecutionPolicy Bypass -File scripts\install.ps1 -From C:\path\applab-linux-amd64
+powershell -ExecutionPolicy Bypass -File scripts\install.ps1 -From C:\path\graftdeck-linux-amd64
 ```
 
 The installer prints the panel's address (`http://127.0.0.1:7390/?t=<token>`). Open it, then:
@@ -56,16 +58,16 @@ The installer prints the panel's address (`http://127.0.0.1:7390/?t=<token>`). O
 From a terminal the same loop is:
 
 ```bash
-id=$(applab up -device "iPhone 17 Pro" -project ~/code/MyApp)   # a fresh simulator with the project
-applab run $id                                                  # sync, build, install, launch
-applab screenshot $id                                           # PNG of the screen
-applab live $id                                                 # a browser link to the live screen
-applab down $id                                                 # release the simulator, archive the session
+id=$(graftdeck up -device "iPhone 17 Pro" -project ~/code/MyApp)   # a fresh simulator with the project
+graftdeck run $id                                                  # sync, build, install, launch
+graftdeck screenshot $id                                           # PNG of the screen
+graftdeck live $id                                                 # a browser link to the live screen
+graftdeck down $id                                                 # release the simulator, archive the session
 ```
 
 ## The panel
 
-The panel is the control room of one installation: one page, served by applab itself on `127.0.0.1`, protected by a
+The panel is the control room of one installation: one page, served by Graftdeck itself on `127.0.0.1`, protected by a
 token, built to stay open on a second screen while agents and people work.
 
 ### Sessions: the live device, its apps and everything that happened
@@ -97,7 +99,7 @@ token, built to stay open on a second screen while agents and people work.
 </tr>
 <tr>
 <td width="50%"><img src="docs/screens/08-xcode.png" alt="Xcode, SDK, runtimes and setup checks of each engine"><br><b>Xcode</b>: each engine's Xcode or SDK, its runtimes and setup checks with the fix for each.</td>
-<td width="50%"><img src="docs/screens/11-logs.png" alt="applab's own log, filtered and followed live"><br><b>Logs</b>: applab's own log, every component, filtered and followed live.</td>
+<td width="50%"><img src="docs/screens/11-logs.png" alt="Graftdeck's own log, filtered and followed live"><br><b>Logs</b>: Graftdeck's own log, every component, filtered and followed live.</td>
 </tr>
 </table>
 
@@ -115,17 +117,17 @@ token, built to stay open on a second screen while agents and people work.
 - **xnulinux**: the hosted **macOS's screen**, its version, Xcode and memory, the Linux host, the module and its
   configuration.
 - **Settings**: the configuration file with every effective value and default; saving validates it first (unknown keys
-  and bad values are refused), keeps a backup, and can restart applab.
+  and bad values are refused), keeps a backup, and can restart graftdeck.
 
 ## For AI agents
 
-applab's MCP server gives an agent the whole loop in one connection, on its own device, recorded.
+Graftdeck's MCP server gives an agent the whole loop in one connection, on its own device, recorded.
 
 ```bash
-# an agent on the applab machine
-claude mcp add applab -- applab mcp
+# an agent on the Graftdeck machine
+claude mcp add graftdeck -- graftdeck mcp
 # an agent anywhere that reaches the panel, with its own token (Agents › Agent tokens)
-claude mcp add --transport http applab http://<panel>/mcp --header "Authorization: Bearer <agent token>"
+claude mcp add --transport http graftdeck http://<panel>/mcp --header "Authorization: Bearer <agent token>"
 ```
 
 ```
@@ -138,9 +140,9 @@ session_app_log {session, bundle_id}
 session_close {session}
 ```
 
-- **About 100 tools.** applab's own (sessions, builds, screenshots, apps, logs, recordings, devices, Xcode, logs,
+- **About 100 tools.** Graftdeck's own (sessions, builds, screenshots, apps, logs, recordings, devices, Xcode, logs,
   configuration) plus the engine's device tools (x86sim: snapshot, tap, type, swipe, scroll, wait_for, expect, batch,
-  web and accessibility inspectors, debugger, XCTest…), each bound to the agent's session: applab fills in the device,
+  web and accessibility inspectors, debugger, XCTest…), each bound to the agent's session: Graftdeck fills in the device,
   so an agent never holds the engine's keys and stays on its own device.
 - **Scoped tokens.** `agent`: only the sessions it opened. `team`: every session. `admin`: also configuration, restart
   and devices outside sessions. Each token has a label (its name in every timeline), an expiry and a revoke button.
@@ -166,15 +168,15 @@ One installation can run both (`backend.enabled`); a session picks one.
 ```
 browser ──► panel :7390 ── JSON API · page · /mcp (agents)
             relay :7391 ──► the engine's own device UI (live screen, touch, keys)
-agent ────► /mcp  or  `applab mcp` (stdio)
+agent ────► /mcp  or  `graftdeck mcp` (stdio)
                  │
-          applab (one Go binary, standard library only)
+          graftdeck (one Go binary, standard library only)
           ├─ sessions   any enabled engine · a deadline per step · one operation per session · device health
           ├─ panel      pages, background jobs, agent tokens
-          ├─ mcp        applab's tools + the engine's device tools, bound to a session, scoped per token
+          ├─ mcp        graftdeck's tools + the engine's device tools, bound to a session, scoped per token
           ├─ relay      the engine's device UI inside the panel (framing allowed for the panel only)
           └─ backends   x86sim (its CLI, its server's API and MCP) · xnulinux (ssh to macOS and to its Linux host)
-state: ~/.applab/{applab.json, sessions/<id>/{session.json, events.jsonl, logs, screenshots, recordings}, logs/}
+state: ~/.graftdeck/{graftdeck.json, sessions/<id>/{session.json, events.jsonl, logs, screenshots, recordings}, logs/}
 ```
 
 A session's story is its `events.jsonl`: JSON lines with fixed fields (`ts level msg component session_id actor event
@@ -203,11 +205,11 @@ minute (x86sim's and simbox's own figures, not measured here). Methods and raw l
   recordings.
 - **xnulinux host:** ARM64 Linux with pointer authentication, 4K pages and EL1, at least 16 GB RAM (24 GB for macOS
   with a simulator and a build); the macOS system disk is made on a Mac (xnulinux's README).
-- **applab:** any of those hosts, or macOS reaching them in VMs (the lab setup). Windows through WSL2 (not yet tested).
+- **Graftdeck:** any of those hosts, or macOS reaching them in VMs (the lab setup). Windows through WSL2 (not yet tested).
 
 ## Security
 
-- The panel listens on `127.0.0.1` and needs its token (`~/.applab/panel.token`, mode 0600). Actions from a browser
+- The panel listens on `127.0.0.1` and needs its token (`~/.graftdeck/panel.token`, mode 0600). Actions from a browser
   must come from the panel's own page. From another machine, forward the port over SSH.
 - Agents get their own tokens (only a SHA-256 is stored); an `agent` token reaches only the sessions it opened.
 - The relay lets only the panel frame the engine's pages and keeps the engine's own token checks.
@@ -220,7 +222,7 @@ minute (x86sim's and simbox's own figures, not measured here). Methods and raw l
 - **xnulinux**: the macOS screen is watch-only in the panel (input goes through SSH or the engine's tools); a guest of
   4 CPUs / 7.9 GB runs out of memory with a simulator and a build.
 - **MCP**: no progress notifications, cancellation or file uploads yet.
-- **x86sim's own limits, pools and runtime downloads** are managed in its embedded panel, not rebuilt in applab's.
+- **x86sim's own limits, pools and runtime downloads** are managed in its embedded panel, not rebuilt in Graftdeck's.
 - Known engine issues found here are written up for their projects (recording encoder choice, the hub's boot
   watchdog, `serve status` under FEX).
 
@@ -232,29 +234,29 @@ minute (x86sim's and simbox's own figures, not measured here). Methods and raw l
 | [docs/AGENTS.md](docs/AGENTS.md) | connecting agents, scopes, the loop, every tool |
 | [docs/API.md](docs/API.md) | the panel's JSON API |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | the design, capabilities of the engines, what shaped it |
-| [config/applab.example.json](config/applab.example.json) | every setting with its default |
+| [config/graftdeck.example.json](config/graftdeck.example.json) | every setting with its default |
 
 ## Commands
 
 ```
-applab serve                      panel, live-screen relay, MCP endpoint, housekeeping
-applab mcp                        MCP server on stdio for a local agent
-applab doctor | backends | devices | xcodes | config | version
-applab up [-backend B] [-device NAME] [-project DIR] [-actor kind:name]
-applab run | screenshot | apps | live | timeline | down  SESSION
-applab app SESSION launch|terminate|uninstall BUNDLEID
-applab logs SESSION BUNDLEID [-follow]
-applab record SESSION start|stop
+graftdeck serve                      panel, live-screen relay, MCP endpoint, housekeeping
+graftdeck mcp                        MCP server on stdio for a local agent
+graftdeck doctor | backends | devices | xcodes | config | version
+graftdeck up [-backend B] [-device NAME] [-project DIR] [-actor kind:name]
+graftdeck run | screenshot | apps | live | timeline | down  SESSION
+graftdeck app SESSION launch|terminate|uninstall BUNDLEID
+graftdeck logs SESSION BUNDLEID [-follow]
+graftdeck record SESSION start|stop
 ```
 
-Settings live in one JSON file (`$APPLAB_CONFIG`, default `~/.applab/applab.json`) on top of built-in defaults; any
-key can be overridden by `APPLAB_<SECTION>_<KEY>`.
+Settings live in one JSON file (`$GRAFTDECK_CONFIG`, default `~/.graftdeck/graftdeck.json`) on top of built-in defaults; any
+key can be overridden by `GRAFTDECK_<SECTION>_<KEY>`.
 
 ## Building from source
 
 ```bash
-go build ./cmd/applab                                    # Go 1.27, standard library only
-GOOS=linux GOARCH=amd64 go build -o applab-linux-amd64 ./cmd/applab
+go build ./cmd/graftdeck                                    # Go 1.27, standard library only
+GOOS=linux GOARCH=amd64 go build -o graftdeck-linux-amd64 ./cmd/graftdeck
 go test -race ./...                                      # fake engines cover sessions, the panel, MCP scopes, the relay
 ```
 
@@ -262,11 +264,11 @@ go test -race ./...                                      # fake engines cover se
 
 Licence: to be decided before the first release.
 
-applab drives, and depends on the work of: [x86sim](https://github.com/x86sim/x86sim) (GPL-3.0-or-later, run as a
+Graftdeck drives, and depends on the work of: [x86sim](https://github.com/x86sim/x86sim) (GPL-3.0-or-later, run as a
 separate program), xnulinux, [FEX-Emu](https://github.com/FEX-Emu/FEX) (the lab's ARM64 path),
 [Darling](https://github.com/darlinghq/darling) and [Lima](https://github.com/lima-vm/lima) (the lab's VMs).
 
-applab ships no Apple software. Users bring their own `Xcode_*.xip`; simulator runtimes come from Apple's servers.
+Graftdeck ships no Apple software. Users bring their own `Xcode_*.xip`; simulator runtimes come from Apple's servers.
 Running Apple's SDK, simulator runtimes or macOS on hardware that is not Apple's is outside Apple's licence terms; that
-is the user's decision. Apple, Mac, macOS, iOS and Xcode are trademarks of Apple Inc.; applab is not affiliated with
+is the user's decision. Apple, Mac, macOS, iOS and Xcode are trademarks of Apple Inc.; Graftdeck is not affiliated with
 Apple.
