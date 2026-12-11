@@ -1,0 +1,89 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"regexp"
+	"strings"
+	"time"
+
+	"applab/internal/backend"
+	"applab/internal/config"
+	"applab/internal/session"
+	"applab/internal/store"
+)
+
+// newBackend builds one backend from its config section.
+func newBackend(cfg config.Config, kind string) (backend.Backend, error) {
+	switch kind {
+	case "xnulinux":
+		x := cfg.Backend.XNULinux
+		b := backend.NewXNULinux(x.Host, x.User, x.KeyFile, x.Jump, x.Workspace)
+		b.SSHOpts = x.SSHOptions
+		b.LinuxHost, b.ConfFile, b.ToolsDir, b.Service = x.LinuxHost, x.ConfFile, x.ToolsDir, x.Service
+		for _, p := range x.StderrIgnore {
+			re, err := regexp.Compile(p)
+			if err != nil {
+				return nil, fmt.Errorf("backend.xnulinux.stderr_ignore %q: %w", p, err)
+			}
+			b.Ignore = append(b.Ignore, re)
+		}
+		return b, nil
+	case "x86sim":
+		x := cfg.Backend.X86Sim
+		wait, err := time.ParseDuration(x.BootWait)
+		if err != nil {
+			return nil, fmt.Errorf("backend.x86sim.boot_wait: %w", err)
+		}
+		b := backend.NewX86Sim(x.Command, x.Shell, x.Workspace, wait)
+		b.ShellBin = x.ShellBin
+		b.LogFollow = 10 * time.Minute
+		b.DenyTools, b.LaunchArgs = x.DenyTools, x.LaunchArgs
+		if x.Serve.URL != "" {
+			b.Serve = &backend.X86SimServe{URL: x.Serve.URL, Listen: x.Serve.Listen, TokensFile: x.Serve.TokensFile, LogFile: x.Serve.LogFile}
+		}
+		return b, nil
+	}
+	return nil, fmt.Errorf("backend %q is not known (xnulinux, x86sim)", kind)
+}
+
+// newManager wires every enabled backend into one session manager.
+func newManager(cfg config.Config) (*session.Manager, error) {
+	st, err := store.New(cfg.Paths.Sessions)
+	if err != nil {
+		return nil, err
+	}
+	m := &session.Manager{Store: st, Backends: map[string]backend.Backend{}, Default: cfg.Backend.Kind,
+		Versions: map[string]string{"applab": version, "x86sim": cfg.Versions.X86Sim.Version}, LinkTTL: config.Dur(cfg.Backend.X86Sim.Serve.LinkTTL)}
+	t := cfg.Session.Timeouts
+	m.Timeouts = session.Timeouts{Sync: config.Dur(t.Sync), Build: config.Dur(t.Build), Install: config.Dur(t.Install),
+		Launch: config.Dur(t.Launch), Screenshot: config.Dur(t.Screenshot), AppAction: config.Dur(t.AppAction), Release: config.Dur(t.Release)}
+	for _, k := range cfg.Backend.Enabled {
+		b, err := newBackend(cfg, k)
+		if err != nil {
+			return nil, err
+		}
+		m.Backends[k] = b
+	}
+	return m, nil
+}
+
+func ctxFor(d time.Duration) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.Background(), d)
+}
+
+// parseActor reads "kind:name"; the default comes from $APPLAB_ACTOR or the user running the command.
+func parseActor(s string) store.Actor {
+	if s == "" {
+		s = os.Getenv("APPLAB_ACTOR")
+	}
+	if s == "" {
+		s = "human:" + os.Getenv("USER")
+	}
+	kind, name, ok := strings.Cut(s, ":")
+	if !ok {
+		kind, name = "human", s
+	}
+	return store.Actor{Kind: kind, Name: name}
+}

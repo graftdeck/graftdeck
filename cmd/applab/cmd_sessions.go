@@ -1,0 +1,360 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"os"
+	"os/signal"
+	"strings"
+	"text/tabwriter"
+	"time"
+
+	"applab/internal/backend"
+	"applab/internal/config"
+)
+
+// sessionArgs splits "SESSION [flags]" (the id first, as agents write it) and parses the flags.
+func sessionArgs(name string, args []string, setup func(fs *flag.FlagSet)) (string, *flag.FlagSet, error) {
+	fs := flag.NewFlagSet(name, flag.ContinueOnError)
+	actor := fs.String("actor", "", "who acts: agent:NAME | human:NAME | ci:NAME (default $APPLAB_ACTOR or human:$USER)")
+	_ = actor
+	if setup != nil {
+		setup(fs)
+	}
+	if len(args) < 1 || strings.HasPrefix(args[0], "-") {
+		return "", fs, fmt.Errorf("usage: %s SESSION [flags]", name)
+	}
+	return args[0], fs, fs.Parse(args[1:])
+}
+
+func actorFlag(fs *flag.FlagSet) string { return fs.Lookup("actor").Value.String() }
+
+func printJSON(v any) error {
+	e := json.NewEncoder(os.Stdout)
+	e.SetIndent("", "  ")
+	return e.Encode(v)
+}
+
+func cmdSessions(cfg config.Config, args []string) error {
+	fs := flag.NewFlagSet("sessions", flag.ContinueOnError)
+	live := fs.Bool("live", false, "only live sessions")
+	asJSON := fs.Bool("json", false, "JSON output")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	m, err := newManager(cfg)
+	if err != nil {
+		return err
+	}
+	l, err := m.Store.List(*live)
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		return printJSON(l)
+	}
+	w := tabwriter.NewWriter(os.Stdout, 2, 4, 2, ' ', 0)
+	fmt.Fprintln(w, "ID\tSTATE\tBACKEND\tACTOR\tDEVICE\tCREATED")
+	for _, s := range l {
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s:%s\t%s\t%s\n", s.ID, s.State, s.Backend, s.Actor.Kind, s.Actor.Name, s.Device, s.Created.Local().Format("2006-01-02 15:04"))
+	}
+	return w.Flush()
+}
+
+func cmdBackends(cfg config.Config, _ []string) error {
+	m, err := newManager(cfg)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := ctxFor(3 * time.Minute)
+	defer cancel()
+	failed := 0
+	for _, n := range m.Names() {
+		b, _ := m.Backend(n)
+		def := ""
+		if n == m.Default {
+			def = " (default)"
+		}
+		h, err := b.Health(ctx)
+		fmt.Printf("%s%s\n", n, def)
+		for k, v := range h {
+			fmt.Printf("  %-10s %s\n", k, v)
+		}
+		if err != nil {
+			fmt.Printf("  FAIL       %s\n", err)
+			failed++
+		}
+	}
+	if failed > 0 {
+		return fmt.Errorf("%d backend(s) failed their check", failed)
+	}
+	return nil
+}
+
+func cmdDevices(cfg config.Config, args []string) error {
+	fs := flag.NewFlagSet("devices", flag.ContinueOnError)
+	asJSON := fs.Bool("json", false, "JSON output")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	m, err := newManager(cfg)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := ctxFor(2 * time.Minute)
+	defer cancel()
+	owner := map[string]string{}
+	if live, err := m.Store.List(true); err == nil {
+		for _, s := range live {
+			owner[s.Backend+"/"+s.Endpoints["device"]] = s.ID
+		}
+	}
+	all := map[string][]backend.DeviceState{}
+	w := tabwriter.NewWriter(os.Stdout, 2, 4, 2, ' ', 0)
+	if !*asJSON {
+		fmt.Fprintln(w, "BACKEND\tDEVICE\tMODEL\tOS\tSTATE\tCPU\tMEMORY\tSESSION")
+	}
+	for _, n := range m.Names() {
+		b, _ := m.Backend(n)
+		dl, ok := b.(backend.DeviceLister)
+		if !ok {
+			continue
+		}
+		ds, err := dl.Devices(ctx)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "%s: %v\n", n, err)
+			continue
+		}
+		all[n] = ds
+		for _, d := range ds {
+			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%.0f%%\t%.0f MB\t%s\n", n, d.ID, d.Model, d.OS, d.State, d.CPUPct, d.MemoryMB, owner[n+"/"+d.ID])
+		}
+	}
+	if *asJSON {
+		return printJSON(all)
+	}
+	return w.Flush()
+}
+
+func cmdUp(cfg config.Config, args []string) error {
+	fs := flag.NewFlagSet("up", flag.ContinueOnError)
+	be := fs.String("backend", "", "backend (default backend.kind): "+strings.Join(cfg.Backend.Enabled, ", "))
+	device := fs.String("device", cfg.Session.DefaultDevice, "simulator device model")
+	runtime := fs.String("runtime", "", "simulator runtime identifier (default: newest)")
+	project := fs.String("project", "", "project directory to sync into the session")
+	actor := fs.String("actor", "", "who opens it: agent:NAME | human:NAME | ci:NAME")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	m, err := newManager(cfg)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := ctxFor(time.Hour)
+	defer cancel()
+	s, err := m.Up(ctx, parseActor(*actor), *be, backend.Target{Xcode: cfg.Session.DefaultXcode, Runtime: *runtime, Device: *device}, *project)
+	if s != nil {
+		fmt.Println(s.ID)
+	}
+	return err
+}
+
+func cmdRun(cfg config.Config, args []string) error {
+	var scheme *string
+	id, fs, err := sessionArgs("run", args, func(fs *flag.FlagSet) {
+		scheme = fs.String("scheme", "", "scheme (default: the project directory's name)")
+	})
+	if err != nil {
+		return err
+	}
+	m, err := newManager(cfg)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := ctxFor(2 * time.Hour)
+	defer cancel()
+	res, err := m.Run(ctx, parseActor(actorFlag(fs)), id, *scheme, os.Stdout)
+	if err == nil {
+		fmt.Printf("\nrunning %s (%s) — build %s\n", res.BundleID, res.App, res.Duration.Round(time.Millisecond))
+	}
+	return err
+}
+
+func cmdScreenshot(cfg config.Config, args []string) error {
+	id, fs, err := sessionArgs("screenshot", args, nil)
+	if err != nil {
+		return err
+	}
+	m, err := newManager(cfg)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := ctxFor(5 * time.Minute)
+	defer cancel()
+	p, err := m.Screenshot(ctx, parseActor(actorFlag(fs)), id)
+	if err == nil {
+		fmt.Println(p)
+	}
+	return err
+}
+
+func cmdApps(cfg config.Config, args []string) error {
+	var asJSON *bool
+	id, _, err := sessionArgs("apps", args, func(fs *flag.FlagSet) { asJSON = fs.Bool("json", false, "JSON output") })
+	if err != nil {
+		return err
+	}
+	m, err := newManager(cfg)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := ctxFor(5 * time.Minute)
+	defer cancel()
+	apps, err := m.Apps(ctx, id)
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		return printJSON(apps)
+	}
+	w := tabwriter.NewWriter(os.Stdout, 2, 4, 2, ' ', 0)
+	fmt.Fprintln(w, "BUNDLE ID\tNAME\tVERSION\tTYPE")
+	for _, a := range apps {
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", a.BundleID, a.Name, a.Version, a.Type)
+	}
+	return w.Flush()
+}
+
+func cmdApp(cfg config.Config, args []string) error {
+	if len(args) < 3 {
+		return fmt.Errorf("usage: app SESSION launch|terminate|uninstall BUNDLEID [-actor kind:name]")
+	}
+	id, action, bundle := args[0], args[1], args[2]
+	fs := flag.NewFlagSet("app", flag.ContinueOnError)
+	actor := fs.String("actor", "", "who acts")
+	if err := fs.Parse(args[3:]); err != nil {
+		return err
+	}
+	m, err := newManager(cfg)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := ctxFor(5 * time.Minute)
+	defer cancel()
+	return m.AppAction(ctx, parseActor(*actor), id, action, bundle)
+}
+
+func cmdLogs(cfg config.Config, args []string) error {
+	if len(args) < 2 {
+		return fmt.Errorf("usage: logs SESSION BUNDLEID [-follow] [-lines N]")
+	}
+	fs := flag.NewFlagSet("logs", flag.ContinueOnError)
+	follow := fs.Bool("follow", false, "keep following (Ctrl-C to stop)")
+	lines := fs.Int("lines", 200, "lines of history")
+	if err := fs.Parse(args[2:]); err != nil {
+		return err
+	}
+	m, err := newManager(cfg)
+	if err != nil {
+		return err
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	return m.AppLog(ctx, args[0], args[1], *lines, *follow, os.Stdout)
+}
+
+func cmdLive(cfg config.Config, args []string) error {
+	id, fs, err := sessionArgs("live", args, nil)
+	if err != nil {
+		return err
+	}
+	if cfg.Panel.DevicePublicURL == "" {
+		return fmt.Errorf("panel.device_listen is not set: there is no relay to the device UI")
+	}
+	m, err := newManager(cfg)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := ctxFor(2 * time.Minute)
+	defer cancel()
+	l, err := m.LiveLink(ctx, parseActor(actorFlag(fs)), id)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("%s%s\n(expires %s; applab serve must be running for the relay)\n", cfg.Panel.DevicePublicURL, l.Path, l.Expires.Local().Format("15:04"))
+	return nil
+}
+
+func cmdRecord(cfg config.Config, args []string) error {
+	if len(args) < 2 {
+		return fmt.Errorf("usage: record SESSION start [-max S] | stop")
+	}
+	fs := flag.NewFlagSet("record", flag.ContinueOnError)
+	max := fs.Int("max", 300, "longest recording in seconds (x86sim allows 300)")
+	actor := fs.String("actor", "", "who acts")
+	if err := fs.Parse(args[2:]); err != nil {
+		return err
+	}
+	m, err := newManager(cfg)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := ctxFor(5 * time.Minute)
+	defer cancel()
+	switch args[1] {
+	case "start":
+		return m.RecordStart(ctx, parseActor(*actor), args[0], *max)
+	case "stop":
+		p, err := m.RecordStop(ctx, parseActor(*actor), args[0])
+		if err == nil {
+			fmt.Println(p)
+		}
+		return err
+	}
+	return fmt.Errorf("record: start or stop")
+}
+
+func cmdTimeline(cfg config.Config, args []string) error {
+	var asJSON *bool
+	id, _, err := sessionArgs("timeline", args, func(fs *flag.FlagSet) { asJSON = fs.Bool("json", false, "JSON output") })
+	if err != nil {
+		return err
+	}
+	m, err := newManager(cfg)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := ctxFor(time.Minute)
+	defer cancel()
+	tl, err := m.Timeline(ctx, id)
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		return printJSON(tl)
+	}
+	for _, e := range tl {
+		ms := ""
+		if e.MS > 0 {
+			ms = fmt.Sprintf(" (%.1f s)", float64(e.MS)/1000)
+		}
+		fmt.Printf("%s  %-5s %-22s %-22s %s%s\n", e.Time.Local().Format("15:04:05"), e.Level, e.Event, e.Actor, e.Msg, ms)
+	}
+	return nil
+}
+
+func cmdDown(cfg config.Config, args []string) error {
+	id, fs, err := sessionArgs("down", args, nil)
+	if err != nil {
+		return err
+	}
+	m, err := newManager(cfg)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := ctxFor(15 * time.Minute)
+	defer cancel()
+	return m.Down(ctx, parseActor(actorFlag(fs)), id, "down")
+}

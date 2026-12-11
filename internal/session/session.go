@@ -1,0 +1,900 @@
+// Package session runs the lifecycle of applab sessions on the configured backends and records every step: the session
+// record (store), its events (events.jsonl, via logx.Session) and its artefacts (build logs, screenshots, recordings).
+//
+// Every step has a deadline (config session.timeouts), one operation runs per session at a time (across processes:
+// the panel and an agent's CLI), and each event says who did it (the actor of that call, not only the session's owner).
+package session
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+
+	"applab/internal/backend"
+	"applab/internal/logx"
+	"applab/internal/store"
+)
+
+// Timeouts bounds each step; zero means no deadline for that step.
+type Timeouts struct {
+	Sync, Build, Install, Launch, Screenshot, AppAction, Release time.Duration
+}
+
+type Manager struct {
+	Store    *store.Store
+	Backends map[string]backend.Backend // every enabled backend by name
+	Default  string                     // backend of a session that does not name one
+	Versions map[string]string          // recorded in every session for reproducibility
+	Timeouts Timeouts
+	// LinkTTL is the lifetime of a live-screen link a session hands out.
+	LinkTTL time.Duration
+}
+
+// ErrNotSupported says the session's backend lacks a capability (a live screen on xnulinux, for example).
+type ErrNotSupported struct{ Backend, What string }
+
+func (e ErrNotSupported) Error() string {
+	return fmt.Sprintf("%s is not available on the %s backend", e.What, e.Backend)
+}
+
+// Backend returns a backend by name ("" = the default).
+func (m *Manager) Backend(name string) (backend.Backend, error) {
+	if name == "" {
+		name = m.Default
+	}
+	b, ok := m.Backends[name]
+	if !ok {
+		return nil, fmt.Errorf("backend %q is not enabled (backend.enabled)", name)
+	}
+	return b, nil
+}
+
+// Names lists the enabled backends, the default first.
+func (m *Manager) Names() []string {
+	var out []string
+	for n := range m.Backends {
+		if n != m.Default {
+			out = append(out, n)
+		}
+	}
+	sort.Strings(out)
+	if _, ok := m.Backends[m.Default]; ok {
+		out = append([]string{m.Default}, out...)
+	}
+	return out
+}
+
+func actorString(a store.Actor) string { return a.Kind + ":" + a.Name }
+
+func (m *Manager) logger(s *store.Session, actor store.Actor) (*slog.Logger, func()) {
+	if actor.Kind == "" {
+		actor = s.Actor
+	}
+	l, closeFn, err := logx.Session("session", s.ID, actorString(actor), m.Store.Dir(s.ID))
+	if err != nil {
+		return logx.For("session").With("session_id", s.ID, "actor", actorString(actor)), func() {}
+	}
+	return l, closeFn
+}
+
+func step(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+	if d <= 0 {
+		return context.WithCancel(ctx)
+	}
+	return context.WithTimeout(ctx, d)
+}
+
+// stepErr names the step and its deadline when the deadline was what ended it.
+func stepErr(ctx context.Context, name string, d time.Duration, err error) error {
+	if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return fmt.Errorf("%s did not finish within %s (session.timeouts.%s): %w", name, d, name, err)
+	}
+	return err
+}
+
+// Up opens a session and waits until its device is booted (Prepare, then Start).
+func (m *Manager) Up(ctx context.Context, actor store.Actor, backendName string, t backend.Target, project string) (*store.Session, error) {
+	s, err := m.Prepare(actor, backendName, t, project)
+	if err != nil {
+		return s, err
+	}
+	return m.Start(ctx, actor, s.ID)
+}
+
+// Prepare checks the request and records a new session (state preparing) without touching the backend, so a caller
+// (the panel, an agent's MCP call) has its id at once and can follow Start.
+func (m *Manager) Prepare(actor store.Actor, backendName string, t backend.Target, project string) (*store.Session, error) {
+	b, err := m.Backend(backendName)
+	if err != nil {
+		return nil, err
+	}
+	// A project that is not there fails now, before a simulator is created and booted for nothing.
+	if project != "" {
+		if fi, err := os.Stat(project); err != nil {
+			return nil, fmt.Errorf("project: %w", err)
+		} else if !fi.IsDir() {
+			return nil, fmt.Errorf("project %s is not a directory", project)
+		}
+	}
+	now := time.Now().UTC()
+	s := &store.Session{ID: store.NewID(), Actor: actor, Xcode: t.Xcode, Runtime: t.Runtime, Device: t.Device, Project: project,
+		Backend: b.Name(), Versions: m.Versions, State: store.Preparing, Created: now, LastActive: now,
+		Endpoints: map[string]string{}, Stats: map[string]any{}}
+	if err := m.Store.Create(s); err != nil {
+		return nil, err
+	}
+	l, done := m.logger(s, actor)
+	defer done()
+	l.Info("session created", "event", "session.created", "backend", b.Name(), "device_type", t.Device, "xcode", t.Xcode, "project", project)
+	return s, nil
+}
+
+// Start leases and boots the device of a prepared session and syncs its project. On failure the session is kept as
+// failed with the reason and its device released.
+func (m *Manager) Start(ctx context.Context, actor store.Actor, id string) (*store.Session, error) {
+	s, err := m.Store.Get(id)
+	if err != nil {
+		return nil, err
+	}
+	if s.State != store.Preparing {
+		return s, fmt.Errorf("session %s is %s, not preparing", id, s.State)
+	}
+	b, err := m.Backend(s.Backend)
+	if err != nil {
+		return s, err
+	}
+	now := s.Created
+	l, done := m.logger(s, actor)
+	defer done()
+	if s, err = m.Store.Update(id, func(x *store.Session) error { x.Worker = store.ThisWorker(); return nil }); err != nil {
+		return s, err
+	}
+	t := backend.Target{Xcode: s.Xcode, Runtime: s.Runtime, Device: s.Device}
+	start := time.Now()
+	d, err := b.Create(ctx, s.ID, t)
+	if err != nil {
+		return s, m.fail(s, l, "create", err)
+	}
+	if s, err = m.Store.Update(s.ID, func(x *store.Session) error { x.Endpoints["device"], x.LastActive = d.ID, time.Now().UTC(); return nil }); err != nil {
+		return s, err // recorded before boot: an interrupted session can still release it
+	}
+	l.Info("device created", "event", "device.created", "device", d.ID, logx.Since(start))
+	start = time.Now()
+	if err := b.Boot(ctx, d); err != nil {
+		return s, m.fail(s, l, "boot", err)
+	}
+	l.Info("device booted", "event", "device.booted", "device", d.ID, logx.Since(start))
+	if s.Project != "" {
+		if err := m.sync(ctx, b, s, l); err != nil {
+			return s, m.fail(s, l, "sync", err)
+		}
+	}
+	return m.Store.Update(s.ID, func(x *store.Session) error {
+		if x.State != store.Preparing { // closed while booting
+			return fmt.Errorf("session became %s while it was starting", x.State)
+		}
+		r := time.Now().UTC()
+		x.State, x.Ready, x.LastActive = store.Ready, &r, r
+		x.Endpoints["workspace"] = s.Endpoints["workspace"]
+		x.Stats["up_ms"] = time.Since(now).Milliseconds()
+		l.Info("session ready", "event", "session.ready", "duration_ms", time.Since(now).Milliseconds())
+		return nil
+	})
+}
+
+func (m *Manager) sync(ctx context.Context, b backend.Backend, s *store.Session, l *slog.Logger) error {
+	start := time.Now()
+	sctx, cancel := step(ctx, m.Timeouts.Sync)
+	defer cancel()
+	dir, err := b.Sync(sctx, s.ID, s.Project)
+	if err != nil {
+		return stepErr(sctx, "sync", m.Timeouts.Sync, err)
+	}
+	s.Endpoints["workspace"] = dir
+	l.Info("project synced", "event", "project.synced", "remote", dir, logx.Since(start))
+	return nil
+}
+
+// op opens a live session for one operation: its backend, device, a logger for actor and the operation lock.
+type op struct {
+	s    *store.Session
+	b    backend.Backend
+	d    backend.Device
+	l    *slog.Logger
+	done func()
+}
+
+func (m *Manager) begin(id, name string, actor store.Actor) (*op, error) {
+	s, err := m.live(id)
+	if err != nil {
+		return nil, err
+	}
+	b, err := m.Backend(s.Backend)
+	if err != nil {
+		return nil, err
+	}
+	unlock, err := m.Store.Begin(id, name)
+	if err != nil {
+		return nil, err
+	}
+	l, closeLog := m.logger(s, actor)
+	return &op{s: s, b: b, d: backend.Device{ID: s.Endpoints["device"]}, l: l, done: func() { closeLog(); unlock() }}, nil
+}
+
+func (m *Manager) touch(id string, fn func(*store.Session)) {
+	_, _ = m.Store.Update(id, func(x *store.Session) error {
+		x.LastActive = time.Now().UTC()
+		if fn != nil {
+			fn(x)
+		}
+		return nil
+	})
+}
+
+// Run copies the project, builds it for the simulator, installs and launches it. The build log is kept.
+func (m *Manager) Run(ctx context.Context, actor store.Actor, id, scheme string, out io.Writer) (backend.BuildResult, error) {
+	o, err := m.begin(id, "run", actor)
+	if err != nil {
+		return backend.BuildResult{}, err
+	}
+	defer o.done()
+	s, l := o.s, o.l
+	logName := fmt.Sprintf("build-%s.log", time.Now().UTC().Format("150405"))
+	logFile, _ := os.Create(filepath.Join(m.Store.Dir(id), "logs", logName))
+	defer logFile.Close()
+	w := io.Writer(logFile)
+	if out != nil {
+		w = io.MultiWriter(logFile, out)
+	}
+	// Every run copies the project again, so an edit made since the last run is what gets built. The copy keeps the
+	// files' times, so the build tool still rebuilds only what changed. A file deleted locally stays in the copy.
+	if s.Project != "" {
+		if err := m.sync(ctx, o.b, s, l); err != nil {
+			l.Error("sync failed", "event", "project.synced", "ok", false, "err", err.Error())
+			return backend.BuildResult{}, err
+		}
+	}
+	if scheme == "" {
+		scheme = filepath.Base(strings.TrimRight(s.Project, "/"))
+	}
+	l.Info("build started", "event", "build.start", "scheme", scheme, "log", logName)
+	bctx, cancel := step(ctx, m.Timeouts.Build)
+	res, err := o.b.Build(bctx, id, o.d, s.Endpoints["workspace"], scheme, w)
+	err = stepErr(bctx, "build", m.Timeouts.Build, err)
+	cancel()
+	if err != nil {
+		l.Error("build failed", "event", "build.end", "ok", false, "duration_ms", res.Duration.Milliseconds(), "log", logName, "err", err.Error())
+		m.touch(id, func(x *store.Session) { x.Stats["builds_failed"] = toInt(x.Stats["builds_failed"]) + 1 })
+		return res, err
+	}
+	l.Info("build done", "event", "build.end", "ok", true, "duration_ms", res.Duration.Milliseconds(), "app", res.App, "bundle_id", res.BundleID, "log", logName)
+	// The same app as the last install (the build changed nothing): relaunch it without installing again.
+	fp := ""
+	if f, ok := o.b.(backend.Fingerprinter); ok {
+		start := time.Now()
+		if v, err := f.AppFingerprint(ctx, res.App); err == nil {
+			fp = v
+		} else {
+			l.Warn("app fingerprint failed: installing", "event", "app.fingerprint", "err", err.Error(), logx.Since(start))
+		}
+	}
+	installedFP, _ := s.Stats["installed_fp"].(string)
+	install := func() error {
+		start := time.Now()
+		ictx, cancel := step(ctx, m.Timeouts.Install)
+		err := stepErr(ictx, "install", m.Timeouts.Install, o.b.Install(ictx, o.d, res.App))
+		cancel()
+		if err != nil {
+			l.Error("install failed", "event", "app.install", "ok", false, "bundle_id", res.BundleID, logx.Since(start), "err", err.Error())
+			return err
+		}
+		l.Info("app installed", "event", "app.install", "ok", true, "bundle_id", res.BundleID, logx.Since(start))
+		m.touch(id, func(x *store.Session) { x.Stats["installed_fp"] = fp })
+		return nil
+	}
+	launch := func() error {
+		lctx, cancel := step(ctx, m.Timeouts.Launch)
+		defer cancel()
+		return stepErr(lctx, "launch", m.Timeouts.Launch, o.b.Launch(lctx, o.d, res.BundleID))
+	}
+	skipped := fp != "" && fp == installedFP && s.Stats["app"] == res.BundleID
+	if skipped {
+		l.Info("app unchanged: install skipped", "event", "app.install", "ok", true, "skipped", true, "bundle_id", res.BundleID)
+	} else if err := install(); err != nil {
+		return res, err
+	}
+	start := time.Now()
+	err = launch()
+	if err != nil && skipped && ctx.Err() == nil {
+		// the app may have been removed outside applab (a device tool, the device's own UI): install it and retry once
+		l.Warn("launch without install failed: installing", "event", "app.launch", "ok", false, "bundle_id", res.BundleID, "err", err.Error(), logx.Since(start))
+		if ierr := install(); ierr != nil {
+			return res, ierr
+		}
+		start = time.Now()
+		err = launch()
+	}
+	if err != nil {
+		l.Error("launch failed", "event", "app.launch", "ok", false, "bundle_id", res.BundleID, logx.Since(start), "err", err.Error())
+		return res, err
+	}
+	l.Info("app running", "event", "app.launch", "ok", true, "bundle_id", res.BundleID, logx.Since(start))
+	m.touch(id, func(x *store.Session) {
+		x.Stats["builds"] = toInt(x.Stats["builds"]) + 1
+		x.Stats["last_build_ms"] = res.Duration.Milliseconds()
+		x.Stats["app"] = res.BundleID
+		x.Endpoints["workspace"] = s.Endpoints["workspace"]
+	})
+	return res, nil
+}
+
+// Screenshot saves a PNG into the session's screenshots folder and returns its path.
+func (m *Manager) Screenshot(ctx context.Context, actor store.Actor, id string) (string, error) {
+	o, err := m.begin(id, "screenshot", actor)
+	if err != nil {
+		return "", err
+	}
+	defer o.done()
+	var buf bytes.Buffer
+	start := time.Now()
+	sctx, cancel := step(ctx, m.Timeouts.Screenshot)
+	defer cancel()
+	if err := stepErr(sctx, "screenshot", m.Timeouts.Screenshot, o.b.Screenshot(sctx, o.d, &buf)); err != nil {
+		o.l.Error("screenshot failed", "event", "screenshot", "ok", false, "err", err.Error())
+		return "", err
+	}
+	p := filepath.Join(m.Store.Dir(id), "screenshots", time.Now().UTC().Format("150405.000")+".png")
+	if err := os.WriteFile(p, buf.Bytes(), 0o644); err != nil {
+		return "", err
+	}
+	o.l.Info("screenshot", "event", "screenshot", "ok", true, "file", filepath.Base(p), "bytes", buf.Len(), logx.Since(start))
+	m.touch(id, nil)
+	return p, nil
+}
+
+// Apps lists the apps on the session's device.
+func (m *Manager) Apps(ctx context.Context, id string) ([]backend.App, error) {
+	s, b, err := m.liveBackend(id)
+	if err != nil {
+		return nil, err
+	}
+	am, ok := b.(backend.AppManager)
+	if !ok {
+		return nil, ErrNotSupported{b.Name(), "the app list"}
+	}
+	actx, cancel := step(ctx, m.Timeouts.AppAction)
+	defer cancel()
+	apps, err := am.ListApps(actx, backend.Device{ID: s.Endpoints["device"]})
+	return apps, stepErr(actx, "app_action", m.Timeouts.AppAction, err)
+}
+
+// AppAction launches, terminates or uninstalls an app on the session's device, recorded as the actor's step.
+func (m *Manager) AppAction(ctx context.Context, actor store.Actor, id, action, bundleID string) error {
+	o, err := m.begin(id, "app "+action, actor)
+	if err != nil {
+		return err
+	}
+	defer o.done()
+	am, _ := o.b.(backend.AppManager)
+	actx, cancel := step(ctx, m.Timeouts.AppAction)
+	defer cancel()
+	start := time.Now()
+	switch action {
+	case "launch":
+		err = o.b.Launch(actx, o.d, bundleID)
+	case "terminate", "uninstall":
+		if am == nil {
+			return ErrNotSupported{o.b.Name(), "app " + action}
+		}
+		if action == "terminate" {
+			err = am.Terminate(actx, o.d, bundleID)
+		} else {
+			err = am.Uninstall(actx, o.d, bundleID)
+			if err == nil {
+				m.touch(id, func(x *store.Session) { delete(x.Stats, "installed_fp") }) // the next run installs again
+			}
+		}
+	default:
+		return fmt.Errorf("unknown app action %q (launch, terminate, uninstall)", action)
+	}
+	err = stepErr(actx, "app_action", m.Timeouts.AppAction, err)
+	if err != nil {
+		o.l.Error("app "+action+" failed", "event", "app."+action, "ok", false, "bundle_id", bundleID, logx.Since(start), "err", err.Error())
+		return err
+	}
+	o.l.Info("app "+action, "event", "app."+action, "ok", true, "bundle_id", bundleID, logx.Since(start))
+	m.touch(id, nil)
+	return nil
+}
+
+// AppLog writes the app's log to w (following it while ctx lives when follow is set). It takes no operation lock:
+// reading a log never blocks a build.
+func (m *Manager) AppLog(ctx context.Context, id, bundleID string, lines int, follow bool, w io.Writer) error {
+	s, b, err := m.liveBackend(id)
+	if err != nil {
+		return err
+	}
+	al, ok := b.(backend.AppLogger)
+	if !ok {
+		return ErrNotSupported{b.Name(), "the app log"}
+	}
+	return al.AppLog(ctx, backend.Device{ID: s.Endpoints["device"]}, bundleID, lines, follow, w)
+}
+
+// LiveLink hands out an expiring link to the session's live screen (touch, keys, buttons); it is revoked at Down.
+func (m *Manager) LiveLink(ctx context.Context, actor store.Actor, id string) (backend.LiveLink, error) {
+	s, b, err := m.liveBackend(id)
+	if err != nil {
+		return backend.LiveLink{}, err
+	}
+	lv, ok := b.(backend.LiveViewer)
+	if !ok {
+		return backend.LiveLink{}, ErrNotSupported{b.Name(), "a live screen with touch"}
+	}
+	if err := lv.EnsureDeviceUI(ctx); err != nil {
+		return backend.LiveLink{}, err
+	}
+	d := backend.Device{ID: s.Endpoints["device"]}
+	// one live link per session at a time: the previous one ends when a new one is handed out
+	if err := lv.RevokeLinks(ctx, d, linkLabel(id)); err != nil {
+		logx.For("session").Warn("revoking the previous live link failed", "event", "live.revoke", "session_id", id, "err", err.Error())
+	}
+	link, err := lv.LiveLink(ctx, d, linkLabel(id), m.LinkTTL)
+	if err != nil {
+		return link, err
+	}
+	l, done := m.logger(s, actor)
+	defer done()
+	l.Info("live screen opened", "event", "live.link", "expires", link.Expires)
+	return link, nil
+}
+
+func linkLabel(id string) string { return "applab-" + id }
+
+// RecordStart starts a screen recording; RecordStop saves it into the session's recordings folder.
+func (m *Manager) RecordStart(ctx context.Context, actor store.Actor, id string, maxSecs int) error {
+	o, err := m.begin(id, "record start", actor)
+	if err != nil {
+		return err
+	}
+	defer o.done()
+	rec, ok := o.b.(backend.Recorder)
+	if !ok {
+		return ErrNotSupported{o.b.Name(), "screen recording"}
+	}
+	if err := rec.RecordStart(ctx, o.d, maxSecs); err != nil {
+		o.l.Error("recording failed", "event", "record.start", "ok", false, "err", err.Error())
+		return err
+	}
+	o.l.Info("recording started", "event", "record.start", "ok", true, "max_s", maxSecs)
+	m.touch(id, func(x *store.Session) { x.Stats["recording"] = time.Now().UTC().Format(time.RFC3339) })
+	return nil
+}
+
+func (m *Manager) RecordStop(ctx context.Context, actor store.Actor, id string) (string, error) {
+	o, err := m.begin(id, "record stop", actor)
+	if err != nil {
+		return "", err
+	}
+	defer o.done()
+	rec, ok := o.b.(backend.Recorder)
+	if !ok {
+		return "", ErrNotSupported{o.b.Name(), "screen recording"}
+	}
+	dir := filepath.Join(m.Store.Dir(id), "recordings")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", err
+	}
+	p := filepath.Join(dir, time.Now().UTC().Format("150405")+".mp4")
+	f, err := os.Create(p)
+	if err != nil {
+		return "", err
+	}
+	err = rec.RecordStop(ctx, o.d, f)
+	f.Close()
+	fi, _ := os.Stat(p)
+	if err != nil || fi == nil || fi.Size() == 0 {
+		_ = os.Remove(p)
+		if err == nil {
+			err = errors.New("the recording is empty")
+		}
+		o.l.Error("recording failed", "event", "record.stop", "ok", false, "err", err.Error())
+		return "", err
+	}
+	o.l.Info("recording saved", "event", "record.stop", "ok", true, "file", filepath.Base(p), "bytes", fi.Size())
+	m.touch(id, func(x *store.Session) { delete(x.Stats, "recording") })
+	return p, nil
+}
+
+// Down releases the device, revokes the session's live links and archives the session. It takes no operation lock,
+// so a session whose run hangs can still be closed.
+func (m *Manager) Down(ctx context.Context, actor store.Actor, id, reason string) error {
+	s, err := m.Store.Update(id, func(x *store.Session) error {
+		if !x.State.Live() {
+			return fmt.Errorf("session %s is already %s", id, x.State)
+		}
+		x.State, x.Worker = store.Closing, store.ThisWorker()
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	l, done := m.logger(s, actor)
+	defer done()
+	b, berr := m.Backend(s.Backend)
+	if dev := s.Endpoints["device"]; dev != "" && berr == nil {
+		d := backend.Device{ID: dev}
+		if lv, ok := b.(backend.LiveViewer); ok && lv.DeviceUI() != "" {
+			if err := lv.RevokeLinks(ctx, d, linkLabel(id)); err != nil {
+				l.Warn("revoking live links failed", "event", "live.revoke", "err", err.Error())
+			}
+		}
+		rctx, cancel := step(ctx, m.Timeouts.Release)
+		if err := stepErr(rctx, "release", m.Timeouts.Release, b.Release(rctx, d)); err != nil {
+			l.Warn("release failed", "event", "device.release", "err", err.Error())
+		}
+		cancel()
+	}
+	_, err = m.Store.Update(id, func(x *store.Session) error {
+		now := time.Now().UTC()
+		x.State, x.Closed, x.Reason = store.Closed, &now, reason
+		x.Stats["lifetime_ms"] = now.Sub(x.Created).Milliseconds()
+		return nil
+	})
+	l.Info("session closed", "event", "session.closed", "reason", reason)
+	return err
+}
+
+// Reap closes sessions whose process died while preparing or closing (older than maxAge), releasing their device.
+func (m *Manager) Reap(ctx context.Context, maxAge time.Duration) (int, error) {
+	stale, err := m.Store.Stale(maxAge)
+	if err != nil {
+		return 0, err
+	}
+	n := 0
+	for _, s := range stale {
+		why := "reaped: stuck in " + string(s.State)
+		if store.WorkerGone(s.Worker) {
+			why = fmt.Sprintf("reaped: the process that was %s it (%s) stopped", map[store.State]string{store.Preparing: "opening", store.Closing: "closing"}[s.State], s.Worker)
+		}
+		// Down refuses a session that is not live-and-idle; put it back to ready first so Down finishes the job
+		_, _ = m.Store.Update(s.ID, func(x *store.Session) error { x.State = store.Ready; return nil })
+		if err := m.Down(ctx, store.Actor{Kind: "system", Name: "reaper"}, s.ID, why); err != nil {
+			return n, err
+		}
+		n++
+	}
+	return n, nil
+}
+
+// CheckDevices compares live sessions with what their backends report: a ready session whose device stopped becomes
+// lost (and ready again if the device comes back), so nobody waits on a dead simulator. It returns the changes made.
+func (m *Manager) CheckDevices(ctx context.Context) ([]string, error) {
+	live, err := m.Store.List(true)
+	if err != nil {
+		return nil, err
+	}
+	states := map[string]map[string]backend.DeviceState{}
+	var changes []string
+	for _, s := range live {
+		if s.State != store.Ready && s.State != store.Lost {
+			continue
+		}
+		dev := s.Endpoints["device"]
+		if _, seen := states[s.Backend]; !seen {
+			states[s.Backend] = nil
+			if b, err := m.Backend(s.Backend); err == nil {
+				if dl, ok := b.(backend.DeviceLister); ok {
+					if ds, err := dl.Devices(ctx); err == nil {
+						states[s.Backend] = map[string]backend.DeviceState{}
+						for _, d := range ds {
+							states[s.Backend][d.ID] = d
+						}
+					}
+				}
+			}
+		}
+		known := states[s.Backend]
+		if known == nil {
+			continue // the backend cannot say (or did not answer): change nothing
+		}
+		d, ok := known[dev]
+		running := ok && d.Running
+		state := "missing"
+		if ok {
+			state = d.State
+		}
+		switch {
+		case s.State == store.Ready && !running:
+			m.setDeviceState(s, store.Lost, "device.lost", "device is "+state)
+			changes = append(changes, s.ID+": lost ("+state+")")
+		case s.State == store.Lost && running:
+			m.setDeviceState(s, store.Ready, "device.back", "device is running again")
+			changes = append(changes, s.ID+": ready again")
+		}
+	}
+	return changes, nil
+}
+
+func (m *Manager) setDeviceState(s *store.Session, to store.State, event, why string) {
+	from := s.State
+	x, err := m.Store.Update(s.ID, func(x *store.Session) error {
+		if x.State != from {
+			return errors.New("changed meanwhile")
+		}
+		x.State, x.Reason = to, ""
+		if to == store.Lost {
+			x.Reason = why
+		}
+		return nil
+	})
+	if err != nil {
+		return
+	}
+	l, done := m.logger(x, store.Actor{Kind: "system", Name: "device-check"})
+	defer done()
+	if to == store.Lost {
+		l.Warn("device stopped under the session", "event", event, "device", x.Endpoints["device"], "reason", why)
+	} else {
+		l.Info("device back", "event", event, "device", x.Endpoints["device"])
+	}
+}
+
+// Entry is one line of a session's timeline: an applab event or an agent's call through the backend's MCP server.
+type Entry struct {
+	Time   time.Time      `json:"ts"`
+	Source string         `json:"source"` // applab | mcp
+	Level  string         `json:"level"`
+	Event  string         `json:"event"`
+	Actor  string         `json:"actor,omitempty"`
+	Msg    string         `json:"msg,omitempty"`
+	OK     *bool          `json:"ok,omitempty"`
+	MS     int64          `json:"duration_ms,omitempty"`
+	Fields map[string]any `json:"fields,omitempty"`
+}
+
+// Timeline merges the session's events with the agent calls the backend audited for its device during its lifetime,
+// oldest first. An audit the backend cannot give is left out (the events still come).
+func (m *Manager) Timeline(ctx context.Context, id string) ([]Entry, error) {
+	s, err := m.Store.Get(id)
+	if err != nil {
+		return nil, err
+	}
+	out, err := m.events(id)
+	if err != nil {
+		return nil, err
+	}
+	// applab's own device tool calls are already events (tool.<name>, with the agent's name); the backend audits the
+	// same calls under applab's key, so those are left out: what remains is agents that went to the backend directly
+	mine := map[string][]time.Time{}
+	for _, e := range out {
+		if strings.HasPrefix(e.Event, "tool.") {
+			mine[strings.TrimPrefix(e.Event, "tool.")] = append(mine[strings.TrimPrefix(e.Event, "tool.")], e.Time)
+		}
+	}
+	isMine := func(tool string, t time.Time) bool {
+		for _, x := range mine[tool] {
+			if d := x.Sub(t); d > -5*time.Second && d < 5*time.Second {
+				return true
+			}
+		}
+		return false
+	}
+	if b, err := m.Backend(s.Backend); err == nil {
+		if au, ok := b.(backend.Auditor); ok {
+			if es, err := au.Audit(ctx); err == nil {
+				end := time.Now().UTC().Add(time.Minute)
+				if s.Closed != nil {
+					end = *s.Closed
+				}
+				for _, e := range es {
+					if e.Device != s.Endpoints["device"] || e.Time.Before(s.Created) || e.Time.After(end) || e.Tool == "" || isMine(e.Tool, e.Time) {
+						continue
+					}
+					lvl := "INFO"
+					if e.OK != nil && !*e.OK {
+						lvl = "ERROR"
+					}
+					out = append(out, Entry{Time: e.Time, Source: "mcp", Level: lvl, Event: "mcp." + e.Tool, Actor: "agent:" + e.Who,
+						OK: e.OK, MS: e.MS, Fields: map[string]any{"mcp_session": e.Session, "scope": e.Scope}})
+				}
+			}
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].Time.Before(out[j].Time) })
+	return out, nil
+}
+
+func (m *Manager) events(id string) ([]Entry, error) {
+	b, err := os.ReadFile(filepath.Join(m.Store.Dir(id), "events.jsonl"))
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return []Entry{}, nil
+		}
+		return nil, err
+	}
+	out := []Entry{}
+	for _, line := range bytes.Split(b, []byte("\n")) {
+		var raw map[string]any
+		if json.Unmarshal(line, &raw) != nil {
+			continue
+		}
+		e := Entry{Source: "applab", Fields: map[string]any{}}
+		for k, v := range raw {
+			switch k {
+			case "ts":
+				e.Time, _ = time.Parse(time.RFC3339Nano, fmt.Sprint(v))
+			case "level":
+				e.Level = fmt.Sprint(v)
+			case "event":
+				e.Event = fmt.Sprint(v)
+			case "actor":
+				e.Actor = fmt.Sprint(v)
+			case "msg":
+				e.Msg = fmt.Sprint(v)
+			case "duration_ms":
+				if f, ok := v.(float64); ok {
+					e.MS = int64(f)
+				}
+			case "ok":
+				if bv, ok := v.(bool); ok {
+					e.OK = &bv
+				}
+			case "component", "session_id":
+			default:
+				e.Fields[k] = v
+			}
+		}
+		out = append(out, e)
+	}
+	return out, nil
+}
+
+func (m *Manager) live(id string) (*store.Session, error) {
+	s, err := m.Store.Get(id)
+	if err != nil {
+		return nil, err
+	}
+	switch s.State {
+	case store.Ready:
+		return s, nil
+	case store.Lost:
+		return nil, fmt.Errorf("session %s lost its device (%s): close it and open a new one", id, s.Reason)
+	}
+	return nil, fmt.Errorf("session %s is %s, not ready", id, s.State)
+}
+
+func (m *Manager) liveBackend(id string) (*store.Session, backend.Backend, error) {
+	s, err := m.live(id)
+	if err != nil {
+		return nil, nil, err
+	}
+	b, err := m.Backend(s.Backend)
+	return s, b, err
+}
+
+func (m *Manager) fail(s *store.Session, l *slog.Logger, stepName string, err error) error {
+	l.Error("session failed", "event", "session.failed", "step", stepName, "err", err.Error())
+	_, _ = m.Store.Update(s.ID, func(x *store.Session) error {
+		now := time.Now().UTC()
+		x.State, x.Reason, x.Closed = store.Failed, stepName+": "+err.Error(), &now
+		return nil
+	})
+	if b, berr := m.Backend(s.Backend); berr == nil {
+		if dev := s.Endpoints["device"]; dev != "" {
+			// a failed session must not keep its device: release it now (best effort)
+			rctx, cancel := context.WithTimeout(context.Background(), m.Timeouts.Release+time.Minute)
+			if rerr := b.Release(rctx, backend.Device{ID: dev}); rerr != nil {
+				l.Warn("release after failure failed", "event", "device.release", "err", rerr.Error())
+			}
+			cancel()
+		}
+	}
+	return fmt.Errorf("%s: %w", stepName, err)
+}
+
+func toInt(v any) int {
+	switch n := v.(type) {
+	case float64:
+		return int(n)
+	case int:
+		return n
+	}
+	return 0
+}
+
+// Exec runs one shell command in the session's backend (the panel's command box); the command and its exit code are
+// recorded in the session's timeline under the actor.
+func (m *Manager) Exec(ctx context.Context, actor store.Actor, id, cmd string, w io.Writer) (int, error) {
+	o, err := m.begin(id, "exec", actor)
+	if err != nil {
+		return -1, err
+	}
+	defer o.done()
+	start := time.Now()
+	code, err := o.b.Exec(ctx, cmd, w)
+	if err != nil {
+		o.l.Error("command failed", "event", "exec", "ok", false, "cmd", cmd, "err", err.Error(), logx.Since(start))
+		return code, err
+	}
+	o.l.Info("command run", "event", "exec", "ok", code == 0, "cmd", cmd, "exit", code, logx.Since(start))
+	m.touch(id, nil)
+	return code, nil
+}
+
+// DeviceTools lists the device tools the session's backend offers through its own MCP server (none: ErrNotSupported).
+func (m *Manager) DeviceTools(ctx context.Context, backendName string) ([]backend.ToolDef, error) {
+	b, err := m.Backend(backendName)
+	if err != nil {
+		return nil, err
+	}
+	dt, ok := b.(backend.DeviceTools)
+	if !ok {
+		return nil, ErrNotSupported{b.Name(), "device tools (tap, type, snapshot)"}
+	}
+	return dt.DeviceTools(ctx)
+}
+
+// CallDeviceTool runs a backend device tool on the session's own device and records it in the session's timeline
+// (tool, actor, duration, ok). It takes no operation lock: an agent may read or tap the screen while a build runs.
+func (m *Manager) CallDeviceTool(ctx context.Context, actor store.Actor, id, tool string, args map[string]any) (json.RawMessage, error) {
+	s, b, err := m.liveBackend(id)
+	if err != nil {
+		return nil, err
+	}
+	dt, ok := b.(backend.DeviceTools)
+	if !ok {
+		return nil, ErrNotSupported{b.Name(), "device tools (tap, type, snapshot)"}
+	}
+	l, done := m.logger(s, actor)
+	defer done()
+	start := time.Now()
+	r, err := dt.CallDeviceTool(ctx, backend.Device{ID: s.Endpoints["device"]}, tool, args)
+	isErr := false
+	if err == nil {
+		var res struct {
+			IsError bool `json:"isError"`
+		}
+		_ = json.Unmarshal(r, &res)
+		isErr = res.IsError
+	}
+	summary := summarizeArgs(args)
+	if err != nil {
+		l.Error("device tool failed", "event", "tool."+tool, "ok", false, "args", summary, logx.Since(start), "err", err.Error())
+		return nil, err
+	}
+	l.Info("device tool", "event", "tool."+tool, "ok", !isErr, "args", summary, logx.Since(start))
+	m.touch(id, func(x *store.Session) { x.Stats["tool_calls"] = toInt(x.Stats["tool_calls"]) + 1 })
+	return r, nil
+}
+
+// summarizeArgs keeps a tool call's arguments readable in the timeline: short values as they are, long ones cut
+// (text typed into a field stays visible; a pasted file does not flood the log).
+func summarizeArgs(args map[string]any) string {
+	keys := make([]string, 0, len(args))
+	for k := range args {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	var parts []string
+	for _, k := range keys {
+		v := fmt.Sprint(args[k])
+		if b, err := json.Marshal(args[k]); err == nil {
+			v = string(b)
+		}
+		if len(v) > 80 {
+			v = v[:80] + "…"
+		}
+		parts = append(parts, k+"="+v)
+	}
+	return strings.Join(parts, " ")
+}

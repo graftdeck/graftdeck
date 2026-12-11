@@ -1,0 +1,448 @@
+// Package config loads applab's single configuration: built-in defaults, then a JSON file, then APPLAB_* environment
+// overrides. Nothing else in applab hard-codes a version, path, port or limit; every package reads it from here.
+package config
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// Component pins one piece of the toolchain image: its version, where it comes from and its checksum.
+type Component struct {
+	Version string `json:"version"`
+	URL     string `json:"url,omitempty"`    // may contain {version}
+	SHA256  string `json:"sha256,omitempty"` // empty = not checked (warned by doctor)
+}
+
+// Config is the whole of applab's settings. Field names are the JSON keys; env overrides use
+// APPLAB_<SECTION>_<FIELD> in upper case (APPLAB_PANEL_LISTEN, APPLAB_SESSION_CPUS, ...).
+type Config struct {
+	Name string `json:"name"` // product/CLI name shown in the UI and logs (working title, changeable)
+
+	Paths struct {
+		Home     string `json:"home"`     // state root; everything below defaults to it
+		Xcodes   string `json:"xcodes"`   // drop Xcode_*.xip files here
+		Cache    string `json:"cache"`    // prepared Apple parts per Xcode build (never shipped)
+		Sessions string `json:"sessions"` // live and archived sessions
+		Logs     string `json:"logs"`     // applab's own logs
+		Projects string `json:"projects"` // default project root mounted into sessions
+	} `json:"paths"`
+
+	Engine struct {
+		Runtime  string   `json:"runtime"`  // docker | nerdctl | podman
+		Platform string   `json:"platform"` // linux/amd64 (x86sim is x86-64 only)
+		Image    string   `json:"image"`    // toolchain image name, tag = versions.x86sim
+		Security []string `json:"security_opts"`
+	} `json:"engine"`
+
+	Versions struct {
+		Base             Component `json:"base"` // container base image (ubuntu:24.04 under Rosetta, see docs)
+		X86Sim           Component `json:"x86sim"`
+		Swift            Component `json:"swift"`
+		LibPlist         Component `json:"libplist"`
+		LibIMDGlue       Component `json:"libimobiledevice_glue"`
+		LibUSBMuxd       Component `json:"libusbmuxd"`
+		LibTatsu         Component `json:"libtatsu"`
+		LibIMobileDevice Component `json:"libimobiledevice"`
+	} `json:"versions"`
+
+	Session struct {
+		DefaultXcode  string `json:"default_xcode"`  // e.g. "27.2"; empty = newest ready
+		DefaultDevice string `json:"default_device"` // e.g. "iPhone 17 Pro"
+		CPUs          string `json:"cpus"`           // per-session CPU limit (container --cpus)
+		Memory        string `json:"memory"`         // per-session memory limit (container --memory)
+		IdleTimeout   string `json:"idle_timeout"`   // reap sessions idle this long (Go duration)
+		MaxLifetime   string `json:"max_lifetime"`
+		MaxConcurrent int    `json:"max_concurrent"`
+		WarmPool      int    `json:"warm_pool"` // sessions kept booted and ready per default Xcode
+		// Deadlines of one step each (Go durations): a step past its deadline fails the run with that step named,
+		// instead of hanging (an install or launch on a dead simulator otherwise waits for ever).
+		Timeouts struct {
+			Sync       string `json:"sync"`
+			Build      string `json:"build"`
+			Install    string `json:"install"`
+			Launch     string `json:"launch"`
+			Screenshot string `json:"screenshot"`
+			AppAction  string `json:"app_action"` // list, terminate, uninstall an app
+			Release    string `json:"release"`
+		} `json:"timeouts"`
+		// DeviceCheck: how often a live session's device is checked (Go duration); a session whose device stopped
+		// is marked lost, so neither an agent nor the panel waits on it.
+		DeviceCheck string `json:"device_check"`
+	} `json:"session"`
+
+	// Backend selects and configures the machine that runs Apple's tools (see internal/backend).
+	Backend struct {
+		Kind string `json:"kind"` // the default for new sessions: xnulinux | x86sim
+		// Enabled: every backend this installation runs (sessions pick one; the panel shows all). Default: [kind].
+		Enabled  []string `json:"enabled"`
+		XNULinux struct {
+			Host    string `json:"host"`     // hosted macOS address on the Linux host's xnu0 network
+			User    string `json:"user"`     // SSH user in the hosted macOS
+			KeyFile string `json:"key_file"` // SSH private key
+			Jump    string `json:"jump"`     // optional ssh -J hop (applab outside the Linux host)
+			// SSHOptions: extra ssh arguments, e.g. ["-F", "<lima>/xnuhost/ssh.config"] so Jump can name a Lima VM
+			SSHOptions []string `json:"ssh_options"`
+			// The Linux host that runs the hosted macOS: its ssh target (default: jump), xnulinux's configuration file,
+			// its tools/hosted folder (fb2png.py draws the screen) and its systemd unit ("" when it runs without one).
+			LinuxHost string `json:"linux_host"`
+			ConfFile  string `json:"conf_file"`
+			ToolsDir  string `json:"tools_dir"`
+			Service   string `json:"service"`
+			Workspace string `json:"workspace"` // session workspaces inside the hosted macOS
+			// StderrIgnore: regular expressions for stderr lines left out of error messages (lines every Metal
+			// client prints in the hosted macOS would otherwise push the real error out of the message)
+			StderrIgnore []string `json:"stderr_ignore"`
+		} `json:"xnulinux"`
+		X86Sim struct {
+			Command   []string `json:"command"`   // argv that runs x86sim (host or container)
+			Shell     []string `json:"shell"`     // argv prefix that runs a shell command next to x86sim
+			Workspace string   `json:"workspace"` // session workspaces as x86sim sees them
+			BootWait  string   `json:"boot_wait"` // how long `x86sim start --wait` may take (Go duration)
+			// ShellBin: x86sim as the shell (above) finds it. Boot and Build run through the shell with their output in a
+			// file, so a process left running (under FEX: a FEXServer holding the caller's pipes, issue #21) cannot keep
+			// the call from returning.
+			ShellBin string `json:"shell_bin"`
+			// DenyTools: x86sim MCP device tools applab does not pass on to agents (host-level or destructive ones, and
+			// x86sim's own build pipeline: agents build with applab's session_run so the timeline stays whole).
+			DenyTools []string `json:"deny_tools"`
+			// LaunchArgs: `x86sim launch` options (default: replace a running copy, record the app's os_log).
+			LaunchArgs []string `json:"launch_args"`
+			// Serve: x86sim's own server (live screen, touch, keys, MCP for agents, the audit of agent calls).
+			Serve struct {
+				URL        string `json:"url"`         // where applab reaches it, e.g. http://127.0.0.1:7381
+				Listen     string `json:"listen"`      // where x86sim serve listens on its side (started by applab if down)
+				TokensFile string `json:"tokens_file"` // x86sim's serve-tokens.json as the shell sees it
+				LinkTTL    string `json:"link_ttl"`    // lifetime of a per-session screen link (Go duration)
+				LogFile    string `json:"log_file"`    // x86sim serve's output, as the shell sees it
+			} `json:"serve"`
+		} `json:"x86sim"`
+	} `json:"backend"`
+
+	Retention struct {
+		ArchiveDays  int `json:"archive_days"` // closed sessions kept this long
+		MaxArchiveGB int `json:"max_archive_gb"`
+	} `json:"retention"`
+
+	Panel struct {
+		Listen    string `json:"listen"`     // e.g. 127.0.0.1:7390
+		TokenFile string `json:"token_file"` // bearer/cookie token for the panel and the MCP proxy
+		// PublicURL: the panel's address as browsers open it (default http://<listen>); used for the Origin check of
+		// actions and as the only page allowed to frame the device screen.
+		PublicURL string `json:"public_url"`
+		// DeviceListen: the relay to the backend's device UI (live screen, touch, MCP), e.g. 127.0.0.1:7391; empty
+		// = no relay. DevicePublicURL: its address as browsers open it (default http://<device_listen>).
+		DeviceListen    string `json:"device_listen"`
+		DevicePublicURL string `json:"device_public_url"`
+		// AllowExec: a command box in the panel that runs shell commands in the backend. Off by default.
+		AllowExec bool `json:"allow_exec"`
+		// Refresh: how often the page polls lists and metrics (Go duration).
+		Refresh string `json:"refresh"`
+	} `json:"panel"`
+
+	// Agents: tokens the owner gives agents for applab's MCP (panel > Agents).
+	Agents struct {
+		MaxTTLDays int `json:"max_ttl_days"` // longest lifetime of an agent token
+	} `json:"agents"`
+
+	Log struct {
+		Level  string `json:"level"`  // debug | info | warn | error
+		Format string `json:"format"` // json | text
+	} `json:"log"`
+}
+
+// Default returns the built-in defaults; a config file only needs the keys it changes.
+func Default() Config {
+	var c Config
+	c.Name = "applab"
+	home := os.Getenv("APPLAB_HOME")
+	if home == "" {
+		if h, err := os.UserHomeDir(); err == nil {
+			home = filepath.Join(h, ".applab")
+		}
+	}
+	c.Paths.Home = home
+	c.Engine.Runtime = "docker"
+	c.Engine.Platform = "linux/amd64"
+	c.Engine.Image = "applab/toolchain"
+	c.Engine.Security = []string{"seccomp=unconfined", "apparmor=unconfined"}
+	c.Versions.Base = Component{Version: "ubuntu:24.04"}
+	c.Versions.X86Sim = Component{Version: "0.12.6", URL: "https://github.com/x86sim/x86sim/releases/download/v{version}/x86sim-{version}-x86_64.AppImage"}
+	c.Versions.Swift = Component{Version: "6.4.3"}
+	c.Versions.LibPlist = Component{Version: "2.7.0", URL: "https://github.com/libimobiledevice/libplist/releases/download/{version}/libplist-{version}.tar.bz2"}
+	c.Versions.LibIMDGlue = Component{Version: "1.3.2", URL: "https://github.com/libimobiledevice/libimobiledevice-glue/releases/download/{version}/libimobiledevice-glue-{version}.tar.bz2"}
+	c.Versions.LibUSBMuxd = Component{Version: "2.1.0", URL: "https://github.com/libimobiledevice/libusbmuxd/releases/download/{version}/libusbmuxd-{version}.tar.bz2"}
+	c.Versions.LibTatsu = Component{Version: "1.0.5", URL: "https://github.com/libimobiledevice/libtatsu/releases/download/{version}/libtatsu-{version}.tar.bz2"}
+	c.Versions.LibIMobileDevice = Component{Version: "1.4.0", URL: "https://github.com/libimobiledevice/libimobiledevice/releases/download/{version}/libimobiledevice-{version}.tar.bz2"}
+	c.Session.DefaultDevice = "iPhone 17 Pro"
+	c.Session.CPUs = "4"
+	c.Session.Memory = "12g"
+	c.Session.IdleTimeout = "2h"
+	c.Session.MaxLifetime = "12h"
+	c.Session.MaxConcurrent = 2
+	c.Session.Timeouts.Sync = "5m"
+	c.Session.Timeouts.Build = "45m"
+	c.Session.Timeouts.Install = "5m"
+	c.Session.Timeouts.Launch = "3m"
+	c.Session.Timeouts.Screenshot = "1m"
+	c.Session.Timeouts.AppAction = "2m"
+	c.Session.Timeouts.Release = "5m"
+	c.Session.DeviceCheck = "15s"
+	c.Backend.Kind = "xnulinux"
+	c.Backend.XNULinux.Host = "192.168.77.37"
+	c.Backend.XNULinux.User = "root"
+	c.Backend.XNULinux.Workspace = "/var/root/applab/sessions"
+	c.Backend.XNULinux.StderrIgnore = []string{`^XnuCpuMetal: `, `^metal2vulkan: `}
+	c.Backend.XNULinux.ConfFile = "/etc/xnulinux.conf"
+	c.Backend.XNULinux.ToolsDir = "/usr/share/xnulinux/tools/hosted"
+	c.Backend.XNULinux.Service = "xnulinux"
+	c.Backend.X86Sim.Command = []string{"x86sim"}
+	c.Backend.X86Sim.ShellBin = "x86sim"
+	c.Backend.X86Sim.Shell = []string{"bash", "-c"}
+	c.Backend.X86Sim.Workspace = "/tmp/applab/sessions"
+	c.Backend.X86Sim.BootWait = "30m"
+	c.Backend.X86Sim.DenyTools = []string{"sim_start", "sim_stop", "sim_restart", "sim_erase", "sim_clone", "sim_delete", "sim_upgrade",
+		"sim_fidelity", "sim_gpu", "sim_translator", "sim_pair", "feature_set", "features_preset", "share_start", "share_link",
+		"phone_park", "phone_release", "dev_build", "dev_run"}
+	c.Backend.X86Sim.LaunchArgs = []string{"--terminate-running-process", "--oslog"}
+	c.Backend.X86Sim.Serve.Listen = "0.0.0.0:7380"
+	c.Backend.X86Sim.Serve.TokensFile = "~/.config/x86sim/serve-tokens.json"
+	c.Backend.X86Sim.Serve.LinkTTL = "2h"
+	c.Backend.X86Sim.Serve.LogFile = "~/.local/state/x86sim/applab-serve.log"
+	c.Retention.ArchiveDays = 30
+	c.Retention.MaxArchiveGB = 50
+	c.Panel.Listen = "127.0.0.1:7390"
+	c.Panel.Refresh = "5s"
+	c.Agents.MaxTTLDays = 30
+	c.Log.Level = "info"
+	c.Log.Format = "json"
+	return c
+}
+
+// Load reads defaults, then the file (if any), then env overrides, fills derived paths and validates.
+// The file is the first that exists of: explicit path, $APPLAB_CONFIG, <home>/applab.json.
+func Load(path string) (Config, string, error) {
+	c := Default()
+	path = Path(path)
+	b, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		c, err := Parse(nil)
+		return c, "", err
+	} else if err != nil {
+		return c, path, err
+	}
+	c, err = Parse(b)
+	if err != nil {
+		return c, path, fmt.Errorf("config %s: %w", path, err)
+	}
+	return c, path, nil
+}
+
+// Path is the config file Load reads when given no explicit path (it may not exist yet).
+func Path(explicit string) string {
+	if explicit != "" {
+		return explicit
+	}
+	if p := os.Getenv("APPLAB_CONFIG"); p != "" {
+		return p
+	}
+	return filepath.Join(Default().Paths.Home, "applab.json")
+}
+
+// Parse builds the effective configuration from a config file's bytes (nil = none): defaults, the file, APPLAB_*
+// environment overrides, derived paths, then validation. The panel's settings page saves only what Parse accepts.
+func Parse(file []byte) (Config, error) {
+	c := Default()
+	if len(file) > 0 {
+		dec := json.NewDecoder(strings.NewReader(string(stripComments(file))))
+		dec.DisallowUnknownFields() // a misspelt key is an error, not a setting silently ignored
+		if err := dec.Decode(&c); err != nil {
+			return c, err
+		}
+	}
+	if err := applyEnv(reflect.ValueOf(&c).Elem(), "APPLAB"); err != nil {
+		return c, err
+	}
+	c.fillPaths()
+	return c, c.Validate()
+}
+
+// Save writes a config file atomically after checking it with Parse; the previous file is kept as <path>.bak.
+func Save(path string, file []byte) (Config, error) {
+	c, err := Parse(file)
+	if err != nil {
+		return c, err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return c, err
+	}
+	if old, err := os.ReadFile(path); err == nil {
+		if err := os.WriteFile(path+".bak", old, 0o600); err != nil {
+			return c, err
+		}
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, file, 0o600); err != nil {
+		return c, err
+	}
+	return c, os.Rename(tmp, path)
+}
+
+// expandHome turns a leading "~/" into the user's home directory.
+func expandHome(p string) string {
+	if strings.HasPrefix(p, "~/") || p == "~" {
+		if h, err := os.UserHomeDir(); err == nil {
+			return filepath.Join(h, strings.TrimPrefix(p, "~"))
+		}
+	}
+	return p
+}
+
+func (c *Config) fillPaths() {
+	for _, p := range []*string{&c.Paths.Home, &c.Paths.Xcodes, &c.Paths.Cache, &c.Paths.Sessions, &c.Paths.Logs,
+		&c.Paths.Projects, &c.Panel.TokenFile, &c.Backend.XNULinux.KeyFile} {
+		*p = expandHome(*p)
+	}
+	def := func(p *string, sub string) {
+		if *p == "" {
+			*p = filepath.Join(c.Paths.Home, sub)
+		}
+	}
+	def(&c.Paths.Xcodes, "xcodes")
+	def(&c.Paths.Cache, "cache")
+	def(&c.Paths.Sessions, "sessions")
+	def(&c.Paths.Logs, "logs")
+	def(&c.Paths.Projects, "projects")
+	def(&c.Panel.TokenFile, "panel.token")
+	if c.Panel.PublicURL == "" {
+		c.Panel.PublicURL = "http://" + c.Panel.Listen
+	}
+	if c.Panel.DevicePublicURL == "" && c.Panel.DeviceListen != "" {
+		c.Panel.DevicePublicURL = "http://" + c.Panel.DeviceListen
+	}
+	c.Panel.PublicURL = strings.TrimRight(c.Panel.PublicURL, "/")
+	if len(c.Backend.Enabled) == 0 {
+		c.Backend.Enabled = []string{c.Backend.Kind}
+	}
+	c.Panel.DevicePublicURL = strings.TrimRight(c.Panel.DevicePublicURL, "/")
+}
+
+// Validate reports settings that would fail later, in one message.
+func (c Config) Validate() error {
+	var errs []string
+	if c.Paths.Home == "" {
+		errs = append(errs, "paths.home is empty (set APPLAB_HOME)")
+	}
+	switch c.Engine.Runtime {
+	case "docker", "nerdctl", "podman":
+	default:
+		errs = append(errs, fmt.Sprintf("engine.runtime %q: use docker, nerdctl or podman", c.Engine.Runtime))
+	}
+	known := map[string]bool{"xnulinux": true, "x86sim": true}
+	if !known[c.Backend.Kind] {
+		errs = append(errs, fmt.Sprintf("backend.kind %q: use xnulinux or x86sim", c.Backend.Kind))
+	}
+	kindOn := false
+	for _, b := range c.Backend.Enabled {
+		if !known[b] {
+			errs = append(errs, fmt.Sprintf("backend.enabled: %q is not a backend (xnulinux, x86sim)", b))
+		}
+		kindOn = kindOn || b == c.Backend.Kind
+	}
+	if !kindOn {
+		errs = append(errs, fmt.Sprintf("backend.kind %q must be one of backend.enabled %v", c.Backend.Kind, c.Backend.Enabled))
+	}
+	if c.Versions.X86Sim.Version == "" {
+		errs = append(errs, "versions.x86sim.version is empty")
+	}
+	if c.Session.MaxConcurrent < 1 {
+		errs = append(errs, "session.max_concurrent must be ≥ 1")
+	}
+	for name, d := range map[string]string{"session.idle_timeout": c.Session.IdleTimeout, "session.device_check": c.Session.DeviceCheck,
+		"session.timeouts.sync": c.Session.Timeouts.Sync, "session.timeouts.build": c.Session.Timeouts.Build,
+		"session.timeouts.install": c.Session.Timeouts.Install, "session.timeouts.launch": c.Session.Timeouts.Launch,
+		"session.timeouts.screenshot": c.Session.Timeouts.Screenshot, "session.timeouts.app_action": c.Session.Timeouts.AppAction,
+		"session.timeouts.release": c.Session.Timeouts.Release, "panel.refresh": c.Panel.Refresh,
+		"backend.x86sim.serve.link_ttl": c.Backend.X86Sim.Serve.LinkTTL} {
+		if _, err := time.ParseDuration(d); err != nil {
+			errs = append(errs, fmt.Sprintf("%s %q is not a duration (e.g. 90s, 5m, 2h)", name, d))
+		}
+	}
+	if len(errs) > 0 {
+		return errors.New("invalid config: " + strings.Join(errs, "; "))
+	}
+	return nil
+}
+
+// URL expands {version} in a component's URL.
+func (x Component) Expand() string { return strings.ReplaceAll(x.URL, "{version}", x.Version) }
+
+// stripComments removes whole-line // comments so the JSON file can be documented.
+func stripComments(b []byte) []byte {
+	var out []string
+	for _, l := range strings.Split(string(b), "\n") {
+		if strings.HasPrefix(strings.TrimSpace(l), "//") {
+			continue
+		}
+		out = append(out, l)
+	}
+	return []byte(strings.Join(out, "\n"))
+}
+
+// applyEnv walks the struct and sets string/int/[]string fields from PREFIX_SECTION_FIELD variables.
+func applyEnv(v reflect.Value, prefix string) error {
+	t := v.Type()
+	for i := 0; i < t.NumField(); i++ {
+		f := t.Field(i)
+		key := strings.Split(f.Tag.Get("json"), ",")[0]
+		if key == "" || key == "-" {
+			continue
+		}
+		name := prefix + "_" + strings.ToUpper(key)
+		fv := v.Field(i)
+		switch fv.Kind() {
+		case reflect.Struct:
+			if err := applyEnv(fv, name); err != nil {
+				return err
+			}
+		case reflect.String:
+			if s, ok := os.LookupEnv(name); ok {
+				fv.SetString(s)
+			}
+		case reflect.Bool:
+			if s, ok := os.LookupEnv(name); ok {
+				b, err := strconv.ParseBool(s)
+				if err != nil {
+					return fmt.Errorf("%s=%q: %w", name, s, err)
+				}
+				fv.SetBool(b)
+			}
+		case reflect.Int:
+			if s, ok := os.LookupEnv(name); ok {
+				n, err := strconv.Atoi(s)
+				if err != nil {
+					return fmt.Errorf("%s=%q: %w", name, s, err)
+				}
+				fv.SetInt(int64(n))
+			}
+		case reflect.Slice:
+			if s, ok := os.LookupEnv(name); ok && fv.Type().Elem().Kind() == reflect.String {
+				fv.Set(reflect.ValueOf(strings.Split(s, ",")))
+			}
+		}
+	}
+	return nil
+}
+
+// Dur parses a duration this config already validated; a zero means "no deadline".
+func Dur(s string) time.Duration {
+	d, _ := time.ParseDuration(s)
+	return d
+}

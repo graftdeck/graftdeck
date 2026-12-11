@@ -1,0 +1,323 @@
+package backend
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+)
+
+// ToolDef is one device tool a backend's MCP server offers (name, description, JSON schema of its arguments).
+type ToolDef struct {
+	Name        string          `json:"name"`
+	Description string          `json:"description"`
+	InputSchema json.RawMessage `json:"inputSchema"`
+	Annotations json.RawMessage `json:"annotations,omitempty"`
+}
+
+// DeviceTools is a backend whose own MCP server drives devices (snapshot, tap, type, swipe, app logs, ...). applab
+// offers those tools to agents through its own MCP endpoint, bound to the agent's session: the agent names a session,
+// applab fills in the device, so an agent never holds the backend's tokens and can only reach its own device.
+type DeviceTools interface {
+	DeviceTools(ctx context.Context) ([]ToolDef, error)
+	// CallDeviceTool calls a tool on device d and returns the MCP result object (content list, isError).
+	CallDeviceTool(ctx context.Context, d Device, name string, args map[string]any) (json.RawMessage, error)
+}
+
+// mcpClient speaks MCP's Streamable HTTP to x86sim serve's /mcp with the control token.
+type mcpClient struct {
+	mu      sync.Mutex
+	session string
+	nextID  int
+	tools   []ToolDef
+	toolsAt time.Time
+}
+
+func (x *X86Sim) mcp() *mcpClient {
+	x.mcpOnce.Do(func() { x.mcpc = &mcpClient{} })
+	return x.mcpc
+}
+
+// rpc posts one JSON-RPC message; answers may come as JSON or as an event stream (x86sim streams progress, then the
+// result). A notification (id < 0) expects no answer.
+func (x *X86Sim) rpc(ctx context.Context, method string, params any, id int) (json.RawMessage, error) {
+	s, err := x.serve()
+	if err != nil {
+		return nil, err
+	}
+	c := x.mcp()
+	msg := map[string]any{"jsonrpc": "2.0", "method": method}
+	if params != nil {
+		msg["params"] = params
+	}
+	if id >= 0 {
+		msg["id"] = id
+	}
+	body, _ := json.Marshal(msg)
+	for attempt := 0; attempt < 2; attempt++ {
+		tok, err := x.serveToken(ctx, attempt > 0)
+		if err != nil {
+			return nil, err
+		}
+		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(s.URL, "/")+"/mcp", bytes.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+tok)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json, text/event-stream")
+		req.Header.Set("User-Agent", "applab")
+		c.mu.Lock()
+		if c.session != "" && method != "initialize" {
+			req.Header.Set("Mcp-Session-Id", c.session)
+		}
+		c.mu.Unlock()
+		resp, err := (&http.Client{}).Do(req) // no client timeout: long tools (wait_for, batch) run under ctx
+		if err != nil {
+			return nil, fmt.Errorf("x86sim MCP %s: %w", method, err)
+		}
+		if resp.StatusCode == http.StatusUnauthorized && attempt == 0 {
+			resp.Body.Close()
+			continue
+		}
+		if sid := resp.Header.Get("Mcp-Session-Id"); sid != "" {
+			c.mu.Lock()
+			c.session = sid
+			c.mu.Unlock()
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode == http.StatusNotFound && method != "initialize" {
+			return nil, errSessionGone
+		}
+		if resp.StatusCode/100 != 2 {
+			b, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+			return nil, fmt.Errorf("x86sim MCP %s: %d %s", method, resp.StatusCode, truncate(strings.TrimSpace(string(b)), 300))
+		}
+		if id < 0 {
+			return nil, nil
+		}
+		return readRPCResult(resp, id)
+	}
+	return nil, fmt.Errorf("x86sim MCP %s: token refused", method)
+}
+
+var errSessionGone = errors.New("x86sim MCP session expired")
+
+// readRPCResult finds the answer with the request's id in a JSON body or an event stream.
+func readRPCResult(resp *http.Response, id int) (json.RawMessage, error) {
+	type answer struct {
+		ID     *int            `json:"id"`
+		Result json.RawMessage `json:"result"`
+		Error  *struct {
+			Code    int    `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	pick := func(b []byte) (json.RawMessage, bool, error) {
+		var a answer
+		if json.Unmarshal(b, &a) != nil || a.ID == nil || *a.ID != id {
+			return nil, false, nil
+		}
+		if a.Error != nil {
+			return nil, true, fmt.Errorf("x86sim MCP error %d: %s", a.Error.Code, a.Error.Message)
+		}
+		return a.Result, true, nil
+	}
+	if !strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream") {
+		b, err := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
+		if err != nil {
+			return nil, err
+		}
+		r, ok, err := pick(b)
+		if !ok && err == nil {
+			err = errors.New("x86sim MCP: no answer for the request")
+		}
+		return r, err
+	}
+	sc := bufio.NewScanner(resp.Body)
+	sc.Buffer(make([]byte, 1<<20), 64<<20) // screenshots come back as base64 inside one event
+	var data bytes.Buffer
+	for sc.Scan() {
+		line := sc.Text()
+		switch {
+		case strings.HasPrefix(line, "data:"):
+			data.WriteString(strings.TrimPrefix(strings.TrimPrefix(line, "data:"), " "))
+		case line == "":
+			if data.Len() > 0 {
+				if r, ok, err := pick(data.Bytes()); ok {
+					return r, err
+				}
+				data.Reset()
+			}
+		}
+	}
+	if data.Len() > 0 {
+		if r, ok, err := pick(data.Bytes()); ok {
+			return r, err
+		}
+	}
+	if err := sc.Err(); err != nil {
+		return nil, err
+	}
+	return nil, errors.New("x86sim MCP: the stream ended without an answer")
+}
+
+func (x *X86Sim) mcpInit(ctx context.Context) error {
+	c := x.mcp()
+	c.mu.Lock()
+	ready := c.session != ""
+	c.mu.Unlock()
+	if ready {
+		return nil
+	}
+	params := map[string]any{"protocolVersion": "2025-06-18", "capabilities": map[string]any{},
+		"clientInfo": map[string]any{"name": "applab", "version": "1"}}
+	if _, err := x.rpc(ctx, "initialize", params, x.nextID()); err != nil {
+		return err
+	}
+	_, err := x.rpc(ctx, "notifications/initialized", nil, -1)
+	return err
+}
+
+func (x *X86Sim) nextID() int {
+	c := x.mcp()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.nextID++
+	return c.nextID
+}
+
+// call runs one request, starting a new MCP session once if x86sim forgot the old one (serve restarted).
+func (x *X86Sim) mcpCall(ctx context.Context, method string, params any) (json.RawMessage, error) {
+	for attempt := 0; attempt < 2; attempt++ {
+		if err := x.mcpInit(ctx); err != nil {
+			return nil, err
+		}
+		r, err := x.rpc(ctx, method, params, x.nextID())
+		if errors.Is(err, errSessionGone) && attempt == 0 {
+			c := x.mcp()
+			c.mu.Lock()
+			c.session = ""
+			c.mu.Unlock()
+			continue
+		}
+		return r, err
+	}
+	return nil, errSessionGone
+}
+
+// DeviceTools lists x86sim's tools that act on one device (they take `phone`), without those in DenyTools (host
+// level or destructive ones applab does itself: start, stop, erase, delete, sharing, its own build pipeline).
+func (x *X86Sim) DeviceTools(ctx context.Context) ([]ToolDef, error) {
+	c := x.mcp()
+	c.mu.Lock()
+	if c.tools != nil && time.Since(c.toolsAt) < 10*time.Minute {
+		t := c.tools
+		c.mu.Unlock()
+		return t, nil
+	}
+	c.mu.Unlock()
+	r, err := x.mcpCall(ctx, "tools/list", map[string]any{})
+	if err != nil {
+		return nil, err
+	}
+	tools, err := deviceToolsFrom(r, x.DenyTools)
+	if err != nil {
+		return nil, err
+	}
+	c.mu.Lock()
+	c.tools, c.toolsAt = tools, time.Now()
+	c.mu.Unlock()
+	return tools, nil
+}
+
+func deviceToolsFrom(r json.RawMessage, deny []string) ([]ToolDef, error) {
+	var l struct {
+		Tools []ToolDef `json:"tools"`
+	}
+	if err := json.Unmarshal(r, &l); err != nil {
+		return nil, err
+	}
+	denied := map[string]bool{}
+	for _, d := range deny {
+		denied[d] = true
+	}
+	var out []ToolDef
+	for _, t := range l.Tools {
+		var schema struct {
+			Properties map[string]json.RawMessage `json:"properties"`
+		}
+		if json.Unmarshal(t.InputSchema, &schema) != nil || schema.Properties["phone"] == nil || denied[t.Name] {
+			continue
+		}
+		out = append(out, t)
+	}
+	return out, nil
+}
+
+// CallDeviceTool calls a device tool with `phone` set to the session's device (whatever the caller passed).
+func (x *X86Sim) CallDeviceTool(ctx context.Context, d Device, name string, args map[string]any) (json.RawMessage, error) {
+	tools, err := x.DeviceTools(ctx)
+	if err != nil {
+		return nil, err
+	}
+	ok := false
+	for _, t := range tools {
+		ok = ok || t.Name == name
+	}
+	if !ok {
+		return nil, fmt.Errorf("%s is not a device tool applab offers (see backend.x86sim.deny_tools)", name)
+	}
+	a := map[string]any{}
+	for k, v := range args {
+		a[k] = v
+	}
+	a["phone"] = d.ID
+	if name == "batch" {
+		steps, err := x.scopeBatch(a["steps"])
+		if err != nil {
+			return nil, err
+		}
+		a["steps"] = steps
+	}
+	return x.mcpCall(ctx, "tools/call", map[string]any{"name": name, "arguments": a})
+}
+
+// scopeBatch keeps a batch on the session's device and within the offered tools: x86sim gives each step the call's
+// phone "unless it names one", and a step may name any tool, so a step's own phone is removed and a step whose tool
+// is not offered (deny_tools, or not a device tool) refuses the whole batch.
+func (x *X86Sim) scopeBatch(v any) ([]any, error) {
+	steps, ok := v.([]any)
+	if !ok {
+		return nil, errors.New("batch: steps must be a list")
+	}
+	denied := map[string]bool{}
+	for _, d := range x.DenyTools {
+		denied[d] = true
+	}
+	out := make([]any, 0, len(steps))
+	for i, st := range steps {
+		m, ok := st.(map[string]any)
+		if !ok {
+			return nil, fmt.Errorf("batch: step %d is not an object", i+1)
+		}
+		tool, _ := m["tool"].(string)
+		if tool == "" || tool == "batch" || denied[tool] {
+			return nil, fmt.Errorf("batch: step %d uses %q, which applab does not offer", i+1, tool)
+		}
+		c := map[string]any{}
+		for k, val := range m {
+			if k != "phone" {
+				c[k] = val
+			}
+		}
+		out = append(out, c)
+	}
+	return out, nil
+}
+
+var _ DeviceTools = (*X86Sim)(nil)

@@ -1,0 +1,83 @@
+{
+ "schema": 1,
+ "phone": "s2026121109530021b27b",
+ "apps": {
+  "com.apple.Preferences": {
+   "ApplicationType": "System",
+   "Bundle": "file:///Volumes/SystemRoot/home/lab/.local/share/x86sim/runtimes/ios-27.2-24B8117-arm64/extracted/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS%2027.2.simruntime/Contents/Resources/RuntimeRoot/Applications/Preferences.app/",
+   "CFBundleDisplayName": "Settings",
+   "CFBundleExecutable": "Preferences",
+   "CFBundleIdentifier": "com.apple.Preferences",
+   "CFBundleName": "Settings",
+   "CFBundleShortVersionString": "1.0",
+   "CFBundleVersion": "2027.1.9.100",
+   "IsAppClip": 0,
+   "IsDeveloperApp": false,
+   "IsFirstParty": true,
+   "IsHidden": false,
+   "IsRemovable": false,
+   "Path": "/Volumes/SystemRoot/home/lab/.local/share/x86sim/runtimes/ios-27.2-24B8117-arm64/extracted/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 27.2.simruntime/Contents/Resources/RuntimeRoot/Applications/Preferences.app",
+   "SBAppTags": [],
+   "apple": {
+    "ApplicationType": "System",
+    "Bundle": "file:///Volumes/SystemRoot/home/lab/.local/share/x86sim/runtimes/ios-27.2-24B8117-arm64/extracted/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS%2027.2.simruntime/Contents/Resources/RuntimeRoot/Applications/Preferences.app/",
+    "CFBundleDisplayName": "Settings",
+    "CFBundleExecutable": "Preferences",
+    "CFBundleIdentifier": "com.apple.Preferences",
+    "CFBundleName": "Settings",
+    "CFBundleShortVersionString": "1.0",
+    "CFBundleVersion": "2027.1.9.100",
+    "GroupContainers": {},
+    "IsAppClip": 0,
+    "IsDeveloperApp": false,
+    "IsFirstParty": true,
+    "IsHidden": false,
+    "IsRemovable": false,
+    "Path": "/Volumes/SystemRoot/home/lab/.local/share/x86sim/runtimes/ios-27.2-24B8117-arm64/extracted/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 27.2.simruntime/Contents/Resources/RuntimeRoot/Applications/Preferences.app",
+    "SBAppTags": []
+   }
+  },
+  "com.apple.mobilesafari": {
+   "ApplicationType": "System",
+   "Bundle": "file:///Volumes/SystemRoot/home/lab/.local/share/x86sim/runtimes/ios-27.2-24B8117-arm64/extracted/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS%2027.2.simruntime/Contents/Resources/RuntimeRoot/Applications/MobileSafari.app/",
+   "CFBundleDisplayName": "Safari",
+   "CFBundleExecutable": "MobileSafari",
+   "CFBundleIdentifier": "com.apple.mobilesafari",
+   "CFBundleName": "MobileSafari",
+   "CFBundleShortVersionString": "27.2",
+   "CFBundleVersion": "8625.2.8.10.7",
+   "DataContainer": "/Volumes/SystemRoot/home/lab/.local/share/x86sim/var/device-a64-s2026121109530021b27b/data/Containers/Data/Application/C884F9EF-6D67-4F35-8523-B6955280A95D",
+   "IsAppClip": 0,
+   "IsDeveloperApp": false,
+   "IsFirstParty": true,
+   "IsHidden": false,
+   "IsRemovable": false,
+   "Path": "/Volumes/SystemRoot/home/lab/.local/share/x86sim/runtimes/ios-27.2-24B8117-arm64/extracted/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 27.2.simruntime/Contents/Resources/RuntimeRoot/Applications/MobileSafari.app",
+   "SBAppTags": [],
+   "apple": {
+    "ApplicationType": "System",
+    "Bundle": "file:///Volumes/SystemRoot/home/lab/.local/share/x86sim/runtimes/ios-27.2-24B8117-arm64/extracted/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS%2027.2.simruntime/Contents/Resources/RuntimeRoot/Applications/MobileSafari.app/",
+    "CFBundleDisplayName": "Safari",
+    "CFBundleExecutable": "MobileSafari",
+    "CFBundleIdentifier": "com.apple.mobilesafari",
+    "CFBundleName": "MobileSafari",
+    "CFBundleShortVersionString": "27.2",
+    "CFBundleVersion": "8625.2.8.10.7",
+    "DataContainer": "file:///Volumes/SystemRoot/home/lab/.local/share/x86sim/var/device-a64-s2026121109530021b27b/data/Containers/Data/Application/C884F9EF-6D67-4F35-8523-B6955280A95D/",
+    "GroupContainers": {
+     "group.com.apple.BrowserKit": "file:///Volumes/SystemRoot/home/lab/.local/share/x86sim/var/device-a64-s2026121109530021b27b/data/Containers/Shared/AppGroup/F35E6499-3900-400D-8EB0-F6B8E5467A8C/",
+     "group.com.apple.safari.pebble": "file:///Volumes/SystemRoot/home/lab/.local/share/x86sim/var/device-a64-s2026121109530021b27b/data/Containers/Shared/AppGroup/64535B38-EF42-42C7-AC5F-DA5E75FEA0C6/",
+     "group.com.apple.sports": "file:///Volumes/SystemRoot/home/lab/.local/share/x86sim/var/device-a64-s2026121109530021b27b/data/Containers/Shared/AppGroup/3F037A24-CE54-4B19-946B-941E592D5102/",
+     "group.com.apple.tipsnext": "file:///Volumes/SystemRoot/home/lab/.local/share/x86sim/var/device-a64-s2026121109530021b27b/data/Containers/Shared/AppGroup/8717D585-CE4F-49E3-9CDB-8879A7222F59/"
+    },
+    "IsAppClip": 0,
+    "IsDeveloperApp": false,
+    "IsFirstParty": true,
+    "IsHidden": false,
+    "IsRemovable": false,
+    "Path": "/Volumes/SystemRoot/home/lab/.local/share/x86sim/runtimes/ios-27.2-24B8117-arm64/extracted/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 27.2.simruntime/Contents/Resources/RuntimeRoot/Applications/MobileSafari.app",
+    "SBAppTags": []
+   }
+  }
+ }
+}

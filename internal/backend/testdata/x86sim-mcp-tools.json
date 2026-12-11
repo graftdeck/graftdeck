@@ -1,0 +1,206 @@
+{
+ "tools": [
+  {
+   "annotations": {
+    "openWorldHint": false,
+    "readOnlyHint": true
+   },
+   "description": "Every device, as the hub shows it: name, model, iOS version and whether it is installed, state (off / starting / running / stopping, or unresponsive: its processes run but SpringBoard has not answered for 10 s or more, restart it with sim_restart), home screen reached, memory (MB), CPU %, processes, uptime; the GPU helper's memory and the GPU it renders on (gpu_name, gpu_id; sim_gpu); responsive (SpringBoard answers; null while not known), locked (the Lock Screen is up: sim_system unlock; from the last few seconds' check) and hung (running, but SpringBoard has not answered for 10 s or more: restart the device).",
+   "inputSchema": {
+    "properties": {},
+    "type": "object"
+   },
+   "name": "phones_list"
+  },
+  {
+   "annotations": {
+    "openWorldHint": false,
+    "readOnlyHint": true
+   },
+   "description": "The device's screen as text: the accessibility elements of the app(s) in front, SpringBoard (alerts, home screen icons, status bar, Control Center) and web pages (DOM: links, buttons, fields, headings, text). One line per element: @ref role \"label\" value= id= [states] (center x,y in points). Refs stay the same for the same element across snapshots, so act on them (tap ref=@e3). diff=true: only what changed since the last snapshot. all=true: also elements scrolled out of view. json=true: full records (frames, app, layer, window); compact=true: the same, smaller (the most common app / pid / window / layer once at the top, kept only on elements with another one; no oid / key / more; frames in whole points). Text drawn as pixels (Metal / OpenGL / SpriteKit / SceneKit views, games, a web page's canvas) is read by OCR when such a view covers a quarter of the screen and has no elements: role text, tagged [ocr] (json: ocr: true); tap / wait_for find it by its text. ocr=true reads the whole screen and adds any text no element says (images with text, custom-drawn controls).",
+   "inputSchema": {
+    "properties": {
+     "all": {
+      "type": "boolean"
+     },
+     "compact": {
+      "type": "boolean"
+     },
+     "diff": {
+      "type": "boolean"
+     },
+     "json": {
+      "type": "boolean"
+     },
+     "ocr": {
+      "type": "boolean"
+     },
+     "phone": {
+      "description": "the device: its name (as in the hub, e.g. \"QA\"), folder (device-a64-qa) or path. Default: the only running device, else the configured one",
+      "type": "string"
+     }
+    },
+    "type": "object"
+   },
+   "name": "snapshot"
+  },
+  {
+   "annotations": {
+    "destructiveHint": false,
+    "idempotentHint": false,
+    "openWorldHint": false,
+    "readOnlyHint": false
+   },
+   "description": "Tap an element and answer with the screen after it settled. target: a ref from the snapshot (@e3), id:<accessibility identifier>, or label text (exact, then prefix, then substring; alerts over the app win); or x and y in points. An element scrolled out of view is scrolled in first. hold_ms >= 500 is a long press.",
+   "inputSchema": {
+    "properties": {
+     "after": {
+      "description": "what to answer with after the action settled: the whole screen (default), only what changed, or nothing",
+      "enum": [
+       "full",
+       "diff",
+       "none"
+      ],
+      "type": "string"
+     },
+     "hold_ms": {
+      "type": "integer"
+     },
+     "phone": {
+      "description": "the device: its name (as in the hub, e.g. \"QA\"), folder (device-a64-qa) or path. Default: the only running device, else the configured one",
+      "type": "string"
+     },
+     "role": {
+      "description": "only elements of this role match target: icon (home screen), button, link, switch, adjustable / slider, field (text or search field), textfield, searchfield, key, tabbar, cell, heading, image, text, node, element, or control (anything that acts, not plain text). The same as writing the target as role:text (icon:Siri).",
+      "type": "string"
+     },
+     "target": {
+      "type": "string"
+     },
+     "x": {
+      "type": "number"
+     },
+     "y": {
+      "type": "number"
+     }
+    },
+    "type": "object"
+   },
+   "name": "tap"
+  },
+  {
+   "annotations": {
+    "destructiveHint": false,
+    "idempotentHint": false,
+    "openWorldHint": false,
+    "readOnlyHint": false
+   },
+   "description": "Type text into the focused field (or pass target: it is tapped, then the text waits up to 2 s for that field to have the focus; it is an error when the focus is elsewhere), as the software keyboard does: any characters. The answer names the field that got the text and its value now. clear: empty the field first; submit: press the Return key after. A newline in text is a Return key press too (it submits a single-line field or web form, and is a new line in a multi-line text view). keys=true: hardware key presses instead (US layout; for games / key handlers).",
+   "inputSchema": {
+    "properties": {
+     "after": {
+      "description": "what to answer with after the action settled: the whole screen (default), only what changed, or nothing",
+      "enum": [
+       "full",
+       "diff",
+       "none"
+      ],
+      "type": "string"
+     },
+     "clear": {
+      "type": "boolean"
+     },
+     "keys": {
+      "type": "boolean"
+     },
+     "phone": {
+      "description": "the device: its name (as in the hub, e.g. \"QA\"), folder (device-a64-qa) or path. Default: the only running device, else the configured one",
+      "type": "string"
+     },
+     "role": {
+      "description": "only elements of this role match target: icon (home screen), button, link, switch, adjustable / slider, field (text or search field), textfield, searchfield, key, tabbar, cell, heading, image, text, node, element, or control (anything that acts, not plain text). The same as writing the target as role:text (icon:Siri).",
+      "type": "string"
+     },
+     "submit": {
+      "type": "boolean"
+     },
+     "target": {
+      "type": "string"
+     },
+     "text": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "text"
+    ],
+    "type": "object"
+   },
+   "name": "type"
+  },
+  {
+   "annotations": {
+    "openWorldHint": false,
+    "readOnlyHint": true
+   },
+   "description": "The screen as an image (PNG), upright. Default scale: one pixel per point, so positions match the snapshot's coordinates; scale=1 for full device pixels, 2 for half, etc. (a divisor). marks=true: every element of a fresh snapshot outlined with its @ref beside it (marks=actionable: only controls, links, fields, icons and [ocr] text), the snapshot's text alongside, for working from the image; ocr=true marks the whole screen's text read from pixels too. target=@e3 (or id:..., or text): only that element, cropped with a margin; region=[x, y, width, height] in points: only that part of the screen. path: also write the picture to a file. format=jpeg (quality 1-100, default 80): a smaller picture for photos and games. It is the newest frame; right after an action (yours or anyone's input within 1.5 s) it first waits for the screen to settle (up to 1.5 s); settle=true always waits, settle=false never does.",
+   "inputSchema": {
+    "properties": {
+     "format": {
+      "enum": [
+       "png",
+       "jpeg"
+      ],
+      "type": "string"
+     },
+     "marks": {
+      "description": "true | actionable",
+      "type": [
+       "boolean",
+       "string"
+      ]
+     },
+     "ocr": {
+      "type": "boolean"
+     },
+     "path": {
+      "description": "also save the picture to this file on this machine (the answer names it)",
+      "type": "string"
+     },
+     "phone": {
+      "description": "the device: its name (as in the hub, e.g. \"QA\"), folder (device-a64-qa) or path. Default: the only running device, else the configured one",
+      "type": "string"
+     },
+     "quality": {
+      "maximum": 100,
+      "minimum": 1,
+      "type": "integer"
+     },
+     "region": {
+      "description": "[x, y, width, height] in points",
+      "items": {
+       "type": "number"
+      },
+      "type": "array"
+     },
+     "role": {
+      "description": "only elements of this role match target: icon (home screen), button, link, switch, adjustable / slider, field (text or search field), textfield, searchfield, key, tabbar, cell, heading, image, text, node, element, or control (anything that acts, not plain text). The same as writing the target as role:text (icon:Siri).",
+      "type": "string"
+     },
+     "scale": {
+      "type": "integer"
+     },
+     "settle": {
+      "description": "wait for the screen to stand still first (default: only right after an action)",
+      "type": "boolean"
+     },
+     "target": {
+      "type": "string"
+     }
+    },
+    "type": "object"
+   },
+   "name": "screenshot"
+  }
+ ]
+}

@@ -1,0 +1,277 @@
+package mcp
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"applab/internal/backend"
+	"applab/internal/session"
+	"applab/internal/store"
+)
+
+// fake is a backend with device tools (like x86sim's MCP): it records the device each call went to.
+type fake struct {
+	calledOn []string
+}
+
+func (f *fake) Name() string                                         { return "fake" }
+func (f *fake) Health(context.Context) (map[string]string, error)    { return map[string]string{}, nil }
+func (f *fake) Boot(context.Context, backend.Device) error           { return nil }
+func (f *fake) Release(context.Context, backend.Device) error        { return nil }
+func (f *fake) Sync(context.Context, string, string) (string, error) { return "/r", nil }
+func (f *fake) Install(context.Context, backend.Device, string) error {
+	return nil
+}
+func (f *fake) Launch(context.Context, backend.Device, string) error { return nil }
+func (f *fake) Exec(context.Context, string, io.Writer) (int, error) { return 0, nil }
+func (f *fake) Screenshot(_ context.Context, _ backend.Device, w io.Writer) error {
+	_, err := w.Write([]byte("\x89PNGdata"))
+	return err
+}
+func (f *fake) Create(_ context.Context, id string, _ backend.Target) (backend.Device, error) {
+	return backend.Device{ID: "dev-" + id}, nil
+}
+func (f *fake) Build(context.Context, string, backend.Device, string, string, io.Writer) (backend.BuildResult, error) {
+	return backend.BuildResult{App: "/r/X.app", BundleID: "lab.x"}, nil
+}
+func (f *fake) DeviceTools(context.Context) ([]backend.ToolDef, error) {
+	return []backend.ToolDef{{Name: "tap", Description: "Tap an element", InputSchema: json.RawMessage(
+		`{"type":"object","properties":{"phone":{"type":"string"},"target":{"type":"string"}},"required":["target"]}`),
+		Annotations: json.RawMessage(`{"readOnlyHint":false}`)}}, nil
+}
+func (f *fake) CallDeviceTool(_ context.Context, d backend.Device, name string, args map[string]any) (json.RawMessage, error) {
+	f.calledOn = append(f.calledOn, d.ID+":"+name+":"+args["target"].(string))
+	return json.RawMessage(`{"content":[{"type":"text","text":"tapped"}]}`), nil
+}
+
+func newServer(t *testing.T) (*Server, *session.Manager, *fake) {
+	t.Helper()
+	st, _ := store.New(t.TempDir())
+	fb := &fake{}
+	m := &session.Manager{Store: st, Backends: map[string]backend.Backend{"fake": fb}, Default: "fake"}
+	projects := t.TempDir()
+	os.MkdirAll(filepath.Join(projects, "App"), 0o755)
+	s := New("applab", "test", Instructions)
+	s.AllowAdmin = true
+	Register(s, Deps{Manager: m, ProjectsDir: projects, DefaultDevice: "iPhone 17 Pro", ConfigFile: filepath.Join(t.TempDir(), "applab.json")})
+	return s, m, fb
+}
+
+func call(t *testing.T, s *Server, c *Caller, method string, params any) map[string]any {
+	t.Helper()
+	b, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
+	resp := s.Handle(context.Background(), c, b)
+	out, _ := json.Marshal(resp)
+	var m map[string]any
+	json.Unmarshal(out, &m)
+	return m
+}
+
+func toolText(t *testing.T, r map[string]any) (string, bool) {
+	t.Helper()
+	res, _ := r["result"].(map[string]any)
+	if res == nil {
+		t.Fatalf("no result: %v", r)
+	}
+	content, _ := res["content"].([]any)
+	var b strings.Builder
+	for _, c := range content {
+		if m, ok := c.(map[string]any); ok && m["type"] == "text" {
+			b.WriteString(m["text"].(string))
+		}
+	}
+	isErr, _ := res["isError"].(bool)
+	return b.String(), isErr
+}
+
+func toolNames(t *testing.T, s *Server, c *Caller) map[string]map[string]any {
+	r := call(t, s, c, "tools/list", map[string]any{})
+	out := map[string]map[string]any{}
+	for _, x := range r["result"].(map[string]any)["tools"].([]any) {
+		m := x.(map[string]any)
+		out[m["name"].(string)] = m
+	}
+	return out
+}
+
+func TestInitializeAnswersTheClientsVersion(t *testing.T) {
+	s, _, _ := newServer(t)
+	c := &Caller{Transport: "test"}
+	r := call(t, s, c, "initialize", map[string]any{"protocolVersion": "2025-03-26", "clientInfo": map[string]any{"name": "claude-code"}})
+	res := r["result"].(map[string]any)
+	if res["protocolVersion"] != "2025-03-26" || c.Client != "claude-code" || !strings.Contains(res["instructions"].(string), "session_open") {
+		t.Fatalf("initialize %v client %q", res, c.Client)
+	}
+	if call(t, s, c, "nope", nil)["error"] == nil {
+		t.Fatal("unknown method accepted")
+	}
+	// a notification gets no answer
+	if s.Handle(context.Background(), c, []byte(`{"jsonrpc":"2.0","method":"notifications/initialized"}`)) != nil {
+		t.Fatal("answered a notification")
+	}
+}
+
+// Scopes: an agent token sees no installation tools and cannot reach another agent's session; device tools are
+// offered with "session" in place of the backend's "phone" and act on that session's device only.
+func TestAgentScopeSeesOnlyItsOwnSessions(t *testing.T) {
+	s, m, fb := newServer(t)
+	alice := &Caller{Label: "alice", Scope: "agent", Transport: "test"}
+	bob := &Caller{Label: "bob", Scope: "agent", Transport: "test"}
+	owner := &Caller{Scope: "owner", Client: "panel-owner", Transport: "test"}
+
+	tools := toolNames(t, s, alice)
+	for _, admin := range []string{"config_set", "config_get", "device_power", "logs_query", "devices_list"} {
+		if _, ok := tools[admin]; ok {
+			t.Fatalf("agent scope sees %s", admin)
+		}
+	}
+	tap, ok := tools["device_tap"]
+	if !ok {
+		t.Fatalf("device_tap missing: %v", tools)
+	}
+	schema := tap["inputSchema"].(map[string]any)
+	props := schema["properties"].(map[string]any)
+	if props["phone"] != nil || props["session"] == nil || !strings.Contains(strings.Join(toStrings(schema["required"]), ","), "session") {
+		t.Fatalf("device_tap schema %v", schema)
+	}
+	if _, ok := toolNames(t, s, owner)["config_set"]; !ok {
+		t.Fatal("owner lacks config_set")
+	}
+
+	txt, isErr := toolText(t, call(t, s, alice, "tools/call", map[string]any{"name": "session_open", "arguments": map[string]any{"project": "App"}}))
+	if isErr {
+		t.Fatal(txt)
+	}
+	var opened map[string]any
+	json.Unmarshal([]byte(txt), &opened)
+	id := opened["session"].(string)
+	waitReady(t, m, id)
+	if x, _ := m.Store.Get(id); x.Actor != (store.Actor{Kind: "agent", Name: "alice"}) {
+		t.Fatalf("actor %+v, want the token's label", x.Actor)
+	}
+
+	// bob may not tap on alice's session, list it, or close it
+	if txt, isErr := toolText(t, call(t, s, bob, "tools/call", map[string]any{"name": "device_tap", "arguments": map[string]any{"session": id, "target": "OK"}})); !isErr || !strings.Contains(txt, "only on its own sessions") {
+		t.Fatalf("bob tapped alice's session: %q", txt)
+	}
+	if txt, _ := toolText(t, call(t, s, bob, "tools/call", map[string]any{"name": "sessions_list", "arguments": map[string]any{}})); strings.Contains(txt, id) {
+		t.Fatalf("bob lists alice's session: %s", txt)
+	}
+	if _, isErr := toolText(t, call(t, s, bob, "tools/call", map[string]any{"name": "session_close", "arguments": map[string]any{"session": id}})); !isErr {
+		t.Fatal("bob closed alice's session")
+	}
+	// alice taps her own: it reaches her device, whatever "phone" she passes
+	if txt, isErr := toolText(t, call(t, s, alice, "tools/call", map[string]any{"name": "device_tap", "arguments": map[string]any{"session": id, "target": "OK", "phone": "someone-else"}})); isErr || txt != "tapped" {
+		t.Fatalf("alice's tap: %q %v", txt, isErr)
+	}
+	if len(fb.calledOn) != 1 || fb.calledOn[0] != "dev-"+id+":tap:OK" {
+		t.Fatalf("device calls %v", fb.calledOn)
+	}
+	// the tap is in the session's timeline, as alice
+	tl, _ := m.Timeline(context.Background(), id)
+	found := false
+	for _, e := range tl {
+		found = found || (e.Event == "tool.tap" && e.Actor == "agent:alice")
+	}
+	if !found {
+		t.Fatalf("no tool.tap by agent:alice in %+v", tl)
+	}
+	// a team token may act on every session
+	team := &Caller{Label: "ci", Scope: "team", Transport: "test"}
+	if _, isErr := toolText(t, call(t, s, team, "tools/call", map[string]any{"name": "session_screenshot", "arguments": map[string]any{"session": id}})); isErr {
+		t.Fatal("team scope refused")
+	}
+}
+
+func TestScreenshotIsAnImageAndUnknownToolIsAnError(t *testing.T) {
+	s, m, _ := newServer(t)
+	c := &Caller{Scope: "owner", Client: "x", Transport: "test"}
+	sess, err := m.Up(context.Background(), store.Actor{Kind: "agent", Name: "x"}, "", backend.Target{}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := call(t, s, c, "tools/call", map[string]any{"name": "session_screenshot", "arguments": map[string]any{"session": sess.ID}})
+	content := r["result"].(map[string]any)["content"].([]any)
+	img := content[0].(map[string]any)
+	if img["type"] != "image" || img["mimeType"] != "image/png" || img["data"] == "" {
+		t.Fatalf("screenshot content %v", img)
+	}
+	if _, isErr := toolText(t, call(t, s, c, "tools/call", map[string]any{"name": "nope"})); !isErr {
+		t.Fatal("unknown tool did not fail")
+	}
+}
+
+func TestConfigSetValidatesAndSaves(t *testing.T) {
+	s, _, _ := newServer(t)
+	c := &Caller{Scope: "owner", Transport: "test"}
+	if txt, isErr := toolText(t, call(t, s, c, "tools/call", map[string]any{"name": "config_set", "arguments": map[string]any{"text": `{"panel":{"nope":1}}`}})); !isErr || !strings.Contains(txt, "nope") {
+		t.Fatalf("bad config accepted: %q", txt)
+	}
+	if txt, isErr := toolText(t, call(t, s, c, "tools/call", map[string]any{"name": "config_set", "arguments": map[string]any{"text": `{"session":{"default_device":"iPhone 16"}}`}})); isErr {
+		t.Fatal(txt)
+	}
+}
+
+// stdio: one JSON message per line in, one answer per line out; notifications get none.
+func TestStdio(t *testing.T) {
+	s, _, _ := newServer(t)
+	in := strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"clientInfo":{"name":"t"}}}` + "\n" +
+		`{"jsonrpc":"2.0","method":"notifications/initialized"}` + "\n" + `{"jsonrpc":"2.0","id":2,"method":"tools/list"}` + "\n")
+	var out bytes.Buffer
+	if err := s.ServeStdio(context.Background(), in, &out, "team"); err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+	if len(lines) != 2 || !strings.Contains(lines[1], `"session_open"`) || strings.Contains(lines[1], `"config_set"`) {
+		t.Fatalf("stdio answers: %d lines; team scope must not list admin tools", len(lines))
+	}
+}
+
+func waitReady(t *testing.T, m *session.Manager, id string) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if x, _ := m.Store.Get(id); x != nil && x.State == store.Ready {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("session %s never became ready", id)
+}
+
+func toStrings(v any) []string {
+	var out []string
+	if l, ok := v.([]any); ok {
+		for _, x := range l {
+			out = append(out, x.(string))
+		}
+	}
+	return out
+}
+
+// A token's agent may open only projects under the projects folder; the owner may name any folder.
+func TestSessionOpenConfinesTokenAgentsToTheProjectsFolder(t *testing.T) {
+	s, m, _ := newServer(t)
+	agentC := &Caller{Label: "a", Scope: "team", Transport: "http"}
+	for _, p := range []string{"/etc", "../../etc"} {
+		txt, isErr := toolText(t, call(t, s, agentC, "tools/call", map[string]any{"name": "session_open", "arguments": map[string]any{"project": p}}))
+		if !isErr || !strings.Contains(txt, "not inside the projects folder") {
+			t.Fatalf("project %q: %q", p, txt)
+		}
+	}
+	owner := &Caller{Scope: "owner", Transport: "http"}
+	txt, isErr := toolText(t, call(t, s, owner, "tools/call", map[string]any{"name": "session_open", "arguments": map[string]any{"project": t.TempDir()}}))
+	if isErr {
+		t.Fatalf("owner with an absolute path: %q", txt)
+	}
+	var opened map[string]any
+	json.Unmarshal([]byte(txt), &opened)
+	waitReady(t, m, opened["session"].(string)) // its start runs in the background; let it finish before cleanup
+}

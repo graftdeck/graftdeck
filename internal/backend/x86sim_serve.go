@@ -1,0 +1,581 @@
+package backend
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"path"
+	"regexp"
+	"strings"
+	"sync"
+	"time"
+)
+
+// X86SimServe is x86sim's own server (`x86sim serve`): the device UI (live screen with touch, keys and buttons), the MCP
+// endpoint agents use, and the audit of their calls. applab talks to its HTTP API with the server's control token, read
+// from the tokens file through the backend's shell (the token never leaves applab's memory and is never logged).
+type X86SimServe struct {
+	URL        string // e.g. http://127.0.0.1:7381 (as applab reaches it)
+	Listen     string // e.g. 0.0.0.0:7380 (where it listens on x86sim's side; used to start it)
+	TokensFile string // e.g. ~/.config/x86sim/serve-tokens.json (as the shell sees it)
+	LogFile    string // where a serve applab started writes its output
+
+	mu    sync.Mutex
+	token string
+	hc    *http.Client
+}
+
+func (x *X86Sim) serve() (*X86SimServe, error) {
+	if x.Serve == nil || x.Serve.URL == "" {
+		return nil, ErrUnsupported{Backend: "x86sim", Op: "reach x86sim serve", Why: "backend.x86sim.serve.url is not set"}
+	}
+	return x.Serve, nil
+}
+
+// shellPath turns "~/x" into "$HOME/x" for a double-quoted shell word (a quoted ~ is not expanded).
+func shellPath(p string) string {
+	if strings.HasPrefix(p, "~/") {
+		return `$HOME/` + strings.ReplaceAll(p[2:], `"`, ``)
+	}
+	return strings.ReplaceAll(p, `"`, ``)
+}
+
+func (x *X86Sim) serveToken(ctx context.Context, refresh bool) (string, error) {
+	s, err := x.serve()
+	if err != nil {
+		return "", err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.token != "" && !refresh {
+		return s.token, nil
+	}
+	out, code, err := x.sh(ctx, `cat "`+shellPath(s.TokensFile)+`"`, nil, nil)
+	if err == nil && code != 0 {
+		err = fmt.Errorf("reading %s exited %d (is x86sim serve set up?)", s.TokensFile, code)
+	}
+	if err != nil {
+		return "", err
+	}
+	tok, err := controlToken([]byte(out))
+	if err != nil {
+		return "", fmt.Errorf("%s: %w", s.TokensFile, err)
+	}
+	s.token = tok
+	return tok, nil
+}
+
+// controlToken picks the control token out of serve-tokens.json: [{"token":..., "role":"control", "phone":null}, ...].
+func controlToken(b []byte) (string, error) {
+	var l []struct {
+		Token string  `json:"token"`
+		Role  string  `json:"role"`
+		Phone *string `json:"phone"`
+	}
+	if err := json.Unmarshal(b, &l); err != nil {
+		return "", fmt.Errorf("not the tokens list x86sim writes: %w", err)
+	}
+	for _, e := range l {
+		if e.Role == "control" && e.Phone == nil && e.Token != "" {
+			return e.Token, nil
+		}
+	}
+	return "", errors.New("no control token in it")
+}
+
+// call does one API request with the control token; a 401 re-reads the token once (x86sim serve rotate).
+func (x *X86Sim) call(ctx context.Context, method, p string, body any, out any) error {
+	s, err := x.serve()
+	if err != nil {
+		return err
+	}
+	if s.hc == nil {
+		s.hc = &http.Client{Timeout: 60 * time.Second}
+	}
+	for attempt := 0; attempt < 2; attempt++ {
+		tok, err := x.serveToken(ctx, attempt > 0)
+		if err != nil {
+			return err
+		}
+		var rd io.Reader
+		if body != nil {
+			b, _ := json.Marshal(body)
+			rd = bytes.NewReader(b)
+		}
+		req, err := http.NewRequestWithContext(ctx, method, strings.TrimRight(s.URL, "/")+p, rd)
+		if err != nil {
+			return err
+		}
+		req.Header.Set("Authorization", "Bearer "+tok)
+		if method != http.MethodGet {
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("X-X86sim", "1") // x86sim's guard for state-changing calls
+		}
+		resp, err := s.hc.Do(req)
+		if err != nil {
+			return fmt.Errorf("x86sim serve %s %s: %w", method, p, err)
+		}
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+		resp.Body.Close()
+		if resp.StatusCode == http.StatusUnauthorized && attempt == 0 {
+			continue
+		}
+		if resp.StatusCode/100 != 2 {
+			return fmt.Errorf("x86sim serve %s %s: %d %s", method, p, resp.StatusCode, truncate(strings.TrimSpace(string(b)), 300))
+		}
+		if out != nil {
+			if err := json.Unmarshal(b, out); err != nil {
+				return fmt.Errorf("x86sim serve %s %s: %w", method, p, err)
+			}
+		}
+		return nil
+	}
+	return fmt.Errorf("x86sim serve %s %s: token refused", method, p)
+}
+
+func (x *X86Sim) DeviceUI() string {
+	if x.Serve == nil {
+		return ""
+	}
+	return x.Serve.URL
+}
+
+// EnsureDeviceUI starts `x86sim serve` in the background when its API does not answer, and waits until it does.
+func (x *X86Sim) EnsureDeviceUI(ctx context.Context) error {
+	s, err := x.serve()
+	if err != nil {
+		return err
+	}
+	var me map[string]any
+	if err := x.call(ctx, http.MethodGet, "/api/me", nil, &me); err == nil {
+		return nil
+	}
+	// x86sim's own background mode detaches properly (a shell's `nohup … &` left the exec session open through
+	// limactl). Under FEX its parent check reports "exited" although the server runs, so the answer of /api/me below
+	// decides, not the exit code; the output goes to LogFile.
+	logf := shellPath(s.LogFile)
+	cmd := fmt.Sprintf(`mkdir -p "$(dirname "%s")" && '%s' serve --bg --listen '%s' > "%s" 2>&1 < /dev/null; true`, logf, x.shellBin(), s.Listen, logf)
+	sctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	_, _, err = x.sh(sctx, cmd, nil, nil)
+	cancel()
+	x.log.Info("x86sim serve started", "event", "x86sim.serve.start", "listen", s.Listen, "err", errString(err))
+	deadline := time.Now().Add(45 * time.Second)
+	for time.Now().Before(deadline) {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(time.Second):
+		}
+		if err := x.call(ctx, http.MethodGet, "/api/me", nil, &me); err == nil {
+			return nil
+		}
+	}
+	return fmt.Errorf("x86sim serve did not answer at %s within 45 s (its log: %s)", s.URL, s.LogFile)
+}
+
+type linkResp struct {
+	Expires int64 `json:"expires"`
+	URLs    []struct {
+		Kind string `json:"kind"`
+		URL  string `json:"url"`
+	} `json:"urls"`
+}
+
+// LiveLink makes an expiring control link for one device (live screen, touch, keys), or for the whole device UI when
+// d.ID is empty, labelled so it can be revoked.
+func (x *X86Sim) LiveLink(ctx context.Context, d Device, label string, ttl time.Duration) (LiveLink, error) {
+	var r linkResp
+	body := map[string]any{"role": "control", "ttl_s": int(ttl.Seconds()), "label": label}
+	if d.ID != "" { // no device: the whole device UI (x86sim's hub: every device, runtimes, pools, settings)
+		body["phone"] = d.ID
+	}
+	if err := x.call(ctx, http.MethodPost, "/api/links", body, &r); err != nil {
+		return LiveLink{}, err
+	}
+	return linkFrom(r)
+}
+
+func linkFrom(r linkResp) (LiveLink, error) {
+	for _, u := range r.URLs {
+		if u.Kind != "local" && len(r.URLs) > 1 {
+			continue
+		}
+		pu, err := url.Parse(u.URL)
+		if err != nil {
+			return LiveLink{}, err
+		}
+		p := pu.EscapedPath()
+		if p == "" {
+			p = "/"
+		}
+		if pu.RawQuery != "" {
+			p += "?" + pu.RawQuery
+		}
+		return LiveLink{Path: p, Expires: time.Unix(r.Expires, 0).UTC()}, nil
+	}
+	return LiveLink{}, errors.New("x86sim serve returned no link")
+}
+
+// RevokeLinks ends every link of the device whose label is label (x86sim stores it as "link:<label>").
+func (x *X86Sim) RevokeLinks(ctx context.Context, d Device, label string) error {
+	var links []struct {
+		ID    string `json:"id"`
+		Label string `json:"label"`
+		Phone string `json:"phone"`
+	}
+	if err := x.call(ctx, http.MethodGet, "/api/links", nil, &links); err != nil {
+		return err
+	}
+	var errs []string
+	for _, l := range links {
+		if (l.Phone == d.ID || l.Phone == "device-a64-"+d.ID) && (l.Label == label || l.Label == "link:"+label) {
+			if err := x.call(ctx, http.MethodPost, "/api/links/revoke", map[string]string{"id": l.ID}, nil); err != nil {
+				errs = append(errs, err.Error())
+			}
+		}
+	}
+	if len(errs) > 0 {
+		return errors.New(strings.Join(errs, "; "))
+	}
+	return nil
+}
+
+// Devices reads every phone x86sim has, with its state, CPU and memory.
+func (x *X86Sim) Devices(ctx context.Context) ([]DeviceState, error) {
+	var r json.RawMessage
+	if err := x.call(ctx, http.MethodGet, "/api/phones", nil, &r); err != nil {
+		return nil, err
+	}
+	return parsePhones(r)
+}
+
+func parsePhones(b []byte) ([]DeviceState, error) {
+	var r struct {
+		Phones []struct {
+			Name     string   `json:"name"`
+			Model    string   `json:"model"`
+			OS       string   `json:"os"`
+			State    string   `json:"state"`
+			CPUPct   float64  `json:"cpu_pct"`
+			MemoryMB float64  `json:"memory_mb"`
+			UptimeMS *float64 `json:"uptime_ms"`
+			GPU      *struct {
+				Name string `json:"name"`
+			} `json:"gpu"`
+		} `json:"phones"`
+	}
+	if err := json.Unmarshal(b, &r); err != nil {
+		return nil, err
+	}
+	out := make([]DeviceState, 0, len(r.Phones))
+	for _, p := range r.Phones {
+		d := DeviceState{ID: p.Name, Model: p.Model, OS: p.OS, State: p.State, Running: p.State == "running",
+			CPUPct: p.CPUPct, MemoryMB: p.MemoryMB}
+		if p.UptimeMS != nil {
+			d.UptimeMS = int64(*p.UptimeMS)
+		}
+		if p.GPU != nil {
+			d.GPU = p.GPU.Name
+		}
+		out = append(out, d)
+	}
+	return out, nil
+}
+
+// Audit reads x86sim's record of MCP calls.
+func (x *X86Sim) Audit(ctx context.Context) ([]AuditEntry, error) {
+	var r json.RawMessage
+	if err := x.call(ctx, http.MethodGet, "/api/mcp/audit", nil, &r); err != nil {
+		return nil, err
+	}
+	return parseAudit(r)
+}
+
+func parseAudit(b []byte) ([]AuditEntry, error) {
+	var r struct {
+		Entries []struct {
+			T       float64 `json:"t"`
+			Tool    string  `json:"tool"`
+			Event   string  `json:"event"`
+			Phone   string  `json:"phone"`
+			Who     string  `json:"who"`
+			Session string  `json:"session"`
+			Scope   string  `json:"scope"`
+			OK      *bool   `json:"ok"`
+			MS      int64   `json:"ms"`
+		} `json:"entries"`
+	}
+	if err := json.Unmarshal(b, &r); err != nil {
+		return nil, err
+	}
+	out := make([]AuditEntry, 0, len(r.Entries))
+	for _, e := range r.Entries {
+		sec := int64(e.T)
+		out = append(out, AuditEntry{Time: time.Unix(sec, int64((e.T-float64(sec))*1e9)).UTC(), Tool: e.Tool, Event: e.Event,
+			Device: e.Phone, Who: e.Who, Session: e.Session, Scope: e.Scope, OK: e.OK, MS: e.MS})
+	}
+	return out, nil
+}
+
+// ListApps, Terminate and Uninstall use x86sim's simctl-like commands.
+func (x *X86Sim) ListApps(ctx context.Context, d Device) ([]App, error) {
+	out, err := x.sim(ctx, nil, "--phone", d.ID, "listapps", "--json")
+	if err != nil {
+		return nil, err
+	}
+	return parseListApps([]byte(out))
+}
+
+func (x *X86Sim) Terminate(ctx context.Context, d Device, bundleID string) error {
+	if err := validBundleID(bundleID); err != nil {
+		return err
+	}
+	_, err := x.sim(ctx, nil, "--phone", d.ID, "terminate", bundleID)
+	return err
+}
+
+func (x *X86Sim) Uninstall(ctx context.Context, d Device, bundleID string) error {
+	if err := validBundleID(bundleID); err != nil {
+		return err
+	}
+	_, err := x.sim(ctx, nil, "--phone", d.ID, "uninstall", bundleID)
+	return err
+}
+
+// AppLog runs `x86sim logs BUNDLEID` (the app's os_log and its last crash report, symbolicated). With follow it keeps
+// streaming; the shell side is bounded by LogFollow so an abandoned follower ends by itself even if the exec client
+// (nerdctl exec) is killed without the process inside noticing.
+func (x *X86Sim) AppLog(ctx context.Context, d Device, bundleID string, lines int, follow bool, w io.Writer) error {
+	if err := validBundleID(bundleID); err != nil {
+		return err
+	}
+	args := fmt.Sprintf("'%s' --phone '%s' logs '%s' --lines %d", x.shellBin(), d.ID, bundleID, lines)
+	if follow {
+		limit := int(x.LogFollow.Seconds())
+		if limit <= 0 {
+			limit = 600
+		}
+		// coreutils timeout bounds the follower; a host without it (macOS in tests) follows until the exec ends
+		args = fmt.Sprintf("$(command -v timeout >/dev/null && echo timeout %d) %s --follow", limit, args)
+	}
+	_, code, err := x.sh(ctx, args+" 2>&1", nil, w)
+	if err == nil && code != 0 && code != 124 && ctx.Err() == nil { // 124: timeout ended the follow
+		err = fmt.Errorf("x86sim logs %s exited %d", bundleID, code)
+	}
+	if ctx.Err() != nil {
+		return nil
+	}
+	return err
+}
+
+// RecordStart records the screen in the background into the session workspace; RecordStop stops it and streams the MP4.
+func (x *X86Sim) RecordStart(ctx context.Context, d Device, maxSecs int) error {
+	_, err := x.sim(ctx, nil, "--phone", d.ID, "record", "start", x.recordPath(d), "--max", fmt.Sprint(maxSecs))
+	return err
+}
+
+func (x *X86Sim) RecordStop(ctx context.Context, d Device, w io.Writer) error {
+	if _, err := x.sim(ctx, nil, "--phone", d.ID, "record", "stop"); err != nil {
+		return err
+	}
+	p := x.recordPath(d)
+	// the encoder finishes the file after stop returns; wait until its size stops changing (at most 20 s)
+	cmd := fmt.Sprintf(`p='%s'; a=-1; for i in $(seq 1 40); do b=$(stat -c %%s "$p" 2>/dev/null || echo -1); [ "$b" -gt 0 ] && [ "$b" = "$a" ] && break; a=$b; sleep 0.5; done; cat "$p" && rm -f "$p"`, p)
+	_, code, err := x.sh(ctx, cmd, nil, w)
+	if err == nil && code != 0 {
+		err = fmt.Errorf("reading the recording exited %d", code)
+	}
+	return err
+}
+
+func (x *X86Sim) recordPath(d Device) string {
+	return path.Join(x.Workspace, ".record-"+d.ID+".mp4")
+}
+
+var (
+	_ AppManager   = (*X86Sim)(nil)
+	_ DeviceLister = (*X86Sim)(nil)
+	_ LiveViewer   = (*X86Sim)(nil)
+	_ Auditor      = (*X86Sim)(nil)
+	_ AppLogger    = (*X86Sim)(nil)
+	_ Recorder     = (*X86Sim)(nil)
+)
+
+func (x *X86Sim) Models(ctx context.Context) ([]string, error) {
+	out, err := x.sim(ctx, nil, "device", "models")
+	if err != nil {
+		return nil, err
+	}
+	return parseModels(out), nil
+}
+
+func (x *X86Sim) StartDevice(ctx context.Context, id string) error {
+	if err := validBundleID(id); err != nil {
+		return fmt.Errorf("device %w", err)
+	}
+	return x.Boot(ctx, Device{ID: id})
+}
+
+func (x *X86Sim) StopDevice(ctx context.Context, id string) error {
+	if err := validBundleID(id); err != nil {
+		return fmt.Errorf("device %w", err)
+	}
+	_, err := x.sim(ctx, nil, "stop", id)
+	return err
+}
+
+// Toolchain: x86sim's version and AOT image (serve's hub state), installed runtimes, and `x86sim dev status`.
+func (x *X86Sim) Toolchain(ctx context.Context) (ToolchainInfo, error) {
+	ti := ToolchainInfo{Runtimes: []Runtime{}}
+	out, _ := x.sim(ctx, nil, "dev", "status")
+	ti.Checks = parseDevStatus(out)
+	for _, c := range ti.Checks {
+		// "Apple's xcresulttool (from Xcode.xip, in a phone) Xcode 27.2 (27B52): xcresulttool" names the Xcode the
+		// SDK came from
+		if m := xcodeRe.FindString(c.Name + " " + c.Detail); m != "" && ti.Xcode == "" {
+			ti.Xcode = m
+		}
+	}
+	for _, c := range ti.Checks {
+		if c.Name == "iOS SDK" && ti.Xcode == "" {
+			ti.Xcode = "SDK: " + c.Detail
+		}
+	}
+	if x.Serve != nil && x.Serve.URL != "" {
+		var rt struct {
+			Installed []struct {
+				Title   string `json:"title"`
+				Build   string `json:"build"`
+				Devices int    `json:"devices"`
+				Scope   string `json:"scope"`
+			} `json:"installed"`
+		}
+		if err := x.call(ctx, http.MethodGet, "/api/hub/runtimes", nil, &rt); err == nil {
+			for _, r := range rt.Installed {
+				ti.Runtimes = append(ti.Runtimes, Runtime{Name: r.Title, Build: r.Build, Devices: r.Devices, Note: r.Scope})
+			}
+		}
+		var st struct {
+			MemoryMB float64 `json:"memory_mb"`
+			Update   struct {
+				Version string `json:"version"`
+			} `json:"update"`
+			AOT struct {
+				Progress struct {
+					State string `json:"state"`
+				} `json:"progress"`
+			} `json:"aot"`
+		}
+		if err := x.call(ctx, http.MethodGet, "/api/hub/state", nil, &st); err == nil {
+			ti.Version = "x86sim " + st.Update.Version
+			ti.Checks = append(ti.Checks, Check{Status: map[bool]string{true: "ok", false: "check"}[st.AOT.Progress.State == "done"],
+				Name: "AOT image", Detail: "pre-translated code: " + st.AOT.Progress.State})
+		}
+	}
+	// x86sim's own checks do not cover what its screen recording needs (seen 11 Dec: "ffmpeg: No such file")
+	if o, _, err := x.sh(ctx, `command -v ffmpeg || echo missing`, nil, nil); err == nil {
+		if strings.TrimSpace(o) == "missing" {
+			ti.Checks = append(ti.Checks, Check{Status: "missing", Name: "Screen recording", Detail: "ffmpeg is not installed: recordings fail",
+				Fix: "sudo apt install ffmpeg"})
+		} else {
+			ti.Checks = append(ti.Checks, Check{Status: "ok", Name: "Screen recording", Detail: "ffmpeg " + strings.TrimSpace(o)})
+		}
+	}
+	if len(ti.Runtimes) == 0 {
+		// x86sim serve is down: read the installed runtimes' folders (ios-27.2-24B8117-arm64)
+		if o, _, err := x.sh(ctx, `ls -1 "$HOME/.local/share/x86sim/runtimes" 2>/dev/null`, nil, nil); err == nil {
+			ti.Runtimes = append(ti.Runtimes, runtimesFromDirs(o)...)
+		}
+	}
+	out, _, _ = x.sh(ctx, "nproc; awk '/MemTotal|MemAvailable/{print $2}' /proc/meminfo; . /etc/os-release && echo \"$PRETTY_NAME $(uname -m)\"", nil, nil)
+	l := strings.Split(strings.TrimSpace(out), "\n")
+	if len(l) >= 4 {
+		fmt.Sscan(l[0], &ti.Host.CPUs)
+		var tot, avail float64
+		fmt.Sscan(l[1], &tot)
+		fmt.Sscan(l[2], &avail)
+		ti.Host.MemoryMB, ti.Host.FreeMB, ti.Host.OS = tot/1024, avail/1024, l[3]
+	}
+	return ti, nil
+}
+
+var (
+	_ Catalog       = (*X86Sim)(nil)
+	_ DeviceControl = (*X86Sim)(nil)
+	_ Toolchain     = (*X86Sim)(nil)
+)
+
+// Extras: x86sim's host check (`check --json`), its limits and their settings, its access links and pools.
+func (x *X86Sim) Extras(ctx context.Context) (map[string]any, error) {
+	out := map[string]any{}
+	var errs []string
+	if s, err := x.sim(ctx, nil, "check", "--json"); err == nil || strings.HasPrefix(strings.TrimSpace(s), "{") {
+		var v map[string]any
+		if json.Unmarshal([]byte(s[strings.Index(s, "{"):]), &v) == nil {
+			delete(v, "phones") // the simulators page has them
+			out["check"] = v
+		}
+	} else {
+		errs = append(errs, "check: "+err.Error())
+	}
+	if x.Serve != nil && x.Serve.URL != "" {
+		for key, p := range map[string]string{"limits": "/api/limits", "links": "/api/links", "pools": "/api/hub/pools", "state": "/api/hub/state"} {
+			var v any
+			if err := x.call(ctx, http.MethodGet, p, nil, &v); err == nil {
+				out[key] = v
+			} else {
+				errs = append(errs, key+": "+err.Error())
+			}
+		}
+	}
+	if len(errs) > 0 {
+		out["errors"] = errs
+	}
+	return out, nil
+}
+
+func (x *X86Sim) RevokeLink(ctx context.Context, id string) error {
+	if err := validBundleID(id); err != nil {
+		return fmt.Errorf("link %w", err)
+	}
+	return x.call(ctx, http.MethodPost, "/api/links/revoke", map[string]string{"id": id}, nil)
+}
+
+var (
+	_ Extras      = (*X86Sim)(nil)
+	_ LinkManager = (*X86Sim)(nil)
+)
+
+var xcodeRe = regexp.MustCompile(`Xcode \d+(\.\d+)*( \([0-9A-Za-z]+\))?`)
+
+// runtimesFromDirs reads x86sim's runtime folder names: <platform>-<version>-<build>-<arch>.
+func runtimesFromDirs(ls string) []Runtime {
+	var out []Runtime
+	for _, d := range strings.Fields(ls) {
+		p := strings.Split(d, "-")
+		if len(p) < 3 {
+			continue
+		}
+		plat := map[string]string{"ios": "iOS", "tvos": "tvOS", "watchos": "watchOS", "xros": "visionOS"}[p[0]]
+		if plat == "" {
+			continue
+		}
+		out = append(out, Runtime{Name: plat + " " + p[1], Build: p[2], Note: "installed (folder " + d + ")"})
+	}
+	return out
+}
+
+func (x *X86Sim) AppFingerprint(ctx context.Context, app string) (string, error) {
+	out, code, err := x.sh(ctx, fingerprintCmd(app), nil, nil)
+	if err == nil && code != 0 {
+		err = fmt.Errorf("fingerprint of %s exited %d", app, code)
+	}
+	return strings.TrimSpace(out), err
+}
+
+var _ Fingerprinter = (*X86Sim)(nil)

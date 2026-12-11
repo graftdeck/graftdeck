@@ -1,0 +1,84 @@
+{
+    "phones": [
+        {
+            "build": "24B8117",
+            "corner": 0.15422885119915009,
+            "cpu_pct": 0.0,
+            "created": 1796939240,
+            "default": false,
+            "fetch": null,
+            "gpu": null,
+            "hinge": null,
+            "hold": null,
+            "home": false,
+            "id": "device-a64-g1",
+            "inner_active": false,
+            "installed": true,
+            "ipad": false,
+            "memory_mb": 0.0,
+            "model": "iPhone 17 Pro",
+            "name": "g1",
+            "needs_restart": false,
+            "orientation": null,
+            "os": "iOS 27.2",
+            "pair": null,
+            "pair_pending": false,
+            "pairable": true,
+            "pairs": [],
+            "platform": "ios",
+            "pt": [
+                402.0,
+                874.0
+            ],
+            "screen": [
+                1206.0,
+                2622.0
+            ],
+            "state": "off",
+            "two_screens": false,
+            "uptime_ms": null
+        },
+        {
+            "build": "24B8117",
+            "corner": 0.15422885119915009,
+            "cpu_pct": 15.0,
+            "created": 1796982781,
+            "default": false,
+            "fetch": null,
+            "gpu": {
+                "name": "CPU (llvmpipe)",
+                "short": "CPU"
+            },
+            "hinge": null,
+            "hold": null,
+            "home": true,
+            "id": "device-a64-s2026121109530021b27b",
+            "inner_active": false,
+            "installed": true,
+            "ipad": false,
+            "memory_mb": 4526.8,
+            "model": "iPhone 17 Pro",
+            "name": "s2026121109530021b27b",
+            "needs_restart": false,
+            "orientation": null,
+            "os": "iOS 27.2",
+            "pair": null,
+            "pair_pending": false,
+            "pairable": true,
+            "pairs": [],
+            "platform": "ios",
+            "pt": [
+                402.0,
+                874.0
+            ],
+            "screen": [
+                1206.0,
+                2622.0
+            ],
+            "state": "running",
+            "two_screens": false,
+            "uptime_ms": 603605
+        }
+    ],
+    "schema": 1
+}

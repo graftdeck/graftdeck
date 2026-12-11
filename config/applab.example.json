@@ -1,0 +1,160 @@
+// applab example configuration: every key with its built-in default. A real file needs only the keys it changes.
+// Paths default to <paths.home>/...; any key can be overridden by APPLAB_<SECTION>_<KEY> (e.g. APPLAB_PANEL_LISTEN).
+{
+  "name": "applab",
+  "paths": {
+    "home": "~/.applab",
+    "xcodes": "~/.applab/xcodes",
+    "cache": "~/.applab/cache",
+    "sessions": "~/.applab/sessions",
+    "logs": "~/.applab/logs",
+    "projects": "~/.applab/projects"
+  },
+  "engine": {
+    "runtime": "docker",
+    "platform": "linux/amd64",
+    "image": "applab/toolchain",
+    "security_opts": [
+      "seccomp=unconfined",
+      "apparmor=unconfined"
+    ]
+  },
+  "versions": {
+    "base": {
+      "version": "ubuntu:24.04"
+    },
+    "x86sim": {
+      "version": "0.12.6",
+      "url": "https://github.com/x86sim/x86sim/releases/download/v{version}/x86sim-{version}-x86_64.AppImage"
+    },
+    "swift": {
+      "version": "6.4.3"
+    },
+    "libplist": {
+      "version": "2.7.0",
+      "url": "https://github.com/libimobiledevice/libplist/releases/download/{version}/libplist-{version}.tar.bz2"
+    },
+    "libimobiledevice_glue": {
+      "version": "1.3.2",
+      "url": "https://github.com/libimobiledevice/libimobiledevice-glue/releases/download/{version}/libimobiledevice-glue-{version}.tar.bz2"
+    },
+    "libusbmuxd": {
+      "version": "2.1.0",
+      "url": "https://github.com/libimobiledevice/libusbmuxd/releases/download/{version}/libusbmuxd-{version}.tar.bz2"
+    },
+    "libtatsu": {
+      "version": "1.0.5",
+      "url": "https://github.com/libimobiledevice/libtatsu/releases/download/{version}/libtatsu-{version}.tar.bz2"
+    },
+    "libimobiledevice": {
+      "version": "1.4.0",
+      "url": "https://github.com/libimobiledevice/libimobiledevice/releases/download/{version}/libimobiledevice-{version}.tar.bz2"
+    }
+  },
+  "session": {
+    "default_xcode": "",
+    "default_device": "iPhone 17 Pro",
+    "cpus": "4",
+    "memory": "12g",
+    "idle_timeout": "2h",
+    "max_lifetime": "12h",
+    "max_concurrent": 2,
+    "warm_pool": 0,
+    "timeouts": {
+      "sync": "5m",
+      "build": "45m",
+      "install": "5m",
+      "launch": "3m",
+      "screenshot": "1m",
+      "app_action": "2m",
+      "release": "5m"
+    },
+    "device_check": "15s"
+  },
+  "backend": {
+    "kind": "xnulinux",
+    "enabled": [
+      "xnulinux"
+    ],
+    "xnulinux": {
+      "host": "192.168.77.37",
+      "user": "root",
+      "key_file": "",
+      "jump": "",
+      "ssh_options": null,
+      "linux_host": "",
+      "conf_file": "/etc/xnulinux.conf",
+      "tools_dir": "/usr/share/xnulinux/tools/hosted",
+      "service": "xnulinux",
+      "workspace": "/var/root/applab/sessions",
+      "stderr_ignore": [
+        "^XnuCpuMetal: ",
+        "^metal2vulkan: "
+      ]
+    },
+    "x86sim": {
+      "command": [
+        "x86sim"
+      ],
+      "shell": [
+        "bash",
+        "-c"
+      ],
+      "workspace": "/tmp/applab/sessions",
+      "boot_wait": "30m",
+      "shell_bin": "x86sim",
+      "deny_tools": [
+        "sim_start",
+        "sim_stop",
+        "sim_restart",
+        "sim_erase",
+        "sim_clone",
+        "sim_delete",
+        "sim_upgrade",
+        "sim_fidelity",
+        "sim_gpu",
+        "sim_translator",
+        "sim_pair",
+        "feature_set",
+        "features_preset",
+        "share_start",
+        "share_link",
+        "phone_park",
+        "phone_release",
+        "dev_build",
+        "dev_run"
+      ],
+      "launch_args": [
+        "--terminate-running-process",
+        "--oslog"
+      ],
+      "serve": {
+        "url": "",
+        "listen": "0.0.0.0:7380",
+        "tokens_file": "~/.config/x86sim/serve-tokens.json",
+        "link_ttl": "2h",
+        "log_file": "~/.local/state/x86sim/applab-serve.log"
+      }
+    }
+  },
+  "retention": {
+    "archive_days": 30,
+    "max_archive_gb": 50
+  },
+  "panel": {
+    "listen": "127.0.0.1:7390",
+    "token_file": "~/.applab/panel.token",
+    "public_url": "http://127.0.0.1:7390",
+    "device_listen": "",
+    "device_public_url": "",
+    "allow_exec": false,
+    "refresh": "5s"
+  },
+  "agents": {
+    "max_ttl_days": 30
+  },
+  "log": {
+    "level": "info",
+    "format": "json"
+  }
+}

@@ -1,0 +1,29 @@
+{
+ "entries": [
+  {
+   "event": "session started",
+   "scope": "full",
+   "session": "788325",
+   "t": 1796983261,
+   "who": "owner token aaaaaa\u2026"
+  },
+  {
+   "event": "session started",
+   "scope": "full",
+   "session": "be1631",
+   "t": 1796983269,
+   "who": "owner token aaaaaa\u2026"
+  },
+  {
+   "ms": 2322,
+   "ok": true,
+   "phone": "s2026121109530021b27b",
+   "scope": "full",
+   "session": "be1631",
+   "t": 1796983271,
+   "tool": "snapshot",
+   "who": "owner token aaaaaa\u2026"
+  }
+ ],
+ "path": "/home/lab/.local/state/x86sim/mcp-audit.log"
+}

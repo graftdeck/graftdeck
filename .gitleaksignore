@@ -1,0 +1,3 @@
+# test values, not secrets: the RFC 6455 sample WebSocket key and the panel tests' fixed token
+internal/relay/relay_test.go:generic-api-key:108
+internal/panel/panel_test.go:generic-api-key:54

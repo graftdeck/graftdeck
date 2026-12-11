@@ -1,0 +1,208 @@
+// Command applab: a disposable Apple development environment for AI agents, people without a Mac and CI.
+// See docs/ARCHITECTURE.md. Every setting comes from internal/config (applab.json + APPLAB_* env).
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"log/slog"
+	"os"
+	"strings"
+	"text/tabwriter"
+	"time"
+
+	"applab/internal/backend"
+	"applab/internal/config"
+	"applab/internal/logx"
+	"applab/internal/xcodes"
+)
+
+var version = "0.2.0-dev" // set with -ldflags "-X main.version=..."
+
+// configFlag is -config as given (serve's settings page edits that file).
+var configFlag string
+
+type command struct {
+	name, usage string
+	run         func(cfg config.Config, args []string) error
+}
+
+func commands() []command {
+	return []command{
+		{"version", "print the version", cmdVersion},
+		{"config", "print the effective configuration (defaults + file + env)", cmdConfig},
+		{"doctor", "check the host, the configuration, the folders and every enabled backend", cmdDoctor},
+		{"xcodes", "list the Xcode .xip files and each backend's Xcode, SDK and runtimes", cmdXcodes},
+		{"backends", "list the enabled backends and their health", cmdBackends},
+		{"devices", "list every backend's simulators (and which session owns each)", cmdDevices},
+		{"sessions", "list sessions (live and archived): [-live] [-json]", cmdSessions},
+		{"up", "open a session: [-backend B] [-device NAME] [-project DIR] [-actor kind:name]", cmdUp},
+		{"run", "sync, build, install and launch: run SESSION [-scheme S]", cmdRun},
+		{"screenshot", "save a screenshot of the session's device: screenshot SESSION", cmdScreenshot},
+		{"apps", "list the apps on the session's device: apps SESSION [-json]", cmdApps},
+		{"app", "launch, terminate or uninstall an app: app SESSION launch|terminate|uninstall BUNDLEID", cmdApp},
+		{"logs", "an app's log: logs SESSION BUNDLEID [-follow] [-lines N]", cmdLogs},
+		{"live", "print an expiring link to the session's live screen (touch, keys): live SESSION", cmdLive},
+		{"record", "record the screen: record SESSION start [-max S] | stop", cmdRecord},
+		{"timeline", "the session's steps and its agents' MCP calls: timeline SESSION [-json]", cmdTimeline},
+		{"down", "close a session and archive it: down SESSION", cmdDown},
+		{"serve", "run the control panel, the device relay, the MCP endpoint and housekeeping", cmdServe},
+		{"mcp", "MCP server for AI agents on stdin/stdout (claude mcp add applab -- applab mcp)", cmdMCP},
+	}
+}
+
+func main() {
+	flag.StringVar(&configFlag, "config", "", "config file (default $APPLAB_CONFIG or <home>/applab.json)")
+	flag.Usage = usage
+	flag.Parse()
+	cfg, used, err := config.Load(configFlag)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
+	if err := logx.Init(cfg.Paths.Logs, cfg.Log.Level, cfg.Log.Format); err != nil {
+		fmt.Fprintln(os.Stderr, "logs:", err)
+		os.Exit(2)
+	}
+	args := flag.Args()
+	if len(args) == 0 {
+		usage()
+		os.Exit(2)
+	}
+	for _, c := range commands() {
+		if c.name == args[0] {
+			start := time.Now()
+			err := c.run(cfg, args[1:])
+			l := logx.For("cli")
+			if err != nil {
+				l.Error("command failed", "event", "cli."+c.name, "config_file", used, logx.Since(start), "err", err.Error())
+				fmt.Fprintln(os.Stderr, "error:", err)
+				os.Exit(1)
+			}
+			// read-only commands (an agent or a script may poll them) log at debug, actions at info
+			lvl := slog.LevelInfo
+			switch c.name {
+			case "version", "config", "sessions", "devices", "backends", "xcodes", "apps", "timeline", "doctor", "logs":
+				lvl = slog.LevelDebug
+			}
+			l.Log(context.Background(), lvl, "command done", "event", "cli."+c.name, "config_file", used, logx.Since(start))
+			return
+		}
+	}
+	fmt.Fprintf(os.Stderr, "unknown command %q\n\n", args[0])
+	usage()
+	os.Exit(2)
+}
+
+func usage() {
+	fmt.Fprintf(os.Stderr, "usage: applab [-config FILE] <command> [args]\n\ncommands:\n")
+	for _, c := range commands() {
+		fmt.Fprintf(os.Stderr, "  %-10s %s\n", c.name, c.usage)
+	}
+}
+
+func cmdVersion(cfg config.Config, _ []string) error {
+	fmt.Printf("%s %s (x86sim %s, swift %s)\n", cfg.Name, version, cfg.Versions.X86Sim.Version, cfg.Versions.Swift.Version)
+	return nil
+}
+
+func cmdConfig(cfg config.Config, _ []string) error {
+	b, err := json.MarshalIndent(cfg, "", "  ")
+	if err != nil {
+		return err
+	}
+	fmt.Println(string(b))
+	return nil
+}
+
+// cmdDoctor checks what applab needs and prints one line per check: folders, the panel token, every enabled backend
+// (its health and its own setup checks), the relay and the Xcode folder. It fails when a backend fails.
+func cmdDoctor(cfg config.Config, _ []string) error {
+	type line struct{ mark, name, msg string }
+	var out []line
+	add := func(mark, name, msg string) { out = append(out, line{mark, name, msg}) }
+	failed := 0
+	for _, d := range []string{cfg.Paths.Home, cfg.Paths.Xcodes, cfg.Paths.Cache, cfg.Paths.Sessions, cfg.Paths.Logs, cfg.Paths.Projects} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			add("FAIL", "folders", err.Error())
+			failed++
+		}
+	}
+	add("ok", "folders", cfg.Paths.Home)
+	if _, err := os.Stat(cfg.Panel.TokenFile); err == nil {
+		add("ok", "panel token", cfg.Panel.TokenFile)
+	} else {
+		add("info", "panel token", "made on the first `applab serve`")
+	}
+	m, err := newManager(cfg)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := ctxFor(3 * time.Minute)
+	defer cancel()
+	for _, n := range m.Names() {
+		b, _ := m.Backend(n)
+		h, err := b.Health(ctx)
+		if err != nil {
+			add("FAIL", n, err.Error())
+			failed++
+			continue
+		}
+		var parts []string
+		for k, v := range h {
+			if k != "backend" {
+				parts = append(parts, k+": "+v)
+			}
+		}
+		add("ok", n, strings.Join(parts, " · "))
+		if tc, ok := b.(backend.Toolchain); ok {
+			if ti, err := tc.Toolchain(ctx); err == nil {
+				for _, c := range ti.Checks {
+					if c.Status != "ok" {
+						msg := c.Detail
+						if c.Fix != "" {
+							msg += " → " + c.Fix
+						}
+						add("warn", n+": "+c.Name, msg)
+					}
+				}
+			}
+		}
+		if lv, ok := b.(backend.LiveViewer); ok && lv.DeviceUI() != "" {
+			if cfg.Panel.DeviceListen == "" {
+				add("warn", n+": live screen", "panel.device_listen is not set: the panel cannot show live screens")
+			} else if err := lv.EnsureDeviceUI(ctx); err != nil {
+				add("warn", n+": device UI", err.Error())
+			} else {
+				add("ok", n+": device UI", lv.DeviceUI()+" (relayed at "+cfg.Panel.DevicePublicURL+")")
+			}
+		}
+	}
+	if l, err := xcodes.Scan(cfg.Paths.Xcodes, cfg.Paths.Cache); err == nil && len(l) > 0 {
+		add("ok", "xcodes", fmt.Sprintf("%d .xip in %s", len(l), cfg.Paths.Xcodes))
+	} else {
+		add("info", "xcodes", "no Xcode_*.xip in "+cfg.Paths.Xcodes+" (needed only to prepare a backend's SDK; a backend may have its own Xcode)")
+	}
+	for _, l := range out {
+		fmt.Printf("%-4s %-26s %s\n", l.mark, l.name, l.msg)
+	}
+	if failed > 0 {
+		return fmt.Errorf("%d check(s) failed", failed)
+	}
+	return nil
+}
+
+func cmdXcodes(cfg config.Config, _ []string) error {
+	l, err := xcodes.Scan(cfg.Paths.Xcodes, cfg.Paths.Cache)
+	if err != nil {
+		return err
+	}
+	w := tabwriter.NewWriter(os.Stdout, 2, 4, 2, ' ', 0)
+	fmt.Fprintln(w, "VERSION\tSTATUS\tSIZE\tFILE")
+	for _, x := range l {
+		fmt.Fprintf(w, "%s\t%s\t%.1f GB\t%s\n", x.Version, x.Status, float64(x.Size)/1e9, x.File)
+	}
+	return w.Flush()
+}

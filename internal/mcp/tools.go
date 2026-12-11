@@ -1,0 +1,657 @@
+package mcp
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"applab/internal/backend"
+	"applab/internal/config"
+	"applab/internal/hoststat"
+	"applab/internal/logx"
+	"applab/internal/session"
+	"applab/internal/store"
+	"applab/internal/xcodes"
+)
+
+// Deps is what the tools act on. Everything comes from the running applab (serve) or the CLI's config.
+type Deps struct {
+	Manager         *session.Manager
+	ConfigFile      string
+	LogsDir         string
+	XcodesDir       string
+	CacheDir        string
+	ProjectsDir     string
+	DefaultDevice   string
+	DevicePublicURL string // the relay, for live links ("" = none)
+	PanelURL        string
+	Host            *hoststat.Reader
+	Restart         func() error // nil in the stdio server (it is not the long-running applab)
+	AllowExec       bool
+}
+
+// Instructions tell an agent how to use applab in a few lines (sent at initialize).
+const Instructions = `applab gives you an iOS simulator and an Xcode build on a machine that may not be a Mac.
+Typical loop: session_open (backend, device, project folder) -> session_wait until ready -> session_run (sync, build,
+install, launch; returns the build log's tail on failure) -> look with device_snapshot (elements with refs, cheap) or
+session_screenshot (pixels) -> act with device_tap / device_type / device_swipe ... (every device_* tool acts on your
+session's own device; pass "session") -> read the app's log with session_app_log -> edit code -> session_run again ->
+session_close when done (a session holds a simulator and memory until closed).
+A person can watch and use the same device: session_live_link gives a link for a browser. Every call you make is in
+the session's timeline (session_timeline). Read-only tools change nothing. Admin tools (devices outside sessions,
+configuration, restart) manage the installation itself.`
+
+func sessionArg() map[string]any {
+	return P("string", "the session id (from session_open or sessions_list)")
+}
+
+// Register adds applab's own tools; device tools are added through s.Dynamic.
+func Register(s *Server, d Deps) {
+	m := d.Manager
+	who := func(c Caller) store.Actor { return store.Actor{Kind: "agent", Name: c.Name()} }
+	// own reads the "session" argument and checks the caller may act on it: an agent-scope token only on the
+	// sessions it opened.
+	own := func(c Caller, a map[string]any) (string, error) {
+		id, err := Need(a, "session")
+		if err != nil {
+			return "", err
+		}
+		if c.AllSessions() {
+			return id, nil
+		}
+		x, err := m.Store.Get(id)
+		if err != nil {
+			return "", err
+		}
+		if x.Actor.Kind != "agent" || x.Actor.Name != c.Name() {
+			return "", fmt.Errorf("session %s was opened by %s:%s; this token (%s) may act only on its own sessions", id, x.Actor.Kind, x.Actor.Name, c.Name())
+		}
+		return id, nil
+	}
+
+	s.Add(Tool{Name: "status", ReadOnly: true, Description: "applab at a glance: enabled backends (default first) and what each can do, live sessions, the host's CPU, memory and disk.",
+		Schema: Object(map[string]any{}),
+		Run: func(ctx context.Context, c Caller, a map[string]any) ([]Content, error) {
+			var bs []map[string]any
+			for _, n := range m.Names() {
+				b, _ := m.Backend(n)
+				bs = append(bs, map[string]any{"name": n, "default": n == m.Default, "can": capList(b)})
+			}
+			live, _ := m.Store.List(true)
+			if !c.AllSessions() {
+				var mine []*store.Session
+				for _, x := range live {
+					if x.Actor.Kind == "agent" && x.Actor.Name == c.Name() {
+						mine = append(mine, x)
+					}
+				}
+				live = mine
+			}
+			out := map[string]any{"backends": bs, "live_sessions": brief(live), "you": map[string]string{"name": c.Name(), "scope": c.Scope}}
+			if d.Host != nil {
+				out["host"] = d.Host.Read()
+			}
+			if d.PanelURL != "" {
+				out["panel"] = d.PanelURL
+			}
+			return []Content{JSON(out)}, nil
+		}})
+
+	s.Add(Tool{Name: "backends", ReadOnly: true, Description: "Each backend's health check and toolchain: Xcode / SDK, simulator runtimes, setup checks, its host's CPUs and memory. Slow (it asks every backend).",
+		Schema: Object(map[string]any{}),
+		Run: func(ctx context.Context, c Caller, a map[string]any) ([]Content, error) {
+			var out []map[string]any
+			for _, n := range m.Names() {
+				b, _ := m.Backend(n)
+				hctx, cancel := context.WithTimeout(ctx, 90*time.Second)
+				e := map[string]any{"name": n, "default": n == m.Default}
+				h, err := b.Health(hctx)
+				e["health"] = h
+				if err != nil {
+					e["health_error"] = err.Error()
+				}
+				if tc, ok := b.(backend.Toolchain); ok {
+					if ti, err := tc.Toolchain(hctx); err == nil {
+						e["toolchain"] = ti
+					} else {
+						e["toolchain_error"] = err.Error()
+					}
+				}
+				cancel()
+				out = append(out, e)
+			}
+			return []Content{JSON(out)}, nil
+		}})
+
+	s.Add(Tool{Name: "sessions_list", ReadOnly: true, Description: "Sessions, newest first: id, state (preparing, ready, lost, closing, closed, failed), backend, device, who opened it.",
+		Schema: Object(map[string]any{"live": P("boolean", "only sessions that still hold a device (default true)")}),
+		Run: func(ctx context.Context, c Caller, a map[string]any) ([]Content, error) {
+			liveOnly := true
+			if v, ok := a["live"].(bool); ok {
+				liveOnly = v
+			}
+			l, err := m.Store.List(liveOnly)
+			if err != nil {
+				return nil, err
+			}
+			if !c.AllSessions() {
+				var mine []*store.Session
+				for _, x := range l {
+					if x.Actor.Kind == "agent" && x.Actor.Name == c.Name() {
+						mine = append(mine, x)
+					}
+				}
+				l = mine
+			}
+			return []Content{JSON(brief(l))}, nil
+		}})
+
+	s.Add(Tool{Name: "session_open", Description: "Open a session: a fresh simulator on a backend, with a project folder synced into it. Returns at once with the session id; the device boots in the background (minutes on a cold machine): call session_wait.",
+		Schema: Object(map[string]any{
+			"backend": P("string", "backend name (status lists them); default: the default backend"),
+			"device":  P("string", "device model, e.g. \"iPhone 17 Pro\" (devices_models lists them); default: "+d.DefaultDevice),
+			"project": P("string", "project folder: a name under the projects folder ("+d.ProjectsDir+"); an absolute path only for the owner or a local stdio agent"),
+			"run":     P("boolean", "build and run the project as soon as the device is up"),
+		}),
+		Run: func(ctx context.Context, c Caller, a map[string]any) ([]Content, error) {
+			// a token's agent may pick only projects under the projects folder (as the panel); the owner and a local
+			// stdio agent (the user's own) may name any folder
+			project, err := projectPath(d.ProjectsDir, Str(a, "project"), c.Scope != "owner" && c.Transport != "stdio")
+			if err != nil {
+				return nil, err
+			}
+			dev := Str(a, "device")
+			if dev == "" {
+				dev = d.DefaultDevice
+			}
+			sess, err := m.Prepare(who(c), Str(a, "backend"), backend.Target{Device: dev}, project)
+			if err != nil {
+				return nil, err
+			}
+			run := Bool(a, "run")
+			go func() {
+				bctx, cancel := context.WithTimeout(context.Background(), 2*time.Hour)
+				defer cancel()
+				if _, err := m.Start(bctx, who(c), sess.ID); err == nil && run && project != "" {
+					_, _ = m.Run(bctx, who(c), sess.ID, "", nil)
+				}
+			}()
+			return []Content{JSON(map[string]any{"session": sess.ID, "state": sess.State, "backend": sess.Backend, "device": dev,
+				"next": "session_wait with this session"})}, nil
+		}})
+
+	s.Add(Tool{Name: "session_wait", ReadOnly: true, Description: "Wait until a session is ready (or failed, lost, closed). Returns its state and, on failure, the reason. Call again if it is still preparing.",
+		Schema: Object(map[string]any{"session": sessionArg(), "timeout_s": P("integer", "longest wait in seconds (default 120, at most 900)")}, "session"),
+		Run: func(ctx context.Context, c Caller, a map[string]any) ([]Content, error) {
+			id, err := own(c, a)
+			if err != nil {
+				return nil, err
+			}
+			limit := time.Duration(clamp(Int(a, "timeout_s", 120), 1, 900)) * time.Second
+			end := time.Now().Add(limit)
+			for {
+				x, err := m.Store.Get(id)
+				if err != nil {
+					return nil, err
+				}
+				if x.State != store.Preparing && x.State != store.Closing || time.Now().After(end) {
+					return []Content{JSON(map[string]any{"session": id, "state": x.State, "reason": x.Reason, "device": x.Endpoints["device"]})}, nil
+				}
+				select {
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				case <-time.After(2 * time.Second):
+				}
+			}
+		}})
+
+	s.Add(Tool{Name: "session_get", ReadOnly: true, Description: "A session's record, its files (build logs, screenshots, recordings) and its last 30 timeline entries.",
+		Schema: Object(map[string]any{"session": sessionArg()}, "session"),
+		Run: func(ctx context.Context, c Caller, a map[string]any) ([]Content, error) {
+			id, err := own(c, a)
+			if err != nil {
+				return nil, err
+			}
+			x, err := m.Store.Get(id)
+			if err != nil {
+				return nil, err
+			}
+			tl, _ := m.Timeline(ctx, id)
+			if len(tl) > 30 {
+				tl = tl[len(tl)-30:]
+			}
+			files := map[string][]string{}
+			for _, k := range []string{"logs", "screenshots", "recordings"} {
+				ents, _ := os.ReadDir(filepath.Join(m.Store.Dir(id), k))
+				for _, e := range ents {
+					files[k] = append(files[k], filepath.Join(m.Store.Dir(id), k, e.Name()))
+				}
+			}
+			return []Content{JSON(map[string]any{"session": x, "files": files, "timeline": tl})}, nil
+		}})
+
+	s.Add(Tool{Name: "session_run", Description: "Copy the session's project again, build it for the simulator, install and launch it (as Xcode's Run). On a build failure the answer has the end of the build log. Blocks until the app runs (or fails).",
+		Schema: Object(map[string]any{"session": sessionArg(), "scheme": P("string", "scheme (default: the project folder's name)")}, "session"),
+		Run: func(ctx context.Context, c Caller, a map[string]any) ([]Content, error) {
+			id, err := own(c, a)
+			if err != nil {
+				return nil, err
+			}
+			var log bytes.Buffer
+			res, err := m.Run(ctx, who(c), id, Str(a, "scheme"), &log)
+			if err != nil {
+				return nil, fmt.Errorf("%v\n--- end of the build log ---\n%s", err, tail(log.String(), 6000))
+			}
+			return []Content{JSON(map[string]any{"running": res.BundleID, "app": res.App, "build_ms": res.Duration.Milliseconds()})}, nil
+		}})
+
+	s.Add(Tool{Name: "session_screenshot", ReadOnly: true, Description: "The session's screen as a PNG (also saved in the session's screenshots). For finding and acting on elements, device_snapshot is cheaper when the backend has it.",
+		Schema: Object(map[string]any{"session": sessionArg()}, "session"),
+		Run: func(ctx context.Context, c Caller, a map[string]any) ([]Content, error) {
+			id, err := own(c, a)
+			if err != nil {
+				return nil, err
+			}
+			p, err := m.Screenshot(ctx, who(c), id)
+			if err != nil {
+				return nil, err
+			}
+			b, err := os.ReadFile(p)
+			if err != nil {
+				return nil, err
+			}
+			return []Content{{Type: "image", Data: base64.StdEncoding.EncodeToString(b), MimeType: "image/png"}, Text("saved: " + p)}, nil
+		}})
+
+	s.Add(Tool{Name: "session_apps", ReadOnly: true, Description: "Apps installed on the session's device (user apps first): bundle id, name, version, type.",
+		Schema: Object(map[string]any{"session": sessionArg()}, "session"),
+		Run: func(ctx context.Context, c Caller, a map[string]any) ([]Content, error) {
+			id, err := own(c, a)
+			if err != nil {
+				return nil, err
+			}
+			apps, err := m.Apps(ctx, id)
+			if err != nil {
+				return nil, err
+			}
+			return []Content{JSON(apps)}, nil
+		}})
+
+	s.Add(Tool{Name: "session_app", Destructive: true, Description: "Launch, terminate or uninstall an app on the session's device.",
+		Schema: Object(map[string]any{"session": sessionArg(), "action": map[string]any{"type": "string", "enum": []string{"launch", "terminate", "uninstall"}},
+			"bundle_id": P("string", "the app's bundle identifier")}, "session", "action", "bundle_id"),
+		Run: func(ctx context.Context, c Caller, a map[string]any) ([]Content, error) {
+			id, err := own(c, a)
+			if err != nil {
+				return nil, err
+			}
+			return nil, m.AppAction(ctx, who(c), id, Str(a, "action"), Str(a, "bundle_id"))
+		}})
+
+	s.Add(Tool{Name: "session_app_log", ReadOnly: true, Description: "The app's log (os_log and print output) and the crash report of its last run, newest lines last.",
+		Schema: Object(map[string]any{"session": sessionArg(), "bundle_id": P("string", "the app's bundle identifier"), "lines": P("integer", "how many lines (default 200)")}, "session", "bundle_id"),
+		Run: func(ctx context.Context, c Caller, a map[string]any) ([]Content, error) {
+			id, err := own(c, a)
+			if err != nil {
+				return nil, err
+			}
+			var buf bytes.Buffer
+			lctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+			defer cancel()
+			if err := m.AppLog(lctx, id, Str(a, "bundle_id"), clamp(Int(a, "lines", 200), 1, 5000), false, &buf); err != nil {
+				return nil, err
+			}
+			return []Content{Text(tail(buf.String(), 60000))}, nil
+		}})
+
+	s.Add(Tool{Name: "session_timeline", ReadOnly: true, Description: "Everything that happened in a session, oldest first: applab's steps (who did each, how long it took) and the agents' device tool calls.",
+		Schema: Object(map[string]any{"session": sessionArg(), "limit": P("integer", "only the last N entries (default 100)")}, "session"),
+		Run: func(ctx context.Context, c Caller, a map[string]any) ([]Content, error) {
+			id, err := own(c, a)
+			if err != nil {
+				return nil, err
+			}
+			tl, err := m.Timeline(ctx, id)
+			if err != nil {
+				return nil, err
+			}
+			if n := clamp(Int(a, "limit", 100), 1, 5000); len(tl) > n {
+				tl = tl[len(tl)-n:]
+			}
+			return []Content{JSON(tl)}, nil
+		}})
+
+	s.Add(Tool{Name: "session_live_link", Description: "An expiring browser link to the session's live screen with touch and keys, for a person to watch or take over. Needs the relay (panel.device_listen) and a backend with a device UI.",
+		Schema: Object(map[string]any{"session": sessionArg()}, "session"),
+		Run: func(ctx context.Context, c Caller, a map[string]any) ([]Content, error) {
+			id, err := own(c, a)
+			if err != nil {
+				return nil, err
+			}
+			if d.DevicePublicURL == "" {
+				return nil, errors.New("no relay to the device UI is configured (panel.device_listen)")
+			}
+			l, err := m.LiveLink(ctx, who(c), id)
+			if err != nil {
+				return nil, err
+			}
+			return []Content{JSON(map[string]any{"url": d.DevicePublicURL + l.Path, "expires": l.Expires})}, nil
+		}})
+
+	s.Add(Tool{Name: "session_record", Description: "Start or stop a screen recording of the session (MP4, at most 300 s); stop saves it in the session's recordings.",
+		Schema: Object(map[string]any{"session": sessionArg(), "action": map[string]any{"type": "string", "enum": []string{"start", "stop"}},
+			"max_secs": P("integer", "longest recording (default 300)")}, "session", "action"),
+		Run: func(ctx context.Context, c Caller, a map[string]any) ([]Content, error) {
+			id, err := own(c, a)
+			if err != nil {
+				return nil, err
+			}
+			if Str(a, "action") == "start" {
+				return nil, m.RecordStart(ctx, who(c), id, clamp(Int(a, "max_secs", 300), 1, 300))
+			}
+			p, err := m.RecordStop(ctx, who(c), id)
+			if err != nil {
+				return nil, err
+			}
+			return []Content{Text("saved: " + p)}, nil
+		}})
+
+	s.Add(Tool{Name: "session_close", Destructive: true, Description: "Close a session: its simulator is released and the session archived (its timeline, logs and media stay readable).",
+		Schema: Object(map[string]any{"session": sessionArg()}, "session"),
+		Run: func(ctx context.Context, c Caller, a map[string]any) ([]Content, error) {
+			id, err := own(c, a)
+			if err != nil {
+				return nil, err
+			}
+			return nil, m.Down(ctx, who(c), id, "closed by agent "+c.Client)
+		}})
+
+	s.Add(Tool{Name: "devices_models", ReadOnly: true, Description: "Device models a session can ask for, per backend.",
+		Schema: Object(map[string]any{"backend": P("string", "one backend (default: all)")}),
+		Run: func(ctx context.Context, c Caller, a map[string]any) ([]Content, error) {
+			out := map[string]any{}
+			for _, n := range m.Names() {
+				if want := Str(a, "backend"); want != "" && want != n {
+					continue
+				}
+				b, _ := m.Backend(n)
+				if cat, ok := b.(backend.Catalog); ok {
+					ms, err := cat.Models(ctx)
+					if err != nil {
+						out[n] = "error: " + err.Error()
+					} else {
+						out[n] = ms
+					}
+				}
+			}
+			return []Content{JSON(out)}, nil
+		}})
+
+	s.Add(Tool{Name: "devices_list", ReadOnly: true, Team: true, Description: "Every backend's simulators: state, CPU, memory, and the session that owns each.",
+		Schema: Object(map[string]any{}),
+		Run: func(ctx context.Context, c Caller, a map[string]any) ([]Content, error) {
+			owner := map[string]string{}
+			if live, err := m.Store.List(true); err == nil {
+				for _, x := range live {
+					owner[x.Backend+"/"+x.Endpoints["device"]] = x.ID
+				}
+			}
+			out := map[string]any{}
+			for _, n := range m.Names() {
+				b, _ := m.Backend(n)
+				dl, ok := b.(backend.DeviceLister)
+				if !ok {
+					continue
+				}
+				ds, err := dl.Devices(ctx)
+				if err != nil {
+					out[n] = "error: " + err.Error()
+					continue
+				}
+				var l []map[string]any
+				for _, x := range ds {
+					l = append(l, map[string]any{"device": x, "session": owner[n+"/"+x.ID]})
+				}
+				out[n] = l
+			}
+			return []Content{JSON(out)}, nil
+		}})
+
+	s.Add(Tool{Name: "device_power", Admin: true, Description: "Start or stop a simulator outside any session (devices_list names them). Stopping a session's device makes that session lost.",
+		Schema: Object(map[string]any{"backend": P("string", "backend name"), "device": P("string", "device id from devices_list"),
+			"action": map[string]any{"type": "string", "enum": []string{"start", "stop"}}}, "backend", "device", "action"),
+		Run: func(ctx context.Context, c Caller, a map[string]any) ([]Content, error) {
+			b, err := m.Backend(Str(a, "backend"))
+			if err != nil {
+				return nil, err
+			}
+			dc, ok := b.(backend.DeviceControl)
+			if !ok {
+				return nil, fmt.Errorf("%s cannot start or stop devices", b.Name())
+			}
+			if Str(a, "action") == "start" {
+				return nil, dc.StartDevice(ctx, Str(a, "device"))
+			}
+			return nil, dc.StopDevice(ctx, Str(a, "device"))
+		}})
+
+	s.Add(Tool{Name: "xcodes_list", ReadOnly: true, Description: "Xcode .xip files in the xcodes folder (drop one there to add a version) and their preparation state.",
+		Schema: Object(map[string]any{}),
+		Run: func(ctx context.Context, c Caller, a map[string]any) ([]Content, error) {
+			xs, err := xcodes.Scan(d.XcodesDir, d.CacheDir)
+			if err != nil {
+				return nil, err
+			}
+			return []Content{JSON(map[string]any{"folder": d.XcodesDir, "xips": xs})}, nil
+		}})
+
+	s.Add(Tool{Name: "logs_query", ReadOnly: true, Team: true, Description: "applab's own log (every component), newest first, filtered.",
+		Schema: Object(map[string]any{"q": P("string", "text to find"), "level": P("string", "lowest level: DEBUG, INFO, WARN, ERROR"),
+			"component": P("string", "e.g. session, panel, relay, mcp, backend.x86sim"), "session": P("string", "one session's lines"),
+			"limit": P("integer", "at most N lines (default 100)")}),
+		Run: func(ctx context.Context, c Caller, a map[string]any) ([]Content, error) {
+			lines, err := logx.Query(filepath.Join(d.LogsDir, "applab.jsonl"), Str(a, "q"), Str(a, "level"), Str(a, "component"), Str(a, "session"), clamp(Int(a, "limit", 100), 1, 2000))
+			if err != nil {
+				return nil, err
+			}
+			return []Content{Text(strings.Join(lines, "\n"))}, nil
+		}})
+
+	s.Add(Tool{Name: "config_get", ReadOnly: true, Admin: true, Description: "applab's configuration: the file's text (what config_set replaces) and the effective settings (defaults + file + APPLAB_* environment).",
+		Schema: Object(map[string]any{}),
+		Run: func(ctx context.Context, c Caller, a map[string]any) ([]Content, error) {
+			text, _ := os.ReadFile(d.ConfigFile)
+			eff, err := config.Parse(text)
+			out := map[string]any{"file": d.ConfigFile, "text": string(text), "effective": eff}
+			if err != nil {
+				out["error"] = err.Error()
+			}
+			return []Content{JSON(out)}, nil
+		}})
+
+	s.Add(Tool{Name: "config_set", Admin: true, Destructive: true, Description: "Replace applab's configuration file with text (JSON, // comment lines allowed). It is validated first and the old file kept as .bak; it takes effect after restart. dry_run only validates.",
+		Schema: Object(map[string]any{"text": P("string", "the whole file"), "dry_run": P("boolean", "only check it")}, "text"),
+		Run: func(ctx context.Context, c Caller, a map[string]any) ([]Content, error) {
+			text := Str(a, "text")
+			if Bool(a, "dry_run") {
+				if _, err := config.Parse([]byte(text)); err != nil {
+					return nil, err
+				}
+				return []Content{Text("valid")}, nil
+			}
+			if _, err := config.Save(d.ConfigFile, []byte(text)); err != nil {
+				return nil, err
+			}
+			return []Content{Text("saved " + d.ConfigFile + " (previous: " + d.ConfigFile + ".bak); call restart to apply")}, nil
+		}})
+
+	if d.Restart != nil {
+		s.Add(Tool{Name: "restart", Admin: true, Description: "Restart applab (panel, relay, MCP) with the saved configuration. Sessions survive; this connection drops for a few seconds.",
+			Schema: Object(map[string]any{}),
+			Run: func(ctx context.Context, c Caller, a map[string]any) ([]Content, error) {
+				go func() { time.Sleep(500 * time.Millisecond); _ = d.Restart() }()
+				return []Content{Text("restarting")}, nil
+			}})
+	}
+
+	if d.AllowExec {
+		s.Add(Tool{Name: "session_exec", Admin: true, Description: "Run one shell command in the session's backend (panel.allow_exec). The command and its exit code are recorded in the timeline.",
+			Schema: Object(map[string]any{"session": sessionArg(), "cmd": P("string", "shell command")}, "session", "cmd"),
+			Run: func(ctx context.Context, c Caller, a map[string]any) ([]Content, error) {
+				id, err := own(c, a)
+				if err != nil {
+					return nil, err
+				}
+				var buf bytes.Buffer
+				code, err := m.Exec(ctx, who(c), id, Str(a, "cmd"), &buf)
+				if err != nil {
+					return nil, err
+				}
+				return []Content{Text(fmt.Sprintf("exit %d\n%s", code, tail(buf.String(), 60000)))}, nil
+			}})
+	}
+
+	// Device tools: the backends' own MCP tools that act on one device, bound to a session.
+	s.Dynamic = func(ctx context.Context) []Tool {
+		var out []Tool
+		seen := map[string]bool{}
+		for _, n := range m.Names() {
+			lctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+			defs, err := m.DeviceTools(lctx, n)
+			cancel()
+			if err != nil {
+				continue
+			}
+			for _, def := range defs {
+				name := "device_" + def.Name
+				if seen[name] {
+					continue
+				}
+				seen[name] = true
+				out = append(out, deviceTool(m, name, def, who, own))
+			}
+		}
+		return out
+	}
+}
+
+// deviceTool wraps a backend device tool: "phone" becomes "session" (applab fills in the session's device).
+func deviceTool(m *session.Manager, name string, def backend.ToolDef, who func(Caller) store.Actor, own func(Caller, map[string]any) (string, error)) Tool {
+	var schema map[string]any
+	_ = json.Unmarshal(def.InputSchema, &schema)
+	if schema == nil {
+		schema = map[string]any{"type": "object"}
+	}
+	props, _ := schema["properties"].(map[string]any)
+	if props == nil {
+		props = map[string]any{}
+	}
+	delete(props, "phone")
+	props["session"] = sessionArg()
+	schema["properties"] = props
+	var req []any
+	if r, ok := schema["required"].([]any); ok {
+		for _, x := range r {
+			if x != "phone" {
+				req = append(req, x)
+			}
+		}
+	}
+	schema["required"] = append(req, "session")
+	var ann struct {
+		ReadOnly    bool `json:"readOnlyHint"`
+		Destructive bool `json:"destructiveHint"`
+	}
+	_ = json.Unmarshal(def.Annotations, &ann)
+	tool := def.Name
+	return Tool{Name: name, Description: "[device] " + def.Description, Schema: schema, ReadOnly: ann.ReadOnly, Destructive: ann.Destructive,
+		Raw: func(ctx context.Context, c Caller, a map[string]any) (json.RawMessage, error) {
+			id, err := own(c, a)
+			if err != nil {
+				return nil, err
+			}
+			args := map[string]any{}
+			for k, v := range a {
+				if k != "session" && k != "phone" {
+					args[k] = v
+				}
+			}
+			return m.CallDeviceTool(ctx, who(c), id, tool, args)
+		}}
+}
+
+func capList(b backend.Backend) []string {
+	var out []string
+	add := func(ok bool, s string) {
+		if ok {
+			out = append(out, s)
+		}
+	}
+	_, apps := b.(backend.AppManager)
+	add(apps, "apps")
+	lv, live := b.(backend.LiveViewer)
+	add(live && lv.DeviceUI() != "", "live-screen")
+	_, dt := b.(backend.DeviceTools)
+	add(dt, "device-tools")
+	_, al := b.(backend.AppLogger)
+	add(al, "app-log")
+	_, rec := b.(backend.Recorder)
+	add(rec, "recording")
+	_, au := b.(backend.Auditor)
+	add(au, "agent-audit")
+	return out
+}
+
+func brief(l []*store.Session) []map[string]any {
+	out := []map[string]any{}
+	for _, x := range l {
+		out = append(out, map[string]any{"session": x.ID, "state": x.State, "backend": x.Backend, "device": x.Device,
+			"opened_by": x.Actor.Kind + ":" + x.Actor.Name, "created": x.Created, "reason": x.Reason, "project": x.Project})
+	}
+	return out
+}
+
+func projectPath(root, p string, confine bool) (string, error) {
+	if p == "" {
+		return "", nil
+	}
+	if !filepath.IsAbs(p) {
+		p = filepath.Join(root, p)
+	}
+	p = filepath.Clean(p)
+	if confine {
+		r, err := filepath.Abs(root)
+		if err != nil {
+			return "", err
+		}
+		rel, err := filepath.Rel(r, p)
+		if err != nil || rel == "." || strings.HasPrefix(rel, "..") {
+			return "", fmt.Errorf("project %s is not inside the projects folder %s: this token may open only projects there", p, r)
+		}
+	}
+	return p, nil
+}
+
+func clamp(v, lo, hi int) int {
+	if v < lo {
+		return lo
+	}
+	if v > hi {
+		return hi
+	}
+	return v
+}
+
+func tail(s string, n int) string {
+	if len(s) > n {
+		return "…" + s[len(s)-n:]
+	}
+	return s
+}

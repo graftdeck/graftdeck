@@ -1,0 +1,262 @@
+// Package store keeps sessions on disk, one directory each, so a closed session stays readable (its record, events,
+// logs, terminal recordings and screenshots) until retention removes it. No database: a directory per session is easy
+// to back up, inspect with standard tools and ship to the panel.
+//
+//	<sessions>/<id>/session.json   the record (rewritten atomically on every change)
+//	<sessions>/<id>/events.jsonl   structured events (logx.Session)
+//	<sessions>/<id>/logs/          build, simulator, x86sim logs copied at close
+//	<sessions>/<id>/terminal/      terminal recordings (agent shells)
+//	<sessions>/<id>/screenshots/
+package store
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+)
+
+type State string
+
+const (
+	Preparing State = "preparing"
+	Ready     State = "ready"
+	Closing   State = "closing"
+	Lost      State = "lost" // the device stopped under a live session (crash, out of memory, stopped by hand)
+	Closed    State = "closed"
+	Failed    State = "failed"
+)
+
+// Actor says who opened a session: an agent, a person or CI, plus a free-form name.
+type Actor struct {
+	Kind string `json:"kind"` // agent | human | ci
+	Name string `json:"name"`
+}
+
+type Session struct {
+	ID         string            `json:"id"`
+	Actor      Actor             `json:"actor"`
+	Xcode      string            `json:"xcode"`
+	XcodeBuild string            `json:"xcode_build,omitempty"`
+	Runtime    string            `json:"runtime,omitempty"` // simulator runtime build
+	Device     string            `json:"device"`
+	Project    string            `json:"project,omitempty"`
+	Backend    string            `json:"backend"`  // x86sim | xnulinux | tart
+	Versions   map[string]string `json:"versions"` // component -> version used (reproducibility)
+	State      State             `json:"state"`
+	Reason     string            `json:"reason,omitempty"` // why it closed / failed
+	Container  string            `json:"container,omitempty"`
+	// Worker is the process (host:pid) doing a long step (opening, closing); a session preparing or closing whose
+	// worker died (applab restarted, killed) is finished at once by housekeeping instead of waiting for idle_timeout.
+	Worker     string            `json:"worker,omitempty"`
+	Endpoints  map[string]string `json:"endpoints,omitempty"` // mcp, hub (tokens never stored here)
+	Created    time.Time         `json:"created"`
+	Ready      *time.Time        `json:"ready,omitempty"`
+	LastActive time.Time         `json:"last_active"`
+	Closed     *time.Time        `json:"closed,omitempty"`
+	Stats      map[string]any    `json:"stats,omitempty"` // peak cpu/mem, builds, tool calls...
+}
+
+// Live is true for a session that still holds a device (it can be closed, and its device is released then).
+func (st State) Live() bool { return st != Closed && st != Failed }
+
+type Store struct{ Root string }
+
+func New(root string) (*Store, error) {
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		return nil, err
+	}
+	return &Store{Root: root}, nil
+}
+
+// NewID returns a sortable, unique session id: UTC time plus 3 random bytes.
+func NewID() string {
+	b := make([]byte, 3)
+	_, _ = rand.Read(b)
+	return time.Now().UTC().Format("20060102-150405") + "-" + hex.EncodeToString(b)
+}
+
+func (s *Store) Dir(id string) string { return filepath.Join(s.Root, id) }
+
+// Create makes the session directory and writes the first record.
+func (s *Store) Create(x *Session) error {
+	d := s.Dir(x.ID)
+	for _, sub := range []string{"logs", "terminal", "screenshots"} {
+		if err := os.MkdirAll(filepath.Join(d, sub), 0o755); err != nil {
+			return err
+		}
+	}
+	return s.Save(x)
+}
+
+// Save writes session.json atomically (temp file + rename).
+func (s *Store) Save(x *Session) error {
+	b, err := json.MarshalIndent(x, "", "  ")
+	if err != nil {
+		return err
+	}
+	p := filepath.Join(s.Dir(x.ID), "session.json")
+	tmp := p + ".tmp"
+	if err := os.WriteFile(tmp, b, 0o644); err != nil {
+		return err
+	}
+	return os.Rename(tmp, p)
+}
+
+func (s *Store) Get(id string) (*Session, error) {
+	b, err := os.ReadFile(filepath.Join(s.Dir(id), "session.json"))
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, fmt.Errorf("no session %q", id)
+		}
+		return nil, err
+	}
+	var x Session
+	if err := json.Unmarshal(b, &x); err != nil {
+		return nil, fmt.Errorf("session %s: %w", id, err)
+	}
+	x.normalize()
+	return &x, nil
+}
+
+// normalize makes the maps usable after a load (omitempty drops empty maps from the file).
+func (x *Session) normalize() {
+	if x.Endpoints == nil {
+		x.Endpoints = map[string]string{}
+	}
+	if x.Stats == nil {
+		x.Stats = map[string]any{}
+	}
+	if x.Versions == nil {
+		x.Versions = map[string]string{}
+	}
+}
+
+// Stale returns sessions still preparing/closing whose process died (its worker on this host is gone) or that have
+// not moved for maxAge (a worker on another host, a host restart).
+func (s *Store) Stale(maxAge time.Duration) ([]*Session, error) {
+	all, err := s.List(true)
+	if err != nil {
+		return nil, err
+	}
+	var out []*Session
+	for _, x := range all {
+		if x.State != Preparing && x.State != Closing {
+			continue
+		}
+		if time.Since(x.LastActive) > maxAge || WorkerGone(x.Worker) {
+			out = append(out, x)
+		}
+	}
+	return out, nil
+}
+
+// ThisWorker names the current process as a session's worker.
+func ThisWorker() string {
+	h, _ := os.Hostname()
+	return fmt.Sprintf("%s:%d", h, os.Getpid())
+}
+
+// WorkerGone is true when w names a process on this host that no longer runs.
+func WorkerGone(w string) bool {
+	host, pidStr, ok := strings.Cut(w, ":")
+	if !ok {
+		return false
+	}
+	if h, _ := os.Hostname(); h != host {
+		return false
+	}
+	pid, err := strconv.Atoi(pidStr)
+	if err != nil || pid <= 0 {
+		return false
+	}
+	return !alive(pid)
+}
+
+// List returns sessions newest first; live only when liveOnly.
+func (s *Store) List(liveOnly bool) ([]*Session, error) {
+	ents, err := os.ReadDir(s.Root)
+	if err != nil {
+		return nil, err
+	}
+	var out []*Session
+	for _, e := range ents {
+		if !e.IsDir() {
+			continue
+		}
+		x, err := s.Get(e.Name())
+		if err != nil {
+			continue
+		}
+		if liveOnly && !x.State.Live() {
+			continue
+		}
+		out = append(out, x)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Created.After(out[j].Created) })
+	return out, nil
+}
+
+// Prune removes closed/failed sessions older than maxAge; returns how many it removed.
+func (s *Store) Prune(maxAge time.Duration) (int, error) {
+	all, err := s.List(false)
+	if err != nil {
+		return 0, err
+	}
+	n := 0
+	for _, x := range all {
+		if x.Closed != nil && time.Since(*x.Closed) > maxAge {
+			if err := os.RemoveAll(s.Dir(x.ID)); err != nil {
+				return n, err
+			}
+			n++
+		}
+	}
+	return n, nil
+}
+
+// Update re-reads the session, applies fn and saves it, all under the session's record lock, so two processes (the
+// panel and an agent's CLI) changing the same session never write over each other's change.
+func (s *Store) Update(id string, fn func(*Session) error) (*Session, error) {
+	unlock, err := lockFile(filepath.Join(s.Dir(id), ".record.lock"), true)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	x, err := s.Get(id)
+	if err != nil {
+		return nil, err
+	}
+	if err := fn(x); err != nil {
+		return x, err
+	}
+	return x, s.Save(x)
+}
+
+// ErrBusy says another operation holds the session (its name and since when are in the message).
+type ErrBusy struct{ ID, Holder string }
+
+func (e ErrBusy) Error() string { return fmt.Sprintf("session %s is busy: %s", e.ID, e.Holder) }
+
+// Begin takes the session's operation lock for op (build, screenshot, app actions...): one operation at a time per
+// session, across processes. It does not wait: a second caller gets ErrBusy naming the running operation.
+func (s *Store) Begin(id, op string) (func(), error) {
+	p := filepath.Join(s.Dir(id), ".op.lock")
+	unlock, err := lockFile(p, false)
+	if err != nil {
+		if errors.Is(err, errLocked) {
+			b, _ := os.ReadFile(p + ".info")
+			return nil, ErrBusy{ID: id, Holder: strings.TrimSpace(string(b))}
+		}
+		return nil, err
+	}
+	_ = os.WriteFile(p+".info", []byte(fmt.Sprintf("%s (pid %d) since %s", op, os.Getpid(), time.Now().UTC().Format(time.RFC3339))), 0o644)
+	return func() { _ = os.Remove(p + ".info"); unlock() }, nil
+}
