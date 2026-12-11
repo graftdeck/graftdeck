@@ -54,11 +54,11 @@ This file is the working plan and its status. Each slice ends with tests, a run 
 | # | Slice | State (11 Dec 2026, evening) |
 |---|---|---|
 | 1 | Accounts: setup, login, organizations, members, invites, roles, sessions owned by users, audit log | done (b1f7507) |
-| 2 | Home: Run an app / Open a simulator, uploads (zip, .app/.ipa), git URL, live screen | done (b1f7507); live screen needs a booted x86sim device |
+| 2 | Home: Run an app / Open a simulator, uploads (zip, .app/.ipa), git URL, live screen | built and tested on fake engines; on the lab engines no app ran in this build (3 x86sim cold boots past their wait while another simulator ran; xnulinux kernel stopped during a build) |
 | 3 | Xcode library: add (.xip upload, URL, server path), install on engine as a job; runtimes; device models | done (da6d2fd); real Xcode install and runtime download not run on the lab engine |
 | 4 | Engine consoles full page (admin): x86sim hub, xnulinux screen + service + log | done (7dc375c); xnulinux input not wired (no visible effect when tried) |
 | 5 | Tokens per organization, MCP sign-in (OAuth 2.1), per-client connect commands, real client tests | done (7dc375c); Claude Code and Codex tested with tokens; Gemini not signed in here; browser sign-in tested by tests only |
-| 6 | Fast start: warm simulators (x86sim pool) | not started: one running simulator already saturates the lab's 6-vCPU engine VM |
+| 6 | Fast start: warm simulators (x86sim pool) | not started: one running simulator already saturates the lab's 6-vCPU engine VM; failed boots now log the engine load and the reaper releases devices a failed session left |
 | 7 | Install and maintenance: release script with SHA256SUMS, one-line installers, container + compose, update and rollback, backup, diagnose, retention | release, update/rollback, backup/restore, retention done (8c38f36); container not built |
 | 8 | Standards: versioned API with OpenAPI, problem+json errors, Prometheus metrics, security headers | not started |
 

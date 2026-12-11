@@ -74,7 +74,7 @@ graftdeck down $id                                                 # release the
 <table>
 <tr>
 <td width="50%"><img src="docs/screens/02-run.png" alt="The Run an app dialog: upload, git repository or a folder on the server, device, iOS version and engine"><br><b>Run an app</b>: from an upload (resumable), a git repository or the server; a built app installs without a build.</td>
-<td width="50%"><img src="docs/screens/03-session.png" alt="A session: its device, actions and tabs (live screen, apps, timeline, logs, media, details)"><br><b>Sessions</b>: the live screen with touch and keys, apps, timeline, logs, screenshots and recordings.</td>
+<td width="50%"><img src="docs/screens/03-session.png" alt="A session's timeline: created, device created, the engine's load when its boot ran out of time, failed"><br><b>Sessions</b>: live screen, apps, timeline, logs, media. Here a cold boot that ran out of time on a busy engine: the timeline records the engine's load.</td>
 </tr>
 </table>
 
@@ -93,6 +93,8 @@ graftdeck down $id                                                 # release the
 </tr>
 </table>
 
+<img src="docs/screens/10-console-x86sim.png" alt="x86sim's own panel over the whole window, with a Back to Graftdeck button" width="100%">
+
 **When do you need an engine's console?** Rarely. Graftdeck covers everyday work. x86sim's own panel is for its
 engine-wide settings: pre-translation, feature sets, GPU and memory per device, limits, pools, its updates and its
 Apple Account sign-in (which x86sim allows only from a browser on its own machine). xnulinux's console shows the hosted
@@ -104,6 +106,10 @@ macOS itself: its screen, state and kernel log.
 <tr>
 <td width="50%"><img src="docs/screens/05-team.png" alt="The Team page: invite with a role, members with their roles, open invitations and activity"><br><b>Team</b>: invitation links with a role and expiry, members and roles, the organization's activity.</td>
 <td width="50%"><img src="docs/screens/12-users.png" alt="Users and organizations: every account, installation admins, reset links, organizations with their limits"><br><b>Users &amp; organizations</b> (installation admins): every account, reset links, organizations and their limits.</td>
+</tr>
+<tr>
+<td width="50%"><img src="docs/screens/13-signin.png" alt="The sign-in page"><br><b>Sign-in</b>: e-mail and password; invitation, reset and first-account pages look the same.</td>
+<td width="50%"><img src="docs/screens/07-consent.png" alt="An MCP client asking to connect: organization, highest role and how long"><br><b>An agent signing in</b> through the browser: you pick the organization, the highest role and how long.</td>
 </tr>
 </table>
 
