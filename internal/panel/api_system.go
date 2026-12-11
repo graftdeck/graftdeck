@@ -343,9 +343,14 @@ func (s *Server) xcodes(w http.ResponseWriter, r *http.Request) {
 	var bs []any
 	for _, n := range s.Manager.Names() {
 		b, _ := s.Manager.Backend(n)
-		bs = append(bs, map[string]any{"backend": n, "toolchain": s.backendToolchain(n, b)})
+		_, inst := b.(backend.XcodeInstaller)
+		_, acct := b.(backend.AppleAccount)
+		_, rts := b.(backend.RuntimeManager)
+		bs = append(bs, map[string]any{"backend": n, "toolchain": s.backendToolchain(n, b),
+			"can": map[string]bool{"install_xcode": inst, "apple_account": acct, "runtimes": rts}})
 	}
 	resp["backends"] = bs
+	resp["max_xip_mb"] = s.MaxXipBytes >> 20
 	writeJSON(w, resp)
 }
 

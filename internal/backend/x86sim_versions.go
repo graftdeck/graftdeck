@@ -1,0 +1,113 @@
+package backend
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+)
+
+// Runtimes, Xcode and the Apple Account through x86sim's own commands (x86sim help, 0.12.6):
+//   runtime list [ios|tvos|watchos|all] | runtime fetch B | runtime delete B [--all] [--stop] [--yes] [--dry-run]
+//   dev setup sdk --xip X       builds the dev SDK from an Xcode .xip on Linux
+//   account login|logout|status, account download-xcode [VERSION]
+
+var runtimeLineRe = regexp.MustCompile(`^(\S+)\s+(.+?)\s{2,}(\d+(?:\.\d+)?\s*[KMGT]B)(\s+\(downloaded\))?\s*$`)
+
+// parseRuntimeList reads `x86sim runtime list` lines: "24B8117      iOS 27.2 Simulator Runtime   8.3 GB  (downloaded)".
+func parseRuntimeList(out string) []RuntimeEntry {
+	var rs []RuntimeEntry
+	for _, l := range strings.Split(out, "\n") {
+		m := runtimeLineRe.FindStringSubmatch(strings.TrimRight(l, " \r"))
+		if m == nil {
+			continue
+		}
+		name := strings.TrimSuffix(strings.TrimSpace(m[2]), " Simulator Runtime")
+		name = strings.ReplaceAll(name, " Simulator Runtime", "")
+		lower := strings.ToLower(name)
+		rs = append(rs, RuntimeEntry{Build: m[1], Name: name, Size: strings.TrimSpace(m[3]), Installed: m[4] != "",
+			Beta: strings.Contains(lower, "beta") || strings.Contains(lower, "release candidate")})
+	}
+	return rs
+}
+
+var buildRe = regexp.MustCompile(`^[0-9]{2}[A-Z][0-9A-Za-z]{2,10}$`)
+
+func (x *X86Sim) RuntimeCatalog(ctx context.Context) ([]RuntimeEntry, error) {
+	out, err := x.sim(ctx, nil, "runtime", "list", "all")
+	if err != nil {
+		return nil, err
+	}
+	rs := parseRuntimeList(out)
+	if len(rs) == 0 {
+		return nil, fmt.Errorf("x86sim runtime list gave no runtimes: %s", truncate(tailStr(out, 300), 300))
+	}
+	return rs, nil
+}
+
+func (x *X86Sim) FetchRuntime(ctx context.Context, build string, w io.Writer) error {
+	if !buildRe.MatchString(build) {
+		return fmt.Errorf("%q is not a runtime build", build)
+	}
+	_, err := x.sim(ctx, w, "runtime", "fetch", build)
+	return err
+}
+
+func (x *X86Sim) DeleteRuntime(ctx context.Context, build string, dryRun bool, w io.Writer) error {
+	if !buildRe.MatchString(build) {
+		return fmt.Errorf("%q is not a runtime build", build)
+	}
+	args := []string{"runtime", "delete", build, "--yes"}
+	if dryRun {
+		args = []string{"runtime", "delete", build, "--dry-run"}
+	}
+	_, err := x.sim(ctx, w, args...)
+	return err
+}
+
+// InstallXcode copies the .xip into the engine's machine (through x86sim's shell, so it also works when x86sim runs in
+// a container or a VM) and builds the dev SDK from it. The copy is removed afterwards.
+func (x *X86Sim) InstallXcode(ctx context.Context, xip string, w io.Writer) error {
+	f, err := os.Open(xip)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	name := filepath.Base(xip)
+	if !regexp.MustCompile(`^[A-Za-z0-9._-]+\.xip$`).MatchString(name) {
+		return fmt.Errorf("%s: an Xcode file is named like Xcode_27.2.xip", name)
+	}
+	dst := "/tmp/graftdeck-xcode/" + name
+	fmt.Fprintf(w, "copying %s into the engine…\n", name)
+	if _, code, err := x.sh(ctx, "mkdir -p /tmp/graftdeck-xcode && cat > '"+dst+"'", f, w); err != nil || code != 0 {
+		return fmt.Errorf("copying the .xip into the engine failed (exit %d): %v", code, err)
+	}
+	fmt.Fprintln(w, "building the SDK from it (x86sim dev setup sdk --xip)…")
+	_, err = x.sim(ctx, w, "dev", "setup", "sdk", "--xip", dst)
+	_, _, _ = x.sh(context.WithoutCancel(ctx), "rm -f '"+dst+"'", nil, io.Discard)
+	return err
+}
+
+func (x *X86Sim) AccountStatus(ctx context.Context) (string, error) {
+	out, err := x.sim(ctx, nil, "account", "status")
+	return strings.TrimSpace(out), err
+}
+
+func (x *X86Sim) DownloadXcode(ctx context.Context, version string, w io.Writer) error {
+	args := []string{"account", "download-xcode"}
+	if version != "" {
+		if !regexp.MustCompile(`^[0-9]+(\.[0-9]+){0,2}( beta [0-9]+)?$`).MatchString(version) {
+			return fmt.Errorf("%q is not an Xcode version", version)
+		}
+		args = append(args, version)
+	}
+	_, err := x.sim(ctx, w, args...)
+	return err
+}
+
+func (x *X86Sim) SignInHint() string {
+	return "Sign in once on the engine's machine: x86sim account login (password and two-factor code), or the Apple Account page of x86sim's own panel opened in a browser on that machine. Graftdeck never sees Apple credentials."
+}

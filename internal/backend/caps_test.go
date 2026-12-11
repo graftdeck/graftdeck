@@ -327,3 +327,31 @@ func TestScopeBatch(t *testing.T) {
 		}
 	}
 }
+
+func TestParseRuntimeList(t *testing.T) {
+	out := "24A434       iOS 27.0 Simulator Runtime                  8.1 GB\n" +
+		"24B5089g     iOS 27.2 beta 2 Simulator Runtime           8.2 GB\n" +
+		"24A94232     iOS 27.1 Release Candidate Simulator Runtime  7.9 GB\n" +
+		"24B8117      iOS 27.2 Simulator Runtime                  8.3 GB  (downloaded)\n" +
+		"not a line\n"
+	rs := parseRuntimeList(out)
+	if len(rs) != 4 {
+		t.Fatalf("%+v", rs)
+	}
+	if rs[0].Name != "iOS 27.0" || rs[0].Installed || rs[0].Beta || rs[0].Size != "8.1 GB" {
+		t.Fatalf("%+v", rs[0])
+	}
+	if !rs[1].Beta || !rs[2].Beta || rs[2].Name != "iOS 27.1 Release Candidate" {
+		t.Fatalf("%+v %+v", rs[1], rs[2])
+	}
+	if !rs[3].Installed || rs[3].Build != "24B8117" {
+		t.Fatalf("%+v", rs[3])
+	}
+	x := &X86Sim{}
+	if err := x.FetchRuntime(context.Background(), "24B8117; rm -rf /", io.Discard); err == nil {
+		t.Fatal("a shell string as a build")
+	}
+	if err := x.DownloadXcode(context.Background(), "--evil", io.Discard); err == nil {
+		t.Fatal("a flag as a version")
+	}
+}

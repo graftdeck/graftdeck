@@ -3,8 +3,10 @@ package panel
 import (
 	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -23,6 +25,53 @@ type job struct {
 	Ended   *time.Time `json:"ended,omitempty"`
 	Err     string     `json:"error,omitempty"`
 	Result  any        `json:"result,omitempty"`
+	Log     []string   `json:"log,omitempty"` // the last lines a long job wrote (downloads, installs)
+	partial string
+}
+
+const jobLogLines = 400
+
+// jobWriter collects a job's output, one entry per line (progress bars that redraw with \r keep only their last state).
+type jobWriter struct {
+	j  *jobs
+	jb *job
+}
+
+func (w jobWriter) Write(p []byte) (int, error) {
+	w.j.mu.Lock()
+	defer w.j.mu.Unlock()
+	s := w.jb.partial + string(p)
+	lines := strings.Split(s, "\n")
+	w.jb.partial = lines[len(lines)-1]
+	for _, l := range lines[:len(lines)-1] {
+		if k := strings.LastIndex(strings.TrimRight(l, "\r"), "\r"); k >= 0 { // a redrawn progress line: its last state
+			l = l[k+1:]
+		}
+		if l = strings.TrimRight(l, "\r"); strings.TrimSpace(l) != "" {
+			w.jb.Log = append(w.jb.Log, l)
+		}
+	}
+	if len(w.jb.Log) > jobLogLines {
+		w.jb.Log = w.jb.Log[len(w.jb.Log)-jobLogLines:]
+	}
+	return len(p), nil
+}
+
+// output is where a job writes what a person should see.
+func (j *jobs) output(jb *job) io.Writer { return jobWriter{j: j, jb: jb} }
+
+// get returns a copy of one job.
+func (j *jobs) get(id string) (job, bool) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	for _, x := range j.list {
+		if x.ID == id {
+			c := *x
+			c.Log = append([]string(nil), x.Log...)
+			return c, true
+		}
+	}
+	return job{}, false
 }
 
 type jobs struct {
@@ -31,8 +80,9 @@ type jobs struct {
 	list []*job
 }
 
-// start runs fn in the background under its own deadline; at most 200 finished jobs are kept.
-func (j *jobs) start(kind, sessionID, title string, limit time.Duration, fn func(ctx context.Context, jb *job) (any, error)) *job {
+// start runs fn in the background under its own deadline; at most 200 finished jobs are kept. It returns a copy of
+// the job as it starts (the running job changes under the lock only).
+func (j *jobs) start(kind, sessionID, title string, limit time.Duration, fn func(ctx context.Context, jb *job) (any, error)) job {
 	j.mu.Lock()
 	j.n++
 	jb := &job{ID: fmt.Sprintf("j%d-%d", time.Now().Unix(), j.n), Kind: kind, Session: sessionID, Title: title, State: "running", Started: time.Now().UTC()}
@@ -40,6 +90,7 @@ func (j *jobs) start(kind, sessionID, title string, limit time.Duration, fn func
 	if len(j.list) > 200 {
 		j.list = j.list[len(j.list)-200:]
 	}
+	first := *jb
 	j.mu.Unlock()
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), limit)
@@ -57,7 +108,7 @@ func (j *jobs) start(kind, sessionID, title string, limit time.Duration, fn func
 			logx.For("panel").Info("job done", "event", "panel.job", "kind", kind, "session_id", jb.Session, logx.Since(jb.Started))
 		}
 	}()
-	return jb
+	return first
 }
 
 func (j *jobs) snapshot(sessionID string) []job {
@@ -66,7 +117,11 @@ func (j *jobs) snapshot(sessionID string) []job {
 	out := []job{}
 	for _, x := range j.list {
 		if sessionID == "" || x.Session == sessionID {
-			out = append(out, *x)
+			c := *x
+			if n := len(x.Log); n > 0 { // the list carries the last line only; /api/jobs/{jid} has them all
+				c.Log = []string{x.Log[n-1]}
+			}
+			out = append(out, c)
 		}
 	}
 	sort.Slice(out, func(a, b int) bool { return out[a].Started.After(out[b].Started) })
@@ -99,4 +154,14 @@ func (s *Server) visibleJobs(r *http.Request, all []job) []job {
 		}
 	}
 	return out
+}
+
+// jobDetail is one job with its whole log, for whoever may see it.
+func (s *Server) jobDetail(w http.ResponseWriter, r *http.Request) {
+	jb, ok := s.jobs.get(r.PathValue("jid"))
+	if !ok || len(s.visibleJobs(r, []job{jb})) == 0 {
+		writeError(w, http.StatusNotFound, "no such job")
+		return
+	}
+	writeJSON(w, jb)
 }

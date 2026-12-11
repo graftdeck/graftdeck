@@ -158,6 +158,7 @@ type Config struct {
 		MaxMB         int `json:"max_mb"`          // largest file one upload may be
 		MaxUnpackedMB int `json:"max_unpacked_mb"` // largest an upload may unpack to
 		MaxFiles      int `json:"max_files"`       // most files an upload may unpack to
+		MaxXipMB      int `json:"max_xip_mb"`      // largest Xcode .xip the Xcode library takes
 		KeepDays      int `json:"keep_days"`       // uploads and git checkouts are removed after this (unless a live session uses them)
 	} `json:"uploads"`
 
@@ -233,6 +234,7 @@ func Default() Config {
 	c.Uploads.MaxMB = 4096
 	c.Uploads.MaxUnpackedMB = 8192
 	c.Uploads.MaxFiles = 200000
+	c.Uploads.MaxXipMB = 20480
 	c.Uploads.KeepDays = 14
 	c.Log.Level = "info"
 	c.Log.Format = "json"

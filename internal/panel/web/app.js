@@ -706,22 +706,110 @@ function pageDevices() {
 }
 
 // ---------- xcode ----------
+// jobBox follows long jobs (downloads, installs) with their log until they end.
+function jobBox(el, ids, onEnd) {
+  const draw = async () => {
+    const rows = [];
+    for (const id of ids()) { try { rows.push(await api("/api/jobs/" + id)); } catch (e) {} }
+    el.innerHTML = rows.length ? rows.map(j => `<div class="job"><div class="row">${pill(j.state)}<b>${esc(j.title)}</b><span class="muted small">${ago(j.started)}${j.ended ? " · took " + dur(new Date(j.ended) - new Date(j.started)) : ""}</span></div>
+      ${j.error ? `<div class="hint bad-text">${esc(j.error)}</div>` : ""}${(j.log || []).length ? `<pre class="joblog">${esc(j.log.slice(-60).join("\n"))}</pre>` : ""}</div>`).join("") : "";
+    rows.filter(j => j.state !== "running" && !j._seen).forEach(j => { j._seen = 1; if (onEnd) onEnd(j); });
+  };
+  every(3000, draw);
+}
 function pageXcodes() {
-  $("#subtitle").textContent = "Xcode versions, SDKs and simulator runtimes";
-  $("#page").innerHTML = `<div class="card" id="xcUse"><h2>Xcode in use</h2></div><div id="xcB"></div><div class="card" id="xcX"><h2>Xcode .xip files</h2></div>`;
-  every(2 * R(), async () => {
-    const x = await api("/api/xcodes");
-    // which Xcode each backend builds with: what a session gets today
-    $("#xcUse").innerHTML = `<h2>Xcode in use</h2><div class="hint" style="margin-bottom:10px">Each backend brings its own Xcode: a session builds with the one listed here.</div>
-      <table><tr><th>Backend</th><th>Xcode / SDK</th><th>Runtimes</th><th>Where it comes from</th></tr>${x.backends.map(b => { const v = (b.toolchain || {}).value || {};
-        return `<tr><td style="white-space:nowrap"><b>${esc(b.backend)}</b></td><td>${esc(v.xcode || (b.toolchain || {}).error || "checking…")}</td><td>${esc((v.runtimes || []).map(r => r.name + (r.build ? " (" + r.build + ")" : "")).join(", ") || "—")}</td>
-          <td class="muted small">${esc(v.xcode_source || "")}</td></tr>`; }).join("")}</table>`;
-    $("#xcB").innerHTML = `<div class="grid g2">${x.backends.map(b => toolchainCard(b.backend, b.toolchain)).join("")}</div>`;
-    $("#xcX").innerHTML = `<h2>Xcode .xip files <span class="chip" style="text-transform:none;letter-spacing:0">listed only</span></h2>
-      <div class="hint" style="margin-bottom:8px">Xcode .xip files in <code>${esc(x.folder)}</code> are listed here. Graftdeck does not prepare them for the backends yet: to give a backend another Xcode today, use that backend's own setup (above).</div>` +
-      (x.xips.length ? `<table><tr><th>Version</th><th>Status</th><th>Size</th><th>File</th></tr>${x.xips.map(v => `<tr><td><b>${esc(v.Version || v.version)}</b></td><td>${pill((v.Status || v.status) === "new" ? "not prepared" : (v.Status || v.status), "")}</td><td>${((v.Size || v.size || 0) / 1e9).toFixed(1)} GB</td><td class="mono small">${esc(v.File || v.file)}</td></tr>`).join("")}</table>` : `<div class="hint">The folder is empty. That is fine: the backends above have their Xcode.</div>`) +
-      (x.error ? `<div class="hint" style="color:var(--bad)">${esc(x.error)}</div>` : "");
-  });
+  $("#subtitle").textContent = "Xcode versions and simulator runtimes of every engine";
+  $("#page").innerHTML = `<div class="card" id="xcUse"><h2>Xcode in use</h2></div>
+    <div class="card"><h2>Running and recent<span class="sp"></span></h2><div id="xcJobs"><div class="hint">Downloads and installs you start here show their progress here.</div></div></div>
+    <div class="card" id="xcLib"><h2>Xcode library</h2></div>
+    <div id="xcRt"></div><div id="xcB"></div>`;
+  S.vjobs = S.vjobs || [];
+  const track = j => { S.vjobs.unshift(j.id); S.vjobs = S.vjobs.slice(0, 6); toast(j.title + "…", "ok"); };
+  jobBox($("#xcJobs"), () => S.vjobs, () => { slowRefresh(); });
+  let x = null;
+  const slowRefresh = async () => { x = await api("/api/xcodes"); drawUse(); drawLib(); };
+  const drawUse = () => {
+    $("#xcUse").innerHTML = `<h2>Xcode in use</h2><div class="hint" style="margin-bottom:10px">Each engine builds with its own Xcode, listed here. To change it, add an Xcode to the library below and install it on the engine${x.backends.some(b => b.can?.apple_account) ? ", or let the engine download one with its Apple Account" : ""}.</div>
+      <table><tr><th>Engine</th><th>Xcode / SDK</th><th>Runtimes</th><th>Where it comes from</th><th></th></tr>${x.backends.map(b => { const v = (b.toolchain || {}).value || {};
+        return `<tr><td class="nw"><b>${esc(b.backend)}</b></td><td>${esc(v.xcode || (b.toolchain || {}).error || "checking…")}</td><td>${esc((v.runtimes || []).map(r => r.name + (r.build ? " (" + r.build + ")" : "")).join(", ") || "—")}</td>
+          <td class="muted small">${esc(v.xcode_source || "")}</td><td class="nw">${b.can?.apple_account ? `<button class="btn" data-acct="${esc(b.backend)}">Apple Account</button>` : ""}</td></tr>`; }).join("")}</table><div id="xcAcct"></div>`;
+    document.querySelectorAll("[data-acct]").forEach(btn => btn.onclick = async () => {
+      const el = $("#xcAcct"); el.innerHTML = `<div class="empty"><span class="spin"></span></div>`;
+      try {
+        const a = await api(`/api/engines/${btn.dataset.acct}/account`);
+        el.innerHTML = `<div class="card sub"><h2>${esc(btn.dataset.acct)} · Apple Account</h2><pre>${esc(a.status || a.error || "")}</pre><div class="hint">${esc(a.hint || "")}</div>
+          <div class="row" style="margin-top:10px"><input type="text" id="dlV" placeholder="Xcode version, e.g. 27.2 (empty: the newest)" aria-label="Xcode version"><button class="btn primary" id="dlGo">Download and install</button></div>
+          <div class="hint">The engine downloads the .xip from developer.apple.com with its own sign-in, checks Apple's signature and builds its SDK. Several GB; it can take an hour.</div></div>`;
+        $("#dlGo").onclick = async () => { try { track(await api(`/api/engines/${btn.dataset.acct}/xcode/download`, {method: "POST", body: {version: $("#dlV").value.trim()}})); } catch (e) { toast(e.message, "bad"); } };
+      } catch (e) { el.innerHTML = `<div class="hint bad-text">${esc(e.message)}</div>`; }
+    });
+  };
+  const drawLib = () => {
+    const inst = x.backends.filter(b => b.can?.install_xcode);
+    $("#xcLib").innerHTML = `<h2>Xcode library<span class="sp"></span><span class="mono small muted" style="text-transform:none;letter-spacing:0">${esc(x.folder)}</span></h2>
+      <div class="hint" style="margin-bottom:10px">Xcode files (<code>Xcode_&lt;version&gt;.xip</code>) kept on this machine, ready to install on an engine. Download Xcode from <a href="https://developer.apple.com/download/all/?q=xcode" target="_blank" rel="noopener">developer.apple.com</a> with your Apple account, then add it here. Graftdeck never redistributes Apple files.</div>
+      <div class="tabs" id="addTabs"><button data-add="up" class="on">Upload</button><button data-add="url">From a link</button><button data-add="path">From this machine</button></div>
+      <div id="addBox"></div>
+      ${x.xips.length ? `<table style="margin-top:12px"><tr><th>Version</th><th>File</th><th>Size</th><th></th></tr>${x.xips.map(f => `<tr><td><b>${esc(f.version)}</b></td><td class="mono small">${esc(f.file.split("/").pop())}</td><td>${(f.size / 1e9).toFixed(1)} GB</td>
+        <td class="row">${inst.map(b => `<button class="btn" data-inst="${esc(b.backend)}" data-f="${esc(f.file.split("/").pop())}">Install on ${esc(b.backend)}</button>`).join("")}<button class="btn danger" data-del="${esc(f.file.split("/").pop())}">Delete</button></td></tr>`).join("")}</table>`
+        : `<div class="hint" style="margin-top:10px">The library is empty. That is fine: the engines above already have their Xcode.</div>`}
+      ${inst.length ? "" : `<div class="hint" style="margin-top:8px">No engine here installs an Xcode from the library; each one has its own Xcode.</div>`}`;
+    const add = k => {
+      document.querySelectorAll("[data-add]").forEach(b => b.classList.toggle("on", b.dataset.add === k));
+      const box = $("#addBox");
+      if (k === "up") { box.innerHTML = `<div class="row"><input type="file" id="xpF" accept=".xip" aria-label="Xcode .xip file"><button class="btn primary" id="xpGo">${svg("upload")}Upload</button></div><div class="hint" id="xpP">Up to ${x.max_xip_mb} MB. A broken connection resumes where it stopped.</div>`;
+        $("#xpGo").onclick = async () => { const f = $("#xpF").files[0]; if (!f) return toast("choose the .xip", "bad");
+          try { await uploadXip(f, $("#xpP")); toast(f.name + " is in the library", "ok"); slowRefresh(); } catch (e) { toast(e.message, "bad"); } }; }
+      if (k === "url") { box.innerHTML = `<div class="row"><input type="url" id="xuU" placeholder="https://…/Xcode_27.2.xip" style="flex:1" aria-label="address"><input type="text" id="xuN" placeholder="Xcode_27.2.xip (if the address has another name)" aria-label="file name"><button class="btn primary" id="xuGo">Download</button></div><div class="hint">An address you can download from without signing in (your own mirror or storage). Apple's site needs a sign-in: use Upload or the engine's Apple Account.</div>`;
+        $("#xuGo").onclick = async () => { try { track(await api("/api/xcodes/add", {method: "POST", body: {url: $("#xuU").value.trim(), name: $("#xuN").value.trim()}})); } catch (e) { toast(e.message, "bad"); } }; }
+      if (k === "path") { box.innerHTML = `<div class="row"><input type="text" id="xpPath" placeholder="/path/on/this/machine/Xcode_27.2.xip" style="flex:1" aria-label="path"><button class="btn primary" id="xpPGo">Copy into the library</button></div><div class="hint">A file you already put on this machine (scp, a USB disk).</div>`;
+        $("#xpPGo").onclick = async () => { try { track(await api("/api/xcodes/add", {method: "POST", body: {path: $("#xpPath").value.trim()}})); } catch (e) { toast(e.message, "bad"); } }; }
+    };
+    document.querySelectorAll("[data-add]").forEach(b => b.onclick = () => add(b.dataset.add)); add("up");
+    document.querySelectorAll("[data-inst]").forEach(b => b.onclick = async () => {
+      if (!confirm(`Install ${b.dataset.f} on ${b.dataset.inst}? The engine then builds with this Xcode (its current one is replaced). It takes a while.`)) return;
+      try { track(await api(`/api/engines/${b.dataset.inst}/xcode/install`, {method: "POST", body: {file: b.dataset.f}})); } catch (e) { toast(e.message, "bad"); } });
+    document.querySelectorAll("[data-del]").forEach(b => b.onclick = async () => { if (!confirm("Delete " + b.dataset.del + " from the library?")) return; try { await api(`/api/xcodes/files/${encodeURIComponent(b.dataset.del)}`, {method: "DELETE"}); slowRefresh(); } catch (e) { toast(e.message, "bad"); } });
+  };
+  const drawRuntimes = async () => {
+    const xs = await api("/api/xcodes");
+    const rt = $("#xcRt"); rt.innerHTML = "";
+    for (const b of xs.backends.filter(b => b.can?.runtimes)) {
+      const card = document.createElement("div"); card.className = "card"; rt.appendChild(card);
+      card.innerHTML = `<h2>Simulator runtimes · ${esc(b.backend)}<span class="sp"></span><label class="row small" style="text-transform:none;letter-spacing:0"><input type="checkbox" class="rtBeta"> betas</label><button class="btn ghost rtR" title="read again">${svg("refresh")}</button></h2><div class="rtL"><div class="empty"><span class="spin"></span> reading the catalogue…</div></div>`;
+      const draw = async fresh => {
+        const r = await api(`/api/engines/${b.backend}/runtimes${fresh ? "?fresh=1" : ""}`); const c = r.catalog || {};
+        if (!c.value) { card.querySelector(".rtL").innerHTML = c.error ? `<div class="hint bad-text">${esc(c.error)}</div>` : `<div class="empty"><span class="spin"></span> reading the catalogue…</div>`; if (!c.error) setTimeout(() => draw(false), 4000); return; }
+        const beta = card.querySelector(".rtBeta").checked;
+        const l = c.value.filter(x => x.installed || beta || !x.beta).sort((p, q) => (q.installed - p.installed) || q.build.localeCompare(p.build));
+        card.querySelector(".rtL").innerHTML = `<div class="hint" style="margin-bottom:8px">From Apple's servers, no Apple ID needed. A runtime is about 8 GB; downloading takes minutes to an hour. New devices use the newest installed one.</div>
+          <table><tr><th>iOS</th><th>Build</th><th>Size</th><th></th></tr>${l.map(x => `<tr><td><b>${esc(x.name)}</b>${x.installed ? ' <span class="chip">installed</span>' : ""}</td><td class="mono">${esc(x.build)}</td><td>${esc(x.size || "")}</td>
+          <td class="row">${x.installed ? `<button class="btn" data-rt="check-delete" data-b="${esc(x.build)}">What would deleting remove?</button><button class="btn danger" data-rt="delete" data-b="${esc(x.build)}">Delete</button>` : `<button class="btn" data-rt="fetch" data-b="${esc(x.build)}">Download</button>`}</td></tr>`).join("")}</table>`;
+        card.querySelectorAll("[data-rt]").forEach(btn => btn.onclick = async () => {
+          if (btn.dataset.rt === "delete" && !confirm(`Delete runtime ${btn.dataset.b} from ${b.backend}? Devices on it stop working. Check first what it removes.`)) return;
+          if (btn.dataset.rt === "fetch" && !confirm(`Download runtime ${btn.dataset.b} (about 8 GB) on ${b.backend}?`)) return;
+          try { track(await api(`/api/engines/${b.backend}/runtimes/${btn.dataset.b}/${btn.dataset.rt}`, {method: "POST"})); } catch (e) { toast(e.message, "bad"); } });
+      };
+      card.querySelector(".rtBeta").onchange = () => draw(false); card.querySelector(".rtR").onclick = () => draw(true);
+      draw(false);
+    }
+  };
+  slowRefresh(); drawRuntimes();
+  S.timers.push(setInterval(() => { slowRefresh().catch(() => {}); }, 4 * R()));
+  (async () => { const xs = await api("/api/xcodes"); $("#xcB").innerHTML = `<div class="grid g2">${xs.backends.map(b => toolchainCard(b.backend, b.toolchain)).join("")}</div>`; })();
+}
+async function uploadXip(f, prog) {
+  const st = await api("/api/xcodes/uploads", {method: "POST", body: {name: f.name, size: f.size}});
+  let off = 0, tries = 0; const chunk = st.chunk || (16 << 20);
+  while (off < f.size) {
+    const end = Math.min(f.size, off + Math.min(chunk, 16 << 20));
+    try {
+      const r = await fetch(st.url, {method: "PUT", headers: {"Upload-Offset": String(off), "Content-Type": "application/octet-stream"}, body: f.slice(off, end)});
+      if (!r.ok && r.status !== 409) throw new Error((await r.json().catch(() => ({}))).error || r.statusText);
+      off = +(r.headers.get("Upload-Offset") ?? end); tries = 0;
+    } catch (e) { if (++tries > 8) throw e; await new Promise(r => setTimeout(r, 1500 * tries)); try { off = (await api(st.url)).received; } catch (x) {} }
+    prog.textContent = `uploading ${f.name}: ${(100 * off / f.size).toFixed(1)}% of ${(f.size / 1e9).toFixed(2)} GB`;
+  }
 }
 function toolchainCard(name, tc) {
   const v = tc.value || {};

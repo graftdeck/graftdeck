@@ -291,3 +291,35 @@ type Fingerprinter interface {
 func fingerprintCmd(app string) string {
 	return fmt.Sprintf(`cd %s && h=$(command -v sha256sum || echo "shasum -a 256") && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 $h | $h | cut -c1-64`, shellQuote(app))
 }
+
+// RuntimeEntry is a simulator runtime an engine offers or has.
+type RuntimeEntry struct {
+	Build     string `json:"build"`
+	Name      string `json:"name"`
+	Size      string `json:"size,omitempty"`
+	Installed bool   `json:"installed"`
+	Beta      bool   `json:"beta"`
+}
+
+// RuntimeManager lists, downloads and removes an engine's simulator runtimes.
+type RuntimeManager interface {
+	RuntimeCatalog(ctx context.Context) ([]RuntimeEntry, error)
+	// FetchRuntime downloads a runtime (gigabytes: minutes to hours); progress goes to w.
+	FetchRuntime(ctx context.Context, build string, w io.Writer) error
+	// DeleteRuntime removes one; dryRun only says what would go (sizes, devices on it).
+	DeleteRuntime(ctx context.Context, build string, dryRun bool, w io.Writer) error
+}
+
+// XcodeInstaller makes an engine build with the Xcode in an .xip on the Graftdeck machine.
+type XcodeInstaller interface {
+	InstallXcode(ctx context.Context, xip string, w io.Writer) error
+}
+
+// AppleAccount is an engine's own Apple Account sign-in (Xcode downloads). Graftdeck never handles Apple credentials:
+// signing in happens on the engine's machine.
+type AppleAccount interface {
+	AccountStatus(ctx context.Context) (string, error)
+	DownloadXcode(ctx context.Context, version string, w io.Writer) error
+	// SignInHint says how a person signs in on the engine's machine.
+	SignInHint() string
+}

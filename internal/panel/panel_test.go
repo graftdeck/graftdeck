@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -27,8 +28,8 @@ import (
 
 // fake is a backend that answers instantly, so the panel can be tested without a simulator.
 type fake struct {
-	released          int
-	installed, launch string
+	released                          int
+	installed, launch, xcode, fetched string
 }
 
 func (f *fake) Name() string { return "fake" }
@@ -60,6 +61,24 @@ func (f *fake) Screenshot(_ context.Context, _ backend.Device, w io.Writer) erro
 func (f *fake) Build(_ context.Context, _ string, _ backend.Device, _, _ string, w io.Writer) (backend.BuildResult, error) {
 	io.WriteString(w, "** BUILD SUCCEEDED **\n")
 	return backend.BuildResult{App: "/remote/X.app", BundleID: "lab.x", Duration: time.Second}, nil
+}
+func (f *fake) InstallXcode(_ context.Context, xip string, w io.Writer) error {
+	b, err := os.ReadFile(xip)
+	fmt.Fprintf(w, "installing %s (%d bytes)\n", filepath.Base(xip), len(b))
+	f.xcode = string(b)
+	return err
+}
+func (f *fake) RuntimeCatalog(context.Context) ([]backend.RuntimeEntry, error) {
+	return []backend.RuntimeEntry{{Build: "24B8117", Name: "iOS 27.2", Installed: true}, {Build: "24C5037i", Name: "iOS 27.3 beta", Beta: true}}, nil
+}
+func (f *fake) FetchRuntime(_ context.Context, b string, w io.Writer) error {
+	fmt.Fprintf(w, "fetching %s\r50%%\r100%%\ndone\n", b)
+	f.fetched = b
+	return nil
+}
+func (f *fake) DeleteRuntime(_ context.Context, b string, dry bool, w io.Writer) error {
+	fmt.Fprintf(w, "would remove %s (dry %v)\n", b, dry)
+	return nil
 }
 func (f *fake) Devices(context.Context) ([]backend.DeviceState, error) {
 	return []backend.DeviceState{{ID: "DEV-1", State: "running", Running: true, Model: "iPhone 17 Pro"}, {ID: "spare", State: "off"}}, nil
@@ -286,7 +305,7 @@ func TestEveryRouteDeclaresAPermission(t *testing.T) {
 		t.Fatalf("only %d routes registered", len(e.s.routes))
 	}
 	fill := strings.NewReplacer("{id}", sess.ID, "{kind}", "screenshots", "{name}", "x.png", "{bundle}", "lab.x", "{action}", "launch",
-		"{what}", "stop", "{backend}", "fake", "{uid}", "u_x", "{iid}", "i_x", "{tid}", "t_x", "{oid}", "o_x", "{bid}", "abcdefabcdef")
+		"{what}", "stop", "{backend}", "fake", "{file}", "Xcode_27.2.xip", "{build}", "24B8117", "{jid}", "j1", "{uid}", "u_x", "{iid}", "i_x", "{tid}", "t_x", "{oid}", "o_x", "{bid}", "abcdefabcdef")
 	for _, rt := range e.s.routes {
 		method, path, _ := strings.Cut(rt.Pattern, " ")
 		path = fill.Replace(path)
@@ -772,5 +791,85 @@ func TestUploadedAppRunsWithoutABuild(t *testing.T) {
 	x, _ := e.m.Store.Get(j.Session)
 	if x.Stats[session.StatPrebuiltBundle] != "dev.graftdeck.hello" {
 		t.Fatalf("stats %+v", x.Stats)
+	}
+}
+
+// The Xcode library: an .xip added by upload and by link lands in the folder, installs on an engine as a job with its
+// log; runtimes download as jobs. Members who are not installation admins cannot touch any of it.
+func TestXcodeLibraryAndRuntimes(t *testing.T) {
+	e := newEnv(t)
+	e.s.XcodesDir = filepath.Join(e.home, "xcodes")
+	e.s.MaxXipBytes = 1 << 20
+	os.MkdirAll(e.s.XcodesDir, 0o755)
+	data := []byte("not really an xip")
+	code, b := e.do(t, "POST", "/api/xcodes/uploads", map[string]any{"name": "MyXcode.xip", "size": len(data)})
+	if code != 400 || !strings.Contains(string(b), "Xcode_27.2.xip") {
+		t.Fatalf("badly named: %d %s", code, b)
+	}
+	code, b = e.do(t, "POST", "/api/xcodes/uploads", map[string]any{"name": "Xcode_27.2.xip", "size": len(data)})
+	var st struct{ URL string }
+	json.Unmarshal(b, &st)
+	req, _ := http.NewRequest("PUT", e.srv.URL+st.URL, bytes.NewReader(data))
+	req.AddCookie(e.owner)
+	req.Header.Set("Origin", e.srv.URL)
+	req.Header.Set("Upload-Offset", "0")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil || resp.StatusCode != 200 {
+		t.Fatalf("chunk: %v %v", err, resp.StatusCode)
+	}
+	if _, err := os.Stat(filepath.Join(e.s.XcodesDir, "Xcode_27.2.xip")); err != nil {
+		t.Fatal("the upload is not in the library")
+	}
+	// a link (https)
+	files := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("xip from a mirror")) }))
+	defer files.Close()
+	e.s.HTTPClient = files.Client()
+	code, b = e.do(t, "POST", "/api/xcodes/add", map[string]any{"url": files.URL + "/dl/Xcode_27.3.xip"})
+	var j job
+	json.Unmarshal(b, &j)
+	if code != 202 || e.waitJob(t, j.ID).State != "done" {
+		t.Fatalf("link: %d %s %+v", code, b, e.waitJob(t, j.ID))
+	}
+	if got, _ := os.ReadFile(filepath.Join(e.s.XcodesDir, "Xcode_27.3.xip")); string(got) != "xip from a mirror" {
+		t.Fatalf("downloaded %q", got)
+	}
+	if code, _ := e.do(t, "POST", "/api/xcodes/add", map[string]any{"url": "http://example.com/Xcode_1.0.xip"}); code != 400 {
+		t.Fatalf("plain http accepted: %d", code)
+	}
+	code, b = e.do(t, "GET", "/api/xcodes", nil)
+	if !strings.Contains(string(b), `"27.3"`) || !strings.Contains(string(b), `"install_xcode":true`) {
+		t.Fatalf("list %s", b)
+	}
+	// install on the engine: a job with its log
+	code, b = e.do(t, "POST", "/api/engines/fake/xcode/install", map[string]any{"file": "Xcode_27.2.xip"})
+	json.Unmarshal(b, &j)
+	if code != 202 || e.waitJob(t, j.ID).State != "done" || e.m.Backends["fake"].(*fake).xcode != string(data) {
+		t.Fatalf("install %d %s", code, b)
+	}
+	code, b = e.do(t, "GET", "/api/jobs/"+j.ID, nil)
+	if !strings.Contains(string(b), "installing Xcode_27.2.xip") {
+		t.Fatalf("job log %s", b)
+	}
+	// runtimes
+	code, b = e.do(t, "POST", "/api/engines/fake/runtimes/24C5037i/fetch", nil)
+	json.Unmarshal(b, &j)
+	if code != 202 || e.waitJob(t, j.ID).State != "done" || e.m.Backends["fake"].(*fake).fetched != "24C5037i" {
+		t.Fatalf("fetch %d %s", code, b)
+	}
+	_, b = e.do(t, "GET", "/api/jobs/"+j.ID, nil)
+	var full job
+	json.Unmarshal(b, &full)
+	if len(full.Log) != 2 || full.Log[0] != "100%" || full.Log[1] != "done" {
+		t.Fatalf("a redrawn progress line keeps its last state: %q", full.Log)
+	}
+	// nobody but an installation admin
+	dev := e.member(t, "admin2@example.com", identity.Admin)
+	for _, c := range [][2]string{{"POST", "/api/engines/fake/runtimes/24B8117/delete"}, {"POST", "/api/engines/fake/xcode/install"}, {"DELETE", "/api/xcodes/files/Xcode_27.2.xip"}} {
+		if code, _, _ := e.send(t, dev, c[0], c[1], map[string]any{"file": "Xcode_27.2.xip"}); code != 403 {
+			t.Fatalf("%v by an org admin: %d", c, code)
+		}
+	}
+	if code, _ := e.do(t, "DELETE", "/api/xcodes/files/Xcode_27.2.xip", nil); code != 200 {
+		t.Fatalf("delete %d", code)
 	}
 }

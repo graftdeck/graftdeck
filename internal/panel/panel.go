@@ -55,6 +55,8 @@ type Server struct {
 	Uploads          *projects.Store // apps and projects sent from browsers and agents
 	CheckoutsDir     string          // git repositories fetched for sessions
 	KeepUploads      time.Duration   // uploads and checkouts older than this are removed (0: kept)
+	MaxXipBytes      int64           // largest Xcode .xip the library takes
+	HTTPClient       *http.Client    // for downloads (nil: http.DefaultClient)
 
 	XcodesDir   string // Xcode_*.xip files
 	CacheDir    string // prepared Xcode parts
@@ -190,6 +192,17 @@ func (s *Server) Handler() http.Handler {
 	sess(mux, "POST /api/sessions/{id}/exec", true, s.exec)
 
 	h("GET /api/xcodes", identity.PermView, s.xcodes)
+	h("POST /api/xcodes/uploads", identity.PermInstance, s.xcodeUploadStart)
+	h("GET /api/xcodes/uploads/{uid}", identity.PermInstance, s.xcodeUploadChunk)
+	h("PUT /api/xcodes/uploads/{uid}", identity.PermInstance, s.xcodeUploadChunk)
+	h("POST /api/xcodes/add", identity.PermInstance, s.xcodeFetch)
+	h("DELETE /api/xcodes/files/{file}", identity.PermInstance, s.xcodeDelete)
+	h("POST /api/engines/{name}/xcode/install", identity.PermInstance, s.xcodeInstall)
+	h("POST /api/engines/{name}/xcode/download", identity.PermInstance, s.xcodeDownload)
+	h("GET /api/engines/{name}/account", identity.PermInstance, s.appleAccount)
+	h("GET /api/engines/{name}/runtimes", identity.PermInstance, s.runtimes)
+	h("POST /api/engines/{name}/runtimes/{build}/{action}", identity.PermInstance, s.runtimeAction)
+	h("GET /api/jobs/{jid}", identity.PermView, s.jobDetail)
 	h("GET /api/devices", identity.PermInstance, s.devices)
 	h("POST /api/devices/{backend}/{id}/{action}", identity.PermInstance, s.deviceAction)
 	h("GET /api/agents", identity.PermInstance, s.agents)

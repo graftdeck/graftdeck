@@ -95,7 +95,7 @@ tr.click{cursor:pointer}tr.click:hover td{background:var(--card2)}
 .src.graftdeck{color:var(--info);border-color:color-mix(in srgb,var(--info) 35%,transparent)}
 pre,.pre{font-family:var(--mono);font-size:12px;white-space:pre-wrap;overflow-wrap:anywhere;background:var(--bg2);border:1px solid var(--line);padding:12px;border-radius:10px;margin:0;max-height:520px;overflow:auto}
 textarea{width:100%;min-height:420px;font-family:var(--mono);font-size:12.5px;background:var(--bg2);color:var(--fg);border:1px solid var(--line2);border-radius:10px;padding:12px;resize:vertical}
-input[type=text],input[type=search],select{background:var(--bg2);color:var(--fg);border:1px solid var(--line2);border-radius:9px;padding:7px 10px;font:inherit;font-size:13px;min-width:0}
+input[type=text],input[type=search],input[type=email],input[type=password],input[type=url],input[type=number],input[type=file],select{background:var(--bg2);color:var(--fg);border:1px solid var(--line2);border-radius:9px;padding:7px 10px;font:inherit;font-size:13px;min-width:0}
 label.f{display:flex;flex-direction:column;gap:5px;font-size:12.5px;color:var(--muted)}
 .live-wrap{display:grid;grid-template-columns:1fr;gap:10px}
 .live-frame{width:100%;height:min(82vh,940px);border:1px solid var(--line);border-radius:14px;background:#000}
@@ -170,3 +170,8 @@ input:focus-visible,select:focus-visible,button:focus-visible,a:focus-visible,te
 .newtok{margin-top:10px;background:var(--card2);border-color:color-mix(in srgb,var(--ok) 45%,transparent)}
 .nw{white-space:nowrap}
 [hidden]{display:none!important}
+.job{padding:8px 0;border-bottom:1px solid var(--line)}
+.job:last-child{border-bottom:none}
+.joblog{max-height:220px;overflow:auto;margin:6px 0 0;font-size:11.5px;background:var(--bg2);border:1px solid var(--line);border-radius:8px;padding:8px}
+.card.sub{background:var(--card2);margin-top:12px}
+.src small{font-family:inherit}
