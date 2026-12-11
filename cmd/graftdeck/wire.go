@@ -59,6 +59,7 @@ func newManager(cfg config.Config) (*session.Manager, error) {
 	t := cfg.Session.Timeouts
 	m.Timeouts = session.Timeouts{Sync: config.Dur(t.Sync), Build: config.Dur(t.Build), Install: config.Dur(t.Install),
 		Launch: config.Dur(t.Launch), Screenshot: config.Dur(t.Screenshot), AppAction: config.Dur(t.AppAction), Release: config.Dur(t.Release)}
+	m.LaunchCheck = config.Dur(cfg.Session.LaunchCheck)
 	for _, k := range cfg.Backend.Enabled {
 		b, err := newBackend(cfg, k)
 		if err != nil {

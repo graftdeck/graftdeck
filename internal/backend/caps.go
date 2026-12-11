@@ -329,3 +329,39 @@ type AppleAccount interface {
 type LoadReporter interface {
 	EngineLoad(ctx context.Context) (string, error)
 }
+
+// InputEvent is one thing done to a hosted system's screen: the pointer moved or pressed at a pixel of that screen
+// (HostedStatus.ScreenSize), the wheel turned, keys pressed together, or text typed.
+type InputEvent struct {
+	Type string `json:"type"` // move | down | up | click | scroll | key | text
+	// X, Y: the pointer's place in screen pixels. move needs it; down, up, click and scroll go there first when it
+	// is given and act where the pointer is when it is not.
+	X      *float64 `json:"x,omitempty"`
+	Y      *float64 `json:"y,omitempty"`
+	Button string   `json:"button,omitempty"` // down, up, click: left (default), right, middle
+	Count  int      `json:"count,omitempty"`  // click: 2 for a double click
+	// DX, DY: scroll, in wheel notches. Positive DY shows what is further down, positive DX what is further right.
+	// The hosted system scales notches by how fast they come, so the distance is not linear in them.
+	DX int `json:"dx,omitempty"`
+	DY int `json:"dy,omitempty"`
+	// Keys: key, pressed together and let go in reverse, modifiers first: names ("cmd", "space", "return", "a") or
+	// a browser's KeyboardEvent.code values ("MetaLeft", "KeyA").
+	Keys []string `json:"keys,omitempty"`
+	// Press: key only. Empty presses and lets go; "down" and "up" do one half, for a page that passes a person's
+	// key-down and key-up on as they happen.
+	Press string `json:"press,omitempty"`
+	Text  string `json:"text,omitempty"` // text: typed key by key on a US layout
+}
+
+// HostedInput is a hosted system that takes pointer and keyboard input from outside.
+type HostedInput interface {
+	// HostedInput sends the events in order. Nothing is sent when one of them is wrong (a key nobody has, a point
+	// outside the screen). It returns when the events are handed over, not when the screen shows their effect.
+	HostedInput(ctx context.Context, events []InputEvent) error
+}
+
+// HostedFramer gives the hosted screen as a JPEG: smaller and quicker to make than HostedOS.HostedScreen's PNG, for
+// a screen that is refreshed while someone drives it.
+type HostedFramer interface {
+	HostedFrame(ctx context.Context, w io.Writer, quality int) error
+}

@@ -1,0 +1,80 @@
+/* Graftdeck's device viewer: the screen and a slim bar of device buttons. Colors and shapes follow the panel's
+   (internal/panel/web/app.css); ?theme=light|dark sets data-theme, otherwise the system decides. */
+:root {
+  color-scheme: light;
+  --bg: #f5f6f8; --surface: #ffffff; --raised: #f0f2f5; --hover: #eceef2;
+  --line: #e2e5ea; --line-2: #cdd2d9;
+  --text: #14171c; --text-2: #4f5763; --text-3: #848b97;
+  --accent: #2563eb; --accent-hover: #1d4fd7; --on-accent: #ffffff; --accent-soft: #e8effd;
+  --shadow: 0 12px 40px rgba(15, 20, 30, .18);
+}
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+  color-scheme: dark;
+  --bg: #0e1014; --surface: #15181d; --raised: #1b1f26; --hover: #20252d;
+  --line: #252a33; --line-2: #363d49;
+  --text: #e7e9ed; --text-2: #a5acb8; --text-3: #6d7582;
+  --accent: #4b8bff; --accent-hover: #6a9fff; --on-accent: #ffffff; --accent-soft: #172746;
+  --shadow: 0 16px 48px rgba(0, 0, 0, .55);
+} }
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0e1014; --surface: #15181d; --raised: #1b1f26; --hover: #20252d;
+  --line: #252a33; --line-2: #363d49;
+  --text: #e7e9ed; --text-2: #a5acb8; --text-3: #6d7582;
+  --accent: #4b8bff; --accent-hover: #6a9fff; --on-accent: #ffffff; --accent-soft: #172746;
+  --shadow: 0 16px 48px rgba(0, 0, 0, .55);
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+html, body { height: 100%; margin: 0; overflow: hidden; background: var(--bg); color: var(--text);
+  font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; -webkit-font-smoothing: antialiased; }
+svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* the stage fills the frame; x86sim's engine sizes the canvas to fit it and leaves room for the bar beside it */
+.stage { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; gap: 14px; }
+/* a watch-only link: a band above the screen says so */
+.watch .stage { top: 30px; }
+.wrap { position: relative; flex: none; line-height: 0; border-radius: var(--sr, 28px); overflow: hidden; background: #000;
+  box-shadow: 0 0 0 1px var(--line-2), var(--shadow); }
+.wrap:has(canvas:focus-visible) { box-shadow: 0 0 0 2px var(--accent), var(--shadow); }
+canvas { display: block; outline: none; touch-action: none; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+.dots { position: absolute; inset: 0; pointer-events: none; }
+.dots i { position: absolute; width: 26px; height: 26px; margin: -13px 0 0 -13px; border-radius: 50%; background: rgba(255, 255, 255, .45); box-shadow: 0 0 0 1px rgba(0, 0, 0, .35); }
+.overlay { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; padding: 18px;
+  background: rgba(10, 12, 16, .74); color: #fff; font-weight: 550; line-height: 1.4; text-align: center; }
+.spin { width: 20px; height: 20px; border: 2px solid rgba(255, 255, 255, .3); border-top-color: #fff; border-radius: 50%; animation: spin .8s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+
+.bar { flex: none; display: flex; flex-direction: column; gap: 2px; padding: 4px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); }
+.bar button { width: 36px; height: 36px; display: grid; place-items: center; border: 0; border-radius: 8px; background: none; color: var(--text-2); cursor: pointer; touch-action: none; }
+.bar button:hover { background: var(--hover); color: var(--text); }
+.bar button.down { background: var(--accent-soft); color: var(--accent); }
+.bar button:disabled { opacity: .4; cursor: default; pointer-events: none; }
+.bar .sep { height: 1px; margin: 3px 6px; background: var(--line); }
+
+.pill { position: fixed; top: 8px; left: 50%; transform: translateX(-50%); height: 24px; padding: 0 10px; display: flex; align-items: center; border: 1px solid var(--line);
+  border-radius: 12px; background: var(--surface); color: var(--text-2); font-size: 12px; font-weight: 550; white-space: nowrap; }
+.type { position: fixed; right: 12px; bottom: 12px; width: min(320px, calc(100vw - 24px)); padding: 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); box-shadow: var(--shadow); }
+.type label { display: block; margin-bottom: 6px; font-weight: 550; font-size: 13px; }
+.type textarea { display: block; width: 100%; padding: 8px 10px; border: 1px solid var(--line-2); border-radius: 7px; background: var(--surface); color: var(--text); font: inherit; resize: none; }
+.type textarea:focus { outline: 2px solid var(--accent); outline-offset: -1px; border-color: var(--accent); }
+.type .row { display: flex; justify-content: flex-end; gap: 8px; margin-top: 10px; }
+.type button { height: 32px; padding: 0 12px; border: 1px solid var(--line-2); border-radius: 7px; background: var(--surface); color: var(--text); font: inherit; font-weight: 550; cursor: pointer; }
+.type button:hover { background: var(--hover); }
+.type button.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+.type button.primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
+.toast { position: fixed; left: 50%; bottom: 14px; transform: translateX(-50%); display: flex; flex-direction: column; gap: 6px; align-items: center; pointer-events: none; }
+.toast div { padding: 8px 12px; border-radius: 8px; background: var(--text); color: var(--surface); box-shadow: var(--shadow); max-width: min(340px, calc(100vw - 24px)); font-size: 13px; }
+.notice { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; padding: 20px; text-align: center; color: var(--text-2); }
+.notice b { color: var(--text); font-size: 15px; font-weight: 600; }
+
+/* a narrow frame (a phone): the bar lies under the screen. viewer.js reads the same width. */
+@media (max-width: 560px) {
+  .has-bar .stage { bottom: 56px; }
+  .bar { position: fixed; left: 50%; bottom: calc(8px + env(safe-area-inset-bottom)); transform: translateX(-50%); flex-direction: row; }
+  .bar button { width: 40px; height: 40px; }
+  .bar .sep { width: 1px; height: auto; margin: 6px 3px; }
+  .type { left: 12px; right: 12px; bottom: 64px; width: auto; }
+  .toast { bottom: 68px; }
+}

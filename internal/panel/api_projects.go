@@ -38,7 +38,8 @@ func (s *Server) startUpload(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]any{"upload": u, "url": "/api/uploads/" + u.ID, "chunk": maxChunk})
 }
 
-// ownUpload reads an upload of the caller's organization that the caller started (admins: any of the organization).
+// ownUpload reads an upload of the caller's organization that the caller started (admins: any of the organization):
+// only they may send its chunks. Running a finished upload is open to the whole organization (resolveApp).
 func (s *Server) ownUpload(r *http.Request) (projects.Upload, error) {
 	p := principalOf(r)
 	u, err := s.Uploads.Get(p.Org, r.PathValue("uid"))
@@ -83,13 +84,17 @@ func (s *Server) uploadChunk(w http.ResponseWriter, r *http.Request) {
 		badRequest(w, err.Error())
 		return
 	}
+	if u.Done {
+		s.uploadFinished(r, p, u)
+	}
 	w.Header().Set("Upload-Offset", strconv.FormatInt(u.Received, 10))
 	writeJSON(w, u)
 }
 
-// resolveApp turns a source into a project folder for the session, and the built app in it if it is one.
+// resolveApp turns a source into a project folder for the session, and the built app in it if it is one. An upload
+// is its organization's: any member who may open sessions runs it.
 func (s *Server) resolveApp(ctx context.Context, p identity.Principal, src projects.Source) (string, *projects.Unpacked, error) {
-	return s.Uploads.Resolve(ctx, s.CheckoutsDir, p.Org, p.Subject(), p.Can(identity.PermManage), src, s.projectPath)
+	return s.Uploads.Resolve(ctx, s.CheckoutsDir, p.Org, src, s.projectPath)
 }
 
 // appSources says which sources the Run dialog offers here.

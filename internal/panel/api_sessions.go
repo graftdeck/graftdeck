@@ -19,6 +19,7 @@ import (
 
 	"graftdeck/internal/backend"
 	"graftdeck/internal/projects"
+	"graftdeck/internal/session"
 	"graftdeck/internal/store"
 )
 
@@ -62,6 +63,9 @@ func (s *Server) visibleSessions(r *http.Request, all []*store.Session) []map[st
 		_ = json.Unmarshal(b, &m)
 		m["can_drive"] = p.CanSession(org, x.Owner, true)
 		m["mine"] = x.Owner != "" && x.Owner == p.Subject()
+		if x.State == store.Preparing || x.State == store.Ready { // a card shows the step a live session is on
+			m["progress"] = s.sessionProgress(r.Context(), x)
+		}
 		out = append(out, m)
 	}
 	return out
@@ -135,6 +139,12 @@ func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if built != nil && built.Platform != "" { // a build for a real iPhone is converted at install and may not start
+		_ = s.Manager.SetStat(sess.ID, session.StatAppPlatform, built.Platform)
+	}
+	if req.Run && project != "" { // its build, install and launch are expected from the start (the steps a person sees)
+		_ = s.Manager.SetStat(sess.ID, session.StatAutoRun, true)
+	}
 	// what the session runs, as a person named it (an upload unpacks into "src")
 	src := ""
 	switch {
@@ -194,6 +204,7 @@ func (s *Server) session(w http.ResponseWriter, r *http.Request) {
 	if b, err := s.Manager.Backend(x.Backend); err == nil {
 		resp["caps"] = caps(b)
 	}
+	resp["progress"] = s.sessionProgress(r.Context(), x)
 	writeJSON(w, resp)
 }
 
@@ -328,7 +339,8 @@ func (s *Server) live(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
-	writeJSON(w, map[string]any{"url": s.DevicePublicURL + l.Path, "expires": l.Expires, "control": control})
+	// the address opens Graftdeck's own viewer (the screen alone, with the device's buttons) where the relay serves one
+	writeJSON(w, map[string]any{"url": s.DevicePublicURL + s.deviceViewerLink(l.Path), "expires": l.Expires, "control": control})
 }
 
 func (s *Server) apps(w http.ResponseWriter, r *http.Request) {

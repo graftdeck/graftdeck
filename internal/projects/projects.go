@@ -23,6 +23,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -40,7 +41,9 @@ var DefaultLimits = Limits{MaxUpload: 4 << 30, MaxUnpacked: 8 << 30, MaxFiles: 2
 type Store struct {
 	Root   string
 	Limits Limits
-	mu     sync.Mutex
+	mu     sync.Mutex // one chunk at a time
+	metaMu sync.Mutex // read-modify-write of a finished upload's meta.json
+	locks  sync.Map   // upload id -> *sync.Mutex: one unpack at a time per upload
 }
 
 // Upload is one file being received or received.
@@ -53,6 +56,21 @@ type Upload struct {
 	Received int64     `json:"received"` // bytes on disk
 	Created  time.Time `json:"created"`
 	Done     bool      `json:"done"`
+	// LastUsed: when a session last started from it (the library keeps what people still use).
+	LastUsed *time.Time `json:"last_used,omitempty"`
+	// Info: what the finished upload turned out to be, remembered so a list does not unpack it again.
+	Info *Info `json:"info,omitempty"`
+	// Active is when the upload was last written or used (its folder's time): what pruning goes by. Not stored.
+	Active time.Time `json:"-"`
+}
+
+// Info is what a finished upload holds.
+type Info struct {
+	Kind     string `json:"kind,omitempty"`      // project | app
+	Title    string `json:"title,omitempty"`     // the app's name under its icon, or the project's name
+	Platform string `json:"platform,omitempty"`  // a built app: simulator | device
+	BundleID string `json:"bundle_id,omitempty"` // a built app's bundle id
+	Error    string `json:"error,omitempty"`     // why nothing usable is in it
 }
 
 var nameRe = regexp.MustCompile(`[^A-Za-z0-9._ -]+`)
@@ -132,7 +150,106 @@ func (s *Store) Get(org, id string) (Upload, error) {
 	if fi, err := os.Stat(filepath.Join(d, "file")); err == nil {
 		u.Received = fi.Size()
 	}
+	if fi, err := os.Stat(d); err == nil {
+		u.Active = fi.ModTime()
+	}
 	return u, nil
+}
+
+// update changes a finished upload's meta.json and sets its folder's time, which pruning reads, to active: now for a
+// use, the time it had for anything else (remembering what an old upload holds does not make it young).
+func (s *Store) update(org, id string, active time.Time, fn func(*Upload)) (Upload, error) {
+	s.metaMu.Lock()
+	defer s.metaMu.Unlock()
+	u, err := s.Get(org, id)
+	if err != nil {
+		return u, err
+	}
+	fn(&u)
+	d, _ := s.dir(org, id)
+	if err := s.save(d, u); err != nil {
+		return u, err
+	}
+	_ = os.Chtimes(d, active, active)
+	u.Active = active
+	return u, nil
+}
+
+// lock serializes work on one upload's unpacked folder.
+func (s *Store) lock(id string) func() {
+	m, _ := s.locks.LoadOrStore(id, &sync.Mutex{})
+	m.(*sync.Mutex).Lock()
+	return m.(*sync.Mutex).Unlock
+}
+
+// Touch records that the upload was used now, so pruning keeps it.
+func (s *Store) Touch(org, id string) error {
+	now := time.Now()
+	_, err := s.update(org, id, now, func(u *Upload) { at := now.UTC(); u.LastUsed = &at })
+	return err
+}
+
+// Inspect unpacks a finished upload once and remembers what it holds (or why it holds nothing usable).
+func (s *Store) Inspect(org, id string) (Upload, error) {
+	u, err := s.Get(org, id)
+	if err != nil || u.Info != nil {
+		return u, err
+	}
+	if !u.Done {
+		return u, fmt.Errorf("upload %s is not complete (%d of %d bytes)", id, u.Received, u.Size)
+	}
+	was := u.Active
+	x, xerr := s.Unpack(org, id) // one at a time per upload: a second caller waits and finds the folder
+	if u, err = s.Get(org, id); err != nil || u.Info != nil {
+		return u, err
+	}
+	info := Info{Kind: x.Kind, Title: x.Title, Platform: x.Platform, BundleID: x.BundleID}
+	if xerr != nil {
+		info = Info{Error: xerr.Error()}
+	}
+	return s.update(org, id, was, func(u *Upload) { u.Info = &info })
+}
+
+// List returns the finished uploads of an organization, newest first, each with what it holds.
+func (s *Store) List(org string) ([]Upload, error) {
+	if org == "" || strings.ContainsAny(org, "/\\.") {
+		return nil, fmt.Errorf("no organization %q", org)
+	}
+	ents, err := os.ReadDir(filepath.Join(s.Root, org))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	out := []Upload{}
+	for _, e := range ents {
+		if !e.IsDir() || !idRe.MatchString(e.Name()) {
+			continue
+		}
+		u, err := s.Get(org, e.Name())
+		if err != nil || !u.Done {
+			continue
+		}
+		if u.Info == nil {
+			if u, err = s.Inspect(org, e.Name()); err != nil {
+				continue
+			}
+		}
+		out = append(out, u)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Created.After(out[j].Created) })
+	return out, nil
+}
+
+// Dir is the folder of an upload (its file, meta.json and unpacked src).
+func (s *Store) Dir(org, id string) (string, error) { return s.dir(org, id) }
+
+// Delete removes an upload with everything unpacked from it.
+func (s *Store) Delete(org, id string) error {
+	if _, err := s.Get(org, id); err != nil {
+		return err
+	}
+	defer s.lock(id)()
+	d, _ := s.dir(org, id)
+	return os.RemoveAll(d)
 }
 
 // ErrOffset says a chunk does not start where the file ends; Want is where the next chunk must start.
@@ -221,6 +338,8 @@ type Unpacked struct {
 	BundleID string `json:"bundle_id,omitempty"` // the built app's bundle id
 	Kind     string `json:"kind"`                // project | app
 	Scheme   string `json:"scheme,omitempty"`    // a project's scheme: its workspace's or project's name, or its package's
+	Title    string `json:"title,omitempty"`     // the app's name under its icon, or the project's name
+	Platform string `json:"platform,omitempty"`  // a built app: simulator | device (a build for a real iPhone)
 }
 
 // Unpack opens a complete upload into its src folder (once) and recognizes it.
@@ -229,6 +348,7 @@ func (s *Store) Unpack(org, id string) (Unpacked, error) {
 	if err != nil {
 		return Unpacked{}, err
 	}
+	defer s.lock(id)()
 	d, _ := s.dir(org, id)
 	src := filepath.Join(d, "src")
 	if _, err := os.Stat(src); err != nil {
@@ -466,7 +586,9 @@ func Recognize(dir string) (Unpacked, error) {
 				vis = append(vis, e)
 			}
 		}
-		if len(vis) == 1 && vis[0].IsDir() && !strings.HasSuffix(vis[0].Name(), ".app") && vis[0].Name() != "Payload" {
+		// one top folder is the archive's wrapper, unless it is the thing itself (X.app, Payload, X.xcodeproj)
+		if len(vis) == 1 && vis[0].IsDir() && !strings.HasSuffix(vis[0].Name(), ".app") && vis[0].Name() != "Payload" &&
+			!strings.HasSuffix(vis[0].Name(), ".xcodeproj") && !strings.HasSuffix(vis[0].Name(), ".xcworkspace") {
 			root = filepath.Join(root, vis[0].Name())
 			continue
 		}
@@ -478,12 +600,12 @@ func Recognize(dir string) (Unpacked, error) {
 		for _, e := range ents {
 			if e.IsDir() && strings.HasSuffix(e.Name(), ".app") {
 				app := filepath.Join(cand, e.Name())
-				id, err := BundleID(app)
+				ai, err := ReadAppInfo(app)
 				if err != nil {
 					return Unpacked{}, fmt.Errorf("%s: %w", e.Name(), err)
 				}
 				rel, _ := filepath.Rel(root, app)
-				return Unpacked{Dir: root, App: filepath.ToSlash(rel), BundleID: id, Kind: "app"}, nil
+				return Unpacked{Dir: root, App: filepath.ToSlash(rel), BundleID: ai.BundleID, Kind: "app", Title: ai.Title, Platform: ai.Platform}, nil
 			}
 		}
 	}
@@ -491,7 +613,8 @@ func Recognize(dir string) (Unpacked, error) {
 	for _, e := range ents {
 		for _, m := range projectMarkers {
 			if strings.HasSuffix(e.Name(), m) {
-				return Unpacked{Dir: root, Kind: "project", Scheme: DetectScheme(root)}, nil
+				scheme := DetectScheme(root)
+				return Unpacked{Dir: root, Kind: "project", Scheme: scheme, Title: scheme}, nil
 			}
 		}
 	}
@@ -554,19 +677,22 @@ type Source struct {
 }
 
 // Resolve turns a source into the folder a session syncs and, when it holds a built app, what that app is.
-// subject is who asks (an upload is only its owner's unless manage); serverPath checks a folder on the server.
-func (s *Store) Resolve(ctx context.Context, checkouts, org, subject string, manage bool, src Source, serverPath func(string) (string, error)) (string, *Unpacked, error) {
+// An upload is its organization's: every member who may open sessions may run it (the organization is the trust
+// boundary; only changing or deleting it is its owner's). serverPath checks a folder on the server.
+func (s *Store) Resolve(ctx context.Context, checkouts, org string, src Source, serverPath func(string) (string, error)) (string, *Unpacked, error) {
 	switch {
 	case src.Upload != "":
-		u, err := s.Get(org, src.Upload)
-		if err != nil {
+		if _, err := s.Get(org, src.Upload); err != nil {
 			return "", nil, err
-		}
-		if u.Owner != subject && !manage {
-			return "", nil, errors.New("this upload is someone else's")
 		}
 		x, err := s.Unpack(org, src.Upload)
 		if err != nil {
+			return "", nil, err
+		}
+		if _, err := s.Inspect(org, src.Upload); err != nil { // remembered for the library's list
+			return "", nil, err
+		}
+		if err := s.Touch(org, src.Upload); err != nil { // in use: pruning keeps it
 			return "", nil, err
 		}
 		return x.Dir, &x, nil

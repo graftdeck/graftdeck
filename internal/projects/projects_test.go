@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func readFixture(t *testing.T, name string) []byte {
@@ -222,5 +223,139 @@ func TestSchemeIsTheProjectsNotTheFolders(t *testing.T) {
 		if got := RepoName(in); got != want {
 			t.Errorf("RepoName(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+func appDir(t *testing.T, fixture string) string {
+	t.Helper()
+	dir := filepath.Join(t.TempDir(), "Hello.app")
+	os.MkdirAll(dir, 0o755)
+	os.WriteFile(filepath.Join(dir, "Info.plist"), readFixture(t, fixture), 0o644)
+	return dir
+}
+
+// A build for a real iPhone and a build for the simulator are told apart by the app's own Info.plist.
+func TestAppInfoTitleAndPlatform(t *testing.T) {
+	for fixture, want := range map[string]AppInfo{
+		"Info.device.bin.plist":    {BundleID: "dev.graftdeck.hello", Title: "Hello Device", Platform: "device"},
+		"Info.sim.xml.plist":       {BundleID: "dev.graftdeck.hello", Title: "Hello", Platform: "simulator"},
+		"Info.platforms.bin.plist": {BundleID: "dev.graftdeck.hello", Title: "Hello", Platform: "simulator"}, // only the list of platforms; the name is the .app's
+		"Info.xml.plist":           {BundleID: "dev.graftdeck.hello", Title: "Héllo wörld ✓", Platform: ""},
+	} {
+		got, err := ReadAppInfo(appDir(t, fixture))
+		if err != nil || got != want {
+			t.Errorf("%s: %+v %v, want %+v", fixture, got, err, want)
+		}
+	}
+}
+
+// send puts b into the store as one finished upload of org o1.
+func send(t *testing.T, s *Store, owner, name string, b []byte) Upload {
+	t.Helper()
+	u, err := s.Start("o1", owner, name, int64(len(b)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u, err = s.Append("o1", u.ID, 0, bytes.NewReader(b)); err != nil || !u.Done {
+		t.Fatalf("%+v %v", u, err)
+	}
+	return u
+}
+
+// The library lists what an organization uploaded and remembers what each upload holds: it is unpacked once.
+func TestLibraryRemembersWhatAnUploadHolds(t *testing.T) {
+	s := &Store{Root: t.TempDir(), Limits: DefaultLimits}
+	ipa := send(t, s, "user:1", "Hello.ipa", zipOf(t, []entry{{name: "Payload/Hello.app/Info.plist", body: string(readFixture(t, "Info.device.bin.plist"))}}))
+	proj := send(t, s, "user:2", "Weather.zip", zipOf(t, []entry{{name: "Weather.xcodeproj/project.pbxproj", body: "x"}}))
+	bad := send(t, s, "user:1", "notes.zip", zipOf(t, []entry{{name: "notes.txt", body: "hi"}}))
+	half, _ := s.Start("o1", "user:1", "half.zip", 100) // not finished: not in the library
+	l, err := s.List("o1")
+	if err != nil || len(l) != 3 {
+		t.Fatalf("list: %+v %v", l, err)
+	}
+	by := map[string]Upload{}
+	for _, u := range l {
+		by[u.ID] = u
+	}
+	if _, ok := by[half.ID]; ok {
+		t.Fatal("an unfinished upload is listed")
+	}
+	if i := by[ipa.ID].Info; i == nil || *i != (Info{Kind: "app", Title: "Hello Device", Platform: "device", BundleID: "dev.graftdeck.hello"}) {
+		t.Fatalf("ipa: %+v", by[ipa.ID].Info)
+	}
+	if i := by[proj.ID].Info; i == nil || i.Kind != "project" || i.Title != "Weather" || i.Platform != "" {
+		t.Fatalf("project: %+v", by[proj.ID].Info)
+	}
+	if i := by[bad.ID].Info; i == nil || !strings.Contains(i.Error, "no app or project") {
+		t.Fatalf("unrecognized: %+v", by[bad.ID].Info)
+	}
+	// remembered: with the file and the unpacked folder gone, the list still knows (it does not unpack again)
+	d, _ := s.Dir("o1", ipa.ID)
+	os.RemoveAll(filepath.Join(d, "src"))
+	os.WriteFile(filepath.Join(d, "file"), []byte("not a zip any more"), 0o600)
+	l, _ = s.List("o1")
+	for _, u := range l {
+		if u.ID == ipa.ID && (u.Info == nil || u.Info.Platform != "device") {
+			t.Fatalf("not remembered: %+v", u.Info)
+		}
+	}
+	if l, err := s.List("o2"); err != nil || len(l) != 0 {
+		t.Fatalf("another organization: %+v %v", l, err)
+	}
+	if _, err := s.List("../o1"); err == nil {
+		t.Fatal("a path as an organization")
+	}
+	// deleting removes it with what was unpacked
+	if err := s.Delete("o1", proj.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Delete("o2", ipa.ID); err == nil {
+		t.Fatal("another organization deleted it")
+	}
+	if l, _ := s.List("o1"); len(l) != 2 {
+		t.Fatalf("after delete: %d", len(l))
+	}
+}
+
+// Every member of the organization may run an upload, as often as they like; running it counts as use.
+func TestAnUploadRunsForEveryMemberAndStaysInUse(t *testing.T) {
+	s := &Store{Root: t.TempDir(), Limits: DefaultLimits}
+	u := send(t, s, "user:1", "Hello.ipa", zipOf(t, []entry{{name: "Payload/Hello.app/Info.plist", body: string(readFixture(t, "Info.sim.xml.plist"))}}))
+	d, _ := s.Dir("o1", u.ID)
+	old := time.Now().Add(-40 * 24 * time.Hour)
+	os.Chtimes(d, old, old)
+	if got, _ := s.Get("o1", u.ID); time.Since(got.Active) < 39*24*time.Hour || got.LastUsed != nil {
+		t.Fatalf("before use: %+v", got)
+	}
+	// listing it (which remembers what it holds) is not a use: an old upload stays old
+	if l, _ := s.List("o1"); len(l) != 1 || l[0].Info == nil || time.Since(l[0].Active) < 39*24*time.Hour {
+		t.Fatalf("listed: %+v", l)
+	}
+	var first string
+	for i := 0; i < 2; i++ { // a second session from the same upload finds it unpacked
+		dir, x, err := s.Resolve(context.Background(), "", "o1", Source{Upload: u.ID}, nil)
+		if err != nil || x == nil || x.Kind != "app" || x.Platform != "simulator" || x.App != "Payload/Hello.app" {
+			t.Fatalf("run %d: %q %+v %v", i, dir, x, err)
+		}
+		if i == 0 {
+			first = dir
+		} else if dir != first {
+			t.Fatalf("unpacked twice: %q then %q", first, dir)
+		}
+	}
+	got, _ := s.Get("o1", u.ID)
+	if got.LastUsed == nil || time.Since(*got.LastUsed) > time.Minute || time.Since(got.Active) > time.Minute {
+		t.Fatalf("use not recorded: %+v", got)
+	}
+	if s.Prune(30*24*time.Hour) != 0 { // 40 days old, used just now
+		t.Fatal("an upload in use was pruned")
+	}
+	if _, _, err := s.Resolve(context.Background(), "", "o2", Source{Upload: u.ID}, nil); err == nil {
+		t.Fatal("another organization ran it")
+	}
+	// an upload that holds nothing usable says so every time
+	bad := send(t, s, "user:1", "notes.zip", zipOf(t, []entry{{name: "notes.txt", body: "hi"}}))
+	if _, _, err := s.Resolve(context.Background(), "", "o1", Source{Upload: bad.ID}, nil); err == nil || !strings.Contains(err.Error(), "no app or project") {
+		t.Fatalf("unrecognized: %v", err)
 	}
 }

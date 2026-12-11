@@ -71,7 +71,8 @@
       "app_action": "2m",
       "release": "5m"
     },
-    "device_check": "15s"
+    "device_check": "15s",
+    "launch_check": "5s"
   },
   "backend": {
     "kind": "xnulinux",
@@ -149,10 +150,14 @@
     "public_url": "http://127.0.0.1:7390",
     "device_listen": "",
     "device_public_url": "",
+    "device_viewer_path": "/graftdeck",
+    "device_viewer_timeout": "15s",
     "allow_exec": false,
     "refresh": "5s",
     "health_every": "2m",
     "engine_timeout": "3m",
+    "pretranslation_stall": "5m",
+    "hosted_timeout": "15s",
     "trusted_proxies": null
   },
   "agents": {

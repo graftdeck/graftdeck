@@ -1,0 +1,379 @@
+package panel
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"graftdeck/internal/backend"
+	"graftdeck/internal/session"
+	"graftdeck/internal/store"
+)
+
+// engine is the fake backend with what x86sim has beyond devices and apps.
+type engine struct {
+	*fake
+	mu      sync.Mutex
+	pre     backend.Pretranslation
+	preErr  error
+	actions []string
+	thumbs  int
+	app     backend.AppState
+	// installHold: an install waits until it is closed (nil: no wait)
+	installHold chan struct{}
+}
+
+func (g *engine) Install(ctx context.Context, d backend.Device, app string) error {
+	if g.installHold != nil {
+		select {
+		case <-g.installHold:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return g.fake.Install(ctx, d, app)
+}
+
+func (g *engine) Pretranslation(context.Context) (backend.Pretranslation, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.pre, g.preErr
+}
+func (g *engine) PretranslationAction(_ context.Context, a string) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if a != "start" && a != "stop" {
+		return errors.New("no action " + a)
+	}
+	g.actions = append(g.actions, a)
+	if a == "stop" {
+		g.pre = backend.Pretranslation{State: "idle", Actions: []string{"start"}}
+	}
+	return nil
+}
+func (g *engine) set(p backend.Pretranslation) { g.mu.Lock(); g.pre = p; g.mu.Unlock() }
+func (g *engine) Thumbnail(_ context.Context, d backend.Device) ([]byte, bool, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.thumbs++
+	return []byte("\xff\xd8 " + d.ID), true, nil
+}
+func (g *engine) DeviceDetails(context.Context) ([]backend.DeviceDetail, error) {
+	return []backend.DeviceDetail{{DeviceState: backend.DeviceState{ID: "sim-1", Model: "iPhone 17 Pro", State: "running", Running: true, CPUPct: 12, MemoryMB: 4000}, Home: true, Build: "24B8117"},
+		{DeviceState: backend.DeviceState{ID: "idle-1", State: "off"}}}, nil
+}
+func (g *engine) Capacity(context.Context) (backend.Capacity, error) {
+	n := 3
+	return backend.Capacity{CanStart: true, Running: 1, RoomFor: &n, DeviceCostMB: 1500, MemAvailableMB: 8700, MinFreeMB: 3072, Load: 0.7, MaxLoad: 12, CPUs: 6}, nil
+}
+func (g *engine) Toolchain(context.Context) (backend.ToolchainInfo, error) {
+	return backend.ToolchainInfo{Xcode: "Xcode 27.2 (27B52)", Version: "x86sim 0.12.6", Host: backend.Host{OS: "Ubuntu 24.04", CPUs: 6, MemoryMB: 15900, FreeMB: 9700},
+		Checks: []backend.Check{{Status: "ok", Name: "kvm"}, {Status: "warn", Name: "GPU", Detail: "no GPU: devices render on the CPU", Fix: "pass a GPU through"}}}, nil
+}
+func (g *engine) AppState(context.Context, backend.Device, string) (backend.AppState, error) {
+	return g.app, nil
+}
+
+// withEngine swaps the test environment's backend for one with the engine features.
+func withEngine(e *env) *engine {
+	g := &engine{fake: e.m.Backends["fake"].(*fake), pre: backend.Pretranslation{State: "idle", Auto: true, Total: 250, UpToDate: 250, Actions: []string{"start"}},
+		app: backend.AppState{Installed: true, Running: true}}
+	e.m.Backends["fake"] = g
+	return g
+}
+
+// eventually asks path until ok accepts the answer (slow answers are filled in the background).
+func (e *env) eventually(t *testing.T, path string, ok func(map[string]any) bool) map[string]any {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		code, b := e.do(t, "GET", path, nil)
+		var m map[string]any
+		json.Unmarshal(b, &m)
+		if code == 200 && ok(m) {
+			return m
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%s never answered as expected: %d %s", path, code, b)
+		}
+		time.Sleep(30 * time.Millisecond)
+	}
+}
+
+// Today's failure: x86sim's own pre-translation stood still for 20 minutes, held its cache, and nobody could see it.
+func TestPretranslationShowsAStuckRunAndStopsIt(t *testing.T) {
+	e := newEnv(t)
+	g := withEngine(e)
+	e.s.PretranslationStall = 80 * time.Millisecond
+	get := func() pretransView {
+		t.Helper()
+		code, b := e.do(t, "GET", "/api/engines/fake/pretranslation", nil)
+		var v pretransView
+		if code != 200 || json.Unmarshal(b, &v) != nil {
+			t.Fatalf("%d %s", code, b)
+		}
+		return v
+	}
+	if v := get(); !v.Supported || v.State != "idle" || !v.Auto || v.Stalled || v.Total != 250 || len(v.Actions) != 1 || v.Actions[0] != "start" {
+		t.Fatalf("idle: %+v", v)
+	}
+	running := backend.Pretranslation{State: "running", Auto: true, ChunksDone: 6, ChunksTotal: 10, EtaMS: 90000, Workers: 3, Actions: []string{"stop"}, Mark: "6/10/70702/21.0"}
+	g.set(running)
+	e.s.pretrans.m["fake"].at = time.Time{} // do not wait out the two seconds an answer is kept
+	if v := get(); v.State != "running" || v.Stalled || v.ChunksDone != 6 || v.ChunksTotal != 10 {
+		t.Fatalf("running: %+v", v)
+	}
+	// its numbers move: not stuck, however long it runs
+	time.Sleep(100 * time.Millisecond)
+	running.Mark = "6/10/71000/21.4"
+	g.set(running)
+	e.s.pretrans.m["fake"].at = time.Time{}
+	if v := get(); v.Stalled {
+		t.Fatalf("a run that moves is called stuck: %+v", v)
+	}
+	// the same numbers for longer than panel.pretranslation_stall: stuck, and it says for how long
+	time.Sleep(100 * time.Millisecond)
+	e.s.pretrans.m["fake"].at = time.Time{}
+	v := get()
+	if !v.Stalled || v.StalledForMS < 80 {
+		t.Fatalf("a run that stands still is not called stuck: %+v", v)
+	}
+	// a session installing meanwhile says what it waits for
+	sess, err := e.m.Up(context.Background(), store.Actor{Kind: "human", Name: "Owner", Org: e.org, Owner: "user:x"}, "", backend.Target{}, e.projects+"/HelloWorld")
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.m.SetStat(sess.ID, session.StatAutoRun, true)
+	steps := e.s.sessionProgress(context.Background(), sess)
+	if len(steps) != 5 || steps[2].ID != "build" {
+		t.Fatalf("steps: %+v", steps)
+	}
+	// stop it: the engine is told, the answer is fresh, the record names who did it
+	code, b := e.do(t, "POST", "/api/engines/fake/pretranslation/stop", nil)
+	var after pretransView
+	json.Unmarshal(b, &after)
+	if code != 200 || after.State != "idle" || after.Stalled || len(g.actions) != 1 || g.actions[0] != "stop" {
+		t.Fatalf("stop: %d %s %v", code, b, g.actions)
+	}
+	if code, b := e.do(t, "POST", "/api/engines/fake/pretranslation/pause", nil); code != 400 || !strings.Contains(string(b), "no action") {
+		t.Fatalf("an action the engine does not take: %d %s", code, b)
+	}
+	_, b = e.do(t, "GET", "/api/audit?all=1&limit=20", nil)
+	if !strings.Contains(string(b), `"pretranslation.stop"`) {
+		t.Fatalf("audit: %s", b)
+	}
+	// the engine does not answer: said as such, not as idle and fine
+	g.mu.Lock()
+	g.preErr = errors.New("x86sim serve GET /api/hub/aot/: connection refused")
+	g.mu.Unlock()
+	e.s.pretrans.m["fake"].at = time.Time{}
+	if v := get(); !v.Supported || !strings.Contains(v.Error, "connection refused") || v.Stalled {
+		t.Fatalf("engine down: %+v", v)
+	}
+	// only an installation's admin reads or steers it
+	dev := e.member(t, "dev@example.com", "developer")
+	for _, c := range [][2]string{{"GET", "/api/engines/fake/pretranslation"}, {"POST", "/api/engines/fake/pretranslation/stop"}, {"GET", "/api/engines/fake/overview"}} {
+		if code, _, _ := e.send(t, dev, c[0], c[1], nil); code != 403 {
+			t.Fatalf("%s %s as a developer: %d", c[0], c[1], code)
+		}
+	}
+}
+
+// An install that waits for the engine's pre-translation says so on the session's steps.
+func TestSessionStepsCarryTheEnginesNotes(t *testing.T) {
+	e := newEnv(t)
+	g := withEngine(e)
+	g.set(backend.Pretranslation{State: "running", ChunksDone: 6, ChunksTotal: 10, Mark: "m", Actions: []string{"stop"}})
+	// through the real route: a session whose run waits in its install
+	hold := make(chan struct{})
+	g.installHold = hold
+	code, b := e.do(t, "POST", "/api/sessions", map[string]any{"project": "HelloWorld", "run": true})
+	var j job
+	json.Unmarshal(b, &j)
+	if code != 202 {
+		t.Fatalf("%d %s", code, b)
+	}
+	got := e.eventually(t, "/api/sessions/"+j.Session, func(m map[string]any) bool {
+		steps, _ := m["progress"].([]any)
+		return len(steps) == 5 && steps[3].(map[string]any)["state"] == "now"
+	})
+	steps := got["progress"].([]any)
+	inst := steps[3].(map[string]any)
+	if inst["id"] != "install" || !strings.Contains(inst["note"].(string), "pre-translating (6 of 10 parts)") {
+		t.Fatalf("install step: %+v", inst)
+	}
+	if steps[0].(map[string]any)["state"] != "done" || steps[2].(map[string]any)["state"] != "done" || steps[4].(map[string]any)["state"] != "todo" {
+		t.Fatalf("steps: %+v", steps)
+	}
+	close(hold)
+	if e.waitJob(t, j.ID).State != "done" {
+		t.Fatal("the run did not finish")
+	}
+	got = e.eventually(t, "/api/sessions/"+j.Session, func(m map[string]any) bool {
+		steps, _ := m["progress"].([]any)
+		return len(steps) == 5 && steps[4].(map[string]any)["state"] == "done"
+	})
+	for _, s := range got["progress"].([]any) {
+		if s.(map[string]any)["note"] != "" {
+			t.Fatalf("a finished step keeps a note: %+v", s)
+		}
+	}
+}
+
+// A launch that worked while the app aborted: the job fails with the reason, and the session says so.
+func TestRunReportsAnAppThatClosedRightAway(t *testing.T) {
+	e := newEnv(t)
+	g := withEngine(e)
+	e.m.LaunchCheck = time.Millisecond
+	g.app = backend.AppState{Installed: true, LastExit: &backend.AppExit{How: "SIGABRT", Reason: "dyld: Library not loaded: /System/Library/Frameworks/MetalFX.framework/MetalFX"}}
+	code, b := e.do(t, "POST", "/api/sessions", map[string]any{"project": "HelloWorld", "run": true})
+	var j job
+	json.Unmarshal(b, &j)
+	if code != 202 {
+		t.Fatalf("%d %s", code, b)
+	}
+	done := e.waitJob(t, j.ID)
+	if done.State != "failed" || !strings.HasPrefix(done.Err, "The app closed right after it opened: dyld: Library not loaded") {
+		t.Fatalf("job: %+v", done)
+	}
+	got := e.eventually(t, "/api/sessions/"+j.Session, func(m map[string]any) bool { return m["progress"] != nil })
+	last := got["progress"].([]any)[4].(map[string]any)
+	if last["id"] != "launch" || last["state"] != "failed" || !strings.Contains(last["note"].(string), "MetalFX") {
+		t.Fatalf("launch step: %+v", last)
+	}
+	if st := got["session"].(map[string]any)["stats"].(map[string]any); !strings.Contains(st["crash"].(string), "MetalFX") {
+		t.Fatalf("stats: %+v", st)
+	}
+}
+
+func TestThumbnailOfASessionsDevice(t *testing.T) {
+	e := newEnv(t)
+	sess, err := e.m.Up(context.Background(), store.Actor{Kind: "human", Name: "Owner", Org: e.org, Owner: "user:x"}, "", backend.Target{}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// an engine without pictures: 404, not an error page
+	if code, _ := e.do(t, "GET", "/api/sessions/"+sess.ID+"/thumb", nil); code != 404 {
+		t.Fatalf("no thumbnailer: %d", code)
+	}
+	g := withEngine(e)
+	get := func(c *http.Cookie) (int, string, []byte) {
+		req, _ := http.NewRequest("GET", e.srv.URL+"/api/sessions/"+sess.ID+"/thumb", nil)
+		if c != nil {
+			req.AddCookie(c)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var buf [64]byte
+		n, _ := resp.Body.Read(buf[:])
+		return resp.StatusCode, resp.Header.Get("Content-Type"), buf[:n]
+	}
+	code, ct, body := get(e.owner)
+	if code != 200 || ct != "image/jpeg" || !strings.HasPrefix(string(body), "\xff\xd8 ") {
+		t.Fatalf("thumb: %d %q %q", code, ct, body)
+	}
+	for i := 0; i < 5; i++ { // a list polled again and again asks the engine once in a few seconds
+		get(e.owner)
+	}
+	if g.thumbs != 1 {
+		t.Fatalf("the engine was asked %d times", g.thumbs)
+	}
+	// a viewer of the organization may look; a visitor may not; a closed session has no picture
+	viewer := e.member(t, "viewer@example.com", "viewer")
+	if code, _, _ := get(viewer); code != 200 {
+		t.Fatalf("viewer: %d", code)
+	}
+	if code, _, _ := get(nil); code != 401 {
+		t.Fatalf("signed out: %d", code)
+	}
+	if err := e.m.Down(context.Background(), store.Actor{Kind: "human", Name: "Owner"}, sess.ID, "test"); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, _ := get(e.owner); code != 404 {
+		t.Fatalf("closed: %d", code)
+	}
+}
+
+func TestEngineOverviewOnOneScreen(t *testing.T) {
+	e := newEnv(t)
+	withEngine(e)
+	sess, err := e.m.Up(context.Background(), store.Actor{Kind: "human", Name: "Owner", Org: e.org, Owner: "user:x"}, "", backend.Target{}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.m.Store.Update(sess.ID, func(x *store.Session) error { x.Endpoints["device"] = "sim-1"; return nil })
+	slow.forget("health/")
+	slow.forget("toolchain/")
+	slow.forget("device-details/")
+	slow.forget("capacity/")
+	m := e.eventually(t, "/api/engines/fake/overview", func(m map[string]any) bool {
+		h, _ := m["health"].(map[string]any)
+		tc, _ := m["toolchain"].(map[string]any)
+		d, _ := m["devices"].(map[string]any)
+		c, _ := m["capacity"].(map[string]any)
+		l, _ := d["list"].([]any)
+		return h["ok"] == true && tc["xcode"] != nil && len(l) == 2 && c["value"] != nil
+	})
+	if m["name"] != "fake" || m["default"] != true {
+		t.Fatalf("head: %+v", m)
+	}
+	tc := m["toolchain"].(map[string]any)
+	probs := tc["problems"].([]any)
+	if tc["xcode"] != "Xcode 27.2 (27B52)" || len(probs) != 1 || probs[0].(map[string]any)["fix"] != "pass a GPU through" || len(tc["checks"].([]any)) != 2 {
+		t.Fatalf("toolchain: %+v", tc)
+	}
+	if h := m["host"].(map[string]any); h["cpus"] != float64(6) || h["os"] != "Ubuntu 24.04" {
+		t.Fatalf("host: %+v", h)
+	}
+	devs := m["devices"].(map[string]any)["list"].([]any)
+	first := devs[0].(map[string]any)
+	if d := first["device"].(map[string]any); d["id"] != "sim-1" || d["home"] != true || d["memory_mb"] != float64(4000) {
+		t.Fatalf("device: %+v", d)
+	}
+	if s := first["session"].(map[string]any); s["id"] != sess.ID {
+		t.Fatalf("the device's session: %+v", first)
+	}
+	if devs[1].(map[string]any)["session"] != nil {
+		t.Fatalf("a free device has a session: %+v", devs[1])
+	}
+	if c := m["capacity"].(map[string]any)["value"].(map[string]any); c["can_start"] != true || c["room_for"] != float64(3) || c["device_cost_mb"] != float64(1500) {
+		t.Fatalf("capacity: %+v", c)
+	}
+	if p := m["pretranslation"].(map[string]any); p["supported"] != true || p["state"] != "idle" {
+		t.Fatalf("pretranslation: %+v", p)
+	}
+	if code, _ := e.do(t, "GET", "/api/engines/nope/overview", nil); code == 200 {
+		t.Fatal("an engine that does not exist has an overview")
+	}
+}
+
+// An engine without these features says so instead of failing (xnulinux has no pre-translation).
+func TestEngineWithoutTheFeaturesAnswersUnsupported(t *testing.T) {
+	e := newEnv(t)
+	code, b := e.do(t, "GET", "/api/engines/fake/pretranslation", nil)
+	if code != 200 || strings.TrimSpace(string(b)) != `{"supported":false}` {
+		t.Fatalf("%d %s", code, b)
+	}
+	if code, _ := e.do(t, "POST", "/api/engines/fake/pretranslation/stop", nil); code != 501 {
+		t.Fatalf("action on an engine without it: %d", code)
+	}
+	slow.forget("health/")
+	m := e.eventually(t, "/api/engines/fake/overview", func(m map[string]any) bool { h, _ := m["health"].(map[string]any); return h["ok"] == true })
+	if p := m["pretranslation"].(map[string]any); p["supported"] != false {
+		t.Fatalf("%+v", p)
+	}
+	if _, has := m["capacity"]; has {
+		t.Fatalf("capacity of an engine that reports none: %+v", m["capacity"])
+	}
+	if l := m["devices"].(map[string]any)["list"]; l == nil {
+		t.Fatalf("devices: %+v", m["devices"])
+	}
+}

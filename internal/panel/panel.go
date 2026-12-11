@@ -24,6 +24,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -40,6 +41,9 @@ import (
 
 //go:embed web
 var webFS embed.FS
+
+// assetRef finds the page's own scripts and styles (js/*.js, app.css) in index.html.
+var assetRef = regexp.MustCompile(`((?:src|href)=")((?:js/)?[a-z]+\.(?:js|css))"`)
 
 // Server is the panel. Everything it shows comes from the session manager, the backends and the files under Home.
 type Server struct {
@@ -70,10 +74,16 @@ type Server struct {
 
 	PublicURL       string // the panel's origin as browsers open it
 	DevicePublicURL string // the device UI relay as browsers open it ("" = no relay)
-	AllowExec       bool
-	Refresh         time.Duration
-	HealthEvery     time.Duration // how often an engine's health check may run
-	EngineTimeout   time.Duration // longest background query of an engine (0: 3 minutes)
+	// DeviceViewerPath: where the relay serves Graftdeck's own device viewer ("" = a live screen opens the device
+	// server's own page).
+	DeviceViewerPath string
+	AllowExec        bool
+	Refresh          time.Duration
+	HealthEvery      time.Duration // how often an engine's health check may run
+	EngineTimeout    time.Duration // longest background query of an engine (0: 3 minutes)
+	HostedTimeout    time.Duration // longest wait for one picture of, or one batch of input to, a hosted system (0: DefaultHostedTimeout)
+	// PretranslationStall: an engine's pre-translation without progress for this long is shown as stuck (0: 5 minutes).
+	PretranslationStall time.Duration
 
 	ConfigFile string            // the file the settings page edits
 	ConfigJSON func() any        // the effective configuration (shown read-only next to the file)
@@ -88,6 +98,8 @@ type Server struct {
 	routes     []routeInfo
 	limits     throttle
 	oauth      oauthState
+	pretrans   pretransTracker // each engine's last pre-translation answer, and since when a run stands still
+	thumbs     thumbCache      // device thumbnails, a few seconds each
 }
 
 // defaultHealthEvery is used when HealthEvery is not set.
@@ -121,9 +133,10 @@ func (s *Server) Handler() http.Handler {
 	// script against a new server (it had cached app.js across a restart).
 	stamp := fmt.Sprint(time.Now().Unix())
 	index, _ := fs.ReadFile(sub, "index.html")
-	index = []byte(strings.NewReplacer(`src="app.js"`, `src="app.js?v=`+stamp+`"`, `href="app.css"`, `href="app.css?v=`+stamp+`"`).Replace(string(index)))
+	index = assetRef.ReplaceAll(index, []byte(`$1$2?v=`+stamp+`"`))
 	mux.Handle("GET /", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-cache")
+		s.pageHeaders(w)
 		if r.URL.Path == "/" || r.URL.Path == "/index.html" {
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			_, _ = w.Write(index)
@@ -187,6 +200,9 @@ func (s *Server) Handler() http.Handler {
 	h("GET /api/uploads/{uid}", identity.PermUse, s.uploadState)
 	h("PUT /api/uploads/{uid}", identity.PermUse, s.uploadChunk)
 
+	h("GET /api/apps", identity.PermUse, s.appLibrary)
+	h("DELETE /api/apps/{id}", identity.PermUse, s.appDelete)
+
 	h("GET /api/sessions", identity.PermView, s.sessions)
 	h("POST /api/sessions", identity.PermUse, s.createSession)
 	sess(mux, "GET /api/sessions/{id}", false, s.session)
@@ -197,6 +213,7 @@ func (s *Server) Handler() http.Handler {
 	sess(mux, "POST /api/sessions/{id}/screenshot", true, s.screenshot)
 	sess(mux, "POST /api/sessions/{id}/down", true, s.down)
 	sess(mux, "GET /api/sessions/{id}/live", false, s.live)
+	sess(mux, "GET /api/sessions/{id}/thumb", false, s.thumb)
 	sess(mux, "GET /api/sessions/{id}/apps", false, s.apps)
 	sess(mux, "POST /api/sessions/{id}/apps/{bundle}/{action}", true, s.appAction)
 	sess(mux, "GET /api/sessions/{id}/applog", false, s.appLog)
@@ -214,6 +231,9 @@ func (s *Server) Handler() http.Handler {
 	h("GET /api/engines/{name}/account", identity.PermInstance, s.appleAccount)
 	h("GET /api/engines/{name}/runtimes", identity.PermInstance, s.runtimes)
 	h("POST /api/engines/{name}/runtimes/{build}/{action}", identity.PermInstance, s.runtimeAction)
+	h("GET /api/engines/{name}/pretranslation", identity.PermInstance, s.pretranslation)
+	h("POST /api/engines/{name}/pretranslation/{action}", identity.PermInstance, s.pretranslationAction)
+	h("GET /api/engines/{name}/overview", identity.PermInstance, s.engineOverview)
 	h("GET /api/jobs/{jid}", identity.PermView, s.jobDetail)
 	h("GET /api/devices", identity.PermInstance, s.devices)
 	h("POST /api/devices/{backend}/{id}/{action}", identity.PermInstance, s.deviceAction)
@@ -224,6 +244,7 @@ func (s *Server) Handler() http.Handler {
 	h("GET /api/backends/{name}/extras", identity.PermInstance, s.backendExtras)
 	h("GET /api/backends/{name}/screen", identity.PermInstance, s.hostedScreen)
 	h("GET /api/backends/{name}/log", identity.PermInstance, s.hostedLog)
+	s.hostedRoutes(h)
 	h("POST /api/backends/{name}/links/{id}/revoke", identity.PermInstance, s.revokeBackendLink)
 	h("GET /api/config", identity.PermInstance, s.getConfig)
 	h("PUT /api/config", identity.PermInstance, s.putConfig)
@@ -249,9 +270,26 @@ func (s *Server) Handler() http.Handler {
 	return s.access(mux)
 }
 
-// access logs every API request (never the query: tokens travel there) as structured events.
+// pageHeaders go out with the page and its files. Scripts and styles come only from this server (so text that
+// reaches the page from an app's log, a file name or a device cannot run as script), frames only from the device
+// relay, and the page itself is never shown inside another site's frame.
+func (s *Server) pageHeaders(w http.ResponseWriter) {
+	frames := "'self'"
+	if u, err := url.Parse(s.DevicePublicURL); err == nil && u.Host != "" {
+		frames += " " + u.Scheme + "://" + u.Host
+	}
+	h := w.Header()
+	h.Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; "+
+		"media-src 'self' blob:; connect-src 'self'; frame-src "+frames+"; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'")
+	h.Set("X-Frame-Options", "DENY")
+	h.Set("Referrer-Policy", "no-referrer")
+}
+
+// access logs every API request (never the query: tokens travel there) as structured events. Every answer tells the
+// browser to keep to the declared content type: a session's log or an uploaded file's name is never read as a page.
 func (s *Server) access(h http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Content-Type-Options", "nosniff")
 		start := time.Now()
 		rw := &statusWriter{ResponseWriter: w, code: 200}
 		h.ServeHTTP(rw, r)
@@ -396,6 +434,7 @@ func (s *Server) Housekeeping(ctx context.Context, stuckAfter, keep time.Duratio
 			l.Info("device check changed sessions", "event", "device.check", "changes", ch)
 		}
 		cancel()
+		s.watchPretranslation(ctx) // a run that got stuck while nobody looked is known, and logged, as stuck
 		if time.Since(lastReap) > time.Minute {
 			if n, err := s.Manager.Reap(ctx, stuckAfter); err != nil {
 				l.Warn("reap failed", "event", "reap", "err", err.Error())

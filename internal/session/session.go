@@ -24,6 +24,7 @@ import (
 
 	"graftdeck/internal/backend"
 	"graftdeck/internal/logx"
+	"graftdeck/internal/projects"
 	"graftdeck/internal/store"
 )
 
@@ -42,6 +43,9 @@ type Manager struct {
 	Timeouts Timeouts
 	// LinkTTL is the lifetime of a live-screen link a session hands out.
 	LinkTTL time.Duration
+	// LaunchCheck: how long after a launch Run asks the backend whether the app still runs (session.launch_check).
+	// An app that closed by then is reported as a crash with its reason, not as running. 0: no check.
+	LaunchCheck time.Duration
 }
 
 // ErrNotSupported says the session's backend lacks a capability (a live screen on xnulinux, for example).
@@ -263,6 +267,8 @@ const (
 	StatPrebuiltApp    = "prebuilt_app"    // the .app's path inside the project folder
 	StatPrebuiltBundle = "prebuilt_bundle" // its bundle id
 	StatScheme         = "scheme"          // the scheme to build when Run names none
+	StatAppPlatform    = "app_platform"    // a built app: simulator | device (a build for a real iPhone)
+	StatCrash          = "crash"           // why the app closed right after the last launch (absent: it kept running)
 )
 
 // SetStat records one fact about a session (e.g. "source": the uploaded file's or repository's name).
@@ -337,6 +343,12 @@ func (m *Manager) Run(ctx context.Context, actor store.Actor, id, scheme string,
 		bundle, _ := s.Stats[StatPrebuiltBundle].(string)
 		res = backend.BuildResult{App: path.Join(s.Endpoints["workspace"], rel), BundleID: bundle}
 		fmt.Fprintf(w, "prebuilt app %s (%s): no build\n", rel, bundle)
+		if _, known := s.Stats[StatAppPlatform]; !known {
+			if ai, err := projects.ReadAppInfo(filepath.Join(s.Project, filepath.FromSlash(rel))); err == nil && ai.Platform != "" {
+				s.Stats[StatAppPlatform] = ai.Platform
+				m.touch(id, func(x *store.Session) { x.Stats[StatAppPlatform] = ai.Platform })
+			}
+		}
 		l.Info("prebuilt app: no build", "event", "build.end", "ok", true, "prebuilt", true, "app", res.App, "bundle_id", bundle, "log", logName)
 	} else {
 		l.Info("build started", "event", "build.start", "scheme", scheme, "log", logName)
@@ -404,14 +416,76 @@ func (m *Manager) Run(ctx context.Context, actor store.Actor, id, scheme string,
 		l.Error("launch failed", "event", "app.launch", "ok", false, "bundle_id", res.BundleID, logx.Since(start), "err", err.Error())
 		return res, err
 	}
-	l.Info("app running", "event", "app.launch", "ok", true, "bundle_id", res.BundleID, logx.Since(start))
-	m.touch(id, func(x *store.Session) {
+	took := slog.Int64("duration_ms", time.Since(start).Milliseconds())
+	// A launch that worked says the app started, not that it stayed: one that aborts while loading (a missing
+	// framework) is gone a moment later. Ask before calling it running.
+	reason, closed := m.closedAfterLaunch(ctx, o, res.BundleID)
+	record := func(x *store.Session) {
 		x.Stats["builds"] = toInt(x.Stats["builds"]) + 1
 		x.Stats["last_build_ms"] = res.Duration.Milliseconds()
 		x.Stats["app"] = res.BundleID
 		x.Endpoints["workspace"] = s.Endpoints["workspace"]
-	})
+		delete(x.Stats, StatCrash)
+		if closed {
+			x.Stats[StatCrash] = reason
+		}
+	}
+	if closed {
+		l.Error("app closed right after it opened", "event", "app.launch", "ok", false, "crashed", true, "reason", reason, "bundle_id", res.BundleID, took)
+		m.touch(id, record)
+		msg := "The app closed right after it opened: " + reason
+		if p, _ := s.Stats[StatAppPlatform].(string); p == "device" && missingLibrary(reason) {
+			msg += ". This is a build for a real iPhone, and device builds can need frameworks that no simulator has: build it for the simulator, or upload the project and Graftdeck builds it"
+		}
+		return res, errors.New(msg)
+	}
+	l.Info("app running", "event", "app.launch", "ok", true, "bundle_id", res.BundleID, took)
+	m.touch(id, record)
 	return res, nil
+}
+
+// missingLibrary: the loader could not find a framework or a symbol the app links.
+func missingLibrary(reason string) bool {
+	for _, w := range []string{"Library not loaded", "image not found", "Symbol not found", "no such file"} {
+		if strings.Contains(reason, w) {
+			return true
+		}
+	}
+	return false
+}
+
+// closedAfterLaunch waits LaunchCheck and asks the backend whether the app still runs. It answers closed only when
+// the backend says so; a backend that cannot tell, or a check that fails, leaves the launch as it was reported.
+func (m *Manager) closedAfterLaunch(ctx context.Context, o *op, bundleID string) (reason string, closed bool) {
+	as, ok := o.b.(backend.AppStater)
+	if !ok || m.LaunchCheck <= 0 {
+		return "", false
+	}
+	select {
+	case <-ctx.Done():
+		return "", false
+	case <-time.After(m.LaunchCheck):
+	}
+	cctx, cancel := step(ctx, m.Timeouts.AppAction)
+	defer cancel()
+	st, err := as.AppState(cctx, o.d, bundleID)
+	if err != nil {
+		o.l.Warn("could not check that the app still runs", "event", "app.launch_check", "ok", false, "bundle_id", bundleID, "err", err.Error())
+		return "", false
+	}
+	if st.Running {
+		return "", false
+	}
+	if e := st.LastExit; e != nil {
+		reason, _, _ = strings.Cut(strings.TrimSpace(e.Reason), "\n")
+		if reason == "" && e.How != "" {
+			reason = "it ended with " + e.How
+		}
+	}
+	if reason == "" {
+		reason = "it is not running any more, and the engine has no reason for it"
+	}
+	return reason, true
 }
 
 // Screenshot saves a PNG into the session's screenshots folder and returns its path.

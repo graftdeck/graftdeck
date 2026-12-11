@@ -8,31 +8,68 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"unicode/utf16"
 )
 
 // BundleID reads CFBundleIdentifier from an app's Info.plist (XML or binary: Xcode writes binary).
 func BundleID(app string) (string, error) {
-	b, err := os.ReadFile(filepath.Join(app, "Info.plist"))
-	if err != nil {
-		return "", errors.New("no Info.plist: not an app bundle")
-	}
-	var id string
-	if bytes.HasPrefix(b, []byte("bplist00")) {
-		id, err = binaryPlistString(b, "CFBundleIdentifier")
-	} else {
-		id, err = xmlPlistString(b, "CFBundleIdentifier")
-	}
-	if err != nil {
-		return "", err
-	}
-	if id == "" {
-		return "", errors.New("Info.plist has no CFBundleIdentifier")
-	}
-	return id, nil
+	i, err := ReadAppInfo(app)
+	return i.BundleID, err
 }
 
-// xmlPlistString finds <key>k</key><string>v</string> in the top dictionary.
+// AppInfo is what a built app's Info.plist says about it.
+type AppInfo struct {
+	BundleID string
+	Title    string // the name under its icon: CFBundleDisplayName, else CFBundleName, else the .app's name
+	Platform string // "simulator" or "device" (a build for a real iPhone), "" when the plist does not say
+}
+
+// ReadAppInfo reads an app bundle's Info.plist.
+func ReadAppInfo(app string) (AppInfo, error) {
+	b, err := os.ReadFile(filepath.Join(app, "Info.plist"))
+	if err != nil {
+		return AppInfo{}, errors.New("no Info.plist: not an app bundle")
+	}
+	get := xmlPlistString
+	if bytes.HasPrefix(b, []byte("bplist00")) {
+		get = binaryPlistString
+	}
+	id, err := get(b, "CFBundleIdentifier")
+	if err != nil {
+		return AppInfo{}, err
+	}
+	if id == "" {
+		return AppInfo{}, errors.New("Info.plist has no CFBundleIdentifier")
+	}
+	i := AppInfo{BundleID: id}
+	for _, k := range []string{"CFBundleDisplayName", "CFBundleName"} {
+		if v, err := get(b, k); err == nil && strings.TrimSpace(v) != "" {
+			i.Title = strings.TrimSpace(v)
+			break
+		}
+	}
+	if i.Title == "" {
+		i.Title = strings.TrimSuffix(filepath.Base(app), ".app")
+	}
+	// Xcode writes DTPlatformName (iphoneos | iphonesimulator, also appletv…, watch…, xr…) and
+	// CFBundleSupportedPlatforms ([iPhoneOS] | [iPhoneSimulator]); either tells a device build from a simulator build.
+	for _, k := range []string{"DTPlatformName", "CFBundleSupportedPlatforms", "DTSDKName"} {
+		v, err := get(b, k)
+		if err != nil || v == "" {
+			continue
+		}
+		if strings.Contains(strings.ToLower(v), "simulator") {
+			i.Platform = "simulator"
+		} else {
+			i.Platform = "device"
+		}
+		break
+	}
+	return i, nil
+}
+
+// xmlPlistString finds <key>k</key><string>v</string> in the top dictionary (a list's first string for a list).
 func xmlPlistString(b []byte, key string) (string, error) {
 	d := xml.NewDecoder(bytes.NewReader(b))
 	d.Strict = false
@@ -62,6 +99,15 @@ func xmlPlistString(b []byte, key string) (string, error) {
 				}
 				continue
 			}
+			if wantValue && t.Name.Local == "array" { // a list (CFBundleSupportedPlatforms): its first string
+				var l struct {
+					S []string `xml:"string"`
+				}
+				if err := d.DecodeElement(&l, &t); err != nil || len(l.S) == 0 {
+					return "", fmt.Errorf("Info.plist: %s is not a string", key)
+				}
+				return l.S[0], nil
+			}
 			wantValue = false
 		case xml.EndElement:
 			depth--
@@ -69,7 +115,7 @@ func xmlPlistString(b []byte, key string) (string, error) {
 	}
 }
 
-// binaryPlistString reads a string value of the top dictionary of a "bplist00" file.
+// binaryPlistString reads a string value of the top dictionary of a "bplist00" file (a list's first string for a list).
 func binaryPlistString(b []byte, key string) (string, error) {
 	if len(b) < 40 {
 		return "", errors.New("Info.plist: truncated")
@@ -169,6 +215,13 @@ func binaryPlistString(b []byte, key string) (string, error) {
 		if ok && ks == key {
 			vr := readN(b[start+(n+k)*refSize : start+(n+k+1)*refSize])
 			v, ok, err := str(vr)
+			if err == nil && !ok { // a list (CFBundleSupportedPlatforms): its first string
+				if o, oerr := objOff(vr); oerr == nil && b[o]>>4 == 0xa {
+					if cnt, at, lerr := length(o); lerr == nil && cnt > 0 && at+refSize <= len(b) {
+						v, ok, err = str(readN(b[at : at+refSize]))
+					}
+				}
+			}
 			if err != nil || !ok {
 				return "", fmt.Errorf("Info.plist: %s is not a string", key)
 			}

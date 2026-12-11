@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"graftdeck/internal/relay"
 )
 
 // Component pins one piece of the toolchain image: its version, where it comes from and its checksum.
@@ -78,6 +80,9 @@ type Config struct {
 		// DeviceCheck: how often a live session's device is checked (Go duration); a session whose device stopped
 		// is marked lost, so neither an agent nor the panel waits on it.
 		DeviceCheck string `json:"device_check"`
+		// LaunchCheck: how long after a launch the engine is asked whether the app still runs (Go duration). An app
+		// that closed by then is reported as a crash with its reason instead of "running". "0" turns the check off.
+		LaunchCheck string `json:"launch_check"`
 	} `json:"session"`
 
 	// Backend selects and configures the machine that runs Apple's tools (see internal/backend).
@@ -143,6 +148,12 @@ type Config struct {
 		// = no relay. DevicePublicURL: its address as browsers open it (default http://<device_listen>).
 		DeviceListen    string `json:"device_listen"`
 		DevicePublicURL string `json:"device_public_url"`
+		// DeviceViewerPath: where the relay serves Graftdeck's own device viewer (one device's screen and a bar of its
+		// buttons, without the device server's own page around it): one path segment the device server does not use
+		// itself. Empty = a session's live screen opens the device server's own page. DeviceViewerTimeout: how long
+		// the relay waits for the device server to confirm a link before it shows the viewer.
+		DeviceViewerPath    string `json:"device_viewer_path"`
+		DeviceViewerTimeout string `json:"device_viewer_timeout"`
 		// AllowExec: a command box in the panel that runs shell commands in the backend. Off by default.
 		AllowExec bool `json:"allow_exec"`
 		// Refresh: how often the page polls lists and metrics (Go duration).
@@ -153,6 +164,12 @@ type Config struct {
 		// EngineTimeout: the longest an engine query in the background may take (health, toolchain, catalogues);
 		// under emulation and with simulators running, x86sim's check can take minutes.
 		EngineTimeout string `json:"engine_timeout"`
+		// PretranslationStall: an engine's pre-translation that makes no progress for this long is shown as stuck
+		// (it holds the engine's cache, so installs wait for it), with the way to stop it.
+		PretranslationStall string `json:"pretranslation_stall"`
+		// HostedTimeout: the longest wait for one picture of, or one batch of mouse and keyboard input to, the system
+		// an engine hosts (xnulinux's macOS) from its page under Engines.
+		HostedTimeout string `json:"hosted_timeout"`
 		// TrustedProxies: reverse proxies (IPs or CIDRs) whose X-Forwarded-For names the visitor (sign-in throttling,
 		// audit). Empty: the connection's address is the visitor's.
 		TrustedProxies []string `json:"trusted_proxies"`
@@ -222,6 +239,7 @@ func Default() Config {
 	c.Session.Timeouts.AppAction = "2m"
 	c.Session.Timeouts.Release = "5m"
 	c.Session.DeviceCheck = "15s"
+	c.Session.LaunchCheck = "5s"
 	c.Backend.Kind = "xnulinux"
 	c.Backend.XNULinux.Host = "192.168.77.37"
 	c.Backend.XNULinux.User = "root"
@@ -249,6 +267,10 @@ func Default() Config {
 	c.Panel.Refresh = "5s"
 	c.Panel.HealthEvery = "2m"
 	c.Panel.EngineTimeout = "3m"
+	c.Panel.PretranslationStall = "5m"
+	c.Panel.HostedTimeout = "15s"
+	c.Panel.DeviceViewerPath = "/graftdeck"
+	c.Panel.DeviceViewerTimeout = "15s"
 	c.Agents.MaxTTLDays = 30
 	c.Agents.OAuthAccess = "8h"
 	c.Uploads.MaxMB = 4096
@@ -403,14 +425,18 @@ func (c Config) Validate() error {
 		errs = append(errs, "session.max_concurrent must be ≥ 1")
 	}
 	for name, d := range map[string]string{"session.idle_timeout": c.Session.IdleTimeout, "session.device_check": c.Session.DeviceCheck,
+		"session.launch_check": c.Session.LaunchCheck, "panel.pretranslation_stall": c.Panel.PretranslationStall, "panel.hosted_timeout": c.Panel.HostedTimeout,
 		"session.timeouts.sync": c.Session.Timeouts.Sync, "session.timeouts.build": c.Session.Timeouts.Build,
 		"session.timeouts.install": c.Session.Timeouts.Install, "session.timeouts.launch": c.Session.Timeouts.Launch,
 		"session.timeouts.screenshot": c.Session.Timeouts.Screenshot, "session.timeouts.app_action": c.Session.Timeouts.AppAction,
-		"session.timeouts.release": c.Session.Timeouts.Release, "panel.refresh": c.Panel.Refresh, "panel.health_every": c.Panel.HealthEvery, "panel.engine_timeout": c.Panel.EngineTimeout, "agents.oauth_access": c.Agents.OAuthAccess,
+		"session.timeouts.release": c.Session.Timeouts.Release, "panel.refresh": c.Panel.Refresh, "panel.health_every": c.Panel.HealthEvery, "panel.engine_timeout": c.Panel.EngineTimeout, "panel.device_viewer_timeout": c.Panel.DeviceViewerTimeout, "agents.oauth_access": c.Agents.OAuthAccess,
 		"backend.x86sim.serve.link_ttl": c.Backend.X86Sim.Serve.LinkTTL} {
 		if _, err := time.ParseDuration(d); err != nil {
 			errs = append(errs, fmt.Sprintf("%s %q is not a duration (e.g. 90s, 5m, 2h)", name, d))
 		}
+	}
+	if err := relay.CheckViewerPath(c.Panel.DeviceViewerPath); err != nil {
+		errs = append(errs, "panel.device_viewer_path "+err.Error())
 	}
 	if len(errs) > 0 {
 		return errors.New("invalid config: " + strings.Join(errs, "; "))

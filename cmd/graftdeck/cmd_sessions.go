@@ -13,6 +13,7 @@ import (
 
 	"graftdeck/internal/backend"
 	"graftdeck/internal/config"
+	"graftdeck/internal/relay"
 )
 
 // sessionArgs splits "SESSION [flags]" (the id first, as agents write it) and parses the flags.
@@ -284,7 +285,11 @@ func cmdLive(cfg config.Config, args []string) error {
 	if err != nil {
 		return err
 	}
-	fmt.Printf("%s%s\n(expires %s; graftdeck serve must be running for the relay)\n", cfg.Panel.DevicePublicURL, l.Path, l.Expires.Local().Format("15:04"))
+	path := l.Path
+	if v, ok := relay.ViewerLink(cfg.Panel.DeviceViewerPath, l.Path); ok { // Graftdeck's own viewer: the screen alone
+		path = v
+	}
+	fmt.Printf("%s%s\n(expires %s; graftdeck serve must be running for the relay)\n", cfg.Panel.DevicePublicURL, path, l.Expires.Local().Format("15:04"))
 	return nil
 }
 

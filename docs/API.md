@@ -51,8 +51,11 @@ Secrets travel in bodies, never in paths (the access log records paths).
 | POST | `/api/sessions` | use | `{backend, device, runtime, run, scheme}` and one of `{upload}`, `{git, git_ref}`, `{project}` → 202 job |
 | POST | `/api/uploads` | use | `{name, size}` → `{upload, url, chunk}` |
 | PUT, GET | `/api/uploads/{uid}` | use | PUT a chunk with `Upload-Offset: <bytes sent>` (409 + the right offset when it differs); GET where to resume |
+| GET | `/api/apps` | use | the organization's library: `{apps: [{id, name, title, kind, platform, bundle_id, size, created, last_used, expires, owner_name, mine, can_delete, error}], keep_days, max_mb}` (see below) |
+| DELETE | `/api/apps/{id}` | use | the uploader or an admin of the organization; 409 while a live session runs from it |
 | GET | `/api/sessions/{id}` · `/timeline` · `/events[?follow=1]` · `/apps` · `/applog?bundle=` · `/files/{kind}/{name}` | watch | |
 | GET | `/api/sessions/{id}/live` | watch | `{url, expires, control}`: the live screen (watch-only for those who may not drive) |
+| GET | `/api/sessions/{id}/thumb` | watch | `image/jpeg`: a small picture of the device's screen for lists (kept 3 s); 404 when the engine has none or the session is not ready |
 | POST | `/api/sessions/{id}/run` · `/screenshot` · `/record/{start\|stop}` · `/apps/{bundle}/{action}` · `/down` | drive | |
 | POST | `/api/sessions/{id}/exec` | drive + instance | `{cmd}` (only with `panel.allow_exec`) |
 | GET | `/api/options` | use | engines with device models, server projects, app sources |
@@ -75,12 +78,70 @@ Secrets travel in bodies, never in paths (the access log records paths).
 | GET, POST | `/api/engines/{name}/account` · `/api/engines/{name}/xcode/download` | the engine's Apple Account status; `{version}` → 202 job |
 | GET | `/api/engines/{name}/runtimes[?fresh=1]` | the runtime catalogue (installed marked) |
 | POST | `/api/engines/{name}/runtimes/{build}/{fetch\|check-delete\|delete}` | → 202 job |
+| GET | `/api/engines/{name}/pretranslation` | the engine's pre-translation (below); `{"supported": false}` for an engine without one |
+| POST | `/api/engines/{name}/pretranslation/{action}` | one of the `actions` the GET lists (x86sim: `start`, `stop`) → the new state |
+| GET | `/api/engines/{name}/overview` | one engine on one screen (below) |
 | GET | `/api/devices` · POST `/api/devices/{backend}/{id}/{start\|stop}` | every engine's simulators |
 | GET | `/api/backends` · `/api/backends/{name}/extras` · `/screen` · `/log` · `/ui` | engines: health, own state, hosted screen and kernel log, console link |
 | POST | `/api/backends/{name}/links/{id}/revoke` | revoke an engine access link |
 | GET | `/api/agents` | agents seen in the engines' MCP audits |
 | GET | `/api/logs?q=&level=&component=&session=&limit=` | Graftdeck's own log, newest first |
 | GET, PUT | `/api/config` · POST `/api/restart` | settings (PUT `{text, dry_run, restart}` validates first) |
+
+## Shapes the pages read
+
+**A session** (`GET /api/sessions/{id}`) carries `progress`: the steps of opening it and running its app, in order.
+
+```json
+"progress": [{"id": "device", "state": "done", "ms": 358000, "note": ""},
+             {"id": "copy", "state": "done", "ms": 1500, "note": ""},
+             {"id": "build", "state": "skipped", "ms": 0, "note": ""},
+             {"id": "install", "state": "now", "ms": 100000, "note": "x86sim is pre-translating (6 of 10 parts) and the install waits for it."},
+             {"id": "launch", "state": "todo", "ms": 0, "note": ""}]
+```
+
+- `id`: `device` (start until the home screen), `copy` (the project), `build`, `install`, `launch`. An empty simulator
+  has only `device`; a session with an app has `device` and `copy`, and the other three once a run was asked for
+  (`run: true` when it was opened, or a first run).
+- `state`: `todo`, `now`, `done`, `failed`, `skipped` (no build for a built app; no install of an unchanged app).
+  `now` appears only while someone works on the session (it is being opened, or a run holds its lock).
+- `ms`: how long the step took; for `now`, how long it has been going.
+- `note`: why it failed, or what it waits for when the engine says so (a held device start, the engine's
+  pre-translation, a build for a real iPhone being converted).
+
+A launch that worked is checked again after `session.launch_check` (default `5s`, `0` turns it off): when the engine
+says the app is no longer running, the timeline's `app.launch` has `ok: false, crashed: true, reason`, the run fails
+with "The app closed right after it opened: <reason>", and the session's `stats.crash` holds the reason until a later
+launch stays up. For a device build that could not load a library the message adds what to upload instead.
+
+**The library** (`GET /api/apps`): one entry per finished upload of your organization; every member who may open
+sessions sees them and runs them (`POST /api/sessions {upload: id}`), the uploader or an admin deletes them.
+`kind` is `project` or `app`; `platform` is `simulator` or `device` for a built app (from its Info.plist) and empty
+for a project; `title` is the app's name under its icon or the project's name; `error` says why an upload holds
+nothing usable. `expires` is when it is removed unless used before (absent with `uploads.keep_days: 0`); starting a
+session from it counts as use. An upload is unpacked and recognized once, when its last chunk arrives.
+
+**Pre-translation** (`GET /api/engines/{name}/pretranslation`):
+
+```json
+{"supported": true, "state": "running", "auto": true, "chunks_done": 6, "chunks_total": 10, "stale": 10, "missing": 0,
+ "up_to_date": 240, "total": 250, "eta_ms": 90000, "elapsed_ms": 25000, "workers": 3, "cores": 3, "max_cores": 6,
+ "updated": "2026-12-11T16:45:00Z", "actions": ["stop"], "stalled": true, "stalled_for_ms": 1200000}
+```
+
+`state` is `idle`, `running` or `paused`. `stalled`: a running one whose numbers have not moved for longer than
+`panel.pretranslation_stall` (default `5m`); Graftdeck samples it in the background, so the log has
+`pretranslation.stalled` when it began. `actions` are what the engine takes now: x86sim `start` (translate what
+changed, `x86sim aot update`) while idle and `stop` (ends the run's own process) while running. `error` is set
+when the engine does not answer.
+
+**An engine** (`GET /api/engines/{name}/overview`): `name`, `default`, `caps`, `health` (`ok`, `error`, `checked`,
+`checking`, `facts`), `toolchain` (`xcode`, `version`, `runtimes`, `checks`, and `problems`: the checks that are not
+ok, each with its `fix`), `host` (`os`, `cpus`, `memory_mb`, `free_mb`), `devices` (`list` of `{device, session}`;
+a device has `id, model, os, state, running, cpu_pct, memory_mb, home, build, waiting`), `capacity` (`value`:
+`can_start`, `reasons`, `max_devices`, `running`, `starting`, `waiting`, `room_for`, `device_cost_mb`,
+`mem_available_mb`, `min_free_mb`, `load`, `max_load`, `cpus`; only for an engine that reports it) and
+`pretranslation`. Slow parts are answered from the last check; `checking: true` means a first answer is on its way.
 
 ## MCP and its sign-in (public endpoints for MCP clients)
 

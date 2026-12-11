@@ -777,9 +777,9 @@ func TestUploadedAppRunsWithoutABuild(t *testing.T) {
 	if c := put(10, data[10:]); c != 200 {
 		t.Fatalf("chunk 2: %d", c)
 	}
-	// another member cannot use someone else's upload
+	// another member cannot write into someone else's upload (running it is the organization's: api_apps_test.go)
 	dev := e.member(t, "dev@example.com", identity.Developer)
-	if code, _, _ := e.send(t, dev, "POST", "/api/sessions", map[string]any{"upload": st.Upload.ID}); code != 400 {
+	if code, _, _ := e.send(t, dev, "GET", st.URL, nil); code != 404 {
 		t.Fatalf("someone else's upload: %d", code)
 	}
 	code, b = e.do(t, "POST", "/api/sessions", map[string]any{"upload": st.Upload.ID, "run": true})

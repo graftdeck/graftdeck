@@ -1,0 +1,39 @@
+"use strict";
+// Apps: what the team uploaded (an .ipa, a built .app, a project). Add one by button or by dropping a file on the
+// page; run it on a new simulator with one click.
+
+const APP_KIND = a => a.error ? ["Not recognized", "bad"] : a.kind === "project" ? ["Project", ""] : a.platform === "device" ? ["Device build", "warn"] : ["Simulator app", "ok"];
+
+page("apps", {title: "Apps", perm: "use", render() {
+  $("#page").innerHTML = `<div class="page" id="apPage">${phead("Apps", {sub: "Apps and projects your team added", actions: `<input type="file" id="apFile" accept=".zip,.ipa,.tar,.tgz,.gz" hidden><button class="btn primary" id="apAdd">${ic("plus")}<span class="lbl">Add app</span></button>`})}
+    <div id="apUp"></div><div id="apL">${skel(3)}</div><p class="faint small" id="apNote" style="margin-top:10px"></p></div>`;
+  const cols = "minmax(0,2fr) 130px 90px minmax(0,1fr) auto";
+  const draw = async () => {
+    let r; try { r = await api("/api/apps"); } catch (e) { $("#apL").innerHTML = `<div class="list">${empty("The apps could not be read", esc(e.message))}</div>`; return; }
+    const apps = r.apps || [];
+    $("#apNote").textContent = apps.length && r.keep_days ? `An app nobody runs for ${r.keep_days} days is removed.` : "";
+    $("#apL").innerHTML = apps.length ? `<div class="list"><div class="row head" style="--cols:${cols}"><div>App</div><div>Kind</div><div>Size</div><div>Added</div><div></div></div>${apps.map(a => { const [k, c] = APP_KIND(a);
+      return `<div class="row" style="--cols:${cols}"><div class="main"><span class="avatar" style="border-radius:8px;background:var(--raised);color:var(--text-2)">${ic(a.kind === "project" ? "folder" : "box")}</span><div class="t"><b>${esc(a.title || a.name)}</b>
+          <span class="s">${esc(a.error || a.bundle_id || a.name)}<span class="only-s"> · ${esc(k)}</span></span></div></div>
+        <div class="c">${tag(k, c)}</div><div class="c">${bytes(a.size)}</div><div class="c">${esc(a.mine ? "You" : a.owner_name || "")} · ${esc(ago(a.created))}</div>
+        <div class="act">${a.error ? "" : `<button class="btn sm" data-run="${esc(a.id)}">${ic("play")}Run</button>`}${a.can_delete ? moreBtn("app", {aid: a.id, title: a.title || a.name}) : ""}</div></div>`; }).join("")}</div>`
+      : `<div class="drop" id="apDrop"><b>No app yet</b>Drop an .ipa, a built .app (zipped) or a project folder as .zip here, or use "Add app".</div>`;
+    $$("[data-run]").forEach(b => b.onclick = () => newSimulator({app: b.dataset.run}));
+    if ($("#apDrop")) $("#apDrop").onclick = () => $("#apFile").click();
+  };
+  const upload = async file => {
+    const el = $("#apUp");
+    el.innerHTML = `<div class="card" style="margin-bottom:12px"><div class="cbody" style="padding:12px 16px"><div style="display:flex;gap:10px;align-items:center;margin-bottom:8px"><span class="spin"></span><b class="trunc">${esc(file.name)}</b><span class="sp"></span><span class="faint small" id="apPct">0%</span></div><div class="progress"><i style="width:0"></i></div></div></div>`;
+    try { await uploadFile(file, p => { if (!$("#apPct")) return; $("#apPct").textContent = (100 * p).toFixed(0) + "% of " + bytes(file.size); $(".progress i", el).style.width = (100 * p).toFixed(1) + "%"; }); toast(file.name + " added"); }
+    catch (e) { toast(e.message, "bad"); }
+    if ($("#apUp")) { $("#apUp").innerHTML = ""; draw(); }
+  };
+  MENUS.app = b => [{label: "Delete", icon: "trash", danger: true, run: async () => { if (!await ask("Delete " + b.dataset.title + "?", "Simulators that already run it keep running.")) return; try { await api(`/api/apps/${b.dataset.aid}`, {method: "DELETE"}); draw(); } catch (e) { toast(e.message, "bad"); } }}];
+  $("#apAdd").onclick = () => $("#apFile").click();
+  $("#apFile").onchange = e => { const f = e.target.files[0]; e.target.value = ""; if (f) upload(f); };
+  // dropping a file anywhere on the page adds it
+  const pg = $("#apPage"), over = on => { const d = $("#apDrop"); if (d) d.classList.toggle("over", on); };
+  pg.ondragover = e => { e.preventDefault(); over(true); }; pg.ondragleave = () => over(false);
+  pg.ondrop = e => { e.preventDefault(); over(false); const f = e.dataTransfer?.files?.[0]; if (f) upload(f); };
+  return draw();
+}});

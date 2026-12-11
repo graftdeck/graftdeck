@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestLoadFileEnvAndValidation(t *testing.T) {
@@ -45,6 +46,8 @@ func TestParseRejectsUnknownKeysBadDurationsAndDisabledDefault(t *testing.T) {
 		{`{"session":{"timeouts":{"build":"long"}}}`, "session.timeouts.build"},
 		{`{"backend":{"kind":"x86sim","enabled":["xnulinux"]}}`, "must be one of backend.enabled"},
 		{`{"backend":{"enabled":["x86sim","vmware"]}}`, "vmware"},
+		{`{"session":{"launch_check":"soon"}}`, "session.launch_check"},
+		{`{"panel":{"pretranslation_stall":"5"}}`, "panel.pretranslation_stall"},
 	} {
 		if _, err := Parse([]byte(c.file)); err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: err %v, want %q", c.file, err, c.want)
@@ -53,6 +56,13 @@ func TestParseRejectsUnknownKeysBadDurationsAndDisabledDefault(t *testing.T) {
 	c, err := Parse([]byte("// comment\n{\"backend\":{\"kind\":\"x86sim\"}}"))
 	if err != nil || len(c.Backend.Enabled) != 1 || c.Backend.Enabled[0] != "x86sim" {
 		t.Fatalf("enabled defaults to [kind]: %v %v", c.Backend.Enabled, err)
+	}
+	// the after-launch check is on by default; "0" turns it off
+	if Dur(c.Session.LaunchCheck) != 5*time.Second || Dur(c.Panel.PretranslationStall) != 5*time.Minute {
+		t.Fatalf("defaults: launch_check %q pretranslation_stall %q", c.Session.LaunchCheck, c.Panel.PretranslationStall)
+	}
+	if off, err := Parse([]byte(`{"session":{"launch_check":"0"}}`)); err != nil || Dur(off.Session.LaunchCheck) != 0 {
+		t.Fatalf("launch_check 0: %v", err)
 	}
 	if c.Panel.PublicURL != "http://127.0.0.1:7390" || c.Panel.DevicePublicURL != "" {
 		t.Fatalf("public urls %q %q", c.Panel.PublicURL, c.Panel.DevicePublicURL)

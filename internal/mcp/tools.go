@@ -15,9 +15,9 @@ import (
 	"graftdeck/internal/backend"
 	"graftdeck/internal/config"
 	"graftdeck/internal/hoststat"
-	"graftdeck/internal/identity"
 	"graftdeck/internal/logx"
 	"graftdeck/internal/projects"
+	"graftdeck/internal/relay"
 	"graftdeck/internal/session"
 	"graftdeck/internal/store"
 	"graftdeck/internal/xcodes"
@@ -33,12 +33,14 @@ type Deps struct {
 	ProjectsDir     string
 	DefaultDevice   string
 	DevicePublicURL string // the relay, for live links ("" = none)
-	PanelURL        string
-	Host            *hoststat.Reader
-	Restart         func() error // nil in the stdio server (it is not the long-running Graftdeck)
-	AllowExec       bool
-	Uploads         *projects.Store // apps and projects sent by agents (upload_start); nil: no uploads
-	CheckoutsDir    string          // where git repositories are fetched ("" : no git)
+	// DeviceViewerPath: where the relay serves Graftdeck's own device viewer ("" = links open the device server's page)
+	DeviceViewerPath string
+	PanelURL         string
+	Host             *hoststat.Reader
+	Restart          func() error // nil in the stdio server (it is not the long-running Graftdeck)
+	AllowExec        bool
+	Uploads          *projects.Store // apps and projects sent by agents (upload_start); nil: no uploads
+	CheckoutsDir     string          // where git repositories are fetched ("" : no git)
 }
 
 // Instructions tell an agent how to use Graftdeck in a few lines (sent at initialize).
@@ -168,7 +170,7 @@ func Register(s *Server, d Deps) {
 			var err error
 			src := projects.Source{Project: Str(a, "project"), Upload: Str(a, "upload"), Git: Str(a, "git"), GitRef: Str(a, "git_ref")}
 			if d.Uploads != nil {
-				project, built, err = d.Uploads.Resolve(ctx, d.CheckoutsDir, c.sessionOrg(c.P.Org), c.P.Subject(), c.P.Can(identity.PermManage), src, serverPath)
+				project, built, err = d.Uploads.Resolve(ctx, d.CheckoutsDir, c.sessionOrg(c.P.Org), src, serverPath)
 			} else if src.Upload != "" || src.Git != "" {
 				err = errors.New("uploads and git repositories are not available on this server")
 			} else {
@@ -377,7 +379,11 @@ func Register(s *Server, d Deps) {
 			if err != nil {
 				return nil, err
 			}
-			return []Content{JSON(map[string]any{"url": d.DevicePublicURL + l.Path, "expires": l.Expires})}, nil
+			path := l.Path // the screen alone in Graftdeck's viewer, as the panel shows it, when the relay serves one
+			if v, ok := relay.ViewerLink(d.DeviceViewerPath, l.Path); ok {
+				path = v
+			}
+			return []Content{JSON(map[string]any{"url": d.DevicePublicURL + path, "expires": l.Expires})}, nil
 		}})
 
 	s.Add(Tool{Name: "session_record", Description: "Start or stop a screen recording of the session (MP4, at most 300 s); stop saves it in the session's recordings.",

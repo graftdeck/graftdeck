@@ -57,7 +57,10 @@ MCP server gets the same principal, so an agent sees exactly what its role allow
 A file comes in by resumable chunks (`Upload-Offset`), is unpacked with every path and link checked to stay inside its
 folder and with size and file-count limits, then recognized: a project (built by the engine) or a built `.app` /
 `.ipa` (bundle id read from its Info.plist, XML or binary; installed without a build). A git repository is a shallow
-https clone. Uploads and checkouts are removed after `uploads.keep_days` unless a live session uses them.
+https clone. Uploads and checkouts are removed after `uploads.keep_days` unless a live session uses them. A finished
+upload is recognized once and remembered in its `meta.json` (kind, name, bundle id, simulator or device build), so
+the organization's library (`GET /api/apps`) lists without unpacking; any member who may open sessions runs from it,
+and each run counts as use.
 
 ## MCP sign-in (internal/panel/oauth.go)
 Graftdeck is the protected resource and its own OAuth 2.1 authorization server (MCP revision 2026-07-28): resource and

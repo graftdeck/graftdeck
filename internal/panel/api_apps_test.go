@@ -1,0 +1,207 @@
+package panel
+
+import (
+	"archive/zip"
+	"bytes"
+	"encoding/json"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"graftdeck/internal/identity"
+	"graftdeck/internal/projects"
+)
+
+// sendUpload uploads data as cookie c would from the browser (one chunk) and returns the upload's id.
+func (e *env) sendUpload(t *testing.T, c *http.Cookie, name string, data []byte) string {
+	t.Helper()
+	code, b, _ := e.send(t, c, "POST", "/api/uploads", map[string]any{"name": name, "size": len(data)})
+	var st struct {
+		URL    string
+		Upload projects.Upload
+	}
+	json.Unmarshal(b, &st)
+	if code != 200 || st.Upload.ID == "" {
+		t.Fatalf("start upload: %d %s", code, b)
+	}
+	req, _ := http.NewRequest("PUT", e.srv.URL+st.URL, bytes.NewReader(data))
+	req.AddCookie(c)
+	req.Header.Set("Origin", e.srv.URL)
+	req.Header.Set("Upload-Offset", "0")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 200 {
+		t.Fatalf("chunk: %d", resp.StatusCode)
+	}
+	return st.Upload.ID
+}
+
+func zipWith(t *testing.T, files map[string][]byte) []byte {
+	t.Helper()
+	var zb bytes.Buffer
+	zw := zip.NewWriter(&zb)
+	for name, body := range files {
+		w, _ := zw.Create(name)
+		w.Write(body)
+	}
+	zw.Close()
+	return zb.Bytes()
+}
+
+type appsAnswer struct {
+	Apps     []appItem `json:"apps"`
+	KeepDays int       `json:"keep_days"`
+	MaxMB    int64     `json:"max_mb"`
+}
+
+func (e *env) apps(t *testing.T, c *http.Cookie) appsAnswer {
+	t.Helper()
+	code, b, _ := e.send(t, c, "GET", "/api/apps", nil)
+	if code != 200 {
+		t.Fatalf("apps: %d %s", code, b)
+	}
+	var a appsAnswer
+	if err := json.Unmarshal(b, &a); err != nil {
+		t.Fatal(err)
+	}
+	return a
+}
+
+// The library: what the organization uploaded, what each upload is, who may run and who may delete it.
+func TestAppLibraryListsRunsAndDeletes(t *testing.T) {
+	e := newEnv(t)
+	e.s.KeepUploads = 14 * 24 * time.Hour
+	plist, _ := os.ReadFile(filepath.Join("..", "projects", "testdata", "Info.device.bin.plist"))
+	ipa := e.sendUpload(t, e.owner, "Hello.ipa", zipWith(t, map[string][]byte{"Payload/Hello.app/Info.plist": plist}))
+	dev := e.member(t, "dev@example.com", identity.Developer)
+	viewer := e.member(t, "viewer@example.com", identity.Viewer)
+	proj := e.sendUpload(t, dev, "Weather.zip", zipWith(t, map[string][]byte{"Weather.xcodeproj/project.pbxproj": []byte("x"), "Sources/App.swift": []byte("x")}))
+	e.sendUpload(t, dev, "notes.zip", zipWith(t, map[string][]byte{"notes.txt": []byte("hi")}))
+	// an upload still on its way is not in the library
+	if code, b, _ := e.send(t, dev, "POST", "/api/uploads", map[string]any{"name": "half.zip", "size": 100}); code != 200 {
+		t.Fatalf("%d %s", code, b)
+	}
+
+	a := e.apps(t, e.owner)
+	if len(a.Apps) != 3 || a.KeepDays != 14 || a.MaxMB != projects.DefaultLimits.MaxUpload>>20 {
+		t.Fatalf("list: %+v", a)
+	}
+	by := map[string]appItem{}
+	for _, it := range a.Apps {
+		by[it.Name] = it
+	}
+	h := by["Hello.ipa"]
+	if h.ID != ipa || h.Title != "Hello Device" || h.Kind != "app" || h.Platform != "device" || h.BundleID != "dev.graftdeck.hello" || h.Size == 0 ||
+		!h.Mine || !h.CanDelete || h.OwnerName != "Owner" || h.Error != "" || h.LastUsed != nil {
+		t.Fatalf("ipa: %+v", h)
+	}
+	if h.Expires == nil || time.Until(*h.Expires) < 13*24*time.Hour || time.Until(*h.Expires) > 14*24*time.Hour+time.Minute {
+		t.Fatalf("expires: %v", h.Expires)
+	}
+	if w := by["Weather.zip"]; w.ID != proj || w.Kind != "project" || w.Title != "Weather" || w.Platform != "" || w.Mine || !w.CanDelete || w.OwnerName != "dev@example.com" {
+		t.Fatalf("project: %+v (the owner is an admin: may delete it)", w)
+	}
+	if n := by["notes.zip"]; n.Kind != "" || !strings.Contains(n.Error, "no app or project") || n.Title != "notes.zip" {
+		t.Fatalf("unrecognized: %+v", n)
+	}
+	// a member sees the same library, runs what a colleague uploaded, and may delete only their own
+	for _, it := range e.apps(t, dev).Apps {
+		if want := it.Name != "Hello.ipa"; it.Mine != want || it.CanDelete != want {
+			t.Fatalf("as the developer: %+v", it)
+		}
+	}
+	if code, _, _ := e.send(t, viewer, "GET", "/api/apps", nil); code != 403 {
+		t.Fatalf("a viewer reads the library: %d", code)
+	}
+	var first, second job
+	code, b, _ := e.send(t, dev, "POST", "/api/sessions", map[string]any{"upload": ipa, "run": true})
+	json.Unmarshal(b, &first)
+	if code != 202 || e.waitJob(t, first.ID).State != "done" {
+		t.Fatalf("a colleague's upload: %d %s", code, b)
+	}
+	code, b = e.do(t, "POST", "/api/sessions", map[string]any{"upload": ipa}) // a second simulator from the same upload
+	json.Unmarshal(b, &second)
+	if code != 202 || e.waitJob(t, second.ID).State != "done" {
+		t.Fatalf("second session: %d %s", code, b)
+	}
+	x, _ := e.m.Store.Get(first.Session)
+	if x.Stats["app_platform"] != "device" || x.Stats["autorun"] != true || x.Stats["source"] != "Hello.ipa" {
+		t.Fatalf("session stats: %v", x.Stats)
+	}
+	if h := e.apps(t, e.owner).Apps; len(h) != 3 {
+		t.Fatalf("after running: %+v", h)
+	}
+	for _, it := range e.apps(t, e.owner).Apps {
+		if it.ID == ipa && (it.LastUsed == nil || time.Since(*it.LastUsed) > time.Minute) {
+			t.Fatalf("use not recorded: %+v", it)
+		}
+	}
+	// deleting: not someone else's, not while a simulator runs from it
+	if code, b, _ := e.send(t, dev, "DELETE", "/api/apps/"+ipa, nil); code != 403 || !strings.Contains(string(b), "Owner") {
+		t.Fatalf("a member deleted a colleague's upload: %d %s", code, b)
+	}
+	if code, b := e.do(t, "DELETE", "/api/apps/"+ipa, nil); code != 409 || !strings.Contains(string(b), first.Session) || !strings.Contains(string(b), second.Session) {
+		t.Fatalf("deleted under running simulators: %d %s", code, b)
+	}
+	for _, id := range []string{first.Session, second.Session} {
+		code, b := e.do(t, "POST", "/api/sessions/"+id+"/down", nil)
+		var j job
+		json.Unmarshal(b, &j)
+		if code != 202 || e.waitJob(t, j.ID).State != "done" {
+			t.Fatalf("close: %d %s", code, b)
+		}
+	}
+	if code, b := e.do(t, "DELETE", "/api/apps/"+ipa, nil); code != 200 {
+		t.Fatalf("delete: %d %s", code, b)
+	}
+	if code, b, _ := e.send(t, dev, "DELETE", "/api/apps/"+proj, nil); code != 200 {
+		t.Fatalf("delete my own: %d %s", code, b)
+	}
+	if code, _ := e.do(t, "DELETE", "/api/apps/"+ipa, nil); code != 404 {
+		t.Fatalf("deleted twice: %d", code)
+	}
+	if code, _ := e.do(t, "DELETE", "/api/apps/up_..%2F..%2Fidentity", nil); code != 404 {
+		t.Fatalf("a path as an id: %d", code)
+	}
+	if left := e.apps(t, e.owner).Apps; len(left) != 1 || left[0].Name != "notes.zip" {
+		t.Fatalf("left: %+v", left)
+	}
+	// what was added and deleted is in the organization's record
+	_, b = e.do(t, "GET", "/api/audit?limit=50", nil)
+	for _, want := range []string{`"app.add"`, `"app.delete"`, "Hello.ipa"} {
+		if !strings.Contains(string(b), want) {
+			t.Fatalf("audit lacks %s: %s", want, b)
+		}
+	}
+}
+
+// Another organization neither sees nor runs nor deletes these uploads.
+func TestAppLibraryIsPerOrganization(t *testing.T) {
+	e := newEnv(t)
+	plist, _ := os.ReadFile(filepath.Join("..", "projects", "testdata", "Info.sim.xml.plist"))
+	id := e.sendUpload(t, e.owner, "Hello.ipa", zipWith(t, map[string][]byte{"Payload/Hello.app/Info.plist": plist}))
+	code, b := e.do(t, "POST", "/api/admin/orgs", map[string]any{"name": "Other"})
+	var org struct{ ID string }
+	json.Unmarshal(b, &org)
+	if code != 200 || org.ID == "" {
+		t.Fatalf("org: %d %s", code, b)
+	}
+	if code, b := e.do(t, "POST", "/api/me/org", map[string]any{"org": org.ID}); code != 200 {
+		t.Fatalf("switch: %d %s", code, b)
+	}
+	if a := e.apps(t, e.owner); len(a.Apps) != 0 {
+		t.Fatalf("another organization's library: %+v", a.Apps)
+	}
+	if code, _ := e.do(t, "POST", "/api/sessions", map[string]any{"upload": id}); code != 400 {
+		t.Fatalf("ran another organization's upload: %d", code)
+	}
+	if code, _ := e.do(t, "DELETE", "/api/apps/"+id, nil); code != 404 {
+		t.Fatalf("deleted another organization's upload: %d", code)
+	}
+}

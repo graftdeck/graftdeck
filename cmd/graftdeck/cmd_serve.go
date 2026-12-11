@@ -58,7 +58,7 @@ func cmdServe(cfg config.Config, _ []string) error {
 	ms := mcp.New(cfg.Name, version, mcp.Instructions)
 	ms.AllowAdmin = true // installation tools need an instance admin's token
 	mcp.Register(ms, mcp.Deps{Manager: m, ConfigFile: cfgFile, LogsDir: cfg.Paths.Logs, XcodesDir: cfg.Paths.Xcodes, CacheDir: cfg.Paths.Cache,
-		ProjectsDir: cfg.Paths.Projects, DefaultDevice: cfg.Session.DefaultDevice, DevicePublicURL: cfg.Panel.DevicePublicURL,
+		ProjectsDir: cfg.Paths.Projects, DefaultDevice: cfg.Session.DefaultDevice, DevicePublicURL: cfg.Panel.DevicePublicURL, DeviceViewerPath: cfg.Panel.DeviceViewerPath,
 		PanelURL: cfg.Panel.PublicURL, Host: host, Restart: restart, AllowExec: cfg.Panel.AllowExec, Uploads: uploads, CheckoutsDir: cfg.Paths.Checkouts})
 
 	srv := &panel.Server{Name: cfg.Name, Version: version, Manager: m, LogsDir: cfg.Paths.Logs,
@@ -68,7 +68,7 @@ func cmdServe(cfg config.Config, _ []string) error {
 		MaxTokenDays: cfg.Agents.MaxTTLDays, OAuthAccessTTL: config.Dur(cfg.Agents.OAuthAccess), TrustedProxies: proxyNets(cfg.Panel.TrustedProxies),
 		XcodesDir: cfg.Paths.Xcodes, CacheDir: cfg.Paths.Cache, ProjectsDir: cfg.Paths.Projects, DefaultDev: cfg.Session.DefaultDevice,
 		PublicURL: cfg.Panel.PublicURL, DevicePublicURL: cfg.Panel.DevicePublicURL, AllowExec: cfg.Panel.AllowExec,
-		Refresh: config.Dur(cfg.Panel.Refresh), HealthEvery: config.Dur(cfg.Panel.HealthEvery), EngineTimeout: config.Dur(cfg.Panel.EngineTimeout), ConfigFile: cfgFile, ConfigJSON: func() any { return cfg }, Restart: restart,
+		Refresh: config.Dur(cfg.Panel.Refresh), HealthEvery: config.Dur(cfg.Panel.HealthEvery), EngineTimeout: config.Dur(cfg.Panel.EngineTimeout), PretranslationStall: config.Dur(cfg.Panel.PretranslationStall), HostedTimeout: config.Dur(cfg.Panel.HostedTimeout), ConfigFile: cfgFile, ConfigJSON: func() any { return cfg }, Restart: restart,
 		Host: host, CheckEvery: config.Dur(cfg.Session.DeviceCheck), MCP: ms.HTTP(panel.MCPIdentity), MCPServer: ms,
 		Extra: map[string]string{"home": cfg.Paths.Home, "config": cfgFile, "projects": cfg.Paths.Projects, "xcodes": cfg.Paths.Xcodes,
 			"sessions": cfg.Paths.Sessions, "logs": cfg.Paths.Logs, "mcp": cfg.Panel.PublicURL + "/mcp"}}
@@ -106,8 +106,11 @@ func cmdServe(cfg config.Config, _ []string) error {
 			if err != nil {
 				return fmt.Errorf("device UI address %q: %w", target, err)
 			}
-			servers = append(servers, &http.Server{Addr: cfg.Panel.DeviceListen, Handler: relay.New(u, []string{cfg.Panel.PublicURL, "http://" + cfg.Panel.Listen}),
+			// the relay also serves Graftdeck's own device viewer, and the panel's live screens open it
+			viewer := relay.Viewer{Path: cfg.Panel.DeviceViewerPath, Timeout: config.Dur(cfg.Panel.DeviceViewerTimeout)}
+			servers = append(servers, &http.Server{Addr: cfg.Panel.DeviceListen, Handler: relay.New(u, []string{cfg.Panel.PublicURL, "http://" + cfg.Panel.Listen}, relay.WithViewer(viewer)),
 				ReadHeaderTimeout: 10 * time.Second})
+			srv.SetDeviceViewer(viewer.Path)
 			l.Info("relay", "event", "relay.start", "listen", cfg.Panel.DeviceListen, "target", target)
 		}
 	}

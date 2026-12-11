@@ -5,6 +5,9 @@
 // drops X-Frame-Options and sets frame-ancestors to the panel's origin only, so no other page can frame the screen.
 // Everything else passes through unchanged: paths, the Host header (x86sim compares it with Origin), cookies, x86sim's
 // own token checks and WebSocket upgrades (the H.264/JPEG stream and the input channel).
+//
+// One path is the relay's own: Graftdeck's device viewer (viewer.go), a page that shows one device's screen without
+// x86sim's page around it.
 package relay
 
 import (
@@ -18,9 +21,22 @@ import (
 	"graftdeck/internal/logx"
 )
 
+// Option changes what New builds.
+type Option func(*options)
+
+type options struct{ viewer Viewer }
+
+// WithViewer also serves Graftdeck's own device viewer under v.Path (see Viewer). A path that cannot be one is
+// reported in the log and leaves the relay without a viewer.
+func WithViewer(v Viewer) Option { return func(o *options) { o.viewer = v } }
+
 // New returns a handler that relays every request to target and lets only frameAncestors frame its pages.
-func New(target *url.URL, frameAncestors []string) http.Handler {
+func New(target *url.URL, frameAncestors []string, opts ...Option) http.Handler {
 	l := logx.For("relay")
+	var o options
+	for _, f := range opts {
+		f(&o)
+	}
 	p := httputil.NewSingleHostReverseProxy(target)
 	p.FlushInterval = -1 // stream answers (server-sent events, MCP's event stream) without buffering
 	p.ModifyResponse = func(r *http.Response) error {
@@ -31,7 +47,22 @@ func New(target *url.URL, frameAncestors []string) http.Handler {
 		l.Warn("relay failed", "event", "relay.error", "method", r.Method, "path", r.URL.Path, "err", err.Error())
 		http.Error(w, "the device server does not answer: "+err.Error(), http.StatusBadGateway)
 	}
-	return logRequests(l, p)
+	h := logRequests(l, p)
+	if o.viewer.Path == "" {
+		return h
+	}
+	vw, err := newViewer(target, frameAncestors, o.viewer, l)
+	if err != nil {
+		l.Warn("no device viewer", "event", "relay.viewer", "path", o.viewer.Path, "err", err.Error())
+		return h
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if vw.owns(r.URL.Path) {
+			vw.ServeHTTP(w, r)
+			return
+		}
+		h.ServeHTTP(w, r)
+	})
 }
 
 // Reframe drops X-Frame-Options and sets frame-ancestors in Content-Security-Policy to the given origins (keeping the
