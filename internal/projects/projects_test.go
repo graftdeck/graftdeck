@@ -219,8 +219,8 @@ func TestSchemeIsTheProjectsNotTheFolders(t *testing.T) {
 		t.Fatalf("package: %+v %v", pkg, err)
 	}
 	for in, want := range map[string]string{"https://github.com/me/Weather.git": "Weather", "https://example.com/a/b/": "b", "https://x.example/": "repo"} {
-		if got := repoName(in); got != want {
-			t.Errorf("repoName(%q) = %q, want %q", in, got, want)
+		if got := RepoName(in); got != want {
+			t.Errorf("RepoName(%q) = %q, want %q", in, got, want)
 		}
 	}
 }

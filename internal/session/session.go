@@ -265,6 +265,18 @@ const (
 	StatScheme         = "scheme"          // the scheme to build when Run names none
 )
 
+// SetStat records one fact about a session (e.g. "source": the uploaded file's or repository's name).
+func (m *Manager) SetStat(id, key string, v any) error {
+	_, err := m.Store.Update(id, func(x *store.Session) error {
+		if x.Stats == nil {
+			x.Stats = map[string]any{}
+		}
+		x.Stats[key] = v
+		return nil
+	})
+	return err
+}
+
 // SetScheme records the scheme a prepared session's project builds by default.
 func (m *Manager) SetScheme(id, scheme string) error {
 	_, err := m.Store.Update(id, func(x *store.Session) error {
@@ -355,6 +367,9 @@ func (m *Manager) Run(ctx context.Context, actor store.Actor, id, scheme string,
 		ictx, cancel := step(ctx, m.Timeouts.Install)
 		err := stepErr(ictx, "install", m.Timeouts.Install, o.b.Install(ictx, o.d, res.App))
 		cancel()
+		if err != nil && strings.Contains(err.Error(), "waiting for the AOT cache") {
+			err = fmt.Errorf("x86sim was pre-translating (it does so by itself after a simulator stops) and the install waited for it until the deadline; run again once it is done (Engines › x86sim › pre-translation): %w", err)
+		}
 		if err != nil {
 			l.Error("install failed", "event", "app.install", "ok", false, "bundle_id", res.BundleID, logx.Since(start), "err", err.Error())
 			return err

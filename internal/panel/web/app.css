@@ -185,3 +185,39 @@ input:focus-visible,select:focus-visible,button:focus-visible,a:focus-visible,te
 .conbody .side{display:flex;flex-direction:column;gap:16px;min-height:0;overflow:auto}
 @media (max-width:900px){.conbody .hosted{grid-template-columns:1fr}}
 .btn,.chip{white-space:nowrap}
+/* the live screen: the session takes the whole width and the window's height; the page does not scroll under it */
+html.stage,html.stage body{overflow:hidden}
+html.stage .split{grid-template-columns:1fr}
+html.stage .split>.card:first-child{display:none}
+html.stage .content{padding-bottom:0}
+html.stage .live-frame{min-height:0}
+.dhead{flex-wrap:wrap}
+.dhead .back{padding:6px 10px}
+/* phones and narrow windows */
+.menubtn{display:none}
+@media (max-width:760px){
+  .app{display:block}
+  aside{position:sticky;top:0;z-index:20;height:auto;flex-direction:row;flex-wrap:wrap;align-items:center;padding:8px 12px;gap:8px;border-right:none;border-bottom:1px solid var(--line)}
+  aside .brand{padding:0;flex:1}
+  .menubtn{display:inline-flex}
+  aside .orgsel,aside nav{display:none;width:100%}
+  body.menu-open aside .orgsel,body.menu-open aside nav{display:block}
+  body.menu-open aside nav a{padding:10px}
+  .top{position:static;flex-wrap:wrap;padding:10px 12px;gap:8px}
+  .top h1{font-size:16px}
+  .top .sub{display:none}
+  .content{padding:12px;gap:12px}
+  .card{padding:12px}
+  .split{grid-template-columns:1fr}
+  .dhead>.row:last-child{width:100%}
+  .dhead .btn{padding:6px 9px;font-size:12.5px}
+  .tabs button{padding:8px 9px}
+  .card table{display:block;overflow-x:auto;white-space:nowrap}
+  .card table td{white-space:normal;min-width:90px}
+  .row{flex-wrap:wrap}
+  .modal{padding:8px;align-items:start}
+  .modal .card{max-height:calc(100vh - 16px);overflow:auto}
+  .srcs{grid-template-columns:1fr}
+  .live-wrap .hint{font-size:11.5px}
+  html.stage aside{position:static}
+}

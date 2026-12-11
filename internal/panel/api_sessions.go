@@ -135,6 +135,19 @@ func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	// what the session runs, as a person named it (an upload unpacks into "src")
+	src := ""
+	switch {
+	case req.Upload != "":
+		if u, err := s.Uploads.Get(principalOf(r).Org, req.Upload); err == nil {
+			src = u.Name
+		}
+	case req.Git != "":
+		src = projects.RepoName(req.Git)
+	}
+	if src != "" {
+		_ = s.Manager.SetStat(sess.ID, "source", src)
+	}
 	jb := s.jobs.start("up", sess.ID, title, 2*time.Hour, func(ctx context.Context, jb *job) (any, error) {
 		x, err := s.Manager.Start(ctx, who, sess.ID)
 		if err != nil || !req.Run || project == "" {

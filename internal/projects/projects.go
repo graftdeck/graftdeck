@@ -516,7 +516,7 @@ func Clone(ctx context.Context, repo, ref, dst string) error {
 	if ref != "" {
 		args = append(args, "--branch", ref)
 	}
-	args = append(args, "--", repo, filepath.Join(dst, repoName(repo)))
+	args = append(args, "--", repo, filepath.Join(dst, RepoName(repo)))
 	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "GIT_ASKPASS=/bin/false")
 	out, err := cmd.CombinedOutput()
@@ -628,8 +628,8 @@ func DetectScheme(dir string) string {
 	return filepath.Base(dir)
 }
 
-// repoName is the folder a repository is cloned into: its name without .git, safe for a path.
-func repoName(repo string) string {
+// RepoName is the folder a repository is cloned into: its name without .git, safe for a path.
+func RepoName(repo string) string {
 	u, err := url.Parse(repo)
 	if err != nil {
 		return "repo"

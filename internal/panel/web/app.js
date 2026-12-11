@@ -74,7 +74,13 @@ function conn(e) {
   el.style.display = "";
 }
 const R = () => Math.max(1000, (S.info && S.info.refresh_ms) || 5000);
-function clearPage() { S.timers.forEach(clearInterval); S.timers = []; if (S.es) { S.es.close(); S.es = null; } }
+function clearPage() {
+  S.timers.forEach(clearInterval); S.timers = []; if (S.es) { S.es.close(); S.es = null; }
+  if (S.onResize) { removeEventListener("resize", S.onResize); S.onResize = null; }
+  document.documentElement.classList.remove("stage"); document.body.classList.remove("menu-open");
+}
+// appName is what a session runs: the uploaded file's or repository's name, else the project folder's
+const appName = s => s.stats?.source || (s.project ? s.project.split("/").pop() : "no app");
 // The menu: everyone sees what their role allows; the installation's admins also see the Installation section.
 const NAV = [
   ["home", "Home", "view"], ["sessions", "Sessions", "view"], ["agents", "AI agents", "view"], ["team", "Team", "view"],
@@ -185,6 +191,9 @@ function renderAccount() {
   $("#userBtn").innerHTML = `<span class="avatar">${esc((me.user?.name || me.user?.email || "?")[0].toUpperCase())}</span><span class="uname">${esc(me.user?.name || me.user?.email || me.name)}</span><span class="chip">${esc(me.role || "")}</span>`;
 }
 $("#userBtn").onclick = () => { location.hash = "#/account"; };
+// on a phone the menu folds into a button; picking a page closes it
+$("#menuBtn").onclick = () => { const open = document.body.classList.toggle("menu-open"); $("#menuBtn").setAttribute("aria-expanded", open); };
+$("#nav").addEventListener("click", e => { if (e.target.closest("a")) document.body.classList.remove("menu-open"); });
 function meter(el, label, pct, text) {
   el.innerHTML = `${label} <span class="bar"><i style="width:${Math.max(0, Math.min(100, pct || 0)).toFixed(0)}%"></i></span> ${text}`;
 }
@@ -261,7 +270,7 @@ function pageHome() {
     <div id="hSetup"></div>
     <div class="grid g2"><div class="card" id="hMine"><h2>Your sessions</h2></div><div class="card" id="hTeam"><h2>Team's live sessions</h2></div></div>`;
   if ($("#hRun")) { $("#hRun").onclick = () => runDialog(true); $("#hSim").onclick = () => runDialog(false); }
-  const row = s => `<tr class="click" onclick="location.hash='#/sessions/${esc(s.id)}'"><td>${pill(s.state)}</td><td class="nw"><b>${esc(s.device)}</b><div class="hint">${esc(s.project ? s.project.split("/").pop() : "no app")}</div></td>
+  const row = s => `<tr class="click" onclick="location.hash='#/sessions/${esc(s.id)}'"><td>${pill(s.state)}</td><td class="nw"><b>${esc(s.device)}</b><div class="hint">${esc(appName(s))}</div></td>
     <td class="nw">${esc(s.actor.kind === "agent" ? "🤖 " : "")}${esc(s.actor.name)}</td><td class="muted small nw">${ago(s.created)}</td></tr>`;
   every(R(), async () => {
     const all = await api("/api/sessions?live=1");
@@ -384,7 +393,7 @@ function pageSessions() {
     const l = list.filter(s => !q || JSON.stringify([s.id, s.backend, s.device, s.actor, s.state, s.project]).toLowerCase().includes(q));
     $("#sList").innerHTML = l.length ? l.map(s => `<div class="item ${s.id === id ? "sel" : ""}" onclick="location.hash='#/sessions/${esc(s.id)}'">
       <div class="t"><b>${esc(s.device)}</b>${pill(s.state)}</div>
-      <div class="m">${esc(s.project ? s.project.split("/").pop() : "no app")} · ${esc(s.actor.kind === "agent" ? "agent " : "")}${esc(s.actor.name)}${s.mine ? " (you)" : ""} · ${ago(s.created)}</div></div>`).join("") : `<div class="empty">none</div>`;
+      <div class="m">${esc(appName(s))} · ${esc(s.actor.kind === "agent" ? "agent " : "")}${esc(s.actor.name)}${s.mine ? " (you)" : ""} · ${ago(s.created)}</div></div>`).join("") : `<div class="empty">none</div>`;
   };
   every(R(), async () => { list = await api("/api/sessions" + (S.sessionsTab === "live" ? "?live=1" : "")); drawList(); });
   if (id) sessionDetail(id, S.route[2] || "live");
@@ -398,8 +407,11 @@ async function sessionDetail(id, tab) {
   const tabs = [["live", "Live screen"], ["apps", "Apps"], ["timeline", "Timeline"], ["logs", "Logs"], ["media", "Media"], ["overview", "Details"]];
   if (S.info?.allow_exec) tabs.push(["console", "Console"]);
   const rec = s.stats && s.stats.recording;
-  $("#sDetail").innerHTML = `<div class="row" style="margin-bottom:12px"><div><div class="row"><b>${esc(s.device)}</b>${pill(s.state)}${drive ? "" : '<span class="chip">watch only</span>'}</div>
-      <div class="hint">${esc(s.project ? s.project.split("/").pop() : "no app")} · opened by ${esc(s.actor.kind === "agent" ? "agent " : "")}${esc(s.actor.name)}${d.mine ? " (you)" : ""} ${ago(s.created)} · ${esc(s.backend)}</div>
+  // the live screen gets the whole width and the window's height: one scrolling area (the device page's own), not two
+  const stage = tab === "live" && s.state === "ready";
+  document.documentElement.classList.toggle("stage", stage);
+  $("#sDetail").innerHTML = `<div class="row dhead" style="margin-bottom:12px">${stage ? `<a class="btn ghost back" href="#/sessions" title="all sessions">← Sessions</a>` : ""}<div><div class="row"><b>${esc(s.device)}</b>${pill(s.state)}${drive ? "" : '<span class="chip">watch only</span>'}</div>
+      <div class="hint">${esc(appName(s))} · opened by ${esc(s.actor.kind === "agent" ? "agent " : "")}${esc(s.actor.name)}${d.mine ? " (you)" : ""} ${ago(s.created)} · ${esc(s.backend)}</div>
       ${s.reason ? `<div class="hint" style="color:${s.state === "closed" ? "var(--muted)" : "var(--bad)"}">${esc(s.reason)}</div>` : ""}</div>
       <span style="flex:1"></span>
       <div class="row">${live && drive ? `<button class="btn primary" id="aRun" ${s.project ? "" : "disabled title='no app in this session'"}>${svg("play")}Build &amp; run</button>
@@ -430,8 +442,12 @@ async function tabLive(id, d) {
   el.innerHTML = `<div class="empty"><span class="spin"></span> opening the screen…</div>`;
   try {
     const r = await api(`/api/sessions/${id}/live`);
-    el.innerHTML = `<div class="live-wrap"><div class="row"><span class="hint">${r.control ? "Touch, type and use the buttons here; an agent on this session sees the same device." : "Watch only: the session's owner or an admin drives it."} Link expires ${tm(r.expires)}.</span><span style="flex:1"></span><a class="btn" href="${esc(r.url)}" target="_blank" rel="noopener">${svg("ext")}Full screen</a></div>
+    el.innerHTML = `<div class="live-wrap"><div class="row"><span class="hint">${r.control ? "Touch, type and use the buttons here; an agent on this session sees the same device." : "Watch only: the session's owner or an admin drives it."} Link expires ${tm(r.expires)}.</span><span style="flex:1"></span><a class="btn" href="${esc(r.url)}" target="_blank" rel="noopener">${svg("ext")}Open in a new tab</a></div>
       <iframe class="live-frame" title="live screen of ${esc(s.device)}" src="${esc(r.url)}" allow="clipboard-read; clipboard-write; fullscreen" referrerpolicy="no-referrer"></iframe></div>`;
+    // the frame takes the window's remaining height, so the page itself does not scroll under it
+    const fit = () => { const f = el.querySelector(".live-frame"); if (!f) return; const top = f.getBoundingClientRect().top;
+      f.style.height = Math.max(420, innerHeight - top - (innerWidth <= 760 ? 8 : 20)) + "px"; };
+    fit(); S.onResize = fit; addEventListener("resize", fit);
   } catch (e) { el.innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
 }
 

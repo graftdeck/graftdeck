@@ -65,7 +65,7 @@
     "timeouts": {
       "sync": "5m",
       "build": "45m",
-      "install": "5m",
+      "install": "20m",
       "launch": "3m",
       "screenshot": "1m",
       "app_action": "2m",

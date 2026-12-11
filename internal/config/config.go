@@ -214,7 +214,9 @@ func Default() Config {
 	c.Session.MaxConcurrent = 2
 	c.Session.Timeouts.Sync = "5m"
 	c.Session.Timeouts.Build = "45m"
-	c.Session.Timeouts.Install = "5m"
+	// a device build of a large app is converted at install, and x86sim may first wait for its own pre-translation
+	// (seen 11 Dec: a 368 MB app waited on x86sim's AOT lock past a 5-minute deadline)
+	c.Session.Timeouts.Install = "20m"
 	c.Session.Timeouts.Launch = "3m"
 	c.Session.Timeouts.Screenshot = "1m"
 	c.Session.Timeouts.AppAction = "2m"

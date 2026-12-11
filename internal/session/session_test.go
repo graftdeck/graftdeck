@@ -18,14 +18,15 @@ import (
 
 // fakeBackend records which lifecycle calls a session made; hooks let a test hold a step open.
 type fakeBackend struct {
-	mu        sync.Mutex
-	calls     []string
-	syncErr   error
-	buildHold chan struct{}         // build waits for this to close (nil: no wait)
-	launchFn  func(context.Context) // launch runs this (e.g. blocks until the deadline)
-	devices   []backend.DeviceState
-	audit     []backend.AuditEntry
-	bootErr   error
+	mu         sync.Mutex
+	calls      []string
+	syncErr    error
+	buildHold  chan struct{}         // build waits for this to close (nil: no wait)
+	launchFn   func(context.Context) // launch runs this (e.g. blocks until the deadline)
+	devices    []backend.DeviceState
+	audit      []backend.AuditEntry
+	bootErr    error
+	installErr error
 }
 
 func (f *fakeBackend) add(c string) { f.mu.Lock(); f.calls = append(f.calls, c); f.mu.Unlock() }
@@ -65,7 +66,7 @@ func (f *fakeBackend) Build(ctx context.Context, _ string, d backend.Device, _, 
 func (f *fakeBackend) Install(context.Context, backend.Device, string) error {
 	f.add("install")
 	time.Sleep(5 * time.Millisecond)
-	return nil
+	return f.installErr
 }
 func (f *fakeBackend) Launch(ctx context.Context, _ backend.Device, _ string) error {
 	f.add("launch")
@@ -517,5 +518,19 @@ func TestReaperReleasesWhatAFailedSessionLeftBehind(t *testing.T) {
 	m.Reap(context.Background(), time.Hour)
 	if len(fb.got()) != before {
 		t.Fatal("released twice")
+	}
+}
+
+// An install cut off while x86sim held its pre-translation lock says so, not only "timed out".
+func TestInstallWaitingForPreTranslationSaysSo(t *testing.T) {
+	fb := &fakeBackend{installErr: errors.New("x86sim install exited -1: x86sim-aot: waiting for the AOT cache (another build or install holds /x/aot/lock)")}
+	m := newTestManager(t, fb)
+	s, err := m.Up(context.Background(), store.Actor{Kind: "human", Name: "t"}, "", backend.Target{}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = m.Run(context.Background(), store.Actor{Kind: "human", Name: "t"}, s.ID, "", nil)
+	if err == nil || !strings.Contains(err.Error(), "pre-translating") || !strings.Contains(err.Error(), "waiting for the AOT cache") {
+		t.Fatalf("error %v", err)
 	}
 }
