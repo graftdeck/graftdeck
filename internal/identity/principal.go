@@ -100,7 +100,7 @@ func (p Principal) Can(perm Perm) bool {
 // owner. An instance admin may do both everywhere.
 func (p Principal) CanSession(org, owner string, control bool) bool {
 	if org == "" {
-		return p.Kind == "local" && p.InstanceAdmin && p.Org == ""
+		return p.InstanceAdmin && (p.Kind == "user" || p.Kind == "local")
 	}
 	if p.InstanceAdmin {
 		return true

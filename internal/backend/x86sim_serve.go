@@ -212,7 +212,11 @@ func linkFrom(r linkResp) (LiveLink, error) {
 		if err != nil {
 			return LiveLink{}, err
 		}
-		if pu.Host != "" && !pu.IsAbs() || pu.User != nil || pu.Fragment != "" || !validLinkPath(pu.Path) {
+		if pu.IsAbs() && pu.Host != "" && pu.Path == "" {
+			pu.Path = "/"
+		}
+		if pu.IsAbs() && (pu.Host == "" || pu.Scheme != "http" && pu.Scheme != "https") ||
+			pu.Host != "" && !pu.IsAbs() || pu.User != nil || strings.Contains(u.URL, "#") || !validLinkPath(pu.Path) {
 			return LiveLink{}, errors.New("invalid engine link path")
 		}
 		p := pu.EscapedPath()
@@ -538,13 +542,13 @@ func (x *X86Sim) Extras(ctx context.Context) (map[string]any, error) {
 		var v map[string]any
 		i := strings.IndexByte(s, '{')
 		if i < 0 {
-			return nil, errors.New("x86sim check returned no JSON object")
+			errs = append(errs, "x86sim check returned no JSON object")
+		} else if err := json.Unmarshal([]byte(s[i:]), &v); err != nil {
+			errs = append(errs, "x86sim check: "+err.Error())
+		} else {
+			delete(v, "phones")
+			out["check"] = v
 		}
-		if err := json.Unmarshal([]byte(s[i:]), &v); err != nil {
-			return nil, fmt.Errorf("x86sim check: %w", err)
-		}
-		delete(v, "phones")
-		out["check"] = v
 	} else {
 		errs = append(errs, "check: "+err.Error())
 	}
@@ -622,6 +626,11 @@ func (x *X86Sim) AppFingerprint(ctx context.Context, app string) (string, error)
 var _ Fingerprinter = (*X86Sim)(nil)
 
 func validLinkPath(p string) bool {
+	for part := range strings.SplitSeq(p, "/") {
+		if part == ".." || part == "." {
+			return false
+		}
+	}
 	return strings.HasPrefix(p, "/") && !strings.HasPrefix(p, "//") && !strings.Contains(p, "\\")
 }
 
@@ -632,12 +641,13 @@ func RelayURL(base, link string) (string, error) {
 		return "", errors.New("invalid relay URL")
 	}
 	ref, err := url.Parse(link)
-	if err != nil || ref.IsAbs() || ref.Host != "" || ref.Fragment != "" || !validLinkPath(link) || !validLinkPath(ref.Path) {
+	if err != nil || ref.IsAbs() || ref.Host != "" || strings.Contains(link, "#") || !strings.HasPrefix(link, "/") || !validLinkPath(ref.Path) {
 		return "", errors.New("invalid relay link path")
 	}
-	target := origin.ResolveReference(ref)
-	if target.Scheme != origin.Scheme || target.Host != origin.Host {
-		return "", errors.New("invalid relay origin")
-	}
-	return target.String(), nil
+	// The reverse proxy may mount the relay below a path prefix.
+	prefix := strings.TrimRight(origin.EscapedPath(), "/")
+	origin.RawPath = prefix + ref.EscapedPath()
+	origin.Path, _ = url.PathUnescape(origin.RawPath)
+	origin.RawQuery, origin.ForceQuery = ref.RawQuery, ref.ForceQuery
+	return origin.String(), nil
 }

@@ -37,8 +37,8 @@ type Limits struct {
 	InspectBytes, CheckoutBytes int64
 	MaxClones                   int
 	MaxUpload                   int64 // bytes of the uploaded file
-	MaxUnpacked                 int64 // bytes once unpacked
-	MaxFiles                    int   // files once unpacked
+	MaxUnpacked                 int64 // unpacked bytes, including tar headers and padding
+	MaxFiles                    int   // archive entries, including directories and skipped metadata
 }
 
 var DefaultLimits = Limits{
@@ -187,18 +187,25 @@ func (s *Store) update(org, id string, active time.Time, fn func(*Upload)) (Uplo
 // Requests can open the same upload through different Store values.
 var uploadWriters sync.Map
 
-func (s *Store) lock(id string) func() {
+func (s *Store) lock(ctx context.Context, id string) (func(), error) {
 	key := filepath.Join(s.Root, id)
 	done := make(chan struct{})
 	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		wait, busy := uploadWriters.LoadOrStore(key, done)
 		if !busy {
 			return func() {
 				uploadWriters.Delete(key)
 				close(done)
-			}
+			}, nil
 		}
-		<-wait.(chan struct{})
+		select {
+		case <-wait.(chan struct{}):
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
 	}
 }
 
@@ -273,7 +280,8 @@ func (s *Store) Delete(org, id string) error {
 	if _, err := s.Get(org, id); err != nil {
 		return err
 	}
-	defer s.lock(id)()
+	unlock, _ := s.lock(context.Background(), id)
+	defer unlock()
 	d, _ := s.dir(org, id)
 	return os.RemoveAll(d)
 }
@@ -285,7 +293,16 @@ func (e ErrOffset) Error() string { return fmt.Sprintf("this chunk must start at
 
 // Append writes a chunk that starts at offset (the bytes received so far). It returns the bytes received after it.
 func (s *Store) Append(org, id string, offset int64, r io.Reader) (Upload, error) {
-	defer s.lock(id)()
+	return s.AppendContext(context.Background(), org, id, offset, r)
+}
+
+// AppendContext also lets a retry leave the writer queue when its client disconnects.
+func (s *Store) AppendContext(ctx context.Context, org, id string, offset int64, r io.Reader) (Upload, error) {
+	unlock, err := s.lock(ctx, id)
+	if err != nil {
+		return Upload{}, err
+	}
+	defer unlock()
 	u, err := s.Get(org, id)
 	if err != nil {
 		return u, err
@@ -375,7 +392,8 @@ func (s *Store) Unpack(org, id string) (Unpacked, error) {
 	if err != nil {
 		return Unpacked{}, err
 	}
-	defer s.lock(id)()
+	unlock, _ := s.lock(context.Background(), id)
+	defer unlock()
 	d, _ := s.dir(org, id)
 	src := filepath.Join(d, "src")
 	if _, err := os.Stat(src); err != nil {
@@ -460,7 +478,7 @@ func (l *links) add(root *os.Root, p, target string) error {
 
 func (l links) check(root *os.Root) error {
 	for _, p := range l {
-		if _, err := root.Stat(p); err != nil {
+		if _, err := root.Stat(p); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return fmt.Errorf("link %s points outside the archive or is broken: %w", p, err)
 		}
 	}
@@ -682,9 +700,9 @@ func Clone(ctx context.Context, repo, ref, dst string) error {
 	return clone(ctx, repo, ref, dst, DefaultLimits.CloneSizeCheck)
 }
 
-func clone(ctx context.Context, repo, ref, dst string, wait time.Duration) error {
+func checkRepository(repo, ref string) error {
 	u, err := url.Parse(repo)
-	if err != nil || u.Scheme != "https" || u.Host == "" {
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" {
 		return errors.New("a repository address starts with https://")
 	}
 	if ref != "" && !regexp.MustCompile(`^[A-Za-z0-9._/-]{1,200}$`).MatchString(ref) || strings.HasPrefix(ref, "-") {
@@ -693,6 +711,14 @@ func clone(ctx context.Context, repo, ref, dst string, wait time.Duration) error
 	if _, err := exec.LookPath("git"); err != nil {
 		return errors.New("git is not installed on the machine Graftdeck runs on")
 	}
+	return nil
+}
+
+func clone(ctx context.Context, repo, ref, dst string, wait time.Duration) error {
+	if err := checkRepository(repo, ref); err != nil {
+		return err
+	}
+	u, _ := url.Parse(repo)
 	args := []string{"clone", "--depth", "1", "--single-branch"}
 	if ref != "" {
 		args = append(args, "--branch", ref)
@@ -739,6 +765,15 @@ type Source struct {
 // An upload is its organization's: every member who may open sessions may run it (the organization is the trust
 // boundary; only changing or deleting it is its owner's). serverPath checks a folder on the server.
 func (s *Store) Resolve(ctx context.Context, checkouts, org string, src Source, serverPath func(string) (string, error)) (string, *Unpacked, error) {
+	return s.ResolveForSession(ctx, checkouts, org, src, serverPath, nil)
+}
+
+// ResolveForSession calls reserve only once a validated clone can actually start.
+// Rejected or canceled waiters never create a session or occupy a session slot.
+func (s *Store) ResolveForSession(ctx context.Context, checkouts, org string, src Source, serverPath func(string) (string, error), reserve func() error) (string, *Unpacked, error) {
+	if s == nil && (src.Upload != "" || src.Git != "") {
+		return "", nil, errors.New("uploads and git repositories are not available on this server")
+	}
 	switch {
 	case src.Upload != "":
 		if _, err := s.Get(org, src.Upload); err != nil {
@@ -759,6 +794,9 @@ func (s *Store) Resolve(ctx context.Context, checkouts, org string, src Source, 
 		if checkouts == "" || org == "" {
 			return "", nil, errors.New("git repositories are not set up here")
 		}
+		if err := checkRepository(src.Git, src.GitRef); err != nil {
+			return "", nil, err
+		}
 		s.cloneOnce.Do(func() {
 			n := s.Limits.MaxClones
 			if n <= 0 {
@@ -769,8 +807,18 @@ func (s *Store) Resolve(ctx context.Context, checkouts, org string, src Source, 
 		select {
 		case s.clones <- struct{}{}:
 			defer func() { <-s.clones }()
-		default:
-			return "", nil, errors.New("concurrent clone limit reached")
+		case <-ctx.Done():
+			return "", nil, ctx.Err()
+		case <-time.After(5 * time.Second):
+			return "", nil, errors.New("concurrent clone limit reached, retry shortly")
+		}
+		if err := ctx.Err(); err != nil {
+			return "", nil, err
+		}
+		if reserve != nil {
+			if err := reserve(); err != nil {
+				return "", nil, err
+			}
 		}
 		b := make([]byte, 6)
 		_, _ = rand.Read(b)
@@ -902,6 +950,11 @@ func ServerPath(root, p string) (string, error) {
 		return "", err
 	}
 	dir, err := filepath.EvalSymlinks(p)
+	if errors.Is(err, os.ErrNotExist) {
+		if rel, e := filepath.Rel(base, p); e == nil && filepath.IsLocal(rel) {
+			return "", fmt.Errorf("project %s does not exist in the projects folder (paths.projects)", p)
+		}
+	}
 	if err == nil {
 		rel, err := filepath.Rel(real, dir)
 		if err == nil && rel != "." && filepath.IsLocal(rel) {

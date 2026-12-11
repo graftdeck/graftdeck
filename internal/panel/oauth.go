@@ -58,16 +58,6 @@ type cimdDoc struct {
 	fetched   time.Time
 }
 
-// base is this server's address as the request reached it (scheme from TLS, a configured https public URL, or a
-// proxy's X-Forwarded-Proto when the public URL says https).
-func (s *Server) base(r *http.Request) string {
-	scheme := "http"
-	if r.TLS != nil || strings.HasPrefix(s.PublicURL, "https://") {
-		scheme = "https"
-	}
-	return scheme + "://" + strings.ToLower(r.Host)
-}
-
 func (s *Server) resourceMetadata(w http.ResponseWriter, r *http.Request) {
 	b := s.base(r)
 	writeJSON(w, map[string]any{"resource": b + "/mcp", "authorization_servers": []string{b}, "scopes_supported": []string{oauthScope},

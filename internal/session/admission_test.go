@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -118,7 +119,13 @@ func TestAdmissionBeforeClone(t *testing.T) {
 	m.MaxConcurrent = 1
 	up(t, m)
 	called := false
-	_, _, err := m.PrepareSource(agent, "", backend.Target{}, true, func() (string, *projects.Unpacked, error) { called = true; return "", nil, errors.New("clone") })
+	_, _, err := m.PrepareSource(agent, "", backend.Target{}, func(reserve func() error) (string, *projects.Unpacked, error) {
+		if err := reserve(); err != nil {
+			return "", nil, err
+		}
+		called = true
+		return "", nil, errors.New("clone")
+	})
 	if called || err == nil {
 		t.Fatal("clone attempted when full")
 	}
@@ -128,5 +135,110 @@ func TestAdmissionBeforeClone(t *testing.T) {
 	}
 	if _, err := m.Prepare(agent, "", backend.Target{}, ""); err == nil {
 		t.Fatal("admitted with unreadable session")
+	}
+}
+
+type blockingRelease struct {
+	fakeBackend
+	entered, proceed chan struct{}
+	calls            atomic.Int32
+	ui               string
+	revocations      int
+}
+
+func (b *blockingRelease) DeviceUI() string                     { return b.ui }
+func (b *blockingRelease) EnsureDeviceUI(context.Context) error { return nil }
+func (b *blockingRelease) LiveLink(context.Context, backend.Device, string, time.Duration, bool) (backend.LiveLink, error) {
+	return backend.LiveLink{}, nil
+}
+func (b *blockingRelease) RevokeLinks(ctx context.Context, _ backend.Device, _ string) error {
+	b.revocations++
+	<-ctx.Done()
+	return ctx.Err()
+}
+func (b *blockingRelease) Release(ctx context.Context, _ backend.Device) error {
+	if b.calls.Add(1) > 1 {
+		return errors.New("duplicate release")
+	}
+	close(b.entered)
+	select {
+	case <-b.proceed:
+		return ctx.Err()
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func TestReleaseDoesNotLockRecord(t *testing.T) {
+	b := &blockingRelease{entered: make(chan struct{}), proceed: make(chan struct{})}
+	m := newTestManager(t, b)
+	m.Timeouts.Release = 2 * time.Second
+	s := up(t, m)
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- m.Down(ctx, agent, s.ID, "test") }()
+	select {
+	case <-b.entered:
+	case <-ctx.Done():
+		t.Fatal("no release")
+	}
+	updated := make(chan error, 1)
+	go func() { updated <- m.SetStat(s.ID, "concurrent", true) }()
+	select {
+	case err := <-updated:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("release held record lock")
+	}
+	if err := m.releasePending(ctx, s.ID); err == nil {
+		t.Error("duplicate release")
+	}
+	close(b.proceed)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	got, err := m.Store.Get(s.ID)
+	if err != nil || got.State != store.Closed || got.Stats["concurrent"] != true || b.calls.Load() != 1 {
+		t.Fatal(got, err)
+	}
+}
+
+func TestIndependentReleaseDeadline(t *testing.T) {
+	b := &blockingRelease{entered: make(chan struct{}), proceed: make(chan struct{})}
+	m := newTestManager(t, b)
+	m.Timeouts.Release = 50 * time.Millisecond
+	s := up(t, m)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	if err := m.RevokeViewer(ctx, "viewer", func(string) bool { return true }); err != nil || b.revocations != 0 {
+		t.Error("called unconfigured relay", err)
+	}
+	b.ui = "configured"
+	close(b.proceed)
+	if err := m.Down(ctx, agent, s.ID, "test"); err != nil || b.revocations != 1 {
+		t.Fatal("release lost its deadline", err)
+	}
+}
+
+func TestReapContinuesAfterBrokenBackend(t *testing.T) {
+	m := newTestManager(t, &fakeBackend{})
+	for i, name := range []string{"fake", "missing", "disabled"} {
+		s := &store.Session{ID: name, Created: time.Unix(int64(i), 0), State: store.Preparing, Backend: name, Endpoints: map[string]string{"device": "test"}}
+		if err := m.Store.Create(s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	n, err := m.Reap(t.Context(), time.Hour)
+	if n != 1 || err == nil || !strings.Contains(err.Error(), "missing") || !strings.Contains(err.Error(), "disabled") {
+		t.Fatal(n, err)
+	}
+	if x, _ := m.Store.Get("fake"); x.State != store.Closed {
+		t.Fatal(x)
+	}
+	if x, _ := m.Store.Get("missing"); x.State != store.Releasing {
+		t.Fatal("freed unconfirmed device")
 	}
 }

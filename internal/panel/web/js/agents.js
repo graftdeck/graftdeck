@@ -11,7 +11,7 @@ const CLIENTS = [
   ["other", "Another client", (u, t) => `Transport: Streamable HTTP\nURL:       ${u}\nHeader:    Authorization: Bearer ${t}`, "Any MCP client that speaks Streamable HTTP."]];
 
 function connectAgent(done) {
-  const url = location.origin + "/mcp", team = can("tokens");
+  const url = S.me.panel_url + "/mcp", team = can("tokens");
   formDialog({title: "Connect an agent", ok: "Create", size: "lg",
     body: `<div class="field"><span>Agent</span>${choices("client", CLIENTS.map(c => [c[0], c[1], ""]), "claude")}</div>
       <div class="fields2">${field("Name", `<input class="input" name="label" placeholder="e.g. claude-laptop" required maxlength="60">`, "So you can tell it apart later.")}
@@ -41,6 +41,7 @@ const engineCaller = who => /^owner token/i.test(who || "") ? "Through Graftdeck
 
 page("agents", {title: "Agents", perm: "view", render() {
   $("#page").innerHTML = `<div class="page">${phead("Agents", {sub: "AI agents that use the simulators for you", actions: can("use") ? `<button class="btn primary" id="agNew">${ic("plus")}<span class="lbl">Connect an agent</span></button>` : ""})}
+    <p class="muted small" style="margin-bottom:12px">MCP address <code>${esc(S.me.panel_url)}/mcp</code></p>
     <div id="agL">${skel(2)}</div>
     <div class="shead"><h2>What agents can do</h2><span class="sp"></span><button class="btn sm" id="agTools">See the tools</button></div>
     <div class="list"><div class="row" style="--cols:minmax(0,1fr)"><div class="muted">Open a simulator, build and run an app, tap and type, read the screen, take screenshots and recordings, read logs. Everything an agent does shows in the simulator's activity.</div></div></div>

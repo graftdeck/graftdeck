@@ -10,6 +10,7 @@ import (
 
 	"graftdeck/internal/identity"
 	"graftdeck/internal/mcp"
+	"graftdeck/internal/store"
 )
 
 // ---------- me ----------
@@ -25,7 +26,7 @@ func (s *Server) me(w http.ResponseWriter, r *http.Request) {
 			perms = append(perms, x.String())
 		}
 	}
-	out := map[string]any{"kind": p.Kind, "via": p.Via, "role": p.Role, "instance_admin": p.InstanceAdmin, "perms": perms, "name": p.Name()}
+	out := map[string]any{"panel_url": s.base(r), "kind": p.Kind, "via": p.Via, "role": p.Role, "instance_admin": p.InstanceAdmin, "perms": perms, "name": p.Name()}
 	if p.User != nil {
 		out["user"] = map[string]any{"id": p.User.ID, "email": p.User.Email, "name": p.User.Name}
 		if p.Token == nil {
@@ -68,11 +69,10 @@ func (s *Server) changePassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ip := s.clientIP(r)
-	if d := s.limits.attempt("ip:" + ip); d > 0 {
-		tooMany(w, d)
-		return
-	}
-	if _, err := s.Identity.Authenticate(p.User.Email, req.Current); err != nil {
+	if _, err := s.checkPassword(w, p.User.Email, req.Current, "ip:"+ip); err != nil {
+		if errors.Is(err, identity.ErrBusy) {
+			return
+		}
 		writeError(w, http.StatusForbidden, "the current password is wrong")
 		return
 	}
@@ -255,7 +255,7 @@ func (s *Server) revokeTokenByID(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "no such token")
 		return
 	}
-	if t.Kind == identity.Personal && p.Kind != "user" {
+	if t.Kind == identity.Personal && p.Token != nil && p.Token.Kind == identity.Personal {
 		writeError(w, http.StatusForbidden, "sign in with a browser")
 		return
 	}
@@ -645,7 +645,7 @@ func (s *Server) AdmitSession(org string) error {
 		}
 	}
 	if n >= o.Limits.LiveSessions {
-		return errors.New("your organization already has " + strconv.Itoa(n) + " live sessions, its limit: close one first")
+		return store.LimitError("your organization already has " + strconv.Itoa(n) + " live sessions, its limit: close one first")
 	}
 	return nil
 }
@@ -671,7 +671,7 @@ func memberError(w http.ResponseWriter, err error) {
 }
 
 func (s *Server) revokeViewer(r *http.Request, org, user string) {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), engineTimeout)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), min(engineTimeout, 5*time.Second))
 	defer cancel()
 	if err := s.Manager.RevokeViewer(ctx, "user:"+user, func(id string) bool { return org == "" || s.sessionOrg(id) == org }); err != nil {
 		s.log.Warn("revoking member links failed", "event", "live.revoke", "err", err.Error())

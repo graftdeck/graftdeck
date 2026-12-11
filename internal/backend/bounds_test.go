@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -36,6 +37,19 @@ func TestSyncSkipsGit(t *testing.T) {
 			}
 			if _, err := os.Stat(filepath.Join(out, ".git")); !os.IsNotExist(err) {
 				t.Fatal("copied git metadata")
+			}
+			switch x := b.(type) {
+			case *XNULinux:
+				x.SyncGit = true
+			case *X86Sim:
+				x.SyncGit = true
+			}
+			out, err = b.Sync(t.Context(), "trusted", dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if data, err := os.ReadFile(filepath.Join(out, ".git/config")); err != nil || string(data) != "private" {
+				t.Fatal("opt-in failed", err)
 			}
 		})
 	}
@@ -101,7 +115,10 @@ func TestInputQueueCancellation(t *testing.T) {
 	x, dir := fakeLinuxHost(t, `echo 'screen 10 10'; touch started; exec sleep 2`)
 	ev := []InputEvent{{Type: "click"}}
 	done := make(chan error, 1)
-	go func() { done <- x.HostedInput(t.Context(), ev) }()
+	active, stop := context.WithCancel(t.Context())
+	defer stop()
+	x.InputCleanup = 50 * time.Millisecond
+	go func() { done <- x.HostedInput(active, ev) }()
 	until := time.Now().Add(time.Second)
 	for time.Now().Before(until) {
 		if _, err := os.Stat(filepath.Join(dir, "started")); err == nil {
@@ -115,20 +132,36 @@ func TestInputQueueCancellation(t *testing.T) {
 	if err := x.HostedInput(ctx, ev); err == nil || time.Since(start) > time.Second {
 		t.Error("waited for input lock after cancellation")
 	}
-	if err := <-done; err == nil {
+	stop()
+	if err := <-done; err == nil || time.Since(start) > time.Second {
 		t.Error("stuck child not stopped")
 	}
 }
 
 func TestExtrasMissingObject(t *testing.T) {
-	x := NewX86Sim([]string{"echo"}, nil, "", time.Minute)
-	if _, err := x.Extras(t.Context()); err == nil {
-		t.Fatal("expected check error")
+	old := http.DefaultTransport
+	defer func() { http.DefaultTransport = old }()
+	http.DefaultTransport = engineTransport(func(r *http.Request) (*http.Response, error) {
+		body := `{"ok":true}`
+		if r.URL.Path == "/api/links" {
+			body = `[{"id":"l1"},{"id":"../bad"}]`
+		}
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})
+	for _, out := range []string{"no json", `{"phones":[]} warning`} {
+		x := NewX86Sim([]string{"sh", "-c", "echo '" + out + "'"}, nil, "", time.Minute)
+		x.Serve = &X86SimServe{URL: "http://engine.test", token: "test"}
+		v, err := x.Extras(t.Context())
+		links, _ := v["links"].([]any)
+		if err != nil || v["errors"] == nil || v["check"] != nil || len(links) != 1 ||
+			v["limits"] == nil || v["pools"] == nil || v["state"] == nil {
+			t.Fatal("expected partial result with check error", v, err)
+		}
 	}
 }
 
 func TestRelayOrigin(t *testing.T) {
-	for _, p := range []string{"@evil.test", "//evil.test", "https://evil.test/", "/%2fhost", "/\\other", "bad/path"} {
+	for _, p := range []string{"@evil.test", "//evil.test", "https://evil.test/", "/%2fhost", "/../out", "/%2e%2e/out", "/p#f", "/\\other", "bad/path"} {
 		if u, err := RelayURL("https://relay.test:1234", p); err == nil {
 			t.Errorf("bad link %q accepted as %q", p, u)
 		}
@@ -144,5 +177,46 @@ func TestFrameHeaderLimit(t *testing.T) {
 	start := time.Now()
 	if err := x.HostedFrame(t.Context(), io.Discard, 80); err == nil || time.Since(start) > time.Second {
 		t.Fatal("did not reject dimensions before reading", err)
+	}
+}
+
+func TestPrefixedRelayAndRootLink(t *testing.T) {
+	var r linkResp
+	if err := json.Unmarshal([]byte(`{"urls":[{"url":"http://host:7391?t=a%2Bb&phone=d"}]}`), &r); err != nil {
+		t.Fatal(err)
+	}
+	got, err := linkFrom(r)
+	if err != nil || got.Path != "/?t=a%2Bb&phone=d" {
+		t.Fatal(got, err)
+	}
+	for _, base := range []string{"https://relay.test/a%20b", "https://relay.test/a%20b/"} {
+		u, err := RelayURL(base, "/viewer"+got.Path)
+		if err != nil || u != "https://relay.test/a%20b/viewer/?t=a%2Bb&phone=d" {
+			t.Error(u, err)
+		}
+	}
+}
+
+func TestCreateWithLoginBanner(t *testing.T) {
+	const id = "AAAAAAAA-0000-0000-0000-000000000001"
+	for _, tc := range []struct {
+		out string
+		ok  bool
+	}{
+		{"welcome\\n " + id + " \\r\\nwarning", true}, {"warning: " + id, false}, {id + "\\nBBBBBBBB-0000-0000-0000-000000000001", false},
+	} {
+		x, _ := fakeLinuxHost(t, "printf '"+tc.out+"'")
+		d, err := x.Create(t.Context(), "s", Target{Device: "phone"})
+		if (err == nil) != tc.ok || tc.ok && d.ID != id {
+			t.Error(d, err)
+		}
+	}
+}
+
+func TestHostedInputDrainsNormally(t *testing.T) {
+	x, _ := fakeLinuxHost(t, "echo 'screen 10 10'; cat >/dev/null; sleep 0.10")
+	x.InputCleanup = 10 * time.Millisecond
+	if err := x.HostedInput(t.Context(), []InputEvent{{Type: "click"}}); err != nil {
+		t.Fatal(err)
 	}
 }

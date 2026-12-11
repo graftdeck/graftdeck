@@ -147,9 +147,34 @@ func TestLegacySessionNeverTransfers(t *testing.T) {
 	if err = f.Identity.DeleteOrg(f.org); err != nil {
 		t.Fatal(err)
 	}
-	if w := f.call("GET", "/api/sessions/legacy", f.cookie, ""); w.Code != 404 {
+	f.org = o.ID
+	_, member := f.member(t, identity.Admin)
+	if w := f.call("GET", "/api/sessions/legacy", member, ""); w.Code != 404 {
 		t.Errorf("transferred to %s: %d", o.ID, w.Code)
 	}
+	if w := f.call("GET", "/api/sessions", f.cookie, ""); w.Code != 200 || !strings.Contains(w.Body.String(), `"id":"legacy"`) || !strings.Contains(w.Body.String(), `"can_drive":true`) {
+		t.Error(w.Code, w.Body.String())
+	}
+	if w := f.call("GET", "/api/sessions/legacy", f.cookie, ""); w.Code != 200 {
+		t.Errorf("operator cannot recover orphan: %d", w.Code)
+	}
+	var started job
+	w := f.call("POST", "/api/sessions/legacy/down", f.cookie, "")
+	if w.Code != http.StatusAccepted || json.Unmarshal(w.Body.Bytes(), &started) != nil {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	until := time.Now().Add(2 * time.Second)
+	for time.Now().Before(until) {
+		if j, ok := f.jobs.get(started.ID); ok && j.State != "running" {
+			x, err := st.Get("legacy")
+			if err != nil || j.State != "done" || x.State != store.Closed || x.Org != "" {
+				t.Fatal(j, x, err)
+			}
+			return
+		}
+		time.Sleep(time.Millisecond)
+	}
+	t.Fatal("pending legacy close")
 }
 
 func TestSessionGuardAndFiles(t *testing.T) {
@@ -185,7 +210,9 @@ type recordingViewer struct {
 func (v *recordingViewer) LiveLink(ctx context.Context, d backend.Device, label string, ttl time.Duration, control bool) (backend.LiveLink, error) {
 	v.issued = append(v.issued, label)
 	v.ttl = append(v.ttl, ttl)
-	return v.liveFake.LiveLink(ctx, d, label, ttl, control)
+	link, err := v.liveFake.LiveLink(ctx, d, label, ttl, control)
+	link.Expires = time.Now().Add(ttl)
+	return link, err
 }
 
 func (v *recordingViewer) RevokeLinks(_ context.Context, _ backend.Device, label string) error {
@@ -436,7 +463,7 @@ func TestWebEngineRequests(t *testing.T) {
 	for name, wants := range map[string][]string{
 		"engines.js":    {"links/${encodeURIComponent(k.dataset.lk)}", "/ui`, {method: \"POST\"}"},
 		"versions.js":   {"${encodeURIComponent(r.build)}/fetch", "${encodeURIComponent(r.build)}/check-delete", "${encodeURIComponent(r.build)}/delete"},
-		"simulators.js": {"/live?role=view`, {method: \"POST\"}", "/live`, {method: \"POST\"}", "Date.parse(r.expires)", "clearTimeout(renewal)"},
+		"simulators.js": {"/live?role=view`, {method: \"POST\"}", "r.ttl_seconds", "performance.now()", "clearTimeout(renewal)"},
 	} {
 		b, err := webFS.ReadFile("web/js/" + name)
 		if err != nil {
@@ -446,6 +473,198 @@ func TestWebEngineRequests(t *testing.T) {
 			if !strings.Contains(string(b), want) {
 				t.Errorf("%s missing %q", name, want)
 			}
+		}
+	}
+}
+
+func TestAdmissionAndSourceErrors(t *testing.T) {
+	f := fixture(t)
+	f.Manager.MaxConcurrent = 1
+	for _, body := range []string{`{"git":"file:///secret"}`, `{"git":"https://example.org/ok","git_ref":"-flag"}`} {
+		if w := f.call("POST", "/api/sessions", f.cookie, body); w.Code != 400 {
+			t.Fatal(w.Code, w.Body.String())
+		}
+	}
+	if all, err := f.Manager.Store.List(false); err != nil || len(all) != 0 {
+		t.Fatal("invalid source left history", all, err)
+	}
+	if err := os.Mkdir(f.Manager.Store.Dir("broken"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	w := f.call("POST", "/api/sessions", f.cookie, "{}")
+	if w.Code != 500 || !strings.Contains(w.Body.String(), "broken") {
+		t.Fatal(w.Code, w.Body.String())
+	}
+}
+
+type timedViewer struct {
+	liveFake
+	remaining time.Duration
+}
+
+func (v *timedViewer) RevokeLinks(ctx context.Context, _ backend.Device, _ string) error {
+	end, _ := ctx.Deadline()
+	v.remaining = time.Until(end)
+	return nil
+}
+func TestAccountRevocationBudget(t *testing.T) {
+	f := fixture(t)
+	v := &timedViewer{}
+	f.Manager.Backends["fake"] = v
+	if _, err := f.Manager.Up(t.Context(), store.Actor{Org: f.org}, "fake", backend.Target{}, ""); err != nil {
+		t.Fatal(err)
+	}
+	f.revokeViewer(f.req("POST", "/", f.cookie, ""), f.org, f.owner.ID)
+	if v.remaining <= 0 || v.remaining > 5*time.Second {
+		t.Fatal(v.remaining)
+	}
+}
+
+func TestBusyPasswordDoesNotChargeAttempts(t *testing.T) {
+	f := fixture(t)
+	ids, err := identity.OpenWithLimits(f.Identity.Path, time.Hour, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.Identity = ids
+	entered, release, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		ids.AuthenticateAfter("", "", func() error { close(entered); <-release; return identity.ErrBusy })
+	}()
+	defer func() { close(release); <-done }()
+	select {
+	case <-entered:
+	case <-time.After(time.Second):
+		t.Fatal("no slot")
+	}
+	f.limits.failed("email:" + f.owner.Email)
+	for range 6 {
+		for _, path := range []string{"/api/auth/login", "/api/me/password"} {
+			w := f.call("POST", path, f.cookie, `{"email":"owner@example.org"}`)
+			if w.Code != 503 || w.Header().Get("Retry-After") == "" {
+				t.Fatal(path, w.Code, w.Body.String())
+			}
+		}
+	}
+	if len(f.limits.m) != 1 || f.limits.m["email:"+f.owner.Email].n != 1 {
+		t.Fatal("throttle changed")
+	}
+}
+
+func TestDuplicateCookieRecovery(t *testing.T) {
+	f := fixture(t)
+	for _, path := range []string{"/", "/api/auth/state", "/api/auth/login", "/api/auth/logout"} {
+		method := "POST"
+		if path == "/" || path == "/api/auth/state" {
+			method = "GET"
+		}
+		r := f.req(method, path, f.cookie, `{"email":"owner@example.org","password":"example password"}`)
+		r.AddCookie(&http.Cookie{Name: f.cookieName(), Value: "ambiguous"})
+		w := httptest.NewRecorder()
+		f.h.ServeHTTP(w, r)
+		if w.Code != 200 || len(w.Result().Cookies()) == 0 || path == "/api/auth/state" && !strings.Contains(w.Body.String(), `"signed_in":false`) {
+			t.Error(path, w.Code, w.Body.String())
+		}
+	}
+}
+
+func TestAdminRevocation(t *testing.T) {
+	f := fixture(t)
+	admin, _, _ := f.Identity.CreateToken(identity.Agent, f.org, "", "team", identity.Admin, time.Hour)
+	limited, _, _ := f.Identity.CreateToken(identity.Personal, f.org, f.owner.ID, "limited", identity.Admin, time.Hour)
+	f.SetupKey = "local"
+	for _, cred := range []string{admin, f.SetupKey} {
+		_, target, err := f.Identity.CreateToken(identity.Personal, f.org, f.owner.ID, "revoke", identity.Developer, time.Hour)
+		if err != nil {
+			t.Fatal(err)
+		}
+		path := "/api/tokens/" + target.ID + "/revoke"
+		if w := f.call("POST", path, limited, ""); w.Code != 403 {
+			t.Fatal("personal token revoked another", w.Code)
+		}
+		r := f.req("POST", path, cred, "")
+		r.RemoteAddr = "127.0.0.1:41920"
+		w := httptest.NewRecorder()
+		f.h.ServeHTTP(w, r)
+		tok, err := f.Identity.Token(target.ID)
+		if w.Code != 200 || err != nil || tok.Revoked == nil {
+			t.Fatal(w.Code, w.Body.String(), err)
+		}
+	}
+}
+
+func TestStreamSurvivesAuthorizedSwitch(t *testing.T) {
+	f := fixture(t)
+	f.StreamRecheck = 5 * time.Millisecond
+	if err := f.Manager.Store.Create(&store.Session{ID: "watch", Org: f.org, State: store.Ready}); err != nil {
+		t.Fatal(err)
+	}
+	r := f.req("GET", "/api/sessions/watch/events", f.cookie, "")
+	r.SetPathValue("id", "watch")
+	p, _, _ := f.resolve(r)
+	ctx, cancel := f.streamContext(r.WithContext(context.WithValue(r.Context(), principalKey{}, p)))
+	defer cancel()
+	r.Header.Del("Cookie")
+	o, err := f.Identity.CreateOrg("Other", f.owner.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Identity.SwitchOrg(f.cookie, o.ID); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-ctx.Done():
+		t.Fatal("still authorized")
+	case <-time.After(50 * time.Millisecond):
+	}
+	if err := f.Identity.EndSession(f.cookie); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-ctx.Done():
+	case <-time.After(time.Second):
+		t.Fatal("survived logout")
+	}
+}
+
+func TestFrameRenewalAndRetirement(t *testing.T) {
+	f := fixture(t)
+	f.DeviceViewerPath = "/viewer"
+	f.DevicePublicURL = "https://relay.test/devices"
+	_, viewer := f.member(t, identity.Viewer)
+	v := &recordingViewer{liveFake: liveFake{link: "/?t=a%2Bb&phone=d"}}
+	f.Manager.Backends["fake"] = v
+	x, err := f.Manager.Up(t.Context(), store.Actor{Org: f.org}, "fake", backend.Target{}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := "/api/sessions/" + x.ID + "/live"
+	for _, cred := range []string{f.cookie, viewer} {
+		v.issued, v.revoked = nil, nil
+		want := 15 * time.Minute
+		if cred == viewer {
+			want = f.Manager.LinkTTL
+		}
+		for _, suffix := range []string{"", "?renew=b"} {
+			w := f.call("POST", path+suffix, cred, "")
+			var reply struct {
+				TTL             float64 `json:"ttl_seconds"`
+				Viewer, Control bool
+				URL             string
+			}
+			if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &reply) != nil || !reply.Viewer || reply.Control != (cred == f.cookie) || reply.TTL > want.Seconds() || reply.TTL < want.Seconds()-2 || reply.URL != "https://relay.test/devices/viewer/?t=a%2Bb&phone=d" {
+				t.Fatal(w.Code, w.Body.String())
+			}
+		}
+		if v.issued[0] == v.issued[1] || v.revoked[1] != v.issued[1] || strings.HasPrefix(v.issued[0], v.revoked[1]) {
+			t.Fatal("disconnected outgoing frame", v.issued, v.revoked)
+		}
+		if w := f.call("POST", path+"?retire=a", cred, ""); w.Code != 200 || v.revoked[2] != v.issued[0] || len(v.issued) != 2 {
+			t.Fatal("did not retire old link")
+		}
+		if w := f.call("POST", path+"?renew=other", cred, ""); w.Code != 400 || len(v.issued) != 2 {
+			t.Fatal("unbounded labels")
 		}
 	}
 }

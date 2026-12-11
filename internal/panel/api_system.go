@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -117,7 +118,7 @@ func (s *Server) info(w http.ResponseWriter, r *http.Request) {
 		host = s.Host.Read()
 	}
 	writeJSON(w, map[string]any{"name": s.Name, "version": s.Version, "backends": bs, "host": host, "counts": counts,
-		"refresh_ms": s.Refresh.Milliseconds(), "device_ui": s.DevicePublicURL != "", "allow_exec": s.AllowExec && p.InstanceAdmin, "extra": extraFor(p, s.Extra),
+		"refresh_ms": s.Refresh.Milliseconds(), "device_ui": s.DevicePublicURL != "", "allow_exec": s.AllowExec && p.InstanceAdmin, "extra": extraFor(p, s.Extra, s.base(r)),
 		"jobs": s.visibleJobs(r, s.jobs.snapshot(""))})
 }
 
@@ -277,7 +278,7 @@ func (s *Server) agents(w http.ResponseWriter, r *http.Request) {
 	for _, n := range s.Manager.Names() {
 		b, _ := s.Manager.Backend(n)
 		if lv, ok := b.(backend.LiveViewer); ok && lv.DeviceUI() != "" && s.DevicePublicURL != "" {
-			mcpURL = s.DevicePublicURL + "/mcp"
+			mcpURL = s.deviceBase(r) + "/mcp"
 		}
 		au, ok := b.(backend.Auditor)
 		if !ok {
@@ -426,7 +427,7 @@ func (s *Server) backendUI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.log.Info("backend panel opened", "event", "backend.ui", "backend", n, "actor", "human:"+actor(r).Name)
-	u, err := backend.RelayURL(s.DevicePublicURL, l.Path)
+	u, err := backend.RelayURL(s.deviceBase(r), l.Path)
 	if err != nil {
 		fail(w, err)
 		return
@@ -592,11 +593,14 @@ func (s *Server) revokeBackendLink(w http.ResponseWriter, r *http.Request) {
 }
 
 // extraFor shows the installation's paths and versions to its admins only.
-func extraFor(p identity.Principal, extra map[string]string) map[string]string {
+func extraFor(p identity.Principal, extra map[string]string, base string) map[string]string {
 	if !p.InstanceAdmin {
 		return map[string]string{}
 	}
-	return extra
+	out := map[string]string{}
+	maps.Copy(out, extra)
+	out["mcp"] = base + "/mcp"
+	return out
 }
 
 // hostedLog is the hosted system's kernel log lines (and its service journal).

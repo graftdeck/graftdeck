@@ -1,8 +1,11 @@
 package identity
 
 import (
+	"bytes"
 	"errors"
+	"log/slog"
 	"os"
+	"strings"
 	"testing"
 	"time"
 )
@@ -200,6 +203,13 @@ func TestMemberChangeRechecksRoles(t *testing.T) {
 
 func TestIdentityMigrationPersists(t *testing.T) {
 	s := newStore(t)
+	if _, err := os.Stat(s.Path); !os.IsNotExist(err) {
+		t.Fatal("created empty file", err)
+	}
+	var log bytes.Buffer
+	old := slog.Default()
+	defer slog.SetDefault(old)
+	slog.SetDefault(slog.New(slog.NewTextHandler(&log, nil)))
 	doc := `{"version":1,"orgs":[{"id":"other","created":"2026-02-01T00:00:00Z"},{"id":"first","created":"2026-01-01T00:00:00Z"}],"tokens":[{"id":"old","kind":"agent","org":"other"}]}`
 	if err := os.WriteFile(s.Path, []byte(doc), 0600); err != nil {
 		t.Fatal(err)
@@ -212,6 +222,10 @@ func TestIdentityMigrationPersists(t *testing.T) {
 	if err != nil || token.Expires == nil || time.Until(*token.Expires) > time.Hour || time.Until(*token.Expires) < 59*time.Minute {
 		t.Fatal("bad migration lifetime", err)
 	}
+	if !strings.Contains(log.String(), "count=1") || !strings.Contains(log.String(), token.Expires.UTC().Format(time.RFC3339)) {
+		t.Fatal(log.String())
+	}
+	log.Reset()
 	if err = s.DeleteOrg("first"); err != nil {
 		t.Fatal(err)
 	}
@@ -220,7 +234,7 @@ func TestIdentityMigrationPersists(t *testing.T) {
 		t.Fatal(err)
 	}
 	same, _ := s.Token("old")
-	if s.LegacyOrg() != "" || same.Expires == nil || !same.Expires.Equal(*token.Expires) {
+	if log.Len() != 0 || s.LegacyOrg() != "" || same.Expires == nil || !same.Expires.Equal(*token.Expires) {
 		t.Fatal("migration repeated")
 	}
 }
@@ -237,5 +251,44 @@ func TestPasswordCheckCapacity(t *testing.T) {
 	<-s.checks
 	if _, err := s.Authenticate(u.Email, "correct horse battery"); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestInviteIssuerTypes(t *testing.T) {
+	s := newStore(t)
+	root, _ := setup(t, s)
+	other, _ := s.CreateUser("other@example.org", "Other", "strong password")
+	org, _ := s.CreateOrg("Other", other.ID)
+	guest, _ := s.CreateUser("guest@example.org", "Guest", "another password")
+	_, token, err := s.CreateToken(Agent, org.ID, "", "team", Admin, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, issuer := range []string{root.ID, "local", "token:" + token.ID} {
+		raw, _, err := s.CreateInvite(org.ID, Developer, "", "", issuer, time.Hour)
+		if err != nil {
+			t.Fatal(issuer, err)
+		}
+		if _, _, err = s.AcceptInvite(raw, guest.ID); err != nil {
+			t.Fatal(issuer, err)
+		}
+	}
+	for _, issuer := range []string{"", "unknown", "token:" + token.ID} {
+		if _, _, err := s.CreateInvite(org.ID, Owner, "", "", issuer, time.Hour); !errors.Is(err, ErrForbidden) {
+			t.Error("issuer granted owner", issuer, err)
+		}
+	}
+	raw, _, err := s.CreateInvite(org.ID, Admin, "", "", "token:"+token.ID, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = s.RevokeToken(token.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err = s.AcceptInvite(raw, guest.ID); !errors.Is(err, ErrForbidden) {
+		t.Fatal("revoked issuer", err)
+	}
+	if _, err := s.ChangeMember(s.ForUser(root, org.ID), guest.ID, Admin); err != nil {
+		t.Error(err)
 	}
 }

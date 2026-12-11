@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
@@ -22,6 +23,7 @@ import (
 // XNULinux drives a hosted macOS (xnulinux) over SSH: real Xcode, real simctl.
 // Everything it needs comes from config: host, user, key, workspace root.
 type XNULinux struct {
+	SyncGit       bool
 	Host          string   // e.g. 192.168.77.37 (the hosted macOS on the Linux host's xnu0 network)
 	User          string   // e.g. root
 	KeyFile       string   // private key accepted by the hosted macOS
@@ -159,7 +161,15 @@ func (x *XNULinux) Create(ctx context.Context, sessionID string, t Target) (Devi
 	if err != nil {
 		return Device{}, err
 	}
-	id := udidRe.FindString(strings.TrimSpace(out))
+	var id string
+	for line := range strings.SplitSeq(out, "\n") {
+		if candidate := strings.TrimSpace(line); udidRe.MatchString(candidate) {
+			if id != "" && id != candidate {
+				return Device{}, errors.New("simctl create gave multiple UDIDs")
+			}
+			id = candidate
+		}
+	}
 	if id == "" {
 		return Device{}, fmt.Errorf("simctl create gave no UDID: %s", truncate(out, 200))
 	}
@@ -180,7 +190,7 @@ func (x *XNULinux) Release(ctx context.Context, d Device) error {
 func (x *XNULinux) Sync(ctx context.Context, sessionID, localDir string) (string, error) {
 	base := path.Base(localDir)
 	dst := path.Join(x.Workspace, sessionID)
-	tar := exec.CommandContext(ctx, "tar", "-C", path.Dir(localDir), "--exclude", "*.xcodeproj/xcuserdata", "--exclude", ".git", "-cf", "-", "./"+base)
+	tar := projectTar(ctx, filepath.Dir(localDir), "./"+base, x.SyncGit)
 	var tarErr bytes.Buffer
 	tar.Stderr = &tarErr
 	tar.Env = append(os.Environ(), "COPYFILE_DISABLE=1") // macOS tar: no AppleDouble ._ files or xattr headers

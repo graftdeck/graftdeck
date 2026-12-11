@@ -76,8 +76,43 @@ The live screen of a simulator is Graftdeck's own viewer, which the device relay
 the key to `""` to show x86sim's own device page instead (for example if a future x86sim no longer ships the script
 the viewer loads).
 
-Invitation links and MCP sign-in use the address the panel was opened at. Then invite people from Team › Invite: each
-chooses their own password; you pick their role and can remove them at any time.
+Use **Team › Invite** to send a link. Each person chooses their own password. You pick their role and can remove them
+at any time.
+
+## Upgrading
+
+- **Sign in again on HTTPS.** The browser session cookie now uses the secure `__Host-` prefix. If the panel reports
+  conflicting cookies on HTTP, clear site cookies for the panel and its parent domain, then sign in again.
+- **Rotate old agent tokens.** On first opening the account database, Graftdeck gives previously non-expiring agent
+  tokens a deadline of `agents.legacy_ttl` (default `720h`, or 30 days). The `tokens.expiry` warning records the
+  count and UTC deadline. Replace these credentials in CI and MCP clients before that date. Restarts keep the deadline.
+- **Check the link address** on Agents and in the Invite dialog. An explicit `panel.public_url` wins for invitations,
+  password resets, MCP sign-in and agent uploads. Set it to the address remote clients can reach. With it unset, the
+  panel uses a matching request address on its own port, including a wildcard listener’s actual destination IP.
+  A local panel with no public URL accepts `localhost`, `127.0.0.1` and `[::1]` as frame ancestors on that port.
+  Set `panel.device_public_url` for a proxied relay, including its path prefix. The proxy must also route the
+  engine’s WebSocket traffic to the relay.
+- **Live screens renew automatically.** Control links last `panel.control_ttl` (15 minutes by default). Watch-only
+  frames and shares use `backend.x86sim.serve.link_ttl` (2 hours). The panel keeps the current screen while the next
+  connects. The bundled viewer signals when video is live. An engine’s own page switches when it finishes loading.
+- **Builds no longer receive `.git` by default.** If version stamping runs Git during a build, set
+  `"sync_git": true` inside `session` and restart. This sends Git metadata to both kinds of build host for all
+  projects. Enable it only for trusted sources and engines. Redacting a cloned origin leaves other settings,
+  credentials, hooks and history in server folders and uploaded repositories. A shallow clone still has limited history.
+- **Check source limits.** Panel and restricted MCP projects must resolve inside `paths.projects`. Move externally
+  linked repositories inside that folder or use a Git source. Only installation admins can use outside paths in
+  MCP, including local stdio with `GRAFTDECK_MCP_ADMIN=1`. Dangling internal archive links are allowed. Directories,
+  symlinks and skipped metadata count toward `uploads.max_files`. The tar byte budget includes headers and padding.
+  Increase `uploads.max_unpacked_mb` for archives close to that limit. Git has a separate `uploads.checkout_bytes`
+  budget (8 GiB, including `.git` and temporary packs). `uploads.max_clones` defaults to two per serving process
+  across all teams. A busy request waits up to five seconds for a slot before asking you to retry.
+- **Recover pending releases locally.** Graftdeck retries `release_pending` sessions and keeps their slots reserved.
+  If the engine has been removed, first verify that the device is gone and its links are invalid. Only then run
+  `graftdeck down SESSION --confirm-released DEVICE_ID` with the exact `pending_device` from the session record.
+  This records your confirmation and frees the slot without contacting the engine.
+- **Repair unreadable sessions.** A session directory with an unreadable record can block new sessions. The
+  installation admin sees its name in the admission error. Restore the record from a backup or, after checking
+  for a live device, move the incomplete directory outside `paths.sessions`. Hidden staging directories are ignored.
 
 ## Updates, backups, a forgotten password
 

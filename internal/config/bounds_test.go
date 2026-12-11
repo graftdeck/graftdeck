@@ -12,3 +12,17 @@ func TestBoundedWorkSettings(t *testing.T) {
 		})
 	}
 }
+
+func TestGitSyncAndCheckoutSettings(t *testing.T) {
+	if Default().Session.SyncGit {
+		t.Fatal("unsafe default")
+	}
+	if _, err := Parse([]byte(`{"session":{"sync_git":"yes"}}`)); err == nil {
+		t.Fatal("accepted non-boolean")
+	}
+	t.Setenv("GRAFTDECK_UPLOADS_CHECKOUT_BYTES", "17179869184")
+	cfg, err := Parse([]byte(`{"session":{"sync_git":true}}`))
+	if err != nil || !cfg.Session.SyncGit || cfg.Uploads.CheckoutBytes != 16<<30 {
+		t.Fatal(err)
+	}
+}

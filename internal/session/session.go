@@ -122,6 +122,12 @@ func (m *Manager) Up(ctx context.Context, actor store.Actor, backendName string,
 	return m.Start(ctx, actor, s.ID)
 }
 
+// AdmissionError identifies a failure counting or recording sessions.
+type AdmissionError struct{ Err error }
+
+func (e AdmissionError) Error() string { return e.Err.Error() }
+func (e AdmissionError) Unwrap() error { return e.Err }
+
 // Prepare checks the request and records a new session (state preparing) without touching the backend, so a caller
 // (the panel, an agent's MCP call) has its id at once and can follow Start.
 func (m *Manager) Prepare(actor store.Actor, backendName string, t backend.Target, project string) (*store.Session, error) {
@@ -142,7 +148,7 @@ func (m *Manager) Prepare(actor store.Actor, backendName string, t backend.Targe
 		Backend: b.Name(), Versions: m.Versions, State: store.Preparing, Created: now, LastActive: now,
 		Endpoints: map[string]string{}, Stats: map[string]any{}}
 	if err := m.Store.Reserve(s, m.MaxConcurrent, m.Admit); err != nil {
-		return nil, err
+		return nil, AdmissionError{err}
 	}
 	l, done := m.logger(s, actor)
 	defer done()
@@ -151,19 +157,17 @@ func (m *Manager) Prepare(actor store.Actor, backendName string, t backend.Targe
 }
 
 // PrepareSource reserves the slot before a clone and records the app before boot.
-func (m *Manager) PrepareSource(actor store.Actor, name string, t backend.Target, git bool, resolve func() (string, *projects.Unpacked, error)) (*store.Session, *projects.Unpacked, error) {
+func (m *Manager) PrepareSource(actor store.Actor, name string, t backend.Target, resolve func(reserve func() error) (string, *projects.Unpacked, error)) (*store.Session, *projects.Unpacked, error) {
 	b, err := m.Backend(name)
 	if err != nil {
 		return nil, nil, err
 	}
 	var sess *store.Session
-	if git {
-		sess, err = m.Prepare(actor, name, t, "")
-		if err != nil {
-			return nil, nil, err
-		}
-	}
-	project, app, err := resolve()
+	project, app, err := resolve(func() error {
+		var reserveErr error
+		sess, reserveErr = m.Prepare(actor, name, t, "")
+		return reserveErr
+	})
 	if err == nil && app != nil && app.Kind == "app" {
 		err = m.DeviceBuildProblem(b, path.Base(app.App), app.Platform)
 	}
@@ -708,21 +712,53 @@ func (m *Manager) AppLog(ctx context.Context, id, bundleID string, lines int, fo
 // LiveLink hands a viewer (who: a stable id of the person or agent) a live-screen link of the session's device;
 // control=false makes it watch-only. Each viewer has one link at a time: a new one ends their previous one.
 func (m *Manager) LiveLink(ctx context.Context, actor store.Actor, id, who string, control bool) (backend.LiveLink, error) {
-	return m.liveLink(ctx, actor, id, who, "-agent", m.LinkTTL, control)
+	return m.liveLink(ctx, actor, id, who, "-agent", m.LinkTTL, control, false)
 }
 
 func (m *Manager) PanelLink(ctx context.Context, actor store.Actor, id, who string, control, share bool) (backend.LiveLink, error) {
 	if share {
-		return m.liveLink(ctx, actor, id, who, "-share", m.LinkTTL, false)
+		return m.liveLink(ctx, actor, id, who, "-share", m.LinkTTL, false, false)
 	}
-	ttl := m.ControlTTL
-	if ttl <= 0 {
-		ttl = config.Dur(config.DefaultControlTTL)
-	}
-	return m.liveLink(ctx, actor, id, who, "-frame", ttl, control)
+	return m.PanelFrame(ctx, actor, id, who, control, "")
 }
 
-func (m *Manager) liveLink(ctx context.Context, actor store.Actor, id, who, suffix string, ttl time.Duration, control bool) (backend.LiveLink, error) {
+// PanelFrame uses two fixed labels per viewer. A fresh open revokes both. On
+// renewal only the inactive label is recycled while its frame connects.
+func (m *Manager) PanelFrame(ctx context.Context, actor store.Actor, id, who string, control bool, slot string) (backend.LiveLink, error) {
+	fresh := slot == ""
+	if fresh {
+		slot = "a"
+	}
+	if slot != "a" && slot != "b" {
+		return backend.LiveLink{}, errors.New("invalid frame slot")
+	}
+	ttl := m.LinkTTL
+	if control {
+		ttl = m.ControlTTL
+		if ttl <= 0 {
+			ttl = config.Dur(config.DefaultControlTTL)
+		}
+	}
+	return m.liveLink(ctx, actor, id, who, "-frame-"+slot, ttl, control, fresh)
+}
+
+// RetireFrame ends the previous link after the replacement is displaying video.
+func (m *Manager) RetireFrame(ctx context.Context, id, who, slot string) error {
+	if slot != "a" && slot != "b" {
+		return errors.New("invalid frame slot")
+	}
+	s, b, err := m.liveBackend(id)
+	if err != nil {
+		return err
+	}
+	lv, ok := b.(backend.LiveViewer)
+	if !ok || lv.DeviceUI() == "" {
+		return ErrNotSupported{b.Name(), "live screen"}
+	}
+	return lv.RevokeLinks(ctx, backend.Device{ID: s.Endpoints["device"]}, linkLabel(id)+"-"+viewerKey(who)+"-frame-"+slot)
+}
+
+func (m *Manager) liveLink(ctx context.Context, actor store.Actor, id, who, suffix string, ttl time.Duration, control, freshFrame bool) (backend.LiveLink, error) {
 	s, b, err := m.liveBackend(id)
 	if err != nil {
 		return backend.LiveLink{}, err
@@ -736,7 +772,11 @@ func (m *Manager) liveLink(ctx context.Context, actor store.Actor, id, who, suff
 	}
 	d := backend.Device{ID: s.Endpoints["device"]}
 	label := linkLabel(id) + "-" + viewerKey(who) + suffix
-	if err := lv.RevokeLinks(ctx, d, label); err != nil {
+	revoke := label
+	if freshFrame {
+		revoke = strings.TrimSuffix(label, "-a")
+	}
+	if err := lv.RevokeLinks(ctx, d, revoke); err != nil {
 		logx.For("session").Warn("revoking the previous live link failed", "event", "live.revoke", "session_id", id, "err", err.Error())
 	}
 	link, err := lv.LiveLink(ctx, d, label, ttl, control)
@@ -854,30 +894,74 @@ func (m *Manager) queueRelease(id, device string, after store.State, why string)
 }
 
 func (m *Manager) releasePending(ctx context.Context, id string) error {
-	_, err := m.Store.Update(id, func(x *store.Session) error {
-		if x.State != store.Releasing {
-			return nil
+	unlock, err := m.Store.BeginRelease(id)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	x, err := m.Store.Get(id)
+	if err != nil || x.State != store.Releasing {
+		return err
+	}
+	if x.PendingDevice != "" {
+		b, err := m.Backend(x.Backend)
+		if err != nil {
+			return err
 		}
-		if x.PendingDevice != "" {
-			b, err := m.Backend(x.Backend)
+		d := backend.Device{ID: x.PendingDevice}
+		if lv, ok := b.(backend.LiveViewer); ok && lv.DeviceUI() != "" {
+			limit := 5 * time.Second
+			if m.Timeouts.Release > 0 {
+				limit = min(limit, m.Timeouts.Release)
+			}
+			revoke, cancel := context.WithTimeout(ctx, limit)
+			err := lv.RevokeLinks(revoke, d, linkLabel(id))
+			cancel()
 			if err != nil {
-				return err
+				logx.For("session").Warn("revoking live links failed", "event", "live.revoke", "session_id", id, "err", err.Error())
 			}
-			d := backend.Device{ID: x.PendingDevice}
-			rctx, cancel := step(ctx, m.Timeouts.Release)
-			defer cancel()
-			if lv, ok := b.(backend.LiveViewer); ok && lv.DeviceUI() != "" {
-				if err := lv.RevokeLinks(rctx, d, linkLabel(id)); err != nil {
-					logx.For("session").Warn("revoking live links failed", "event", "live.revoke", "err", err.Error())
-				}
-			}
-			if err := stepErr(rctx, "release", m.Timeouts.Release, b.Release(rctx, d)); err != nil {
-				return err
-			}
+		}
+		rctx, cancel := step(ctx, m.Timeouts.Release)
+		defer cancel()
+		if err := stepErr(rctx, "release", m.Timeouts.Release, b.Release(rctx, d)); err != nil {
+			return err
+		}
+	}
+	return m.finishRelease(id, x.PendingDevice, false)
+}
+
+// ConfirmReleased is for a local operator who verified the device is gone
+// outside Graftdeck. Never infer release from an unreachable or disabled backend.
+func (m *Manager) ConfirmReleased(id, device string) error {
+	if device == "" {
+		return errors.New("confirm the exact device ID after checking the engine")
+	}
+	unlock, err := m.Store.BeginRelease(id)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if err := m.finishRelease(id, device, true); err != nil {
+		return err
+	}
+	logx.For("session").Warn("operator confirmed external release", "event", "device.release.confirmed", "session_id", id, "device", device)
+	return nil
+}
+
+func (m *Manager) finishRelease(id, device string, manual bool) error {
+	_, err := m.Store.Update(id, func(x *store.Session) error {
+		// A device can arrive while a close with no device is in flight.
+		if x.State != store.Releasing || x.PendingDevice != device {
+			return errors.New("pending release changed or device ID does not match")
+		}
+		if device != "" {
 			x.Stats[StatReleased] = true
 		}
+		if manual {
+			x.Stats["release_confirmed_locally"] = true
+		}
 		now := time.Now().UTC()
-		x.State, x.Closed, x.PendingDevice, x.AfterRelease = x.AfterRelease, &now, "", ""
+		x.State, x.Closed, x.PendingDevice, x.AfterRelease, x.Worker = x.AfterRelease, &now, "", "", ""
 		x.Stats["lifetime_ms"] = now.Sub(x.Created).Milliseconds()
 		return nil
 	})
@@ -891,17 +975,19 @@ func (m *Manager) Reap(ctx context.Context, maxAge time.Duration) (int, error) {
 		return 0, err
 	}
 	n := m.releaseLeftovers(ctx)
+	var failures []error
 	for _, s := range stale {
 		why := "reaped: stuck in " + string(s.State)
 		if store.WorkerGone(s.Worker) {
 			why = fmt.Sprintf("reaped: the process that was %s it (%s) stopped", map[store.State]string{store.Preparing: "opening", store.Closing: "closing"}[s.State], s.Worker)
 		}
 		if err := m.Down(ctx, store.Actor{Kind: "system", Name: "reaper"}, s.ID, why); err != nil {
-			return n, err
+			failures = append(failures, fmt.Errorf("reap %s: %w", s.ID, err))
+			continue
 		}
 		n++
 	}
-	return n, nil
+	return n, errors.Join(failures...)
 }
 
 // CheckDevices compares live sessions with what their backends report: a ready session whose device stopped becomes
@@ -1288,7 +1374,7 @@ func (m *Manager) RevokeViewer(ctx context.Context, who string, match func(strin
 		if !match(x.Org) || x.Endpoints["device"] == "" {
 			continue
 		}
-		if lv, ok := m.Backends[x.Backend].(backend.LiveViewer); ok {
+		if lv, ok := m.Backends[x.Backend].(backend.LiveViewer); ok && lv.DeviceUI() != "" {
 			errs = append(errs, lv.RevokeLinks(ctx, backend.Device{ID: x.Endpoints["device"]}, linkLabel(x.ID)+"-"+viewerKey(who)))
 		}
 	}

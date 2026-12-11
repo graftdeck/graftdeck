@@ -24,6 +24,7 @@ import (
 // (["nerdctl","exec","-u","lab","xsim","/home/lab/bin/x86sim"]); Shell runs plain commands the same way
 // (["bash","-c"] or ["nerdctl","exec","-u","lab","xsim","bash","-c"]). Workspace is where projects are synced.
 type X86Sim struct {
+	SyncGit           bool
 	Command           []string
 	Shell             []string
 	ShellBin          string // x86sim as Shell finds it (for commands that leave processes behind, see Boot)
@@ -315,6 +316,14 @@ func (x *X86Sim) Release(ctx context.Context, d Device) error {
 	return err
 }
 
+func projectTar(ctx context.Context, parent, base string, syncGit bool) *exec.Cmd {
+	args := []string{"-C", parent, "--exclude", "*.xcodeproj/xcuserdata"}
+	if !syncGit {
+		args = append(args, "--exclude", ".git")
+	}
+	return exec.CommandContext(ctx, "tar", append(args, "-cf", "-", base)...)
+}
+
 // Sync copies the project into <workspace>/<session>/ through the shell (works across a container boundary).
 func (x *X86Sim) Sync(ctx context.Context, sessionID, localDir string) (string, error) {
 	base := filepath.Base(localDir)
@@ -323,7 +332,7 @@ func (x *X86Sim) Sync(ctx context.Context, sessionID, localDir string) (string, 
 		return "", err
 	}
 	dst := filepath.Join(ws, sessionID)
-	tar := exec.CommandContext(ctx, "tar", "-C", filepath.Dir(localDir), "--exclude", "*.xcodeproj/xcuserdata", "--exclude", ".git", "-cf", "-", base)
+	tar := projectTar(ctx, filepath.Dir(localDir), base, x.SyncGit)
 	var tarErr bytes.Buffer
 	tar.Stderr = &tarErr
 	tar.Env = append(os.Environ(), "COPYFILE_DISABLE=1") // macOS tar: no AppleDouble ._ files or xattr headers

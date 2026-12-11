@@ -54,6 +54,7 @@
     }
   },
   "session": {
+    "sync_git": false,
     "default_xcode": "",
     "default_device": "iPhone 17 Pro",
     "cpus": "4",

@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"graftdeck/internal/config"
+	"graftdeck/internal/logx"
 )
 
 // Role is a member's role in an organization. Higher roles include everything lower ones may do.
@@ -167,6 +168,7 @@ const dataVersion = 2
 var (
 	ErrNotFound     = errors.New("not found")
 	ErrExists       = errors.New("already exists")
+	ErrBusy         = errors.New("too many password checks, try again shortly")
 	ErrBadLogin     = errors.New("wrong e-mail or password")
 	ErrExpired      = errors.New("expired")
 	ErrLastOwner    = errors.New("an organization needs at least one owner")
@@ -204,6 +206,8 @@ func OpenWithLimits(path string, legacyTTL time.Duration, checks int) (*Store, e
 		return nil, err
 	}
 	if s.d.Version < dataVersion || needsExpiry(&s.d) {
+		count := 0
+		end := s.Now().Add(s.legacyTTL).UTC()
 		if err := s.write(func(d *Data) error {
 			if d.Version < dataVersion && len(d.Orgs) > 0 {
 				first := d.Orgs[0]
@@ -215,14 +219,23 @@ func OpenWithLimits(path string, legacyTTL time.Duration, checks int) (*Store, e
 				d.LegacyOrg = first.ID
 			}
 			for i := range d.Tokens {
-				s.expireLegacy(&d.Tokens[i])
+				if expireLegacy(&d.Tokens[i], end) {
+					count++
+				}
 			}
 			return nil
 		}); err != nil {
 			return nil, err
 		}
+		warnExpiry(count, end)
 	}
 	return s, nil
+}
+
+func warnExpiry(count int, end time.Time) {
+	if count > 0 {
+		logx.For("identity").Warn("legacy agent tokens now expire, rotate them before this date", "event", "tokens.expiry", "count", count, "expires", end.UTC().Format(time.RFC3339))
+	}
 }
 
 func needsExpiry(d *Data) bool {
@@ -234,11 +247,12 @@ func needsExpiry(d *Data) bool {
 	return false
 }
 
-func (s *Store) expireLegacy(t *Token) {
+func expireLegacy(t *Token, end time.Time) bool {
 	if t.Kind == Agent && t.Expires == nil {
-		end := s.Now().Add(s.legacyTTL)
 		t.Expires = &end
+		return true
 	}
+	return false
 }
 
 func (s *Store) reload() error {
@@ -425,11 +439,22 @@ var dummyHash, _ = HashPassword("graftdeck-no-such-user")
 
 // Authenticate checks an e-mail and password.
 func (s *Store) Authenticate(email, password string) (User, error) {
+	return s.AuthenticateAfter(email, password, nil)
+}
+
+// AuthenticateAfter reserves capacity before charging a rate-limited attempt.
+// The callback runs before any password work, outside the identity lock.
+func (s *Store) AuthenticateAfter(email, password string, admit func() error) (User, error) {
 	select {
 	case s.checks <- struct{}{}:
 		defer func() { <-s.checks }()
 	default:
-		return User{}, errors.New("too many password checks")
+		return User{}, ErrBusy
+	}
+	if admit != nil {
+		if err := admit(); err != nil {
+			return User{}, err
+		}
 	}
 	email = strings.ToLower(strings.TrimSpace(email))
 	var u User
@@ -914,10 +939,26 @@ func (d *Data) role(org, user string) Role {
 	return ""
 }
 
-func (d *Data) canInvite(org, by string, role Role) bool {
+func (d *Data) canInvite(org, by string, role Role, now time.Time) bool {
+	if !role.Valid() {
+		return false
+	}
+	// Local setup-key requests have the stable subject "local". No empty or
+	// unknown subject is a substitute for an issuer.
+	if by == "local" {
+		return true
+	}
+	if id, ok := strings.CutPrefix(by, "token:"); ok && id != "" {
+		for _, t := range d.Tokens {
+			if t.ID == id && t.Org == org && t.Kind == Agent && t.Revoked == nil && (t.Expires == nil || now.Before(*t.Expires)) {
+				return t.Role.AtLeast(Admin) && t.Role.AtLeast(role)
+			}
+		}
+		return false
+	}
 	u := d.user(by)
 	issuer := d.role(org, by)
-	return u != nil && !u.Disabled && role.Valid() && issuer.AtLeast(Admin) && issuer.AtLeast(role)
+	return u != nil && !u.Disabled && (u.InstanceAdmin || issuer.AtLeast(Admin) && issuer.AtLeast(role))
 }
 
 func (d *Data) revokeInvites(org, user string, now time.Time) {
@@ -1058,7 +1099,7 @@ func (s *Store) CreateInvite(org string, role Role, email, note, by string, ttl 
 		if !found {
 			return ErrNotFound
 		}
-		if !d.canInvite(org, by, role) {
+		if !d.canInvite(org, by, role, s.Now()) {
 			return ErrForbidden
 		}
 		now := s.Now()
@@ -1164,7 +1205,7 @@ func (s *Store) AcceptInvite(raw, user string) (Org, Role, error) {
 			if i.Email != "" && i.Email != u.Email {
 				return fmt.Errorf("this invitation is for %s; you are signed in as %s", i.Email, u.Email)
 			}
-			if !d.canInvite(i.Org, i.By, i.Role) {
+			if !d.canInvite(i.Org, i.By, i.Role, now) {
 				return ErrForbidden
 			}
 			role = i.Role
@@ -1431,19 +1472,24 @@ func (s *Store) CreateToken(kind TokenKind, org, user, label string, role Role, 
 
 // ImportToken adds a token whose hash is already known (migration of agent-tokens.json).
 func (s *Store) ImportToken(t Token) error {
-	return s.write(func(d *Data) error {
+	migrated := false
+	err := s.write(func(d *Data) error {
 		for _, x := range d.Tokens {
 			if x.Hash == t.Hash {
 				return nil
 			}
 		}
-		s.expireLegacy(&t)
+		migrated = expireLegacy(&t, s.Now().Add(s.legacyTTL))
 		if t.ID == "" {
 			t.ID = newID("t")
 		}
 		d.Tokens = append(d.Tokens, t)
 		return nil
 	})
+	if err == nil && migrated {
+		warnExpiry(1, *t.Expires)
+	}
+	return err
 }
 
 // Tokens lists an organization's tokens (agent tokens, and personal ones when user is set: only that user's).

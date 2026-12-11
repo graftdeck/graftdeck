@@ -59,6 +59,7 @@ type Config struct {
 	} `json:"versions"`
 
 	Session struct {
+		SyncGit        bool   `json:"sync_git"`       // also send .git to the build machine (trusted sources only)
 		DefaultXcode   string `json:"default_xcode"`  // e.g. "27.2"; empty = newest ready
 		DefaultDevice  string `json:"default_device"` // e.g. "iPhone 17 Pro"
 		CPUs           string `json:"cpus"`           // per-session CPU limit (container --cpus)
@@ -153,7 +154,9 @@ type Config struct {
 		TokenFile string `json:"token_file"` // bearer/cookie token for the panel and the MCP proxy
 		// PublicURL: the panel's address as browsers open it (default http://<listen>); used for the Origin check of
 		// actions and as the only page allowed to frame the device screen.
-		PublicURL string `json:"public_url"`
+		PublicURL        string `json:"public_url"`
+		PublicURLDefault bool   `json:"-"` // derived after file and environment overrides
+		DeviceURLDefault bool   `json:"-"`
 		// DeviceListen: the relay to the backend's device UI (live screen, touch, MCP), e.g. 127.0.0.1:7391; empty
 		// = no relay. DevicePublicURL: its address as browsers open it (default http://<device_listen>).
 		RelayLogPathBytes  int    `json:"relay_log_path_bytes"`
@@ -161,7 +164,7 @@ type Config struct {
 		RelayErrorKeys     int    `json:"relay_error_keys"`
 		PasswordChecks     int    `json:"password_checks"` // password verifications at once
 		StreamRecheck      string `json:"stream_recheck"`  // how often a stream checks the viewer's access
-		ControlTTL         string `json:"control_ttl"`     // lifetime of the panel's live frame
+		ControlTTL         string `json:"control_ttl"`     // lifetime of an interactive panel frame
 		DeviceListen       string `json:"device_listen"`
 		DevicePublicURL    string `json:"device_public_url"`
 		// DeviceViewerPath: where the relay serves Graftdeck's own device viewer (one device's screen and a bar of its
@@ -210,7 +213,7 @@ type Config struct {
 		MaxFiles       int    `json:"max_files"`        // most files an upload may unpack to
 		CloneSizeCheck string `json:"clone_size_check"` // how often to check a growing checkout
 		ChunkIdle      string `json:"chunk_idle"`       // time without a byte from an upload
-		CheckoutBytes  int    `json:"checkout_bytes"`   // checkout size including .git
+		CheckoutBytes  int64  `json:"checkout_bytes"`   // checkout size including .git
 		MaxClones      int    `json:"max_clones"`       // git checkouts at once
 		InspectBytes   int    `json:"inspect_bytes"`    // most bytes read from one project file
 		MaxXipMB       int    `json:"max_xip_mb"`       // largest Xcode .xip the Xcode library takes
@@ -448,7 +451,9 @@ func (c *Config) fillPaths() {
 	def(&c.Paths.Uploads, "uploads")
 	def(&c.Paths.Checkouts, "checkouts")
 	def(&c.Panel.TokenFile, "panel.token")
-	if c.Panel.PublicURL == "" {
+	c.Panel.PublicURLDefault = c.Panel.PublicURL == ""
+	c.Panel.DeviceURLDefault = c.Panel.DevicePublicURL == ""
+	if c.Panel.PublicURLDefault {
 		c.Panel.PublicURL = "http://" + c.Panel.Listen
 	}
 	if c.Panel.DevicePublicURL == "" && c.Panel.DeviceListen != "" {
@@ -494,7 +499,6 @@ func (c Config) Validate() error {
 		"panel.password_checks":            c.Panel.PasswordChecks,
 		"uploads.inspect_bytes":            c.Uploads.InspectBytes,
 		"uploads.max_clones":               c.Uploads.MaxClones,
-		"uploads.checkout_bytes":           c.Uploads.CheckoutBytes,
 		"session.build_tail_bytes":         c.Session.BuildTailBytes, "backend.x86sim.mcp_event_bytes": c.Backend.X86Sim.MCPEventBytes,
 		"agents.client_info_bytes": c.Agents.ClientInfoBytes, "log.max_bytes": c.Log.MaxBytes, "log.keep_files": c.Log.KeepFiles,
 		"panel.relay_log_path_bytes": c.Panel.RelayLogPathBytes, "panel.relay_error_keys": c.Panel.RelayErrorKeys,
@@ -502,6 +506,9 @@ func (c Config) Validate() error {
 		if n <= 0 {
 			errs = append(errs, name+" must be positive")
 		}
+	}
+	if c.Uploads.CheckoutBytes <= 0 {
+		errs = append(errs, "uploads.checkout_bytes must be positive")
 	}
 	if interval, err := time.ParseDuration(c.Panel.RelayErrorInterval); err != nil || interval <= 0 {
 		errs = append(errs, "panel.relay_error_interval must be a positive duration")
@@ -595,13 +602,13 @@ func applyEnv(v reflect.Value, prefix string) error {
 				}
 				fv.SetBool(b)
 			}
-		case reflect.Int:
+		case reflect.Int, reflect.Int64:
 			if s, ok := os.LookupEnv(name); ok {
-				n, err := strconv.Atoi(s)
+				n, err := strconv.ParseInt(s, 10, fv.Type().Bits())
 				if err != nil {
 					return fmt.Errorf("%s=%q: %w", name, s, err)
 				}
-				fv.SetInt(int64(n))
+				fv.SetInt(n)
 			}
 		case reflect.Slice:
 			if s, ok := os.LookupEnv(name); ok && fv.Type().Elem().Kind() == reflect.String {

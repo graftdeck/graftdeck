@@ -55,7 +55,7 @@ func (s *Server) visibleSessions(r *http.Request, all []*store.Session) []map[st
 	out := []map[string]any{}
 	for _, x := range all {
 		org := s.sessionOrg(x.Org)
-		if org != p.Org || !p.CanSession(org, x.Owner, false) {
+		if org != "" && org != p.Org || !p.CanSession(org, x.Owner, false) {
 			continue
 		}
 		b, _ := json.Marshal(x)
@@ -94,13 +94,25 @@ func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
 	}
 	who := actor(r)
 	title := fmt.Sprintf("Open %s on %s", req.Device, nameOr(req.Backend, s.Manager.Default))
-	sess, built, err := s.Manager.PrepareSource(who, req.Backend, backend.Target{Device: req.Device, Runtime: req.Runtime}, req.Git != "" && req.Upload == "", func() (string, *projects.Unpacked, error) {
-		return s.resolveApp(r.Context(), principalOf(r), req.Source)
+	sess, built, err := s.Manager.PrepareSource(who, req.Backend, backend.Target{Device: req.Device, Runtime: req.Runtime}, func(reserve func() error) (string, *projects.Unpacked, error) {
+		return s.Uploads.ResolveForSession(r.Context(), s.CheckoutsDir, who.Org, req.Source, s.projectPath, reserve)
 	})
 	if err != nil {
-		if strings.Contains(err.Error(), "limit") {
+		var admission session.AdmissionError
+		var limit store.LimitError
+		switch {
+		case errors.As(err, &limit):
 			writeError(w, http.StatusConflict, err.Error())
-		} else {
+		case errors.As(err, &admission):
+			s.log.Error("session admission failed", "event", "session.admission", "err", err.Error())
+			msg := "cannot verify or save session records, contact the installation administrator"
+			if principalOf(r).InstanceAdmin {
+				msg = err.Error()
+			}
+			writeError(w, http.StatusInternalServerError, msg)
+		case strings.Contains(err.Error(), "limit"):
+			writeError(w, http.StatusConflict, err.Error())
+		default:
 			badRequest(w, err.Error())
 		}
 		return
@@ -321,7 +333,27 @@ func (s *Server) live(w http.ResponseWriter, r *http.Request) {
 	}
 	share := r.URL.Query().Get("role") == "view"
 	control := !share && p.CanSession(s.sessionOrg(x.Org), x.Owner, true)
-	l, err := s.Manager.PanelLink(ctx, actor(r), r.PathValue("id"), p.Subject(), control, share)
+	query := r.URL.Query()
+	renew, retire := query.Get("renew"), query.Get("retire")
+	if renew != "" && renew != "a" && renew != "b" || retire != "" && retire != "a" && retire != "b" ||
+		share && (renew != "" || retire != "") || renew != "" && retire != "" {
+		badRequest(w, "invalid live frame request")
+		return
+	}
+	if retire != "" {
+		if err := s.Manager.RetireFrame(ctx, x.ID, p.Subject(), retire); err != nil {
+			fail(w, err)
+			return
+		}
+		writeJSON(w, map[string]bool{"ok": true})
+		return
+	}
+	var l backend.LiveLink
+	if renew != "" {
+		l, err = s.Manager.PanelFrame(ctx, actor(r), x.ID, p.Subject(), control, renew)
+	} else {
+		l, err = s.Manager.PanelLink(ctx, actor(r), x.ID, p.Subject(), control, share)
+	}
 	if err != nil {
 		fail(w, err)
 		return
@@ -335,12 +367,13 @@ func (s *Server) live(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "screen access changed")
 		return
 	}
-	u, err := s.viewerURL(l.Path)
+	u, err := s.viewerURL(s.deviceBase(r), l.Path)
 	if err != nil {
 		fail(w, err)
 		return
 	}
-	writeJSON(w, map[string]any{"url": u, "expires": l.Expires, "control": control})
+	writeJSON(w, map[string]any{"url": u, "expires": l.Expires, "ttl_seconds": time.Until(l.Expires).Seconds(),
+		"viewer": s.deviceViewerLink(l.Path) != l.Path, "control": control})
 }
 
 func (s *Server) apps(w http.ResponseWriter, r *http.Request) {

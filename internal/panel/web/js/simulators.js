@@ -158,11 +158,77 @@ const nowStep = s => { const p = (s.progress || []).find(x => x.state === "now")
 const stepsHTML = p => `<div class="steps">${p.filter(s => s.state !== "skipped").map(s => `<div class="step ${s.state}"><span class="n">${s.state === "done" ? ic("check") : s.state === "failed" ? ic("x") : s.state === "now" ? '<span class="spin"></span>' : ""}</span>
   <span>${esc(STEP[s.id] || s.id)}${s.note ? `<span class="faint small" style="display:block;font-weight:400">${esc(s.note)}</span>` : ""}</span><span class="d">${s.ms ? dur(s.ms) : ""}</span></div>`).join("")}</div>`;
 
+// The current screen stays interactive while its successor connects. Only the
+// new frame on the expected relay origin can announce that it is ready.
+function liveScreen(el, id, device) {
+  const path = `/api/sessions/${encodeURIComponent(id)}/live`;
+  let current, pending, slot, renewal, timeout, stopped = false;
+  const wait = $("#simWait", el);
+  const discard = () => {
+    clearTimeout(timeout);
+    window.removeEventListener("message", message);
+    pending?.remove();
+    pending = null;
+  };
+  const retry = error => {
+    discard();
+    if (stopped || !el.isConnected) return;
+    if (!current) wait.textContent = error.message;
+    renewal = setTimeout(open, 3000);
+  };
+  const message = event => {
+    if (pending && event.source === pending.contentWindow && event.origin === new URL(pending.src).origin && event.data === "graftdeck-live") {
+      pending.showScreen();
+    }
+  };
+  async function open() {
+    if (stopped || !el.isConnected) return;
+    const started = performance.now(), next = slot === "a" ? "b" : "a";
+    try {
+      const r = await api(path + (current ? "?renew=" + next : ""), {method: "POST"});
+      if (stopped || !el.isConnected) return;
+      const left = r.ttl_seconds * 1000 - (performance.now() - started);
+      if (!(left > 0)) throw new Error("The live link expired.");
+      const frame = document.createElement("iframe");
+      frame.title = "Screen of " + device;
+      frame.allow = "clipboard-read; clipboard-write; fullscreen";
+      frame.referrerPolicy = "no-referrer";
+      frame.src = r.url + (theme() ? (r.url.includes("?") ? "&" : "?") + "theme=" + encodeURIComponent(theme()) : "");
+      // Keep the same dimensions for the decoder without hiding the outgoing screen.
+      frame.style.cssText = "position:absolute;inset:0;opacity:0;pointer-events:none";
+      frame.inert = true;
+      pending = frame;
+      const renewAt = performance.now() + left * 0.8;
+      frame.showScreen = () => {
+        if (pending !== frame || stopped || !el.isConnected) return;
+        const previous = slot, focused = current && document.activeElement === current;
+        pending = null;
+        discard();
+        frame.inert = false;
+        frame.style.cssText = "";
+        current?.remove();
+        wait.remove();
+        current = frame;
+        slot = next;
+        if (focused) frame.focus({preventScroll: true});
+        if (previous) api(path + "?retire=" + previous, {method: "POST"}).catch(e => toast(e.message, "bad"));
+        renewal = setTimeout(open, Math.max(100, Math.min(2147483647, renewAt - performance.now())));
+      };
+      if (r.viewer) window.addEventListener("message", message);
+      else frame.onload = frame.showScreen; // the engine's own UI has no readiness protocol
+      timeout = setTimeout(() => retry(new Error("Waiting for the live screen…")), Math.min(30000, left));
+      el.appendChild(frame);
+    } catch (e) { retry(e); }
+  }
+  open();
+  return () => { stopped = true; clearTimeout(renewal); discard(); current?.remove(); };
+}
+
 async function simOne(id, tab0) {
   let d = await api("/api/sessions/" + encodeURIComponent(id));
   const TABS = [["activity", "Activity"], ["logs", "Logs"], ["apps", "Apps"], ["files", "Files"], ["info", "Info"], ...(S.info?.allow_exec ? [["shell", "Shell"]] : [])];
-  let tab = TABS.some(t => t[0] === tab0) ? tab0 : "activity", key = "", liveFor = "", renewal;
-  onLeave(() => { liveFor = ""; clearTimeout(renewal); });
+  let tab = TABS.some(t => t[0] === tab0) ? tab0 : "activity", key = "", liveFor = "", stopScreen;
+  onLeave(() => { liveFor = ""; stopScreen?.(); });
   $("#page").innerHTML = `<div id="simHead"></div><div class="simbody"><div class="stagewrap" id="simWrap"><div class="maxbar"><button class="btn sm" id="simUnmax">${ic("shrink")}Exit full screen</button><b class="trunc">${esc(simTitle(d.session))}</b><span class="muted small trunc">${esc(d.session.device)}</span></div><div class="stage" id="simStage"></div></div>
     <div class="simside"><div class="tabs" role="tablist">${TABS.map(([k, l]) => `<button type="button" role="tab" data-tab="${k}">${l}</button>`).join("")}</div><div class="pane" id="simPane"></div></div></div>`;
   document.title = simTitle(d.session) + " · " + (S.info?.name || "Graftdeck");
@@ -196,20 +262,15 @@ async function simOne(id, tab0) {
         : running && prog.length ? `<div class="card" style="position:absolute;right:12px;top:12px;z-index:2;padding:10px 14px;min-width:240px">${stepsHTML(prog)}</div>` : "";
       const frame = id + ":" + d.can_drive;
       if (liveFor !== frame) { // Keep the frame through ordinary polls.
-        clearTimeout(renewal);
-        liveFor = frame; el.innerHTML = `<div id="simNote"></div><div class="center" id="simWait" style="text-align:center"><span class="spin"></span></div>`;
-        try { const r = await api(`/api/sessions/${encodeURIComponent(id)}/live`, {method: "POST"}), th = theme() ? (r.url.includes("?") ? "&" : "?") + "theme=" + encodeURIComponent(theme()) : ""; // the viewer follows the panel's theme
-          if (!el.isConnected || liveFor !== frame || !$("#simWait", el)) return;
-          const left = Date.parse(r.expires) - Date.now();
-          if (!(left > 0)) throw new Error("The live link expired.");
-          renewal = setTimeout(() => { liveFor = ""; stage(); }, left * 0.8);
-          $("#simWait", el).outerHTML = `<iframe title="Screen of ${esc(s.device)}" src="${esc(r.url + th)}" allow="clipboard-read; clipboard-write; fullscreen" referrerpolicy="no-referrer"></iframe>`; }
-        catch (e) { liveFor = ""; if ($("#simWait", el)) $("#simWait", el).innerHTML = `<p class="bad-text">${esc(e.message)}</p>`; }
+        stopScreen?.();
+        liveFor = frame;
+        el.innerHTML = `<div id="simNote"></div><div class="center" id="simWait" style="text-align:center"><span class="spin"></span></div>`;
+        stopScreen = liveScreen(el, id, s.device);
       }
       if ($("#simNote")) $("#simNote").innerHTML = note;
       return;
     }
-    clearTimeout(renewal); liveFor = "";
+    stopScreen?.(); stopScreen = null; liveFor = "";
     if (s.state === "ready") { // an engine without a live screen: a picture that refreshes
       if (!$("#simShot")) { el.innerHTML = `<div class="center" style="max-width:420px;text-align:center"><img id="simShot" alt="Screen" style="max-width:100%;border-radius:18px;border:1px solid var(--line)"><p class="faint small" style="margin-top:10px">This engine has no live screen. The picture refreshes every few seconds.</p></div>`;
         if (d.can_drive) every(8000, async () => { const r = await api(`/api/sessions/${encodeURIComponent(id)}/screenshot`, {method: "POST"}); if ($("#simShot")) $("#simShot").src = `/api/sessions/${encodeURIComponent(id)}/files/screenshots/${encodeURIComponent(r.file)}`; }); }

@@ -72,9 +72,10 @@ func JSON(v any) Content {
 // Caller is who calls: the MCP client's name (from initialize), the transport, and the principal the request was let
 // in as (a user, a token, or this machine) with its organization and role.
 type Caller struct {
-	Client    string
-	Transport string
-	P         identity.Principal
+	PanelURL, DeviceURL string // validated addresses of this request (empty on stdio)
+	Client              string
+	Transport           string
+	P                   identity.Principal
 	// DefaultOrg owns sessions from before organizations existed.
 	DefaultOrg string
 	legacyOrg  func() string
@@ -401,6 +402,7 @@ func (s *Server) HTTP(who func(*http.Request) Caller) http.Handler {
 		used[sid] = time.Now()
 		caller := *c
 		caller.P, caller.DefaultOrg = id.P, id.DefaultOrg
+		caller.PanelURL, caller.DeviceURL = id.PanelURL, id.DeviceURL
 		oldName := caller.Client
 		mu.Unlock()
 		w.Header().Set("Mcp-Session-Id", sid)

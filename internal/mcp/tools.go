@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -114,8 +115,8 @@ func Register(s *Server, d Deps) {
 			if d.Host != nil {
 				out["host"] = d.Host.Read()
 			}
-			if d.PanelURL != "" {
-				out["panel"] = d.PanelURL
+			if base := cmp.Or(c.PanelURL, d.PanelURL); base != "" {
+				out["panel"] = base
 			}
 			return []Content{JSON(out)}, nil
 		}})
@@ -206,23 +207,15 @@ func Register(s *Server, d Deps) {
 			"run":     P("boolean", "build (or, for a built app, install) and run it as soon as the device is up"),
 		}),
 		Run: func(ctx context.Context, c Caller, a map[string]any) ([]Content, error) {
-			// an agent may pick only projects under the projects folder (as the panel); an instance admin (and this
-			// machine's stdio agent) may name any folder
+			// Only an instance admin (including explicitly elevated stdio) may name any folder.
 			serverPath := func(p string) (string, error) { return projectPath(d.ProjectsDir, p, !c.P.InstanceAdmin) }
 			src := projects.Source{Project: Str(a, "project"), Upload: Str(a, "upload"), Git: Str(a, "git"), GitRef: Str(a, "git_ref")}
 			dev := Str(a, "device")
 			if dev == "" {
 				dev = d.DefaultDevice
 			}
-			sess, built, err := m.PrepareSource(who(c), Str(a, "backend"), backend.Target{Device: dev}, src.Git != "" && src.Upload == "", func() (string, *projects.Unpacked, error) {
-				if d.Uploads != nil {
-					return d.Uploads.Resolve(ctx, d.CheckoutsDir, c.sessionOrg(c.P.Org), src, serverPath)
-				}
-				if src.Upload != "" || src.Git != "" {
-					return "", nil, errors.New("uploads and git repositories are not available on this server")
-				}
-				p, err := serverPath(src.Project)
-				return p, nil, err
+			sess, built, err := m.PrepareSource(who(c), Str(a, "backend"), backend.Target{Device: dev}, func(reserve func() error) (string, *projects.Unpacked, error) {
+				return d.Uploads.ResolveForSession(ctx, d.CheckoutsDir, c.sessionOrg(c.P.Org), src, serverPath, reserve)
 			})
 			if err != nil {
 				return nil, err
@@ -251,7 +244,7 @@ func Register(s *Server, d Deps) {
 				if err != nil {
 					return nil, err
 				}
-				url := d.PanelURL + "/api/uploads/" + u.ID
+				url := cmp.Or(c.PanelURL, d.PanelURL) + "/api/uploads/" + u.ID
 				return []Content{JSON(map[string]any{"upload": u.ID, "url": url, "max_chunk_bytes": 64 << 20,
 					"example": "curl -X PUT --data-binary @" + u.Name + " -H 'Upload-Offset: 0' -H 'Authorization: Bearer $TOKEN' " + url})}, nil
 			}})
@@ -405,21 +398,22 @@ func Register(s *Server, d Deps) {
 			if err != nil {
 				return nil, err
 			}
-			if d.DevicePublicURL == "" {
+			base := cmp.Or(c.DeviceURL, d.DevicePublicURL)
+			if base == "" {
 				return nil, errors.New("no relay to the device UI is configured (panel.device_listen)")
 			}
 			l, err := m.LiveLink(ctx, who(c), id, c.P.Subject(), true)
 			if err != nil {
 				return nil, err
 			}
-			if _, err := backend.RelayURL(d.DevicePublicURL, l.Path); err != nil {
+			if _, err := backend.RelayURL(base, l.Path); err != nil {
 				return nil, err
 			}
 			path := l.Path // the screen alone in Graftdeck's viewer, as the panel shows it, when the relay serves one
 			if v, ok := relay.ViewerLink(d.DeviceViewerPath, l.Path); ok {
 				path = v
 			}
-			u, err := backend.RelayURL(d.DevicePublicURL, path)
+			u, err := backend.RelayURL(base, path)
 			if err != nil {
 				return nil, err
 			}
@@ -785,7 +779,10 @@ func projectPath(root, p string, confine bool) (string, error) {
 	if p == "" {
 		return "", nil
 	}
-	if !confine && filepath.IsAbs(p) {
+	if !confine {
+		if !filepath.IsAbs(p) {
+			p = filepath.Join(root, p)
+		}
 		return filepath.EvalSymlinks(p)
 	}
 	return projects.ServerPath(root, p)

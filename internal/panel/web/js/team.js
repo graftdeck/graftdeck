@@ -10,7 +10,7 @@ const rolesFor = () => ROLES.filter(r => r[0] !== "owner" || can("org") || can("
 function invitePerson({teams = null, done = null} = {}) {
   const admin = !!teams;
   formDialog({title: admin ? "Add a person" : "Invite to " + (S.me.org?.name || "the team"), ok: "Create link",
-    body: field("E-mail", `<input class="input" name="email" type="email" ${admin ? "required" : ""} placeholder="name@example.com" autocomplete="off">`, admin ? "" : "Optional. With an address, only that person can use the link.") +
+    body: `<p class="muted small" style="margin-bottom:12px">Invitation links open at <code>${esc(S.me.panel_url)}</code></p>` + field("E-mail", `<input class="input" name="email" type="email" ${admin ? "required" : ""} placeholder="name@example.com" autocomplete="off">`, admin ? "" : "Optional. With an address, only that person can use the link.") +
       (admin ? field("Name", `<input class="input" name="name" autocomplete="off">`) : "") +
       (admin && teams.length > 1 ? field("Team", `<select class="input" name="org">${teams.map(o => `<option value="${esc(o.id)}" ${o.id === S.me.org?.id ? "selected" : ""}>${esc(o.name)}</option>`).join("")}</select>`) : "") +
       `<div class="field"><span>Role</span>${choices("role", rolesFor(), "developer", true)}</div>` +

@@ -391,7 +391,10 @@ func cmdTimeline(cfg config.Config, args []string) error {
 }
 
 func cmdDown(cfg config.Config, args []string) error {
-	id, fs, err := sessionArgs("down", args, nil)
+	var confirmed string
+	id, fs, err := sessionArgs("down", args, func(fs *flag.FlagSet) {
+		fs.StringVar(&confirmed, "confirm-released", "", "exact device ID after manual cleanup of a pending release")
+	})
 	if err != nil {
 		return err
 	}
@@ -401,5 +404,8 @@ func cmdDown(cfg config.Config, args []string) error {
 	}
 	ctx, cancel := ctxFor(15 * time.Minute)
 	defer cancel()
+	if confirmed != "" {
+		return m.ConfirmReleased(id, confirmed)
+	}
 	return m.Down(ctx, parseActor(actorFlag(fs)), id, "down")
 }

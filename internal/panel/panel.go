@@ -74,8 +74,10 @@ type Server struct {
 	ProjectsDir string // projects a new session can pick (and the only place the panel lets it pick from)
 	DefaultDev  string // default device model of a new session
 
-	PublicURL       string // the panel's origin as browsers open it
-	DevicePublicURL string // the device UI relay as browsers open it ("" = no relay)
+	Listen                             string
+	PublicURLDefault, DeviceURLDefault bool
+	PublicURL                          string // the panel's origin as browsers open it
+	DevicePublicURL                    string // the device UI relay as browsers open it ("" = no relay)
 	// DeviceViewerPath: where the relay serves Graftdeck's own device viewer ("" = a live screen opens the device
 	// server's own page).
 	DeviceViewerPath string
@@ -139,7 +141,7 @@ func (s *Server) Handler() http.Handler {
 	index = assetRef.ReplaceAll(index, []byte(`$1$2?v=`+stamp+`"`))
 	mux.Handle("GET /", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-cache")
-		s.pageHeaders(w)
+		s.pageHeaders(w, r)
 		if r.URL.Path == "/" || r.URL.Path == "/index.html" {
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			_, _ = w.Write(index)
@@ -285,14 +287,17 @@ func (s *Server) Handler() http.Handler {
 // pageHeaders go out with the page and its files. Scripts and styles come only from this server (so text that
 // reaches the page from an app's log, a file name or a device cannot run as script), frames only from the device
 // relay, and the page itself is never shown inside another site's frame.
-func (s *Server) pageHeaders(w http.ResponseWriter) {
-	frames := "'self'"
-	if u, err := url.Parse(s.DevicePublicURL); err == nil && u.Host != "" {
+func (s *Server) pageHeaders(w http.ResponseWriter, r *http.Request) {
+	frames, connect := "'self'", "'self'"
+	if u, err := url.Parse(s.deviceBase(r)); err == nil && u.Host != "" {
 		frames += " " + u.Scheme + "://" + u.Host
+		if s.localAliases() && s.DeviceURLDefault && loopback(u.Hostname()) {
+			connect = frames
+		}
 	}
 	h := w.Header()
 	h.Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; "+
-		"media-src 'self' blob:; connect-src 'self'; frame-src "+frames+"; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'")
+		"media-src 'self' blob:; connect-src "+connect+"; frame-src "+frames+"; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'")
 	h.Set("X-Frame-Options", "DENY")
 	h.Set("Referrer-Policy", "no-referrer")
 }
@@ -304,8 +309,15 @@ func (s *Server) access(h http.Handler) http.Handler {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		if len(r.CookiesNamed(s.cookieFor(r))) > 1 {
 			s.clearSessionCookie(w, r)
-			writeError(w, http.StatusUnauthorized, "sign in first")
-			return
+			// Public recovery routes never authenticate either conflicting cookie.
+			switch r.URL.Path {
+			case "/api/auth/state", "/api/auth/login", "/api/auth/logout":
+			default:
+				if strings.HasPrefix(r.URL.Path, "/api/") {
+					writeError(w, http.StatusUnauthorized, "conflicting session cookies, clear cookies for this site and its parent domain")
+					return
+				}
+			}
 		}
 		start := time.Now()
 		rw := &statusWriter{ResponseWriter: w, code: 200}
@@ -349,7 +361,7 @@ func (s *Server) mcpAuth(next http.HandlerFunc) http.HandlerFunc {
 			s.challenge401(w, r, msg)
 			return
 		}
-		c := mcp.Caller{P: p, DefaultOrg: s.Identity.LegacyOrg()}
+		c := mcp.Caller{P: p, DefaultOrg: s.Identity.LegacyOrg(), PanelURL: s.base(r), DeviceURL: s.deviceBase(r)}
 		next(w, r.WithContext(context.WithValue(r.Context(), identityKey{}, c)))
 	}
 }

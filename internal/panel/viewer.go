@@ -20,9 +20,9 @@ func (s *Server) deviceViewerLink(linkPath string) string {
 	return linkPath
 }
 
-func (s *Server) viewerURL(path string) (string, error) {
-	if _, err := backend.RelayURL(s.DevicePublicURL, path); err != nil {
+func (s *Server) viewerURL(base, path string) (string, error) {
+	if _, err := backend.RelayURL(base, path); err != nil {
 		return "", err
 	}
-	return backend.RelayURL(s.DevicePublicURL, s.deviceViewerLink(path))
+	return backend.RelayURL(base, s.deviceViewerLink(path))
 }

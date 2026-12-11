@@ -294,7 +294,11 @@ async function boot() {
   let st; try { st = await api("/api/auth/state"); } catch (e) { $("#auth").hidden = false; $("#auth").innerHTML = `<div class="auth-card card"><h1>Graftdeck is not answering</h1><p class="lead">${esc(e.message)}</p></div>`; return; }
   S.name = st.name;
   if (st.setup_needed) return showAuth("setup");
-  if (!st.signed_in) return showAuth("login");
+  if (!st.signed_in) {
+    showAuth("login");
+    if (st.cookie_conflict) authErr("Conflicting sign-in cookies. If this repeats, clear cookies for this site and its parent domain, then sign in again.");
+    return;
+  }
   try { await loadMe(); } catch (e) { return showAuth("login"); }
   await refreshInfo();
   if (!location.hash || ["#/login", "#/setup", "#/"].includes(location.hash.split("?")[0])) history.replaceState(null, "", location.pathname + "#/simulators");

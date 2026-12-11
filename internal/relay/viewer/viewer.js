@@ -37,6 +37,12 @@
     document.body.dataset.screen = state;
     bar.querySelectorAll("button").forEach(b => { b.disabled = state !== "live"; });
     if (state !== "live") closeType();
+    else if (window.parent !== window) {
+      // No link data crosses origins. Let the panel keep its old frame until this one is live.
+      requestAnimationFrame(() => {
+        if (screen === "live") window.parent.postMessage("graftdeck-live", "*");
+      });
+    }
   }
 
   // who the link is: null when the device server refuses it

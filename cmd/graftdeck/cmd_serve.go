@@ -68,12 +68,13 @@ func cmdServe(cfg config.Config, _ []string) error {
 		KeepUploads: time.Duration(cfg.Uploads.KeepDays) * 24 * time.Hour, MaxXipBytes: int64(cfg.Uploads.MaxXipMB) << 20,
 		MaxTokenDays: cfg.Agents.MaxTTLDays, OAuthAccessTTL: config.Dur(cfg.Agents.OAuthAccess), TrustedProxies: proxyNets(cfg.Panel.TrustedProxies),
 		XcodesDir: cfg.Paths.Xcodes, CacheDir: cfg.Paths.Cache, ProjectsDir: cfg.Paths.Projects, DefaultDev: cfg.Session.DefaultDevice,
+		Listen: cfg.Panel.Listen, PublicURLDefault: cfg.Panel.PublicURLDefault, DeviceURLDefault: cfg.Panel.DeviceURLDefault,
 		PublicURL: cfg.Panel.PublicURL, DevicePublicURL: cfg.Panel.DevicePublicURL, AllowExec: cfg.Panel.AllowExec,
 		Refresh: config.Dur(cfg.Panel.Refresh), HealthEvery: config.Dur(cfg.Panel.HealthEvery), EngineTimeout: config.Dur(cfg.Panel.EngineTimeout), PretranslationStall: config.Dur(cfg.Panel.PretranslationStall), HostedTimeout: config.Dur(cfg.Panel.HostedTimeout), ConfigFile: cfgFile, ConfigJSON: func() any { return cfg }, Restart: restart,
 		X86SimListen: cfg.Backend.X86Sim.Serve.Listen,
 		Host:         host, CheckEvery: config.Dur(cfg.Session.DeviceCheck), MCP: ms.HTTP(panel.MCPIdentity), MCPServer: ms,
 		Extra: map[string]string{"home": cfg.Paths.Home, "config": cfgFile, "projects": cfg.Paths.Projects, "xcodes": cfg.Paths.Xcodes,
-			"sessions": cfg.Paths.Sessions, "logs": cfg.Paths.Logs, "mcp": cfg.Panel.PublicURL + "/mcp"}}
+			"sessions": cfg.Paths.Sessions, "logs": cfg.Paths.Logs}}
 
 	m.Admit = func(a store.Actor) error { return srv.AdmitSession(a.Org) }
 	if !ids.NeedsSetup() {
@@ -110,7 +111,7 @@ func cmdServe(cfg config.Config, _ []string) error {
 			}
 			// the relay also serves Graftdeck's own device viewer, and the panel's live screens open it
 			viewer := relay.Viewer{Path: cfg.Panel.DeviceViewerPath, Timeout: config.Dur(cfg.Panel.DeviceViewerTimeout)}
-			servers = append(servers, &http.Server{Addr: cfg.Panel.DeviceListen, Handler: relay.New(u, []string{cfg.Panel.PublicURL, "http://" + cfg.Panel.Listen}, relay.WithViewer(viewer), relay.WithErrorLog(cfg.Panel.RelayLogPathBytes, cfg.Panel.RelayErrorKeys, config.Dur(cfg.Panel.RelayErrorInterval))),
+			servers = append(servers, &http.Server{Addr: cfg.Panel.DeviceListen, Handler: relay.New(u, srv.FrameAncestors(), relay.WithViewer(viewer), relay.WithErrorLog(cfg.Panel.RelayLogPathBytes, cfg.Panel.RelayErrorKeys, config.Dur(cfg.Panel.RelayErrorInterval))),
 				ReadHeaderTimeout: 10 * time.Second})
 			srv.SetDeviceViewer(viewer.Path)
 			l.Info("relay", "event", "relay.start", "listen", cfg.Panel.DeviceListen, "target", target)
@@ -193,7 +194,7 @@ func openIdentity(cfg config.Config) (*identity.Store, error) {
 func newUploads(cfg config.Config) *projects.Store {
 	return &projects.Store{Root: cfg.Paths.Uploads, Limits: projects.Limits{MaxUpload: int64(cfg.Uploads.MaxMB) << 20,
 		MaxUnpacked: int64(cfg.Uploads.MaxUnpackedMB) << 20, MaxFiles: cfg.Uploads.MaxFiles, InspectBytes: int64(cfg.Uploads.InspectBytes),
-		MaxClones: cfg.Uploads.MaxClones, CheckoutBytes: int64(cfg.Uploads.CheckoutBytes), CloneSizeCheck: config.Dur(cfg.Uploads.CloneSizeCheck)}}
+		MaxClones: cfg.Uploads.MaxClones, CheckoutBytes: cfg.Uploads.CheckoutBytes, CloneSizeCheck: config.Dur(cfg.Uploads.CloneSizeCheck)}}
 }
 
 // proxyNets reads panel.trusted_proxies (IPs or CIDRs); a bad entry is skipped with a warning.

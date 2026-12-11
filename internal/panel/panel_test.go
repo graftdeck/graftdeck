@@ -1040,7 +1040,7 @@ func TestMCPSignInWithOAuth(t *testing.T) {
 }
 
 // Every route called with an agent token and with the setup key answers without a server error (no handler assumes a
-// signed-in browser user), and links made through another address carry that address.
+// signed-in browser user), and links use the configured public address.
 func TestEveryRouteWithTokensAndLinksFollowTheAddress(t *testing.T) {
 	e := newEnv(t)
 	sess, _ := e.m.Up(context.Background(), store.Actor{Kind: "human", Name: "Owner", Org: e.org, Owner: "user:x"}, "", backend.Target{}, "")
@@ -1070,7 +1070,7 @@ func TestEveryRouteWithTokensAndLinksFollowTheAddress(t *testing.T) {
 			}
 		}
 	}
-	// an invitation made through another address of the panel (a private network) carries that address
+	// An unserved Host cannot change the invitation link, even with a matching Origin.
 	req, _ := http.NewRequest("POST", e.srv.URL+"/api/org/invites", strings.NewReader(`{"role":"viewer"}`))
 	req.Host = "100.64.0.7:7390"
 	req.AddCookie(e.owner)
@@ -1081,7 +1081,7 @@ func TestEveryRouteWithTokensAndLinksFollowTheAddress(t *testing.T) {
 	}
 	b, _ = io.ReadAll(resp.Body)
 	resp.Body.Close()
-	if resp.StatusCode != 200 || !strings.Contains(string(b), `"url":"http://100.64.0.7:7390/#/invite/gdi_`) {
+	if resp.StatusCode != 200 || !strings.Contains(string(b), `"url":"`+e.s.PublicURL+`/#/invite/gdi_`) {
 		t.Fatalf("invite through another address: %d %s", resp.StatusCode, b)
 	}
 	// tokens last at most agents.max_ttl_days

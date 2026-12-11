@@ -354,7 +354,7 @@ func (s *Server) audit(r *http.Request, p identity.Principal, org, action, targe
 
 func (s *Server) authState(w http.ResponseWriter, r *http.Request) {
 	p, _, _ := s.resolve(r)
-	out := map[string]any{"name": s.Name, "version": s.Version, "setup_needed": s.Identity.NeedsSetup(), "signed_in": p.Kind == "user"}
+	out := map[string]any{"cookie_conflict": len(r.CookiesNamed(s.cookieFor(r))) > 1, "name": s.Name, "version": s.Version, "setup_needed": s.Identity.NeedsSetup(), "signed_in": p.Kind == "user"}
 	writeJSON(w, out)
 }
 
@@ -407,6 +407,25 @@ func tooMany(w http.ResponseWriter, d time.Duration) {
 	writeError(w, http.StatusTooManyRequests, fmt.Sprintf("too many tries: wait %s", d.Round(time.Second)))
 }
 
+// checkPassword writes the retry response itself for capacity and throttle refusals.
+func (s *Server) checkPassword(w http.ResponseWriter, email, password string, keys ...string) (identity.User, error) {
+	var wait time.Duration
+	u, err := s.Identity.AuthenticateAfter(email, password, func() error {
+		wait = s.limits.attempt(keys...)
+		if wait > 0 {
+			return identity.ErrBusy
+		}
+		return nil
+	})
+	if wait > 0 {
+		tooMany(w, wait)
+	} else if errors.Is(err, identity.ErrBusy) {
+		w.Header().Set("Retry-After", "1")
+		writeError(w, http.StatusServiceUnavailable, err.Error())
+	}
+	return u, err
+}
+
 func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Email    string `json:"email"`
@@ -422,11 +441,10 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	keys := []string{"ip:" + ip, "email:" + email}
-	if d := s.limits.attempt(keys...); d > 0 {
-		tooMany(w, d)
+	u, err := s.checkPassword(w, email, req.Password, keys...)
+	if errors.Is(err, identity.ErrBusy) {
 		return
 	}
-	u, err := s.Identity.Authenticate(email, req.Password)
 	if err != nil {
 		s.audit(r, identity.Principal{}, "", "login.failed", email, nil)
 		s.log.Info("sign-in refused", "event", "auth.login_failed", "ip", ip)
@@ -449,8 +467,8 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
-	if c, err := r.Cookie(s.cookieFor(r)); err == nil {
-		_ = s.Identity.EndSession(c.Value)
+	if cookies := r.CookiesNamed(s.cookieFor(r)); len(cookies) == 1 {
+		_ = s.Identity.EndSession(cookies[0].Value)
 	}
 	s.clearSessionCookie(w, r)
 	writeJSON(w, map[string]any{"ok": true})
@@ -637,6 +655,8 @@ func (s *Server) streamContext(r *http.Request) (context.Context, context.Cancel
 	if interval <= 0 {
 		interval = config.Dur(config.DefaultStreamRecheck)
 	}
+	// The handler may return as a tick fires. Recheck only a private request.
+	r = r.Clone(ctx)
 	go func() {
 		defer cancel()
 		ticker := time.NewTicker(interval)
@@ -647,7 +667,7 @@ func (s *Server) streamContext(r *http.Request) (context.Context, context.Cancel
 				return
 			case <-ticker.C:
 				now, _, err := s.resolve(r)
-				if err != nil || now.Subject() != p.Subject() || now.Org != p.Org {
+				if err != nil || now.Subject() != p.Subject() {
 					return
 				}
 				x, err := s.Manager.Store.Get(r.PathValue("id"))

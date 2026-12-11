@@ -245,3 +245,76 @@ func TestCheckoutLimits(t *testing.T) {
 		t.Fatalf("capacity ignored: %v", err)
 	}
 }
+
+func TestDanglingInternalArchiveLinks(t *testing.T) {
+	for _, kind := range []string{"zip", "tar"} {
+		file := archive(t, kind, []entry{{name: "src/X.xcodeproj/project.pbxproj", body: "x"}, {name: "src/Pods/generated", link: "../.build/next"}})
+		dst := t.TempDir()
+		if err := extract(file, file, dst, DefaultLimits); err != nil {
+			t.Fatal(kind, err)
+		}
+		if got, err := os.Readlink(filepath.Join(dst, "src/Pods/generated")); err != nil || got != "../.build/next" {
+			t.Fatal(got, err)
+		}
+		file = archive(t, kind, []entry{{name: "a", link: "b"}, {name: "b", link: "a"}})
+		if err := extract(file, file, t.TempDir(), DefaultLimits); err == nil {
+			t.Fatal("cycle accepted")
+		}
+	}
+}
+
+func TestCanceledChunkWaiter(t *testing.T) {
+	s := &Store{Root: t.TempDir()}
+	u, err := s.Start("o", "u", "app", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unlock, _ := s.lock(t.Context(), u.ID)
+	defer unlock()
+	ctx, cancel := context.WithTimeout(t.Context(), 25*time.Millisecond)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { _, err := s.AppendContext(ctx, "o", u.ID, 0, strings.NewReader("x")); done <- err }()
+	select {
+	case err := <-done:
+		if err != context.DeadlineExceeded {
+			t.Fatalf("canceled retry: %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("retry still queued")
+	}
+}
+
+func TestCloneWaitsBeforeReservation(t *testing.T) {
+	fakeGit(t)
+	root := t.TempDir()
+	s := &Store{Limits: Limits{MaxClones: 1}}
+	s.cloneOnce.Do(func() { s.clones = make(chan struct{}, 1) })
+	s.clones <- struct{}{}
+	called := make(chan struct{}, 1)
+	resolve := func(ctx context.Context, repo string) error {
+		_, _, err := s.ResolveForSession(ctx, root, "o", Source{Git: repo}, nil, func() error { called <- struct{}{}; return nil })
+		return err
+	}
+	if err := resolve(t.Context(), "file:///wrong"); err == nil {
+		t.Fatal("accepted invalid repository")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 25*time.Millisecond)
+	defer cancel()
+	if err := resolve(ctx, "https://example.org/app"); err != context.DeadlineExceeded || len(called) != 0 {
+		t.Fatal("reserved for invalid or canceled clone", err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- resolve(t.Context(), "https://example.org/app") }()
+	select {
+	case err := <-done:
+		t.Fatal("did not wait", err)
+	case <-called:
+		t.Fatal("reserved while queued")
+	case <-time.After(25 * time.Millisecond):
+	}
+	<-s.clones
+	if err := <-done; err != nil || len(called) != 1 {
+		t.Fatal("clone never admitted", err)
+	}
+}

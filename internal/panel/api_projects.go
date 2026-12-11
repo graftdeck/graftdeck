@@ -1,7 +1,6 @@
 package panel
 
 import (
-	"context"
 	"errors"
 	"io"
 	"net/http"
@@ -93,12 +92,6 @@ func (s *Server) uploadChunk(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, u)
 }
 
-// resolveApp turns a source into a project folder for the session, and the built app in it if it is one. An upload
-// is its organization's: any member who may open sessions runs it.
-func (s *Server) resolveApp(ctx context.Context, p identity.Principal, src projects.Source) (string, *projects.Unpacked, error) {
-	return s.Uploads.Resolve(ctx, s.CheckoutsDir, p.Org, src, s.projectPath)
-}
-
 // appSources says which sources the Run dialog offers here.
 func (s *Server) appSources(projectsAvail bool) []map[string]string {
 	out := []map[string]string{{"id": "upload", "label": "Upload", "hint": "a project as .zip, or a built .app (zipped) or .ipa"}}
@@ -186,5 +179,5 @@ func (s *Server) appendChunk(w http.ResponseWriter, r *http.Request, uploads *pr
 	ctl := http.NewResponseController(w)
 	defer ctl.SetReadDeadline(time.Time{})
 	body := &chunkReader{body: http.MaxBytesReader(w, r.Body, maxChunk), controller: ctl, idle: idle}
-	return uploads.Append(org, r.PathValue("uid"), off, body)
+	return uploads.AppendContext(r.Context(), org, r.PathValue("uid"), off, body)
 }

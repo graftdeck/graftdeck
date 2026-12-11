@@ -117,27 +117,42 @@ func (s *Store) Create(x *Session) error {
 	if !ValidID(x.ID) {
 		return fmt.Errorf("session id %q: not a valid id", x.ID)
 	}
-	for {
-		d := s.Dir(x.ID)
-		if err := os.Mkdir(d, 0700); errors.Is(err, os.ErrExist) {
-			x.ID = NewID()
-			continue
-		} else if err != nil {
+	// Assemble privately so neither a reader nor a crash can expose half a record.
+	d, err := os.MkdirTemp(s.Root, ".creating-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(d)
+	for _, sub := range []string{"logs", "terminal", "screenshots"} {
+		if err := os.Mkdir(filepath.Join(d, sub), 0700); err != nil {
 			return err
 		}
-		for _, sub := range []string{"logs", "terminal", "screenshots"} {
-			if err := os.Mkdir(filepath.Join(d, sub), 0700); err != nil {
-				_ = os.RemoveAll(d)
-				return err
-			}
+	}
+	for {
+		dst := s.Dir(x.ID)
+		if _, err := os.Lstat(dst); err == nil {
+			x.ID = NewID()
+			continue
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return err
 		}
-		if err := s.Save(x); err != nil {
-			_ = os.RemoveAll(d)
+		if err := saveRecord(d, x); err != nil {
+			return err
+		}
+		if err := os.Rename(d, dst); err != nil {
+			if _, statErr := os.Lstat(dst); statErr == nil {
+				x.ID = NewID()
+				continue
+			}
 			return err
 		}
 		return nil
 	}
 }
+
+type LimitError string
+
+func (e LimitError) Error() string { return string(e) }
 
 // Reserve counts and creates under one lock across the panel, CLI and MCP.
 func (s *Store) Reserve(x *Session, max int, admit func(Actor) error) error {
@@ -152,7 +167,7 @@ func (s *Store) Reserve(x *Session, max int, admit func(Actor) error) error {
 			return err
 		}
 		if len(live) >= max {
-			return fmt.Errorf("installation limit of %d live sessions reached", max)
+			return LimitError(fmt.Sprintf("installation limit of %d live sessions reached", max))
 		}
 	}
 	if admit != nil {
@@ -168,11 +183,15 @@ func (s *Store) Save(x *Session) error {
 	if !ValidID(x.ID) {
 		return fmt.Errorf("session id %q: not a valid id", x.ID)
 	}
+	return saveRecord(s.Dir(x.ID), x)
+}
+
+func saveRecord(dir string, x *Session) error {
 	b, err := json.MarshalIndent(x, "", "  ")
 	if err != nil {
 		return err
 	}
-	p := filepath.Join(s.Dir(x.ID), "session.json")
+	p := filepath.Join(dir, "session.json")
 	tmp := p + ".tmp"
 	if err := os.WriteFile(tmp, b, 0o600); err != nil {
 		return err
@@ -270,12 +289,12 @@ func (s *Store) list(liveOnly, strict bool) ([]*Session, error) {
 	}
 	var out []*Session
 	for _, e := range ents {
-		if !e.IsDir() {
+		if !e.IsDir() || !ValidID(e.Name()) {
 			continue
 		}
 		x, err := s.Get(e.Name())
 		if err != nil && strict {
-			return nil, err
+			return nil, fmt.Errorf("cannot verify session directory %q for admission: %w", e.Name(), err)
 		}
 		if err != nil {
 			continue
@@ -350,4 +369,17 @@ func (s *Store) Begin(id, op string) (func(), error) {
 	}
 	_ = os.WriteFile(p+".info", []byte(fmt.Sprintf("%s (pid %d) since %s", op, os.Getpid(), time.Now().UTC().Format(time.RFC3339))), 0o600)
 	return func() { _ = os.Remove(p + ".info"); unlock() }, nil
+}
+
+// BeginRelease excludes a second engine release across processes without blocking
+// record updates or waiting for a stuck build to give up its operation lock.
+func (s *Store) BeginRelease(id string) (func(), error) {
+	if !ValidID(id) {
+		return nil, errNoSession(id)
+	}
+	unlock, err := lockFile(filepath.Join(s.Dir(id), ".release.lock"), false)
+	if errors.Is(err, errLocked) {
+		return nil, ErrBusy{ID: id, Holder: "release"}
+	}
+	return unlock, err
 }

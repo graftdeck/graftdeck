@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"graftdeck/internal/backend"
 	"graftdeck/internal/config"
 	"graftdeck/internal/store"
 )
@@ -210,6 +211,52 @@ func TestInstallSecurityGuidance(t *testing.T) {
 	for _, topic := range []string{"OS account", "backend.x86sim.command", "backend.x86sim.shell", "cookies", "hostname", "backend.x86sim.serve.url", "loopback", "authenticated"} {
 		if !strings.Contains(section, topic) {
 			t.Errorf("Security section is missing %q", topic)
+		}
+	}
+}
+
+func TestLocalReleaseConfirmation(t *testing.T) {
+	cfg := config.Default()
+	cfg.Paths.Sessions = t.TempDir()
+	st, _ := store.New(cfg.Paths.Sessions)
+	x := &store.Session{ID: "s", State: store.Releasing, AfterRelease: store.Closed, Backend: "removed", PendingDevice: "gone"}
+	if err := st.Create(x); err != nil {
+		t.Fatal(err)
+	}
+	if err := cmdDown(cfg, []string{"s", "--confirm-released", "other"}); err == nil {
+		t.Error("accepted wrong device")
+	}
+	if err := cmdDown(cfg, []string{"s", "--confirm-released", "gone"}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := st.Get("s")
+	if err != nil || got.State.Live() || got.PendingDevice != "" || got.Stats["release_confirmed_locally"] != true {
+		t.Fatal(got, err)
+	}
+	if err := cmdDown(cfg, []string{"s", "--confirm-released", "gone"}); err == nil {
+		t.Error("confirmed twice")
+	}
+}
+
+func TestSyncGitWiring(t *testing.T) {
+	cfg, err := config.Parse([]byte(`{"session":{"sync_git":true}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, kind := range []string{"xnulinux", "x86sim"} {
+		b, err := newBackend(cfg, kind)
+		if err != nil {
+			t.Fatal(err)
+		}
+		switch v := b.(type) {
+		case *backend.X86Sim:
+			if !v.SyncGit {
+				t.Fatal(kind)
+			}
+		case *backend.XNULinux:
+			if !v.SyncGit {
+				t.Fatal(kind)
+			}
 		}
 	}
 }

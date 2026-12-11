@@ -336,3 +336,32 @@ func TestSessionOpenConfinesTokenAgentsToTheProjectsFolder(t *testing.T) {
 	json.Unmarshal([]byte(txt), &opened)
 	waitReady(t, m, opened["session"].(string)) // its start runs in the background; let it finish before cleanup
 }
+
+func TestProjectPathByAuthority(t *testing.T) {
+	root := t.TempDir()
+	outside := t.TempDir()
+	if err := os.Symlink(outside, filepath.Join(root, "external")); err != nil {
+		t.Fatal(err)
+	}
+	real, _ := filepath.EvalSymlinks(outside)
+	rel, _ := filepath.Rel(root, outside)
+	for _, p := range []string{"external", rel} {
+		if got, err := projectPath(root, p, false); err != nil || got != real {
+			t.Errorf("unconfined %s: %s %v", p, got, err)
+		}
+		if _, err := projectPath(root, p, true); err == nil {
+			t.Error("outside project accepted")
+		}
+	}
+	if _, err := projectPath(root, "typo", true); err == nil || !strings.Contains(err.Error(), "does not exist") {
+		t.Error(err)
+	}
+}
+
+func TestUnavailableGitLeavesNoSession(t *testing.T) {
+	s, m, _ := newServer(t)
+	_, failed := toolText(t, call(t, s, local("owner"), "tools/call", map[string]any{"name": "session_open", "arguments": map[string]string{"git": "https://example.org/app"}}))
+	if all, err := m.Store.List(false); err != nil || !failed || len(all) != 0 {
+		t.Fatal(failed, all, err)
+	}
+}

@@ -20,6 +20,7 @@ func newBackend(cfg config.Config, kind string) (backend.Backend, error) {
 	case "xnulinux":
 		x := cfg.Backend.XNULinux
 		b := backend.NewXNULinux(x.Host, x.User, x.KeyFile, x.Jump, x.Workspace)
+		b.SyncGit = cfg.Session.SyncGit
 		b.SSHOpts = x.SSHOptions
 		b.MaxFrameBytes, b.InputCleanup = int64(x.MaxFrameBytes), config.Dur(x.InputCleanup)
 		b.LinuxHost, b.ConfFile, b.ToolsDir, b.Service = x.LinuxHost, x.ConfFile, x.ToolsDir, x.Service
@@ -38,6 +39,7 @@ func newBackend(cfg config.Config, kind string) (backend.Backend, error) {
 			return nil, fmt.Errorf("backend.x86sim.boot_wait: %w", err)
 		}
 		b := backend.NewX86Sim(x.Command, x.Shell, x.Workspace, wait)
+		b.SyncGit = cfg.Session.SyncGit
 		b.BootOffGrace = config.Dur(x.BootOffGrace)
 		b.ShellBin = x.ShellBin
 		b.BuildTailBytes, b.MCPEventBytes = cfg.Session.BuildTailBytes, x.MCPEventBytes

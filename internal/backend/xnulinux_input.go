@@ -365,7 +365,13 @@ func (x *XNULinux) HostedInput(ctx context.Context, events []InputEvent) error {
 		return fmt.Errorf("linux host: %w", err)
 	}
 	finish := func(cause error) error {
-		timer := time.AfterFunc(x.InputCleanup, stop)
+		// A normal EOF may take longer to drain through a jump host. Cancellation
+		// still interrupts this wait via the request callback above.
+		grace := x.InputCleanup
+		if cause == nil && ctx.Err() == nil {
+			grace = max(grace, 5*time.Second)
+		}
+		timer := time.AfterFunc(grace, stop)
 		defer timer.Stop()
 		in.Close()
 		werr := c.Wait()
