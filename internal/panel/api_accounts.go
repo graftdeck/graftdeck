@@ -72,7 +72,7 @@ func (s *Server) changePassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	keep := ""
-	if c, err := r.Cookie(sessionCookie); err == nil {
+	if c, err := r.Cookie(s.cookieName()); err == nil {
 		keep = identity.Hash(c.Value)
 	}
 	if err := s.Identity.SetPassword(p.User.ID, req.New, keep); err != nil {
@@ -90,7 +90,7 @@ func (s *Server) myBrowsers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cur := ""
-	if c, err := r.Cookie(sessionCookie); err == nil {
+	if c, err := r.Cookie(s.cookieName()); err == nil {
 		cur = identity.Hash(c.Value)
 	}
 	out := []map[string]any{}
@@ -118,7 +118,7 @@ func (s *Server) switchOrg(w http.ResponseWriter, r *http.Request) {
 		Org string `json:"org"`
 	}
 	_ = decode(r, &req)
-	c, err := r.Cookie(sessionCookie)
+	c, err := r.Cookie(s.cookieName())
 	if err != nil {
 		badRequest(w, "only a signed-in browser switches organization")
 		return

@@ -170,7 +170,7 @@ func (e *env) send(t *testing.T, c *http.Cookie, method, path string, body any) 
 	b, _ := io.ReadAll(resp.Body)
 	var set *http.Cookie
 	for _, x := range resp.Cookies() {
-		if x.Name == sessionCookie && x.Value != "" {
+		if strings.HasPrefix(x.Name, sessionCookie) && x.Value != "" {
 			set = x
 		}
 	}
@@ -1108,6 +1108,17 @@ func TestClientIPBehindATrustedProxy(t *testing.T) {
 	} {
 		if got := s.clientIP(mk(c.remote, c.xff)); got != c.want {
 			t.Errorf("%s / %q: %s, want %s", c.remote, c.xff, got, c.want)
+		}
+	}
+}
+
+// Two panels on one machine keep separate sign-in cookies (browsers share cookies across a host's ports); behind a
+// proxy without a port the plain name is used.
+func TestCookieNamePerPort(t *testing.T) {
+	for in, want := range map[string]string{"http://127.0.0.1:7390": "graftdeck_session_7390", "http://127.0.0.1:7490": "graftdeck_session_7490",
+		"https://deck.example.com": "graftdeck_session"} {
+		if got := (&Server{PublicURL: in}).cookieName(); got != want {
+			t.Errorf("%s: %s, want %s", in, got, want)
 		}
 	}
 }

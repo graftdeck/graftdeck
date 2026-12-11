@@ -9,6 +9,7 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -24,6 +25,15 @@ import (
 // permission (TestEveryRouteDeclaresAPermission walks them).
 
 const sessionCookie = "graftdeck_session"
+
+// cookieName is the sign-in cookie's name: with the port when the panel's address has one, so two panels on one
+// machine (127.0.0.1:7390 and :7490) do not sign each other out (browsers share cookies across ports of a host).
+func (s *Server) cookieName() string {
+	if u, err := url.Parse(s.PublicURL); err == nil && u.Port() != "" {
+		return sessionCookie + "_" + u.Port()
+	}
+	return sessionCookie
+}
 
 type routeInfo struct {
 	Pattern string
@@ -57,7 +67,7 @@ func (s *Server) resolve(r *http.Request) (p identity.Principal, bearer bool, er
 		}
 		return s.Identity.ForToken(t, u), true, nil
 	}
-	if c, err := r.Cookie(sessionCookie); err == nil && c.Value != "" {
+	if c, err := r.Cookie(s.cookieName()); err == nil && c.Value != "" {
 		w, u, err := s.Identity.Session(c.Value)
 		if err != nil {
 			return identity.Principal{}, false, err
@@ -252,12 +262,12 @@ func (s *Server) trusted(ip string) bool {
 }
 
 func (s *Server) setSessionCookie(w http.ResponseWriter, r *http.Request, raw string) {
-	http.SetCookie(w, &http.Cookie{Name: sessionCookie, Value: raw, Path: "/", HttpOnly: true, SameSite: http.SameSiteLaxMode,
+	http.SetCookie(w, &http.Cookie{Name: s.cookieName(), Value: raw, Path: "/", HttpOnly: true, SameSite: http.SameSiteLaxMode,
 		Secure: r.TLS != nil || strings.HasPrefix(s.PublicURL, "https://"), MaxAge: int(identity.SessionTTL.Seconds())})
 }
 
-func clearSessionCookie(w http.ResponseWriter) {
-	http.SetCookie(w, &http.Cookie{Name: sessionCookie, Value: "", Path: "/", HttpOnly: true, SameSite: http.SameSiteLaxMode, MaxAge: -1})
+func (s *Server) clearSessionCookie(w http.ResponseWriter) {
+	http.SetCookie(w, &http.Cookie{Name: s.cookieName(), Value: "", Path: "/", HttpOnly: true, SameSite: http.SameSiteLaxMode, MaxAge: -1})
 }
 
 func (s *Server) audit(r *http.Request, p identity.Principal, org, action, target string, detail map[string]string) {
@@ -366,10 +376,10 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
-	if c, err := r.Cookie(sessionCookie); err == nil {
+	if c, err := r.Cookie(s.cookieName()); err == nil {
 		_ = s.Identity.EndSession(c.Value)
 	}
-	clearSessionCookie(w)
+	s.clearSessionCookie(w)
 	writeJSON(w, map[string]any{"ok": true})
 }
 
@@ -444,7 +454,7 @@ func (s *Server) inviteAccept(w http.ResponseWriter, r *http.Request) {
 		badRequest(w, err.Error())
 		return
 	}
-	if c, err := r.Cookie(sessionCookie); err == nil && p.Kind == "user" {
+	if c, err := r.Cookie(s.cookieName()); err == nil && p.Kind == "user" {
 		_ = s.Identity.SwitchOrg(c.Value, o.ID)
 	} else {
 		raw, err := s.Identity.StartSession(u.ID, o.ID, ip, r.UserAgent())
