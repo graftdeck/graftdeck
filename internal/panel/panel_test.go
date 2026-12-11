@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -1031,5 +1032,82 @@ func TestMCPSignInWithOAuth(t *testing.T) {
 	tk, _, err := e.s.Identity.CheckToken(tok.Access)
 	if err != nil || tk.Role != identity.Viewer {
 		t.Fatalf("viewer's sign-in role %q %v", tk.Role, err)
+	}
+}
+
+// Every route called with an agent token and with the setup key answers without a server error (no handler assumes a
+// signed-in browser user), and links made through another address carry that address.
+func TestEveryRouteWithTokensAndLinksFollowTheAddress(t *testing.T) {
+	e := newEnv(t)
+	sess, _ := e.m.Up(context.Background(), store.Actor{Kind: "human", Name: "Owner", Org: e.org, Owner: "user:x"}, "", backend.Target{}, "")
+	_, b := e.do(t, "POST", "/api/tokens", map[string]any{"kind": "agent", "label": "walker", "role": "admin", "ttl_days": 1})
+	var made struct{ Token string }
+	json.Unmarshal(b, &made)
+	fill := strings.NewReplacer("{id}", sess.ID, "{kind}", "screenshots", "{name}", "x.png", "{bundle}", "lab.x", "{action}", "launch",
+		"{what}", "stop", "{backend}", "fake", "{file}", "Xcode_27.2.xip", "{build}", "24B8117", "{jid}", "j1",
+		"{uid}", "u_x", "{iid}", "i_x", "{tid}", "t_x", "{oid}", "o_x", "{bid}", "abcdefabcdef")
+	for _, key := range []string{made.Token, token} {
+		for _, rt := range e.s.routes {
+			method, path, _ := strings.Cut(rt.Pattern, " ")
+			if path == "/api/restart" || strings.HasSuffix(path, "/down") {
+				continue // they would end the test server's state, not crash it
+			}
+			req, _ := http.NewRequest(method, e.srv.URL+fill.Replace(path), strings.NewReader("{}"))
+			req.Header.Set("Authorization", "Bearer "+key)
+			req.Header.Set("Content-Type", "application/json")
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatalf("%s: %v", rt.Pattern, err)
+			}
+			body, _ := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			if resp.StatusCode >= 500 && resp.StatusCode != 501 {
+				t.Errorf("%s with %s: %d %s", rt.Pattern, key[:4], resp.StatusCode, body)
+			}
+		}
+	}
+	// an invitation made through another address of the panel (a private network) carries that address
+	req, _ := http.NewRequest("POST", e.srv.URL+"/api/org/invites", strings.NewReader(`{"role":"viewer"}`))
+	req.Host = "100.64.0.7:7390"
+	req.AddCookie(e.owner)
+	req.Header.Set("Origin", "http://100.64.0.7:7390")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ = io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != 200 || !strings.Contains(string(b), `"url":"http://100.64.0.7:7390/#/invite/gdi_`) {
+		t.Fatalf("invite through another address: %d %s", resp.StatusCode, b)
+	}
+	// tokens last at most agents.max_ttl_days
+	e.s.MaxTokenDays = 30
+	if code, b := e.do(t, "POST", "/api/tokens", map[string]any{"kind": "personal", "label": "x", "ttl_days": 90}); code != 400 || !strings.Contains(string(b), "1 to 30") {
+		t.Fatalf("90-day token: %d %s", code, b)
+	}
+}
+
+// Behind a trusted reverse proxy the visitor's address comes from X-Forwarded-For (sign-in throttling keys on it);
+// an untrusted sender cannot pick its address.
+func TestClientIPBehindATrustedProxy(t *testing.T) {
+	_, n, _ := net.ParseCIDR("10.0.0.0/8")
+	s := &Server{TrustedProxies: []*net.IPNet{n}}
+	mk := func(remote, xff string) *http.Request {
+		r := httptest.NewRequest("GET", "/", nil)
+		r.RemoteAddr = remote
+		if xff != "" {
+			r.Header.Set("X-Forwarded-For", xff)
+		}
+		return r
+	}
+	for _, c := range []struct{ remote, xff, want string }{
+		{"10.0.0.5:1234", "203.0.113.9", "203.0.113.9"},
+		{"10.0.0.5:1234", "198.51.100.1, 203.0.113.9, 10.0.0.2", "203.0.113.9"},
+		{"203.0.113.50:999", "1.2.3.4", "203.0.113.50"},
+		{"10.0.0.5:1234", "", "10.0.0.5"},
+	} {
+		if got := s.clientIP(mk(c.remote, c.xff)); got != c.want {
+			t.Errorf("%s / %q: %s, want %s", c.remote, c.xff, got, c.want)
+		}
 	}
 }

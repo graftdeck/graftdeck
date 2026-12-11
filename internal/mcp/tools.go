@@ -190,6 +190,11 @@ func Register(s *Server, d Deps) {
 					return nil, err
 				}
 			}
+			if built != nil && built.Scheme != "" {
+				if err := m.SetScheme(sess.ID, built.Scheme); err != nil {
+					return nil, err
+				}
+			}
 			run := Bool(a, "run")
 			go func() {
 				bctx, cancel := context.WithTimeout(context.Background(), 2*time.Hour)

@@ -129,10 +129,11 @@ macOS itself: its screen, state and kernel log.
 <img src="docs/screens/06-agents.png" alt="The AI agents page: make a token, the command for Claude Code, Codex, Gemini CLI, Cursor or any MCP client, tokens and the tools" width="100%">
 
 ```bash
-# Claude Code (tested): a token from the AI agents page
+# Claude Code: a token from the AI agents page (the same server entry was tested through --mcp-config)
 claude mcp add --transport http graftdeck http://<panel>/mcp --header "Authorization: Bearer <token>"
-# Codex (tested): ~/.codex/config.toml
+# Codex (tested with -c overrides): ~/.codex/config.toml
 #   [mcp_servers.graftdeck]  url = "http://<panel>/mcp"  bearer_token_env_var = "GRAFTDECK_TOKEN"
+# Gemini CLI (httpUrl + headers), VS Code (.vscode/mcp.json "servers"): the AI agents page has each one
 # any MCP client: Streamable HTTP at http://<panel>/mcp with "Authorization: Bearer <token>"
 # or no token at all: the client opens the browser and you approve it (MCP authorization)
 ```

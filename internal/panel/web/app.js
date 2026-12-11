@@ -443,7 +443,7 @@ function pageAgents() {
       <div class="row"><input type="text" id="tkL" placeholder="name, e.g. claude-laptop" aria-label="token name">
         ${can("tokens") ? `<select id="tkK" aria-label="kind"><option value="personal">personal (acts as you)</option><option value="agent">agent (its own role)</option></select>
         <select id="tkR" aria-label="role"><option value="developer">developer</option><option value="viewer">viewer</option>${can("manage") ? '<option value="admin">admin</option>' : ""}</select>` : ""}
-        <select id="tkT" aria-label="expiry"><option value="1">1 day</option><option value="7">7 days</option><option value="30" selected>30 days</option><option value="90">90 days</option></select>
+        <select id="tkT" aria-label="expiry"><option value="1">1 day</option><option value="7">7 days</option><option value="30" selected>30 days</option></select>
         <button class="btn primary" id="tkC">Create token</button></div>
       <div id="tkNew"></div></div>
     <div class="card"><h2>2 · Add Graftdeck to your agent</h2><div class="hint" style="margin-bottom:10px">Replace <code>TOKEN</code> with the token. The MCP address is <code>${esc(url)}</code>.</div>
@@ -455,7 +455,7 @@ function pageAgents() {
     ["Claude Code", `claude mcp add --transport http graftdeck ${url} --header "Authorization: Bearer TOKEN"`],
     ["Codex", `# ~/.codex/config.toml\n[mcp_servers.graftdeck]\nurl = "${url}"\nbearer_token_env_var = "GRAFTDECK_TOKEN"\n\n# then: export GRAFTDECK_TOKEN=TOKEN`],
     ["Gemini CLI", `# ~/.gemini/settings.json\n{"mcpServers": {"graftdeck": {"httpUrl": "${url}",\n  "headers": {"Authorization": "Bearer TOKEN"}}}}`],
-    ["Cursor / VS Code", `// .cursor/mcp.json or .vscode/mcp.json\n{"mcpServers": {"graftdeck": {"url": "${url}",\n  "headers": {"Authorization": "Bearer TOKEN"}}}}`],
+    ["VS Code", `// .vscode/mcp.json\n{"servers": {"graftdeck": {"type": "http", "url": "${url}",\n  "headers": {"Authorization": "Bearer TOKEN"}}}}`],
     ["Any MCP client", `Transport: Streamable HTTP\nURL:       ${url}\nHeader:    Authorization: Bearer TOKEN`]];
   if (can("instance")) clients.push(["On this machine (stdio)", `claude mcp add graftdeck -- graftdeck mcp`]);
   let cur = 0;

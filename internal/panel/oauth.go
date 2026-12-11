@@ -95,11 +95,11 @@ func oauthError(w http.ResponseWriter, code int, kind, desc string) {
 
 // register is RFC 7591 for public clients.
 func (s *Server) oauthRegister(w http.ResponseWriter, r *http.Request) {
-	if d := s.limits.wait("reg:" + clientIP(r)); d > 0 {
+	if d := s.limits.wait("reg:" + s.clientIP(r)); d > 0 {
 		tooMany(w, d)
 		return
 	}
-	s.limits.failed("reg:" + clientIP(r)) // every registration counts: a client registers once, not dozens of times
+	s.limits.failed("reg:" + s.clientIP(r)) // every registration counts: a client registers once, not dozens of times
 	var req struct {
 		Name         string   `json:"client_name"`
 		RedirectURIs []string `json:"redirect_uris"`
@@ -298,6 +298,10 @@ func (s *Server) oauthConsentInfo(w http.ResponseWriter, r *http.Request) {
 	}
 	ru, _ := url.Parse(a.Redirect)
 	p := principalOf(r)
+	if p.User == nil || p.Token != nil {
+		writeError(w, http.StatusForbidden, "sign in with your account to approve an agent")
+		return
+	}
 	writeJSON(w, map[string]any{"client": a.ClientName, "client_id": a.ClientID, "redirect_host": ru.Host,
 		"loopback": ru.Scheme == "http", "orgs": s.Identity.OrgsOf(p.User.ID), "max_days": s.MaxTokenDays})
 }
@@ -323,12 +327,12 @@ func (s *Server) oauthDecide(w http.ResponseWriter, r *http.Request) {
 	}
 	p := principalOf(r)
 	iss := s.base(r)
-	if !req.Approve {
-		writeJSON(w, map[string]string{"redirect": redirectWith(a.Redirect, url.Values{"error": {"access_denied"}, "state": {a.State}, "iss": {iss}})})
+	if p.User == nil || p.Token != nil {
+		writeError(w, http.StatusForbidden, "sign in with your account to approve an agent")
 		return
 	}
-	if p.User == nil || p.Token != nil {
-		writeError(w, http.StatusForbidden, "sign in with your account to approve")
+	if !req.Approve {
+		writeJSON(w, map[string]string{"redirect": redirectWith(a.Redirect, url.Values{"error": {"access_denied"}, "state": {a.State}, "iss": {iss}})})
 		return
 	}
 	mine := s.Identity.RoleIn(req.Org, p.User.ID)

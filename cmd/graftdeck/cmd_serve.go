@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -64,7 +65,7 @@ func cmdServe(cfg config.Config, _ []string) error {
 		Identity: ids, Audit: &audit.Log{Path: filepath.Join(cfg.Paths.Home, "audit.jsonl")}, SetupKey: tok, SetupKeyFile: cfg.Panel.TokenFile,
 		LegacyTokensFile: filepath.Join(cfg.Paths.Home, "agent-tokens.json"), Uploads: uploads, CheckoutsDir: cfg.Paths.Checkouts,
 		KeepUploads: time.Duration(cfg.Uploads.KeepDays) * 24 * time.Hour, MaxXipBytes: int64(cfg.Uploads.MaxXipMB) << 20,
-		MaxTokenDays: cfg.Agents.MaxTTLDays, OAuthAccessTTL: config.Dur(cfg.Agents.OAuthAccess),
+		MaxTokenDays: cfg.Agents.MaxTTLDays, OAuthAccessTTL: config.Dur(cfg.Agents.OAuthAccess), TrustedProxies: proxyNets(cfg.Panel.TrustedProxies),
 		XcodesDir: cfg.Paths.Xcodes, CacheDir: cfg.Paths.Cache, ProjectsDir: cfg.Paths.Projects, DefaultDev: cfg.Session.DefaultDevice,
 		PublicURL: cfg.Panel.PublicURL, DevicePublicURL: cfg.Panel.DevicePublicURL, AllowExec: cfg.Panel.AllowExec,
 		Refresh: config.Dur(cfg.Panel.Refresh), HealthEvery: config.Dur(cfg.Panel.HealthEvery), ConfigFile: cfgFile, ConfigJSON: func() any { return cfg }, Restart: restart,
@@ -178,4 +179,24 @@ func openIdentity(cfg config.Config) (*identity.Store, error) {
 func newUploads(cfg config.Config) *projects.Store {
 	return &projects.Store{Root: cfg.Paths.Uploads, Limits: projects.Limits{MaxUpload: int64(cfg.Uploads.MaxMB) << 20,
 		MaxUnpacked: int64(cfg.Uploads.MaxUnpackedMB) << 20, MaxFiles: cfg.Uploads.MaxFiles}}
+}
+
+// proxyNets reads panel.trusted_proxies (IPs or CIDRs); a bad entry is skipped with a warning.
+func proxyNets(list []string) []*net.IPNet {
+	var out []*net.IPNet
+	for _, x := range list {
+		if !strings.Contains(x, "/") {
+			if strings.Contains(x, ":") {
+				x += "/128"
+			} else {
+				x += "/32"
+			}
+		}
+		if _, n, err := net.ParseCIDR(x); err == nil {
+			out = append(out, n)
+		} else {
+			logx.For("serve").Warn("panel.trusted_proxies entry ignored", "event", "config.proxy", "entry", x, "err", err.Error())
+		}
+	}
+	return out
 }

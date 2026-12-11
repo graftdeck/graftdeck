@@ -2,6 +2,7 @@ package panel
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
 	"time"
@@ -60,7 +61,7 @@ func (s *Server) changePassword(w http.ResponseWriter, r *http.Request) {
 		badRequest(w, "sign in with your password to change it")
 		return
 	}
-	ip := clientIP(r)
+	ip := s.clientIP(r)
 	if d := s.limits.wait("ip:" + ip); d > 0 {
 		tooMany(w, d)
 		return
@@ -221,8 +222,15 @@ func (s *Server) createTokenFor(w http.ResponseWriter, r *http.Request) {
 		badRequest(w, "kind is personal or agent")
 		return
 	}
-	if req.TTLDays < 0 || req.TTLDays > 365 {
-		badRequest(w, "ttl_days is 0 (no expiry) to 365")
+	max := s.MaxTokenDays
+	if max <= 0 {
+		max = 365
+	}
+	if req.TTLDays == 0 {
+		req.TTLDays = max
+	}
+	if req.TTLDays < 1 || req.TTLDays > max {
+		badRequest(w, fmt.Sprintf("a token lasts 1 to %d days here (agents.max_ttl_days)", max))
 		return
 	}
 	raw, t, err := s.Identity.CreateToken(kind, p.Org, user, req.Label, role, time.Duration(req.TTLDays)*24*time.Hour)
@@ -391,7 +399,7 @@ func (s *Server) createInvite(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.audit(r, p, p.Org, "invite.create", inv.ID, map[string]string{"role": string(role), "email": inv.Email})
-	writeJSON(w, map[string]any{"url": s.PublicURL + "/#/invite/" + raw, "invite": map[string]any{"id": inv.ID, "role": inv.Role, "expires": inv.Expires}})
+	writeJSON(w, map[string]any{"url": s.base(r) + "/#/invite/" + raw, "invite": map[string]any{"id": inv.ID, "role": inv.Role, "expires": inv.Expires}})
 }
 
 func (s *Server) revokeInvite(w http.ResponseWriter, r *http.Request) {
@@ -470,7 +478,7 @@ func (s *Server) adminCreateUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.audit(r, p, req.Org, "user.create", u.Email, map[string]string{"role": req.Role})
-	writeJSON(w, map[string]any{"user": u.ID, "url": s.PublicURL + "/#/reset/" + raw})
+	writeJSON(w, map[string]any{"user": u.ID, "url": s.base(r) + "/#/reset/" + raw})
 }
 
 func (s *Server) adminUpdateUser(w http.ResponseWriter, r *http.Request) {
@@ -510,7 +518,7 @@ func (s *Server) adminResetUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.audit(r, p, "", "user.reset_link", id, nil)
-	writeJSON(w, map[string]any{"url": s.PublicURL + "/#/reset/" + raw})
+	writeJSON(w, map[string]any{"url": s.base(r) + "/#/reset/" + raw})
 }
 
 func (s *Server) adminDeleteUser(w http.ResponseWriter, r *http.Request) {

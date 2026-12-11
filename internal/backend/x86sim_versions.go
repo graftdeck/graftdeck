@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -80,9 +81,28 @@ func (x *X86Sim) InstallXcode(ctx context.Context, xip string, w io.Writer) erro
 	if !regexp.MustCompile(`^[A-Za-z0-9._-]+\.xip$`).MatchString(name) {
 		return fmt.Errorf("%s: an Xcode file is named like Xcode_27.2.xip", name)
 	}
-	dst := "/tmp/graftdeck-xcode/" + name
-	fmt.Fprintf(w, "copying %s into the engine…\n", name)
-	if _, code, err := x.sh(ctx, "mkdir -p /tmp/graftdeck-xcode && cat > '"+dst+"'", f, w); err != nil || code != 0 {
+	// next to the sessions' workspace, never /tmp: x86sim's own rule (on many hosts /tmp is a small tmpfs)
+	dir := path.Join(path.Dir(strings.TrimRight(x.Workspace, "/")), "graftdeck-xcode")
+	if x.Workspace == "" {
+		dir = "graftdeck-xcode"
+	}
+	dst := dir + "/" + name
+	fi, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	// the .xip and the SDK built from it both need room: ask for twice its size
+	out, code, err := x.sh(ctx, "mkdir -p '"+dir+"' && df -Pk '"+dir+"' | awk 'NR==2{print $4}'", nil, nil)
+	if err != nil || code != 0 {
+		return fmt.Errorf("checking free space in the engine failed (exit %d): %v", code, err)
+	}
+	var freeKB int64
+	if _, err := fmt.Sscan(strings.TrimSpace(out), &freeKB); err == nil && freeKB*1024 < 2*fi.Size() {
+		return fmt.Errorf("the engine has %d MB free in %s; installing %s (%d MB) needs about %d MB", freeKB>>10, dir, name, fi.Size()>>20, 2*fi.Size()>>20)
+	}
+	fmt.Fprintf(w, "copying %s into the engine (%s)…\n", name, dir)
+	if _, code, err := x.sh(ctx, "cat > '"+dst+"'", f, w); err != nil || code != 0 {
+		_, _, _ = x.sh(context.WithoutCancel(ctx), "rm -f '"+dst+"'", nil, io.Discard)
 		return fmt.Errorf("copying the .xip into the engine failed (exit %d): %v", code, err)
 	}
 	fmt.Fprintln(w, "building the SDK from it (x86sim dev setup sdk --xip)…")

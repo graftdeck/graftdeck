@@ -202,3 +202,25 @@ func TestCloneRefusesBadInput(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestSchemeIsTheProjectsNotTheFolders(t *testing.T) {
+	s := &Store{Root: t.TempDir(), Limits: DefaultLimits}
+	// a zip without a top folder unpacks into src: the scheme comes from the project inside
+	p, err := upload(t, s, "flat.zip", zipOf(t, []entry{{name: "Weather.xcodeproj/project.pbxproj", body: "x"}, {name: "Sources/App.swift", body: "x"}}))
+	if err != nil || filepath.Base(p.Dir) != "src" || p.Scheme != "Weather" {
+		t.Fatalf("flat zip: %+v %v", p, err)
+	}
+	ws, err := upload(t, s, "ws.zip", zipOf(t, []entry{{name: "App/Shop.xcworkspace/contents.xcworkspacedata", body: "x"}, {name: "App/Shop.xcodeproj/project.pbxproj", body: "x"}}))
+	if err != nil || ws.Scheme != "Shop" {
+		t.Fatalf("workspace: %+v %v", ws, err)
+	}
+	pkg, err := upload(t, s, "pkg.zip", zipOf(t, []entry{{name: "Package.swift", body: "// swift-tools-version:6.0\nimport PackageDescription\nlet package = Package(\n  name: \"Notes\",\n  products: [])"}}))
+	if err != nil || pkg.Scheme != "Notes" {
+		t.Fatalf("package: %+v %v", pkg, err)
+	}
+	for in, want := range map[string]string{"https://github.com/me/Weather.git": "Weather", "https://example.com/a/b/": "b", "https://x.example/": "repo"} {
+		if got := repoName(in); got != want {
+			t.Errorf("repoName(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

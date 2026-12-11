@@ -129,6 +129,12 @@ func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if built != nil && built.Scheme != "" {
+		if err := s.Manager.SetScheme(sess.ID, built.Scheme); err != nil {
+			fail(w, err)
+			return
+		}
+	}
 	jb := s.jobs.start("up", sess.ID, title, 2*time.Hour, func(ctx context.Context, jb *job) (any, error) {
 		x, err := s.Manager.Start(ctx, who, sess.ID)
 		if err != nil || !req.Run || project == "" {

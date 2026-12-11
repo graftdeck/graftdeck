@@ -150,6 +150,9 @@ type Config struct {
 		// HealthEvery: how often an engine's health check may run (it costs the engine CPU: x86sim check under
 		// emulation takes seconds); pages read the last answer in between.
 		HealthEvery string `json:"health_every"`
+		// TrustedProxies: reverse proxies (IPs or CIDRs) whose X-Forwarded-For names the visitor (sign-in throttling,
+		// audit). Empty: the connection's address is the visitor's.
+		TrustedProxies []string `json:"trusted_proxies"`
 	} `json:"panel"`
 
 	// Agents: tokens the owner gives agents for Graftdeck's MCP (panel > Agents).

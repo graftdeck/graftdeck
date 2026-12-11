@@ -220,6 +220,7 @@ type Unpacked struct {
 	App      string `json:"app,omitempty"`       // a built app's path relative to Dir (install as it is)
 	BundleID string `json:"bundle_id,omitempty"` // the built app's bundle id
 	Kind     string `json:"kind"`                // project | app
+	Scheme   string `json:"scheme,omitempty"`    // a project's scheme: its workspace's or project's name, or its package's
 }
 
 // Unpack opens a complete upload into its src folder (once) and recognizes it.
@@ -490,7 +491,7 @@ func Recognize(dir string) (Unpacked, error) {
 	for _, e := range ents {
 		for _, m := range projectMarkers {
 			if strings.HasSuffix(e.Name(), m) {
-				return Unpacked{Dir: root, Kind: "project"}, nil
+				return Unpacked{Dir: root, Kind: "project", Scheme: DetectScheme(root)}, nil
 			}
 		}
 	}
@@ -499,7 +500,7 @@ func Recognize(dir string) (Unpacked, error) {
 
 // ---------- git ----------
 
-// Clone fetches a repository (https only; a token in the address is never logged by Graftdeck) into dst.
+// Clone fetches a repository (https only; a token in the address is never logged by Graftdeck) into dst/<its name>.
 func Clone(ctx context.Context, repo, ref, dst string) error {
 	u, err := url.Parse(repo)
 	if err != nil || u.Scheme != "https" || u.Host == "" {
@@ -515,7 +516,7 @@ func Clone(ctx context.Context, repo, ref, dst string) error {
 	if ref != "" {
 		args = append(args, "--branch", ref)
 	}
-	args = append(args, "--", repo, dst)
+	args = append(args, "--", repo, filepath.Join(dst, repoName(repo)))
 	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "GIT_ASKPASS=/bin/false")
 	out, err := cmd.CombinedOutput()
@@ -595,4 +596,51 @@ func (s *Store) Resolve(ctx context.Context, checkouts, org, subject string, man
 		return d, nil, err
 	}
 	return "", nil, nil
+}
+
+var (
+	packageNameRe = regexp.MustCompile(`(?s)Package\s*\(\s*name\s*:\s*"([^"]+)"`)
+	yamlNameRe    = regexp.MustCompile(`(?m)^name:\s*["']?([A-Za-z0-9 ._-]+?)["']?\s*$`)
+)
+
+// DetectScheme names what to build in a project folder: its workspace (.xcworkspace), else its project (.xcodeproj),
+// else its Swift package's or XcodeGen spec's name, else the folder's name. The folder's own name is not enough: an
+// upload unpacks into "src" and a git checkout into its repository's name.
+func DetectScheme(dir string) string {
+	ents, _ := os.ReadDir(dir)
+	for _, ext := range []string{".xcworkspace", ".xcodeproj"} {
+		for _, e := range ents {
+			if e.IsDir() && strings.HasSuffix(e.Name(), ext) {
+				return strings.TrimSuffix(e.Name(), ext)
+			}
+		}
+	}
+	if b, err := os.ReadFile(filepath.Join(dir, "Package.swift")); err == nil {
+		if m := packageNameRe.FindSubmatch(b); m != nil {
+			return string(m[1])
+		}
+	}
+	if b, err := os.ReadFile(filepath.Join(dir, "project.yml")); err == nil {
+		if m := yamlNameRe.FindSubmatch(b); m != nil {
+			return strings.TrimSpace(string(m[1]))
+		}
+	}
+	return filepath.Base(dir)
+}
+
+// repoName is the folder a repository is cloned into: its name without .git, safe for a path.
+func repoName(repo string) string {
+	u, err := url.Parse(repo)
+	if err != nil {
+		return "repo"
+	}
+	p := strings.TrimRight(u.Path, "/")
+	if p == "" {
+		return "repo"
+	}
+	n := cleanFileName(strings.TrimSuffix(filepath.Base(p), ".git"))
+	if n == "upload" || n == "" {
+		return "repo"
+	}
+	return n
 }

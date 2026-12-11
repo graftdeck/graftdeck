@@ -19,6 +19,7 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -60,6 +61,7 @@ type Server struct {
 	CIMDClient       *http.Client    // fetches OAuth client metadata documents (nil: a guarded client; tests set one)
 	OAuthAccessTTL   time.Duration   // lifetime of an access token from the MCP sign-in (refresh tokens renew it)
 	MaxTokenDays     int             // longest lifetime of a token or an MCP sign-in
+	TrustedProxies   []*net.IPNet    // reverse proxies whose X-Forwarded-For names the client
 
 	XcodesDir   string // Xcode_*.xip files
 	CacheDir    string // prepared Xcode parts

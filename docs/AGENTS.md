@@ -12,13 +12,14 @@ Make a token on the panel's **AI agents** page (or let the client sign in throug
 |---|---|
 | Claude Code | `claude mcp add --transport http graftdeck http://<panel>/mcp --header "Authorization: Bearer <token>"` (tested through `--mcp-config` with the same server entry: `status` answered) |
 | Codex | `~/.codex/config.toml`: `[mcp_servers.graftdeck]` `url = "http://<panel>/mcp"` `bearer_token_env_var = "GRAFTDECK_TOKEN"` (tested with `-c` overrides: `status` answered) |
-| Gemini CLI | `~/.gemini/settings.json`: `{"mcpServers": {"graftdeck": {"httpUrl": "http://<panel>/mcp", "headers": {"Authorization": "Bearer <token>"}}}}` (not tested: no Gemini sign-in on the lab machine) |
-| Cursor, VS Code, any MCP client | Streamable HTTP at `http://<panel>/mcp` with `Authorization: Bearer <token>` |
+| Gemini CLI | `~/.gemini/settings.json`: `{"mcpServers": {"graftdeck": {"httpUrl": "http://<panel>/mcp", "headers": {"Authorization": "Bearer <token>"}}}}` (format from Gemini CLI's docs; not tested: no Gemini sign-in on the lab machine) |
+| VS Code | `.vscode/mcp.json`: `{"servers": {"graftdeck": {"type": "http", "url": "http://<panel>/mcp", "headers": {"Authorization": "Bearer <token>"}}}}` (format from VS Code's docs; not tested) |
+| Any MCP client (Cursor, Zed, …) | Streamable HTTP at `http://<panel>/mcp` with `Authorization: Bearer <token>` |
 | On the Graftdeck machine | `claude mcp add graftdeck -- graftdeck mcp` (stdio: an admin of the first organization, `GRAFTDECK_ORG` picks another; installation tools only with `GRAFTDECK_MCP_ADMIN=1`) |
 
 **Tokens.** A *personal* token acts as you: your role in the organization (or less, if you cap it), your sessions.
 An *agent* token (made by an organization's admin) is a team member of its own with a role: viewer, developer or
-admin. Every token has a name (shown in every timeline), an expiry (at most `agents.max_ttl_days`, 30 by default) and a
+admin. Every token has a name (shown in every timeline), an expiry (1 day to `agents.max_ttl_days`, 30 by default) and a
 Revoke button; only its SHA-256 is stored.
 
 | Role | Tools | Sessions |

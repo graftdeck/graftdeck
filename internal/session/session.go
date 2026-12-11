@@ -262,7 +262,20 @@ func (m *Manager) touch(id string, fn func(*store.Session)) {
 const (
 	StatPrebuiltApp    = "prebuilt_app"    // the .app's path inside the project folder
 	StatPrebuiltBundle = "prebuilt_bundle" // its bundle id
+	StatScheme         = "scheme"          // the scheme to build when Run names none
 )
+
+// SetScheme records the scheme a prepared session's project builds by default.
+func (m *Manager) SetScheme(id, scheme string) error {
+	_, err := m.Store.Update(id, func(x *store.Session) error {
+		if x.Stats == nil {
+			x.Stats = map[string]any{}
+		}
+		x.Stats[StatScheme] = scheme
+		return nil
+	})
+	return err
+}
 
 // SetPrebuilt marks a prepared session's project as an app built elsewhere: rel is the .app inside the project.
 func (m *Manager) SetPrebuilt(id, rel, bundleID string) error {
@@ -300,7 +313,11 @@ func (m *Manager) Run(ctx context.Context, actor store.Actor, id, scheme string,
 		}
 	}
 	if scheme == "" {
-		scheme = filepath.Base(strings.TrimRight(s.Project, "/"))
+		if v, _ := s.Stats[StatScheme].(string); v != "" {
+			scheme = v // read from the project when it came in (an upload unpacks into "src", a clone into its repo's name)
+		} else {
+			scheme = filepath.Base(strings.TrimRight(s.Project, "/"))
+		}
 	}
 	var res backend.BuildResult
 	if rel, _ := s.Stats[StatPrebuiltApp].(string); rel != "" {

@@ -217,12 +217,38 @@ func (t *throttle) ok(keys ...string) {
 	}
 }
 
-func clientIP(r *http.Request) string {
+// clientIP is the address a request came from: behind a trusted reverse proxy (panel.trusted_proxies), the right-most
+// address in X-Forwarded-For that is not a trusted proxy; otherwise the connection's address. Sign-in throttling
+// keys on it, so behind a proxy without this setting every visitor would share one address.
+func (s *Server) clientIP(r *http.Request) string {
 	h, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
-		return r.RemoteAddr
+		h = r.RemoteAddr
+	}
+	if !s.trusted(h) {
+		return h
+	}
+	parts := strings.Split(r.Header.Get("X-Forwarded-For"), ",")
+	for i := len(parts) - 1; i >= 0; i-- {
+		ip := strings.TrimSpace(parts[i])
+		if ip != "" && !s.trusted(ip) {
+			return ip
+		}
 	}
 	return h
+}
+
+func (s *Server) trusted(ip string) bool {
+	a := net.ParseIP(ip)
+	if a == nil {
+		return false
+	}
+	for _, n := range s.TrustedProxies {
+		if n.Contains(a) {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Server) setSessionCookie(w http.ResponseWriter, r *http.Request, raw string) {
@@ -239,7 +265,7 @@ func (s *Server) audit(r *http.Request, p identity.Principal, org, action, targe
 	if p.Kind == "" {
 		who, name = "anonymous", "anonymous"
 	}
-	if err := s.Audit.Add(audit.Entry{Org: org, Actor: who, Name: name, Action: action, Target: target, Detail: detail, IP: clientIP(r)}); err != nil {
+	if err := s.Audit.Add(audit.Entry{Org: org, Actor: who, Name: name, Action: action, Target: target, Detail: detail, IP: s.clientIP(r)}); err != nil {
 		s.log.Warn("audit entry not written", "event", "audit.write", "action", action, "err", err.Error())
 	}
 }
@@ -264,7 +290,7 @@ func (s *Server) setup(w http.ResponseWriter, r *http.Request) {
 		badRequest(w, "body: "+err.Error())
 		return
 	}
-	ip := clientIP(r)
+	ip := s.clientIP(r)
 	if d := s.limits.wait("ip:" + ip); d > 0 {
 		tooMany(w, d)
 		return
@@ -310,7 +336,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		badRequest(w, "body: "+err.Error())
 		return
 	}
-	ip, email := clientIP(r), strings.ToLower(strings.TrimSpace(req.Email))
+	ip, email := s.clientIP(r), strings.ToLower(strings.TrimSpace(req.Email))
 	keys := []string{"ip:" + ip, "email:" + email}
 	if d := s.limits.wait(keys...); d > 0 {
 		tooMany(w, d)
@@ -379,7 +405,7 @@ func (s *Server) inviteAccept(w http.ResponseWriter, r *http.Request) {
 		badRequest(w, "body: "+err.Error())
 		return
 	}
-	ip := clientIP(r)
+	ip := s.clientIP(r)
 	if d := s.limits.wait("ip:" + ip); d > 0 {
 		tooMany(w, d)
 		return
@@ -454,7 +480,7 @@ func (s *Server) resetUse(w http.ResponseWriter, r *http.Request) {
 		badRequest(w, "body: "+err.Error())
 		return
 	}
-	ip := clientIP(r)
+	ip := s.clientIP(r)
 	if d := s.limits.wait("ip:" + ip); d > 0 {
 		tooMany(w, d)
 		return
