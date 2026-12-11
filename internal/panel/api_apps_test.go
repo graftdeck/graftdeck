@@ -3,7 +3,9 @@ package panel
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -11,9 +13,89 @@ import (
 	"testing"
 	"time"
 
+	"graftdeck/internal/backend"
 	"graftdeck/internal/identity"
 	"graftdeck/internal/projects"
+	"graftdeck/internal/store"
 )
+
+type gitRetryEngine struct {
+	*fake
+	failLaunch bool
+}
+
+func (b *gitRetryEngine) Sync(_ context.Context, _, project string) (string, error) {
+	_, err := os.Stat(filepath.Join(project, "Example.xcodeproj"))
+	return "/remote/Example", err
+}
+
+func (b *gitRetryEngine) Launch(ctx context.Context, d backend.Device, bundle string) error {
+	if b.failLaunch {
+		return errors.New("first launch failed")
+	}
+	return b.fake.Launch(ctx, d, bundle)
+}
+
+func TestGitCheckoutSurvivesAnAutorunFailureUntilSessionCleanup(t *testing.T) {
+	f := fixture(t)
+	b := &gitRetryEngine{fake: &fake{}, failLaunch: true}
+	f.Manager.Backends["fake"] = b
+	f.KeepUploads = time.Hour
+	bin := t.TempDir()
+	// Stand in for the HTTPS transport, leaving source recognition and the session's filesystem flow real.
+	script := "#!/bin/sh\nif [ \"$1\" = clone ]; then\n  for dst do :; done\n  mkdir -p \"$dst/Example.xcodeproj\"\nfi\n"
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	start := func(path, body string) job {
+		t.Helper()
+		w := f.call("POST", path, f.cookie, body)
+		var started job
+		if w.Code != http.StatusAccepted || json.Unmarshal(w.Body.Bytes(), &started) != nil || started.ID == "" {
+			t.Fatalf("POST %s: %d %s", path, w.Code, w.Body)
+		}
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			if done, ok := f.jobs.get(started.ID); ok && done.State != "running" {
+				return done
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatalf("job %s did not finish", started.ID)
+		return job{}
+	}
+	first := start("/api/sessions", `{"git":"https://git.example.test/Example.git","run":true}`)
+	if first.State != "failed" || !strings.Contains(first.Err, "first launch failed") {
+		t.Fatalf("first run: %+v", first)
+	}
+	sess, err := f.Manager.Store.Get(first.Session)
+	if err != nil || sess.State != store.Ready {
+		t.Fatalf("session should still accept a retry: %+v, %v", sess, err)
+	}
+	checkout := filepath.Dir(sess.Project)
+	old := time.Now().Add(-2 * time.Hour)
+	if err := os.Chtimes(checkout, old, old); err != nil {
+		t.Fatalf("checkout disappeared after the launch failed: %v", err)
+	}
+	if n := f.pruneUploads(); n != 0 {
+		t.Fatalf("pruned %d live checkouts", n)
+	}
+	b.failLaunch = false
+	path := "/api/sessions/" + first.Session
+	if retry := start(path+"/run", "{}"); retry.State != "done" {
+		t.Fatalf("retry: %+v", retry)
+	}
+	if closed := start(path+"/down", "{}"); closed.State != "done" {
+		t.Fatalf("close: %+v", closed)
+	}
+	if n := f.pruneUploads(); n != 1 {
+		t.Fatalf("pruned %d checkouts after closing, want 1", n)
+	}
+	if _, err := os.Stat(checkout); !os.IsNotExist(err) {
+		t.Fatalf("closed checkout still exists: %v", err)
+	}
+}
 
 // sendUpload uploads data as cookie c would from the browser (one chunk) and returns the upload's id.
 func (e *env) sendUpload(t *testing.T, c *http.Cookie, name string, data []byte) string {

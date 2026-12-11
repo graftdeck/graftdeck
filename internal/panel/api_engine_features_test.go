@@ -87,6 +87,81 @@ func withEngine(e *env) *engine {
 	return g
 }
 
+type runtimeOptionsEngine struct {
+	*fake
+	runtimes []backend.Runtime
+}
+
+func (b *runtimeOptionsEngine) Name() string { return "x86sim" }
+func (b *runtimeOptionsEngine) Toolchain(context.Context) (backend.ToolchainInfo, error) {
+	return backend.ToolchainInfo{Runtimes: b.runtimes}, nil
+}
+
+func TestOptionsReportsOnlyUsableIOSRuntimes(t *testing.T) {
+	f := fixture(t)
+	for _, tc := range []struct {
+		name, note string
+		runtimes   []backend.Runtime
+	}{
+		{name: "runtime-options-missing", runtimes: []backend.Runtime{{Name: "tvOS 27.2"}, {Name: "iOS 27.1", Note: "not available"}}},
+		{name: "runtime-options-ready", note: "iOS 27.2", runtimes: []backend.Runtime{{Name: "tvOS 27.2"}, {Name: "iOS 27.2", Build: "24B8117"}}},
+	} {
+		f.Manager.Backends[tc.name] = &runtimeOptionsEngine{fake: &fake{}, runtimes: tc.runtimes}
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		w := f.call("GET", "/api/options", f.cookie, "")
+		var response struct {
+			Backends []struct {
+				Name            string
+				RuntimeNote     string `json:"runtime_note"`
+				RuntimeChecking bool   `json:"runtime_checking"`
+				RuntimeMissing  bool   `json:"runtime_missing"`
+				Runtimes        []backend.Runtime
+			}
+		}
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &response) != nil {
+			t.Fatalf("options: %d %s", w.Code, w.Body)
+		}
+		ready := 0
+		for _, b := range response.Backends {
+			if !strings.HasPrefix(b.Name, "runtime-options-") || b.RuntimeChecking {
+				continue
+			}
+			want := ""
+			if b.Name == "runtime-options-ready" {
+				want = "iOS 27.2"
+			}
+			if b.RuntimeNote != want || b.RuntimeMissing != (want == "") {
+				t.Errorf("%s: runtime note %q, missing %v", b.Name, b.RuntimeNote, b.RuntimeMissing)
+			}
+			if want == "" && len(b.Runtimes) != 0 || want != "" && (len(b.Runtimes) != 1 || b.Runtimes[0].Build != "24B8117") {
+				t.Errorf("%s: invalid choices %+v", b.Name, b.Runtimes)
+			}
+			ready++
+		}
+		if ready == 2 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("runtime check did not finish: %s", w.Body)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestX86SimSetupUsesTheEngineListenPort(t *testing.T) {
+	f := fixture(t)
+	f.Manager.Backends["x86sim"] = backend.NewX86Sim([]string{"false"}, []string{"sh", "-c"}, t.TempDir(), time.Minute)
+	f.X86SimListen = "0.0.0.0:8380"
+	w := f.call("GET", "/api/engines/x86sim/overview", f.cookie, "")
+	var overview map[string]any
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &overview) != nil ||
+		overview["setup_url"] != "http://127.0.0.1:8380/" || overview["setup_forward"] != "ssh -L 8380:127.0.0.1:8380 <engine-host>" {
+		t.Fatalf("browser address and SSH port should follow the engine's listen setting: %d %s", w.Code, w.Body)
+	}
+}
+
 // eventually asks path until ok accepts the answer (slow answers are filled in the background).
 func (e *env) eventually(t *testing.T, path string, ok func(map[string]any) bool) map[string]any {
 	t.Helper()

@@ -149,7 +149,7 @@ func TestRestoreConfinesSymlinks(t *testing.T) {
 		if err := os.Symlink(target, link); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := readBackup(&archive, dst); err == nil {
+		if _, err := readBackup(&archive, dst, true); err == nil {
 			t.Errorf("restored through %s", link)
 		}
 		if b, err := os.ReadFile(sentinel); err != nil || string(b) != "original" {

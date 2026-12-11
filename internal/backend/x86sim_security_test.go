@@ -115,7 +115,7 @@ func TestWorkspaceUsesPrivateEngineHome(t *testing.T) {
 	if err := os.Chmod(want, 0770); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := x.Sync(t.Context(), "two", src); err == nil || !strings.Contains(err.Error(), "workspace") {
+	if _, err := x.Sync(t.Context(), "two", src); err == nil || !strings.Contains(err.Error(), "workspace") || !strings.Contains(err.Error(), "chmod go-w") {
 		t.Fatalf("unsafe workspace: %v", err)
 	}
 }

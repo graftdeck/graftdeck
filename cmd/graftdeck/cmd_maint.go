@@ -2,6 +2,7 @@ package main
 
 import (
 	"archive/tar"
+	"cmp"
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
@@ -15,6 +16,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"time"
@@ -40,6 +42,72 @@ func updateURLOK(base string) error {
 	return fmt.Errorf("update address %q: updates are fetched over https only (or from this machine)", base)
 }
 
+var releaseVersion = regexp.MustCompile(`^v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$`)
+
+func numericVersionPart(s string) bool { return strings.Trim(s, "0123456789") == "" }
+
+func compareVersionNumber(a, b string) int {
+	if n := cmp.Compare(len(a), len(b)); n != 0 {
+		return n
+	}
+	return strings.Compare(a, b)
+}
+
+func parseReleaseVersion(v string) ([]string, []string, error) {
+	parts := releaseVersion.FindStringSubmatch(v)
+	if parts == nil {
+		return nil, nil, fmt.Errorf("invalid release version %q: expected vMAJOR.MINOR.PATCH with an optional pre-release", v)
+	}
+	var pre []string
+	if parts[4] != "" {
+		pre = strings.Split(parts[4], ".")
+		for _, p := range pre {
+			if len(p) > 1 && p[0] == '0' && numericVersionPart(p) {
+				return nil, nil, fmt.Errorf("invalid release version %q: leading zero in pre-release number", v)
+			}
+		}
+	}
+	return parts[1:4], pre, nil
+}
+
+func compareReleaseVersions(a, b string) (int, error) {
+	an, ap, err := parseReleaseVersion(a)
+	if err != nil {
+		return 0, err
+	}
+	bn, bp, err := parseReleaseVersion(b)
+	if err != nil {
+		return 0, err
+	}
+	for i := range an {
+		if n := compareVersionNumber(an[i], bn[i]); n != 0 {
+			return n, nil
+		}
+	}
+	if len(ap) == 0 || len(bp) == 0 {
+		return cmp.Compare(len(bp), len(ap)), nil // a final release follows every pre-release
+	}
+	for i := 0; i < min(len(ap), len(bp)); i++ {
+		x, y := ap[i], bp[i]
+		xn, yn := numericVersionPart(x), numericVersionPart(y)
+		var n int
+		switch {
+		case xn && yn:
+			n = compareVersionNumber(x, y)
+		case xn:
+			n = -1
+		case yn:
+			n = 1
+		default:
+			n = strings.Compare(x, y)
+		}
+		if n != 0 {
+			return n, nil
+		}
+	}
+	return cmp.Compare(len(ap), len(bp)), nil
+}
+
 // cmdUpdate replaces this binary with the release at update.url (or --url): BASE/VERSION names the newest version,
 // BASE/graftdeck-<os>-<arch> is the binary and BASE/graftdeck-<os>-<arch>.sha256 its checksum (scripts/release.sh
 // writes exactly these). The previous binary is kept next to it (.prev) for --rollback.
@@ -48,7 +116,7 @@ func cmdUpdate(cfg config.Config, args []string) error {
 	base := fs.String("url", cfg.Update.URL, "where releases are (BASE/VERSION, BASE/graftdeck-<os>-<arch>[.sha256])")
 	check := fs.Bool("check", false, "only say whether a newer version exists")
 	rollback := fs.Bool("rollback", false, "go back to the previous binary")
-	force := fs.Bool("force", false, "install even when the version is the same")
+	force := fs.Bool("force", false, "install even when the available version is older or the same")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -89,8 +157,12 @@ func cmdUpdate(cfg config.Config, args []string) error {
 		return err
 	}
 	v := strings.TrimSpace(string(newest))
-	if v == version && !*force {
-		fmt.Printf("up to date (%s)\n", version)
+	order, err := compareReleaseVersions(v, version)
+	if err != nil {
+		return err
+	}
+	if order <= 0 && (!*force || *check) {
+		fmt.Printf("no newer release (installed: %s, available: %s)\n", version, v)
 		return nil
 	}
 	fmt.Printf("this: %s, newest: %s\n", version, v)
@@ -181,26 +253,81 @@ func cmdBackup(cfg config.Config, args []string) error {
 	if out == "" {
 		out = fmt.Sprintf("graftdeck-backup-%s.tar.gz", time.Now().Format("20060102-150405"))
 	}
+	home, err := filepath.Abs(cfg.Paths.Home)
+	if err != nil {
+		return err
+	}
+	skip := append([]string(nil), backupSkip...)
+	for _, p := range []string{cfg.Paths.Xcodes, cfg.Paths.Uploads, cfg.Paths.Checkouts, cfg.Paths.Cache} {
+		if rel, ok := backupRelative(home, p); ok {
+			skip = append(skip, rel)
+		}
+	}
 	f, err := os.OpenFile(out, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0o600)
 	if err != nil {
 		return err
 	}
-	defer f.Close()
-	n, err := writeBackup(f, cfg.Paths.Home, *small)
-	if err != nil {
+	n, err := writeBackup(f, home, *small, skip...)
+	if err = errors.Join(err, f.Close()); err != nil {
 		_ = os.Remove(out)
 		return err
 	}
-	fmt.Printf("%s: %d files (accounts, configuration, setup key, sessions%s, audit and logs). Keep it private: it holds the setup key and every token's hash.\n",
-		out, n, map[bool]string{true: " without media", false: ""}[*small])
+	fmt.Printf("%s: %d files from %s%s. Keep it private: it can hold the setup key and token hashes.\n",
+		out, n, home, map[bool]string{true: " (without session media)", false: ""}[*small])
+	for _, item := range []struct{ name, path string }{
+		{"configuration", config.Path(configFlag)}, {"sessions", cfg.Paths.Sessions},
+		{"setup key", cfg.Panel.TokenFile}, {"logs", cfg.Paths.Logs},
+	} {
+		rel, inside := backupRelative(home, item.path)
+		if !inside || backupSkipped(rel, skip) || strings.HasSuffix(rel, ".lock") {
+			fmt.Printf("Omitted %s at %q: outside the paths included in the archive. Back it up separately.\n", item.name, item.path)
+		} else if resolvedHome, err := filepath.EvalSymlinks(home); err == nil {
+			p := filepath.Join(resolvedHome, rel)
+			if resolved, err := filepath.EvalSymlinks(p); err == nil && p != resolved {
+				fmt.Printf("Omitted %s at %q: the archive skips symbolic links. Back it up separately.\n", item.name, item.path)
+			}
+		}
+	}
 	return nil
 }
 
-func writeBackup(w io.Writer, home string, small bool) (int, error) {
+func backupRelative(home, p string) (string, bool) {
+	abs, err := filepath.Abs(p)
+	if err != nil || p == "" {
+		return "", false
+	}
+	rel, err := filepath.Rel(home, abs)
+	return filepath.ToSlash(rel), err == nil && rel != "." && filepath.IsLocal(rel)
+}
+
+func backupSkipped(rel string, skip []string) bool {
+	for _, p := range skip {
+		if rel == p || strings.HasPrefix(rel, p+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+func writeBackup(w io.Writer, home string, small bool, skip ...string) (int, error) {
+	home, err := filepath.EvalSymlinks(home)
+	if err != nil {
+		return 0, err
+	}
+	if len(skip) == 0 {
+		skip = backupSkip
+	}
+	var dest os.FileInfo
+	if f, ok := w.(*os.File); ok {
+		dest, err = f.Stat()
+		if err != nil {
+			return 0, err
+		}
+	}
 	gz := gzip.NewWriter(w)
 	tw := tar.NewWriter(gz)
 	n := 0
-	err := filepath.Walk(home, func(p string, fi os.FileInfo, err error) error {
+	err = filepath.Walk(home, func(p string, fi os.FileInfo, err error) error {
 		if err != nil {
 			return err
 		}
@@ -208,43 +335,26 @@ func writeBackup(w io.Writer, home string, small bool) (int, error) {
 		if rel == "." {
 			return nil
 		}
-		top := strings.Split(filepath.ToSlash(rel), "/")[0]
-		for _, s := range backupSkip {
-			if top == s {
-				if fi.IsDir() {
-					return filepath.SkipDir
-				}
-				return nil
+		rel = filepath.ToSlash(rel)
+		if backupSkipped(rel, skip) {
+			if fi.IsDir() {
+				return filepath.SkipDir
 			}
+			return nil
 		}
 		if small && fi.IsDir() && (fi.Name() == "recordings" || fi.Name() == "screenshots") {
 			return filepath.SkipDir
 		}
-		if !fi.Mode().IsRegular() && !fi.IsDir() || strings.HasSuffix(p, ".lock") {
+		if !fi.Mode().IsRegular() && !fi.IsDir() || strings.HasSuffix(p, ".lock") || dest != nil && os.SameFile(fi, dest) {
 			return nil
 		}
-		h, err := tar.FileInfoHeader(fi, "")
-		if err != nil {
+		if err := writeBackupEntry(tw, p, rel, fi); err != nil {
 			return err
 		}
-		h.Name = filepath.ToSlash(rel)
-		if fi.IsDir() {
-			h.Name += "/"
+		if fi.Mode().IsRegular() {
+			n++
 		}
-		if err := tw.WriteHeader(h); err != nil {
-			return err
-		}
-		if fi.IsDir() {
-			return nil
-		}
-		in, err := os.Open(p)
-		if err != nil {
-			return err
-		}
-		defer in.Close()
-		n++
-		_, err = io.Copy(tw, in)
-		return err
+		return nil
 	})
 	if err != nil {
 		return n, err
@@ -253,6 +363,30 @@ func writeBackup(w io.Writer, home string, small bool) (int, error) {
 		return n, err
 	}
 	return n, gz.Close()
+}
+
+func writeBackupEntry(tw *tar.Writer, path, name string, fi os.FileInfo) error {
+	h, err := tar.FileInfoHeader(fi, "")
+	if err != nil {
+		return err
+	}
+	h.Name = name
+	if fi.IsDir() {
+		h.Name += "/"
+		return tw.WriteHeader(h)
+	}
+	in, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	if err := tw.WriteHeader(h); err != nil {
+		return err
+	}
+	if _, err := io.CopyN(tw, in, h.Size); err != nil {
+		return fmt.Errorf("copy %s at its archived size: %w", path, err)
+	}
+	return nil
 }
 
 // cmdRestore unpacks a backup into the home. Graftdeck must be stopped (the panel's address must not answer), and an
@@ -278,7 +412,7 @@ func cmdRestore(cfg config.Config, args []string) error {
 		return err
 	}
 	defer f.Close()
-	n, err := readBackup(f, cfg.Paths.Home)
+	n, err := readBackup(f, cfg.Paths.Home, *force)
 	if err != nil {
 		return err
 	}
@@ -286,7 +420,7 @@ func cmdRestore(cfg config.Config, args []string) error {
 	return nil
 }
 
-func readBackup(r io.Reader, home string) (int, error) {
+func readBackup(r io.Reader, home string, force bool) (int, error) {
 	gz, err := gzip.NewReader(r)
 	if err != nil {
 		return 0, fmt.Errorf("not a backup: %w", err)
@@ -301,6 +435,10 @@ func readBackup(r io.Reader, home string) (int, error) {
 	}
 	defer root.Close()
 	tr := tar.NewReader(gz)
+	flags := os.O_CREATE | os.O_WRONLY | os.O_EXCL
+	if force {
+		flags = os.O_CREATE | os.O_WRONLY | os.O_TRUNC
+	}
 	n := 0
 	for {
 		h, err := tr.Next()
@@ -323,7 +461,10 @@ func readBackup(r io.Reader, home string) (int, error) {
 			if err := root.MkdirAll(filepath.Dir(p), 0o700); err != nil {
 				return n, err
 			}
-			out, err := root.OpenFile(p, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, os.FileMode(h.Mode)&0o700|0o600)
+			out, err := root.OpenFile(p, flags, os.FileMode(h.Mode)&0o700|0o600)
+			if errors.Is(err, os.ErrExist) && !force {
+				return n, fmt.Errorf("%s already exists: pass --force to overwrite it", p)
+			}
 			if err != nil {
 				return n, err
 			}

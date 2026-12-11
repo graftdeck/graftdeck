@@ -165,6 +165,7 @@ func parseXNUToolchain(out string) (ToolchainInfo, error) {
 		return ti, fmt.Errorf("unexpected answer from the hosted macOS: %s", truncate(out, 200))
 	}
 	ti.Host.OS, ti.Xcode = strings.TrimSpace(l[0]), strings.TrimSpace(l[1])
+	ti.SDKReady = strings.HasPrefix(ti.Xcode, "Xcode ")
 	ti.Version = ti.Host.OS
 	fmt.Sscan(l[2], &ti.Host.CPUs)
 	var mem float64

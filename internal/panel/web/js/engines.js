@@ -2,7 +2,8 @@
 // Engines (admins): the machines that run the simulators. A card per engine; an engine's page has its checks, its
 // devices and what only that engine has (x86sim: pre-translation and its own console; xnulinux: the macOS screen).
 
-const engState = b => { const h = b.health || {}; return h.error ? "failed" : h.checking && !h.value ? "checking" : "ready"; };
+const engState = b => { const h = b.health || {}; return h.error ? "failed" : !h.checked || h.checked.startsWith("0001") ? "checking" : "ready"; };
+const installedIOS = v => (v?.runtimes || []).filter(r => r.name.startsWith("iOS ") && r.note !== "not available");
 const engChip = b => chip(engState(b), {failed: "not answering", ready: "ready", checking: "checking"}[engState(b)]);
 const HEALTH_LABEL = {backend: "", host: "Host", macos: "macOS", runtimes: "Simulator versions", xcode: "Xcode", version: "Version", os: "System", cpus: "CPUs", memory: "Memory"};
 
@@ -47,9 +48,12 @@ function engOverview(name, b, el) {
   every(2 * R(), async () => {
     const [o, x] = await Promise.all([api(base + "/overview"), api(`/api/backends/${encodeURIComponent(name)}/extras`).catch(() => ({}))]);
     const h = o.health || {}, t = o.toolchain || {}, host = o.host || {}, cap = (o.capacity || {}).value, p = o.pretranslation || {}, links = (x.value || {}).links;
-    const key = JSON.stringify([h.error, h.ok, t.xcode, t.version, t.problems, host, cap, p, links]);
+    const key = JSON.stringify([h.error, h.ok, h.checking, t.error, t.checking, t.checks, t.xcode, t.version, t.runtimes, host, cap, p, links, o.setup_url]);
     if (el.dataset.key === key || $(".overlay")) return; el.dataset.key = key;
     const problems = t.problems || [], used = host.memory_mb ? host.memory_mb - host.free_mb : 0;
+    const checkLabel = t.error ? "check failed" : t.checking && !t.checks ? "checking" : problems.length ? problems.length + " to review" : t.checks?.length ? "complete" : "no results";
+    const setup = o.setup_url && (!h.ok || !installedIOS(t).length) ? `<div class="banner">${ic("info")}<span>For first-run Setup, open x86sim’s own page at <code>${esc(o.setup_url)}</code> in a browser on the engine’s machine, or use <code>${esc(o.setup_forward)}</code> and open that address locally.
+      On the engine’s machine you can also run <code>x86sim aot setup check</code> and <code>x86sim aot setup install-darling</code>. Install Darling from Setup and sign in to your Apple Account in Settings using x86sim’s own browser page on the engine’s machine.</span></div>` : "";
     const pre = !p.supported ? "" : (() => {
       const run = p.state === "running", parts = p.chunks_total ? `${p.chunks_done} of ${p.chunks_total} parts` : "", left = p.stale + p.missing;
       const line = p.stalled ? `Stuck: no progress for ${dur(p.stalled_for_ms || 0)}. Installs wait for it; stop it and start again.` : run ? `Updating · ${parts}${p.eta_ms ? " · about " + dur(p.eta_ms) + " left" : ""}` :
@@ -69,11 +73,11 @@ function engOverview(name, b, el) {
           ${cap && cap.cpus ? meterHTML("Load", 100 * cap.load / cap.cpus, cap.load.toFixed(1) + " of " + cap.cpus) : ""}
           ${cap ? `<div class="small muted">${cap.running} running${cap.starting ? ", " + cap.starting + " starting" : ""}${cap.waiting ? ", " + cap.waiting + " waiting" : ""} · ${cap.can_start ? "room for " + cap.room_for + " more" : "no room for another one now"}</div>` : ""}</div></div></div>
       ${pre}
-      <div class="shead"><h2>Set-up</h2><span class="sp"></span>${t.checking && !t.checks ? '<span class="spin"></span>' : tag(problems.length ? problems.length + " optional" : "complete", problems.length ? "" : "ok")}</div>
+      <div class="shead"><h2>Set-up</h2><span class="sp"></span>${tag(checkLabel, checkLabel === "complete" ? "ok" : "")}</div>
+      ${setup}
       ${problems.length ? `<div class="list">${problems.map(c => `<div class="row" style="--cols:24px minmax(0,1fr);min-height:44px;align-items:start;padding:10px 16px"><span class="faint">${ic("info")}</span>
-          <div style="min-width:0"><b style="font-weight:550">${esc(c.name)}</b>${c.detail ? `<div class="muted small" style="overflow-wrap:anywhere">${esc(c.detail)}</div>` : ""}${c.fix ? `<div class="small mono" style="margin-top:3px;overflow-wrap:anywhere">${esc(c.fix)}</div>` : ""}</div></div>`).join("")}</div>
-        <p class="faint small" style="margin-top:8px">Needed only for some projects (real iPhones, Rust, Carthage, Tuist, debugging). Run the line on the engine's machine to add one.</p>`
-        : `<div class="list">${small(empty(t.error ? "Could not check" : t.checking ? "Checking…" : "Everything is set up", esc(t.error || "")))}</div>`}
+          <div style="min-width:0"><b style="font-weight:550">${esc(c.name)}</b> · ${esc(c.name === "iOS SDK" ? "required for source builds" : c.status)}${c.detail ? `<div class="muted small" style="overflow-wrap:anywhere">${esc(c.detail)}</div>` : ""}${c.fix ? `<div class="small mono" style="margin-top:3px;overflow-wrap:anywhere">${esc(c.fix)}</div>` : ""}</div></div>`).join("")}</div>`
+        : `<div class="list">${small(empty(t.error ? "Could not check" : checkLabel === "checking" ? "Checking…" : t.checks?.length ? "Toolchain checks passed" : "No toolchain checks reported", esc(t.error || "")))}</div>`}
       ${links ? `<details style="margin-top:22px"><summary class="muted small" style="cursor:pointer">Links into this engine (${links.length})</summary><div class="list" style="margin-top:8px">${links.length ? links.map(l => `<div class="row" style="--cols:minmax(0,1fr) 110px auto"><div class="main"><div class="t"><b>${esc(l.label || "Link")}</b><span class="s">${esc(l.phone ? "One device" : "Every device")} · ${esc(l.role === "view" ? "watch" : "use")}</span></div></div>
           <div class="c">${l.expires ? esc(until(l.expires * 1000)) : "no end"}</div><div class="act"><button class="btn sm" data-lk="${esc(l.id)}">Revoke</button></div></div>`).join("") : small(empty("None"))}</div></details>` : ""}`;
     $$("[data-pre]", el).forEach(btn => btn.onclick = async () => { if (btn.dataset.pre === "stop" && !await ask("Stop the pre-translation?", "It can be started again at any time.", "Stop")) return; act(btn.dataset.pre, btn.dataset.pre === "stop" ? "Stopping…" : "Updating…"); });

@@ -130,6 +130,34 @@ func TestInitializeAnswersTheClientsVersion(t *testing.T) {
 	}
 }
 
+func TestSessionWaitAdvertisesThatPreparingRequiresAnotherCall(t *testing.T) {
+	s, m, _ := newServer(t)
+	c := local("test")
+	sess, err := m.Prepare(store.Actor{Kind: "agent", Name: "test", Org: "o1"}, "", backend.Target{}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := map[string]any{"session": sess.ID, "timeout_s": 1}
+	r := call(t, s, c, "tools/call", map[string]any{"name": "session_wait", "arguments": a})
+	body, failed := toolText(t, r)
+	var state struct{ State store.State }
+	if failed || json.Unmarshal([]byte(body), &state) != nil || state.State != store.Preparing {
+		t.Fatalf("wait during boot: %s", body)
+	}
+	description, _ := toolNames(t, s, c)["session_wait"]["description"].(string)
+	if !strings.Contains(description, "timeout can return preparing") || !strings.Contains(description, "session_run only after the state is ready") {
+		t.Fatalf("client instructions for a timed-out wait: %q", description)
+	}
+	if _, err := m.Start(t.Context(), sess.Actor, sess.ID); err != nil {
+		t.Fatal(err)
+	}
+	r = call(t, s, c, "tools/call", map[string]any{"name": "session_wait", "arguments": a})
+	body, failed = toolText(t, r)
+	if failed || json.Unmarshal([]byte(body), &state) != nil || state.State != store.Ready {
+		t.Fatalf("wait after boot: %s", body)
+	}
+}
+
 // Roles: a developer token sees no installation tools and cannot drive another agent's session; device tools are
 // offered with "session" in place of the backend's "phone" and act on that session's device only.
 func TestDeveloperDrivesOnlyItsOwnSessions(t *testing.T) {

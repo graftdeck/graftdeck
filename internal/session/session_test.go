@@ -109,6 +109,52 @@ func up(t *testing.T, m *Manager) *store.Session {
 	return s
 }
 
+type schemeBackend struct {
+	*fakeBackend
+	engine  backend.X86Sim
+	schemes []string
+}
+
+func (b *schemeBackend) DefaultBuildScheme() string { return b.engine.DefaultBuildScheme() }
+
+func (b *schemeBackend) Build(ctx context.Context, id string, d backend.Device, remoteDir, scheme string, w io.Writer) (backend.BuildResult, error) {
+	b.schemes = append(b.schemes, scheme)
+	return b.fakeBackend.Build(ctx, id, d, remoteDir, scheme, w)
+}
+
+func TestRunPassesOnlyAnExplicitSchemeToX86Sim(t *testing.T) {
+	b := &schemeBackend{fakeBackend: &fakeBackend{}}
+	m := newTestManager(t, b)
+	s := up(t, m)
+	if err := m.SetScheme(s.ID, "Detected"); err != nil {
+		t.Fatal(err)
+	}
+	for _, scheme := range []string{"", "Explicit"} {
+		if _, err := m.Run(t.Context(), agent, s.ID, scheme, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(b.schemes) != 2 || b.schemes[0] != "" || b.schemes[1] != "Explicit" {
+		t.Fatalf("schemes sent to the engine: %q", b.schemes)
+	}
+}
+
+func TestRunRefusesABuildSchemeForAPrebuiltApp(t *testing.T) {
+	b := &fakeBackend{}
+	m := newTestManager(t, b)
+	s := up(t, m)
+	if err := m.SetPrebuilt(s.ID, "Built.app", "lab.x"); err != nil {
+		t.Fatal(err)
+	}
+	before := len(b.got())
+	if _, err := m.Run(t.Context(), agent, s.ID, "Tests", nil); err == nil || !strings.Contains(err.Error(), "prebuilt apps have no build scheme") {
+		t.Fatalf("prebuilt app with a scheme: %v", err)
+	}
+	if len(b.got()) != before {
+		t.Fatalf("the engine was called after rejecting the scheme: %v", b.got()[before:])
+	}
+}
+
 func events(t *testing.T, m *Manager, id string) []Entry {
 	t.Helper()
 	es, err := m.events(id)

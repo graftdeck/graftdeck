@@ -56,7 +56,7 @@ func TestAnAppThatClosesRightAfterLaunchIsACrash(t *testing.T) {
 		t.Fatalf("timeline: %+v", e)
 	}
 	got, _ := m.Store.Get(s.ID)
-	if got.Stats[StatCrash] != "dyld: Library not loaded: /System/Library/Frameworks/MetalFX.framework/MetalFX" || got.Stats["app"] != "lab.x" {
+	if got.Stats[StatCrash] != "dyld: Library not loaded: /System/Library/Frameworks/MetalFX.framework/MetalFX" || got.Stats["app"] != "lab.x" || got.Stats["app_launched"] == true {
 		t.Fatalf("stats: %v", got.Stats)
 	}
 	// the next run stays up: it is running, and the crash is forgotten
@@ -67,8 +67,8 @@ func TestAnAppThatClosesRightAfterLaunchIsACrash(t *testing.T) {
 	if e := launchEvent(t, m, s.ID); e.OK == nil || !*e.OK || e.Msg != "app running" {
 		t.Fatalf("second launch: %+v", e)
 	}
-	if got, _ := m.Store.Get(s.ID); got.Stats[StatCrash] != nil {
-		t.Fatalf("crash kept: %v", got.Stats)
+	if got, _ := m.Store.Get(s.ID); got.Stats[StatCrash] != nil || got.Stats["app_launched"] != true {
+		t.Fatalf("successful launch was not recorded: %v", got.Stats)
 	}
 	// an app that is gone without a crash report still did not stay
 	b.state = backend.AppState{Installed: true}
@@ -78,6 +78,9 @@ func TestAnAppThatClosesRightAfterLaunchIsACrash(t *testing.T) {
 	b.state = backend.AppState{Installed: true, LastExit: &backend.AppExit{How: "SIGKILL"}}
 	if _, err := m.Run(context.Background(), agent, s.ID, "", io.Discard); err == nil || !strings.HasSuffix(err.Error(), "it ended with SIGKILL") {
 		t.Fatalf("signal only: %v", err)
+	}
+	if got, _ := m.Store.Get(s.ID); got.Stats["app_launched"] != true {
+		t.Fatalf("a later crash erased the first launch: %v", got.Stats)
 	}
 }
 

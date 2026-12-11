@@ -38,7 +38,9 @@ Secrets travel in bodies, never in paths (the access log records paths).
 | POST | `/api/me/password` | browser session | `{current, new}` (other browsers are signed out) |
 | GET | `/api/me/browsers` · POST `/api/me/browsers/{bid}/end` | browser session | where you are signed in |
 | POST | `/api/me/org` · `/api/me/leave` | browser session · view to leave | switch organization or leave it |
-| GET, POST | `/api/tokens` · POST `/api/tokens/{tid}/revoke` | browser session for personal tokens, admin for agent tokens | `{kind: personal\|agent, label, role, ttl_days}` → `{token, record}` (shown once). Creating a personal token requires *use*. The role cannot exceed your own. |
+| GET | `/api/tokens` | signed in | Personal tokens are visible in the owner's browser session. Listing agent tokens requires organization token-management permission. |
+| POST | `/api/tokens` | browser session with *use* for a personal token, organization token-management permission for an agent token | `{kind: personal\|agent, label, role, ttl_days}` → `{token, record}` (shown once). The role cannot exceed your own. |
+| POST | `/api/tokens/{tid}/revoke` | personal token owner or organization admin in a browser session for personal tokens, organization token-management permission for agent tokens | Revoke the token. |
 | GET, PUT | `/api/org` | view · org | members, live sessions; PUT `{name}` |
 | PUT, DELETE | `/api/org/members/{uid}` | members | `{role}`; only owners touch owners, nobody grants above their own role |
 | GET, POST | `/api/org/invites` · POST `/api/org/invites/{iid}/revoke` | members | `{role, email?, note?, ttl_days}` → `{url}` |
@@ -49,7 +51,7 @@ Secrets travel in bodies, never in paths (the access log records paths).
 | Method | Path | Needs | |
 |---|---|---|---|
 | GET | `/api/sessions[?live=1]` | view | the organization's sessions with `can_drive` and `mine` |
-| POST | `/api/sessions` | use | `{backend, device, runtime, run, scheme}` and one of `{upload}`, `{git, git_ref}`, `{project}` → 202 job |
+| POST | `/api/sessions` | use | `{backend, device, runtime, run, scheme}` and one of `{upload}`, `{git, git_ref}`, `{project}` → 202 job. For x86sim use an installed runtime build (e.g. `24B8117`) or version. Omit `runtime` for the engine's default. `scheme` applies to source builds with `run: true`. On x86sim, scheme selection is supported for builds that use its Xcode project or workspace builder. |
 | POST | `/api/uploads` | use | `{name, size}` → `{upload, url, chunk}` |
 | PUT, GET | `/api/uploads/{uid}` | use | PUT a chunk with `Upload-Offset: <bytes sent>` (409 + the right offset when it differs); GET where to resume |
 | GET | `/api/apps` | use | the organization's library: `{apps: [{id, name, title, kind, platform, bundle_id, size, created, last_used, expires, owner_name, mine, can_delete, error}], keep_days, max_mb}` (see below) |
@@ -59,7 +61,7 @@ Secrets travel in bodies, never in paths (the access log records paths).
 | GET | `/api/sessions/{id}/thumb` | watch | `image/jpeg`: a small picture of the device's screen for lists (kept 3 s); 404 when the engine has none or the session is not ready |
 | POST | `/api/sessions/{id}/run` · `/screenshot` · `/record/{start\|stop}` · `/apps/{bundle}/{action}` · `/down` | drive | |
 | POST | `/api/sessions/{id}/exec` | drive + instance | `{cmd}` (only with `panel.allow_exec`) |
-| GET | `/api/options` | use | engines with device models, server projects, app sources |
+| GET | `/api/options` | use | engines with device models, installed iOS versions in `runtime_note`, selectable x86sim runtime builds in `runtimes`, server projects, app sources |
 | GET | `/api/jobs` · `/api/jobs/{jid}` | view | jobs of sessions you see (and installation jobs for admins), one with its log |
 | GET | `/api/info` | view | name, version, engines' health, session counts of your organization |
 | GET | `/api/agents/tools` | view | the MCP tools an agent with your role gets |
@@ -76,7 +78,8 @@ Secrets travel in bodies, never in paths (the access log records paths).
 | POST | `/api/xcodes/add` | `{url}` (https, resumable) or `{path}` on the machine → 202 job |
 | DELETE | `/api/xcodes/files/{file}` | |
 | POST | `/api/engines/{name}/xcode/install` | `{file}` → 202 job: the engine builds with it |
-| GET, POST | `/api/engines/{name}/account` · `/api/engines/{name}/xcode/download` | the engine's Apple Account status; `{version}` → 202 job |
+| GET | `/api/engines/{name}/account` | the engine's Apple Account status |
+| POST | `/api/engines/{name}/xcode/download` | `{version}` → 202 job |
 | GET | `/api/engines/{name}/runtimes[?fresh=1]` | the runtime catalogue (installed marked) |
 | POST | `/api/engines/{name}/runtimes/{build}/{fetch\|check-delete\|delete}` | → 202 job |
 | GET | `/api/engines/{name}/pretranslation` | the engine's pre-translation (below); `{"supported": false}` for an engine without one |

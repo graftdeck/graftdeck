@@ -23,13 +23,16 @@ outlives your login, x86sim's Darling layer in its system mode) are printed for 
 1. **Open the panel** at the address the installer printed and **create the owner account** with the setup code it
    printed (also in `~/.graftdeck/panel.token`; `http://<panel>/?setup=<code>#/setup` fills it in). The setup code works
    for the first account only; afterwards it is a local admin key for `Authorization: Bearer` clients on the machine.
-2. **Engines** page: each engine's host check with the command that fixes each warning, and its own console (x86sim's
-   first-run setup, Darling and the iOS runtime, is in its console).
+2. **Engines** shows the host check. For x86sim's first-run Setup, open `http://127.0.0.1:7380/` in a browser on the
+   engine's machine, or use `ssh -L 7380:127.0.0.1:7380 <engine-host>` and open that address locally. You can also run
+   `x86sim aot setup check` and `x86sim aot setup install-darling` on that machine. Install Darling and sign in to your
+   Apple Account through x86sim's own browser page. Download an iOS runtime before opening a simulator.
 3. **Xcode** page: which Xcode each engine builds with. To change it, add an `Xcode_<version>.xip` (downloaded from
    developer.apple.com with your Apple account) to the Xcode library by upload, link or a path on the machine, then
-   "Install on <engine>". An engine with its own Apple Account (x86sim) can download Xcode itself once you signed in on
-   its machine (`x86sim account login`). Simulator runtimes download and delete there too.
-4. Open a **New simulator** with your app (Simulators), **connect an agent** (Agents), **invite people** (Team).
+   "Install on <engine>". x86sim can download Xcode itself after you sign in to your Apple Account on its own browser
+   page. Simulator runtimes download and delete from **Xcode & iOS** too.
+4. Open a **New simulator** with your app or the [HelloWorld example](../examples/HelloWorld/README.md). Then
+   **connect an agent** (Agents) and **invite people** (Team).
 
 ## Security
 
@@ -82,10 +85,25 @@ chooses their own password; you pick their role and can remove them at any time.
 graftdeck update --check            # is there a newer release at update.url?
 graftdeck update                    # install it (checksum verified); the previous binary stays as graftdeck.prev
 graftdeck update --rollback         # back to the previous one
-graftdeck backup                    # accounts, configuration, setup key, sessions, audit; not Xcode files or uploads
-graftdeck restore FILE.tar.gz       # with Graftdeck stopped
-graftdeck users list | reset EMAIL | admin EMAIL on | enable EMAIL
+graftdeck backup
+graftdeck restore FILE.tar.gz
+graftdeck users list
+graftdeck users reset EMAIL
+graftdeck users admin EMAIL on
+graftdeck users enable EMAIL
 ```
+
+A `--from` install has no update address until you set `update.url`. Use a moving latest-release address whose
+`VERSION`, binary and checksum advance together. Pass `graftdeck update --force` to install an equal or older version.
+
+The backup contains regular files under `paths.home`, including the account database, audit log, and any configuration,
+setup key, sessions and logs stored there. The command names configured recovery paths it omits, such as a configuration
+or session directory outside home. Back those up separately. `--small` skips screenshots and recordings. The archive
+excludes symlinks, lock files, the Xcode library, caches, uploads and git checkouts. x86sim's runtimes and SDK live on
+the engine and are outside this recovery boundary.
+
+Stop the Graftdeck service before restoring. Use `graftdeck restore --force FILE.tar.gz` to overwrite existing files.
+Restore separately backed-up files at the paths your configuration expects before restarting.
 
 Restart the service after an update (`systemctl --user restart graftdeck`, on macOS
 `launchctl kickstart -k gui/$(id -u)/dev.graftdeck.serve`). Uploads and git checkouts older than `uploads.keep_days`

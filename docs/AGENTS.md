@@ -17,6 +17,22 @@ Make a token on the panel's **AI agents** page (or let the client sign in throug
 | Any MCP client (Cursor, Zed, …) | Streamable HTTP at `http://<panel>/mcp` with `Authorization: Bearer <token>` |
 | On the Graftdeck machine | `claude mcp add graftdeck -- graftdeck mcp` (stdio: an admin of the first organization, `GRAFTDECK_ORG` picks another; installation tools only with `GRAFTDECK_MCP_ADMIN=1`) |
 
+Graftdeck negotiates MCP protocol revisions `2025-06-18`, `2025-03-26`, and `2024-11-05`. It echoes a supported
+revision requested by the client and otherwise offers `2025-06-18`.
+
+After connecting, ask the client to call the Graftdeck `status` tool with `{}`. A working connection returns the
+configured backends, visible live sessions and the caller's role. If the client cannot use browser sign-in at that address, create
+a token on **Agents** and configure the same Streamable HTTP URL with the header `Authorization: Bearer <token>`.
+For Codex, set `GRAFTDECK_TOKEN` in the shell that starts it.
+
+```bash
+export GRAFTDECK_TOKEN="<token>"
+```
+
+```powershell
+$env:GRAFTDECK_TOKEN = "<token>"
+```
+
 **Tokens.** A *personal* token acts as you: your role in the organization (or less, if you cap it), your sessions.
 An *agent* token (made by an organization's admin) is a team member of its own with a role: viewer, developer or
 admin. Every token has a name (shown in every timeline), an expiry (1 day to `agents.max_ttl_days`, 30 by default) and a
@@ -34,14 +50,13 @@ Revoke button; only its SHA-256 is stored.
 resource_metadata=".../.well-known/oauth-protected-resource/mcp"`, the client registers (Client ID Metadata Document or
 dynamic registration), opens the panel's consent page, and you choose the organization, the highest role and how long
 it lasts. Access tokens last `agents.oauth_access` (8 h) and are refreshed by the client (rotating refresh tokens); they
-work only at `/mcp` and the upload endpoints. Disconnect them under Agents. The flow follows the MCP specification
-revision 2026-07-28 and is covered by tests; it was not tried with a real client's browser flow here.
+work only at `/mcp` and the upload endpoints. Disconnect them under Agents. The browser flow has automated test coverage.
 
 ## The loop
 
 ```
 session_open {project: "MyApp", device: "iPhone 17 Pro"}      -> {"session": "2026…-ab12cd", "state": "preparing"}
-session_wait {session, timeout_s: 300}                        -> ready (a cold device boots in minutes)
+session_wait {session, timeout_s: 300}                       -> repeat while state is preparing
 session_run  {session}                                        -> {"running": "com.me.MyApp", "build_ms": 14362}
 device_snapshot {session}                                     -> the screen as elements with refs (@e3 button "Save")
 device_tap {session, target: "@e3"} / device_type {...}       -> the screen after it settled
@@ -50,6 +65,8 @@ session_app_log {session, bundle_id}                          -> os_log and the 
 session_close {session}
 ```
 
+- A cold device can take several minutes. Call `session_run` only after `session_wait` returns `ready`. If it returns
+  `failed`, `lost`, or `closed`, check its reason.
 - The app comes from `upload` (see below), `git` (an https repository, `git_ref` for a branch or tag) or `project` (a
   folder under Graftdeck's projects folder; an absolute path only for an installation admin).
 - **Sending your app**: `upload_start {name: "MyApp.zip", size}` returns an address; PUT the file there with your

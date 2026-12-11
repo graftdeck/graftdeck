@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // What the Linux host answers for the hosted macOS (lab, 11 Dec 2026): module loaded, no systemd unit, the conf.
@@ -31,8 +32,19 @@ func TestParseXNUToolchain(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ti.Host.CPUs != 4 || ti.Host.MemoryMB < 7900 || ti.Xcode != "Xcode 27.2 Build version 27B52" || len(ti.Runtimes) != 2 || ti.Runtimes[1].Note != "not available" || ti.XcodeSource == "" {
+	if ti.Host.CPUs != 4 || ti.Host.MemoryMB < 7900 || ti.Xcode != "Xcode 27.2 Build version 27B52" || !ti.SDKReady || len(ti.Runtimes) != 2 || ti.Runtimes[1].Note != "not available" || ti.XcodeSource == "" {
 		t.Fatalf("%+v", ti)
+	}
+}
+
+func TestX86SimSDKReadinessComesFromItsSDKCheck(t *testing.T) {
+	for _, status := range []string{"missing", "ok"} {
+		report := "ok      Apple's xcresulttool  Xcode 27.2 (27B52)\n" + status + "   iOS SDK  iPhoneSimulator27.2\n"
+		x := NewX86Sim([]string{"sh", "-c", "printf '%s' " + shellQuote(report)}, []string{"false"}, t.TempDir(), time.Minute)
+		tc, err := x.Toolchain(t.Context())
+		if err != nil || tc.Xcode != "Xcode 27.2 (27B52)" || tc.SDKReady != (status == "ok") {
+			t.Fatalf("SDK %s: %+v, %v", status, tc, err)
+		}
 	}
 }
 

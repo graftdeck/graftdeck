@@ -82,6 +82,7 @@ type Server struct {
 	AllowExec        bool
 	Refresh          time.Duration
 	HealthEvery      time.Duration // how often an engine's health check may run
+	X86SimListen     string        // x86sim's own hub address, on the engine machine
 	EngineTimeout    time.Duration // longest background query of an engine (0: 3 minutes)
 	HostedTimeout    time.Duration // longest wait for one picture of, or one batch of input to, a hosted system (0: DefaultHostedTimeout)
 	// PretranslationStall: an engine's pre-translation without progress for this long is shown as stuck (0: 5 minutes).

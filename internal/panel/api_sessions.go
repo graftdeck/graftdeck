@@ -131,11 +131,7 @@ func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
 		if !req.Run || project == "" {
 			return x, err
 		}
-		result, err := s.Manager.Run(ctx, who, sess.ID, req.Scheme, nil)
-		if err != nil {
-			built.RemoveCheckout()
-		}
-		return result, err
+		return s.Manager.Run(ctx, who, sess.ID, req.Scheme, nil)
 	})
 	writeJSONStatus(w, http.StatusAccepted, jb)
 }

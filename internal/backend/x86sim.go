@@ -145,7 +145,9 @@ mkdir -p "$p" && [ -n "$(find "$p" -prune -type d -user "$(id -u)" ! -perm -020 
 		return "", fmt.Errorf("checking x86sim workspace: %w", err)
 	}
 	if code != 0 {
-		return "", fmt.Errorf("x86sim workspace %q must be a directory owned by the engine user and writable only by that user: %s", dir, strings.TrimSpace(out))
+		// other users who may write there could change what this engine builds and runs; say how to fix it
+		return "", fmt.Errorf("x86sim workspace %q must be a directory owned by the engine user and writable only by that user (fix it as that user: chmod go-w %s): %s",
+			dir, shellQuote(dir), strings.TrimSpace(out))
 	}
 	x.resolvedWorkspace = dir
 	return dir, nil
@@ -185,7 +187,15 @@ func (x *X86Sim) Health(ctx context.Context) (map[string]string, error) {
 
 func (x *X86Sim) Create(ctx context.Context, sessionID string, t Target) (Device, error) {
 	name := "s" + strings.ReplaceAll(sessionID, "-", "")
-	if _, err := x.sim(ctx, nil, "device", "create", "--model", t.Device, name); err != nil {
+	args := []string{"device", "create", "--model", t.Device}
+	if t.Runtime != "" {
+		// device create --help: --ios accepts an installed runtime's version, build or directory name.
+		args = append(args, "--ios", t.Runtime)
+	}
+	if _, err := x.sim(ctx, nil, append(args, name)...); err != nil {
+		if t.Runtime != "" {
+			return Device{}, fmt.Errorf("x86sim could not create %s with runtime %q: %w", t.Device, t.Runtime, err)
+		}
 		return Device{}, err
 	}
 	return Device{ID: name, Name: name, Runtime: t.Runtime, State: "off"}, nil
@@ -297,6 +307,11 @@ func (x *X86Sim) Release(ctx context.Context, d Device) error {
 	// pgrep also matches this shell (its own command line holds the patterns): skip $$
 	_, _, _ = x.sh(ctx, fmt.Sprintf(`for p in $(pgrep -f -- %s; pgrep -f -- %s); do [ "$p" != "$$" ] && kill "$p" 2>/dev/null; done; true`, shellQuote("--phone "+d.ID+" wait"), shellQuote("start "+shellQuote(d.ID)+" --wait")), nil, nil)
 	_, err := x.sim(ctx, nil, "device", "delete", d.ID, "--stop")
+	// a device that is already gone is released: x86sim answers `no device "ID" (x86sim device list)` (seen 12 Dec 2026,
+	// when the reaper retried sessions whose devices had been deleted, and warned on every pass)
+	if err != nil && strings.Contains(err.Error(), `no device "`+d.ID+`"`) {
+		return nil
+	}
 	return err
 }
 
@@ -330,6 +345,9 @@ func (x *X86Sim) Sync(ctx context.Context, sessionID, localDir string) (string, 
 	return dst + "/" + base, err
 }
 
+// DefaultBuildScheme lets dev build select the scheme for the project it detects.
+func (x *X86Sim) DefaultBuildScheme() string { return "" }
+
 func (x *X86Sim) Build(ctx context.Context, sessionID string, _ Device, remoteDir, scheme string, w io.Writer) (BuildResult, error) {
 	start := time.Now()
 	// Through the shell with the output in a file, as for Boot: a process left running (a FEXServer, a build service)
@@ -340,9 +358,15 @@ func (x *X86Sim) Build(ctx context.Context, sessionID string, _ Device, remoteDi
 	}
 	dir := filepath.Join(ws, sessionID)
 	logf := filepath.Join(dir, "build.log")
-	cmd := fmt.Sprintf("%s dev build %s > %s 2>&1 < /dev/null; rc=$?; cat %s; exit $rc", shellQuote(x.shellBin()), shellQuote(remoteDir), shellQuote(logf), shellQuote(logf))
-	tail := logx.Tail{Limit: x.BuildTailBytes}
+	env := ""
 	scan := buildProduct{limit: x.BuildTailBytes}
+	if scheme != "" {
+		env = "XCODE_SCHEME=" + shellQuote(scheme) + " "
+		// The Xcode builder prints the scheme and destination it uses. Other project builders may ignore XCODE_SCHEME.
+		scan.schemeLine = []byte("== build " + scheme + " (generic/platform=")
+	}
+	cmd := fmt.Sprintf("%s%s dev build %s > %s 2>&1 < /dev/null; rc=$?; cat %s; exit $rc", env, shellQuote(x.shellBin()), shellQuote(remoteDir), shellQuote(logf), shellQuote(logf))
+	tail := logx.Tail{Limit: x.BuildTailBytes}
 	_, code, err := x.sh(ctx, cmd, nil, io.MultiWriter(w, &tail, &scan))
 	res := BuildResult{Duration: time.Since(start), LogPath: logf}
 	if err == nil && code != 0 {
@@ -352,6 +376,9 @@ func (x *X86Sim) Build(ctx context.Context, sessionID string, _ Device, remoteDi
 		return res, err
 	}
 	app := scan.path()
+	if scheme != "" && !scan.schemeUsed {
+		return res, fmt.Errorf("x86sim did not confirm building scheme %q; scheme selection requires its Xcode project or workspace builder", scheme)
+	}
 	if app == "" {
 		return res, errors.New("x86sim dev build printed no product path")
 	}
@@ -446,6 +473,8 @@ type buildProduct struct {
 	line          []byte
 	overflow      bool
 	product, last string
+	schemeLine    []byte
+	schemeUsed    bool
 }
 
 func (b *buildProduct) Write(p []byte) (int, error) {
@@ -476,6 +505,9 @@ func (b *buildProduct) endLine() {
 		b.last = ""
 	} else if line := bytes.TrimSpace(b.line); len(line) != 0 {
 		b.last = ""
+		if len(b.schemeLine) > 0 && bytes.HasPrefix(line, b.schemeLine) {
+			b.schemeUsed = true
+		}
 		if p, ok := bytes.CutPrefix(line, []byte("product: ")); ok { // the last one: x86sim prints its own at the end
 			b.product = string(bytes.TrimSpace(p))
 		}

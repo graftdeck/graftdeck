@@ -231,12 +231,12 @@ func Register(s *Server, d Deps) {
 			go func() {
 				bctx, cancel := context.WithTimeout(context.Background(), 2*time.Hour)
 				defer cancel()
-				_, err := m.Start(bctx, who(c), sess.ID)
-				if err == nil && run && sess.Project != "" {
-					_, err = m.Run(bctx, who(c), sess.ID, "", nil)
-				}
-				if err != nil {
+				if _, err := m.Start(bctx, who(c), sess.ID); err != nil {
 					built.RemoveCheckout()
+					return
+				}
+				if run && sess.Project != "" {
+					_, _ = m.Run(bctx, who(c), sess.ID, "", nil)
 				}
 			}()
 			return []Content{JSON(map[string]any{"session": sess.ID, "state": sess.State, "backend": sess.Backend, "device": dev,
@@ -257,7 +257,7 @@ func Register(s *Server, d Deps) {
 			}})
 	}
 
-	s.Add(Tool{Name: "session_wait", ReadOnly: true, Description: "Wait until a session is ready (or failed, lost, closed). Returns its state and, on failure, the reason. Call again if it is still preparing.",
+	s.Add(Tool{Name: "session_wait", ReadOnly: true, Description: "Wait for a session and return its state and any failure reason. The timeout can return preparing. Repeat session_wait while the state is preparing and call session_run only after the state is ready.",
 		Schema: Object(map[string]any{"session": sessionArg(), "timeout_s": P("integer", "longest wait in seconds (default 120, at most 900)")}, "session"),
 		Run: func(ctx context.Context, c Caller, a map[string]any) ([]Content, error) {
 			id, err := own(c, a, false)

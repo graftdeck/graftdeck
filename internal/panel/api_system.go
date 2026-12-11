@@ -130,8 +130,28 @@ func (s *Server) options(w http.ResponseWriter, r *http.Request) {
 		if dr, ok := b.(backend.DeviceBuildRunner); ok && dr.RunsDeviceBuilds() {
 			e["device_builds"] = true // it installs apps built for a real iPhone (the dialog picks it for one)
 		}
-		if tc, ok := s.backendToolchain(n, b).Val.(backend.ToolchainInfo); ok && len(tc.Runtimes) > 0 {
-			e["runtime_note"] = tc.Runtimes[0].Name // the engine picks its newest runtime for a new device
+		tc := s.backendToolchain(n, b)
+		switch v, ok := tc.Val.(backend.ToolchainInfo); {
+		case tc.Err != "":
+			e["runtime_error"] = tc.Err
+		case ok:
+			var installed []string
+			var choices []backend.Runtime
+			for _, rt := range v.Runtimes {
+				if strings.HasPrefix(rt.Name, "iOS ") && rt.Note != "not available" {
+					installed = append(installed, rt.Name)
+					if b.Name() == "x86sim" && rt.Build != "" {
+						choices = append(choices, rt)
+					}
+				}
+			}
+			if len(choices) > 0 {
+				e["runtimes"] = choices
+			}
+			e["runtime_note"] = strings.Join(installed, ", ")
+			e["runtime_missing"] = len(installed) == 0
+		default:
+			e["runtime_checking"] = tc.Checking
 		}
 		if c, ok := b.(backend.Catalog); ok {
 			v := slow.get("models/"+n, 10*time.Minute, func(ctx context.Context) (any, error) { return c.Models(ctx) })

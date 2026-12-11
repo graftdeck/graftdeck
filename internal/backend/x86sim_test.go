@@ -147,7 +147,9 @@ func TestX86SimBuildReturnsAndFindsTheApp(t *testing.T) {
 		t.Fatal(err)
 	}
 	fake := filepath.Join(dir, "x86sim")
-	script := "#!/bin/bash\n[ \"$1 $2\" = \"dev build\" ] || exit 2\n( sleep 20 ) &\necho Compiling\necho product: " + shellQuote(app) + "\nhead -c 100000 /dev/zero\n"
+	const scheme = "John's Tests"
+	script := "#!/bin/bash\n[ \"$1 $2\" = \"dev build\" ] || exit 2\n[ \"$XCODE_SCHEME\" = " + shellQuote(scheme) +
+		" ] || { echo wrong scheme; exit 3; }\n( sleep 20 ) &\necho \"== build $XCODE_SCHEME (generic/platform=iOS Simulator, Debug)\"\necho Compiling\necho product: " + shellQuote(app) + "\nhead -c 100000 /dev/zero\n"
 	if err := os.WriteFile(fake, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -158,7 +160,7 @@ func TestX86SimBuildReturnsAndFindsTheApp(t *testing.T) {
 	x.ShellBin = fake
 	start := time.Now()
 	var log strings.Builder
-	res, err := x.Build(context.Background(), "s1", Device{ID: "d"}, filepath.Join(ws, "s1", "John's app"), "HelloWorld", &log)
+	res, err := x.Build(context.Background(), "s1", Device{ID: "d"}, filepath.Join(ws, "s1", "John's app"), scheme, &log)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -167,6 +169,48 @@ func TestX86SimBuildReturnsAndFindsTheApp(t *testing.T) {
 	}
 	if res.App != app || res.BundleID != "lab.x" || !strings.Contains(log.String(), "Compiling") {
 		t.Fatalf("Build = %+v, log %q", res, log.String())
+	}
+}
+
+func TestX86SimRefusesAProductIfTheBuilderIgnoredTheScheme(t *testing.T) {
+	ws := t.TempDir()
+	if err := os.Mkdir(filepath.Join(ws, "s1"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(t.TempDir(), "x86sim")
+	script := "#!/bin/sh\nprintf '== build Default (iphonesimulator, Debug)\\nproduct: %s\\n' " + shellQuote(filepath.Join(ws, "s1", "Default.app")) + "\n"
+	if err := os.WriteFile(bin, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	x := NewX86Sim([]string{bin}, []string{"sh", "-c"}, ws, time.Minute)
+	x.ShellBin = bin
+	res, err := x.Build(t.Context(), "s1", Device{}, ws, "UITests", &strings.Builder{})
+	if err == nil || !strings.Contains(err.Error(), `did not confirm building scheme "UITests"`) || res.App != "" {
+		t.Fatalf("the default product must not be installed when a different scheme was requested: %+v, %v", res, err)
+	}
+}
+
+func TestX86SimDeviceCreateUsesTheRequestedRuntime(t *testing.T) {
+	dir := t.TempDir()
+	calls := filepath.Join(dir, "calls")
+	script := "printf '%s\\n' \"$@\" > " + shellQuote(calls) +
+		"; if [ \"$6\" = invalid ]; then echo 'runtime unavailable' >&2; exit 1; fi"
+	x := NewX86Sim([]string{"sh", "-c", script, "x86sim"}, nil, dir, time.Minute)
+	for runtime, argv := range map[string]string{
+		"":        "device\ncreate\n--model\niPhone 17 Pro\nss1\n",
+		"24B8117": "device\ncreate\n--model\niPhone 17 Pro\n--ios\n24B8117\nss1\n",
+	} {
+		d, err := x.Create(t.Context(), "s1", Target{Device: "iPhone 17 Pro", Runtime: runtime})
+		if err != nil || d.ID == "" || d.Runtime != runtime {
+			t.Fatalf("create runtime %q: %+v, %v", runtime, d, err)
+		}
+		if b, err := os.ReadFile(calls); err != nil || string(b) != argv {
+			t.Fatalf("device create args: %q, %v", b, err)
+		}
+	}
+	if d, err := x.Create(t.Context(), "s1", Target{Device: "iPhone 17 Pro", Runtime: "invalid"}); d.ID != "" || err == nil ||
+		!strings.Contains(err.Error(), `with runtime "invalid"`) || !strings.Contains(err.Error(), "runtime unavailable") {
+		t.Fatalf("unavailable runtime must fail without a fallback: %+v, %v", d, err)
 	}
 }
 

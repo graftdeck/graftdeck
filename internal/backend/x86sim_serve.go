@@ -459,8 +459,11 @@ func (x *X86Sim) Toolchain(ctx context.Context) (ToolchainInfo, error) {
 		}
 	}
 	for _, c := range ti.Checks {
-		if c.Name == "iOS SDK" && ti.Xcode == "" {
-			ti.Xcode = "SDK: " + c.Detail
+		if c.Name == "iOS SDK" && c.Status == "ok" {
+			ti.SDKReady = true
+			if ti.Xcode == "" && c.Detail != "" {
+				ti.Xcode = "SDK: " + c.Detail
+			}
 		}
 	}
 	if x.Serve != nil && x.Serve.URL != "" {

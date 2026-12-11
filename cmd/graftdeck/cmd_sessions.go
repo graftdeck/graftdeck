@@ -167,7 +167,7 @@ func cmdUp(cfg config.Config, args []string) error {
 	fs := flag.NewFlagSet("up", flag.ContinueOnError)
 	be := fs.String("backend", "", "backend (default backend.kind): "+strings.Join(cfg.Backend.Enabled, ", "))
 	device := fs.String("device", cfg.Session.DefaultDevice, "simulator device model")
-	runtime := fs.String("runtime", "", "simulator runtime identifier (default: newest)")
+	runtime := fs.String("runtime", "", "simulator runtime identifier (x86sim: installed build or version; omit for the engine's default)")
 	project := fs.String("project", "", "project directory to sync into the session")
 	actor := fs.String("actor", "", "who opens it: agent:NAME | human:NAME | ci:NAME")
 	if err := fs.Parse(args); err != nil {
@@ -197,7 +197,7 @@ func cmdUp(cfg config.Config, args []string) error {
 func cmdRun(cfg config.Config, args []string) error {
 	var scheme *string
 	id, fs, err := sessionArgs("run", args, func(fs *flag.FlagSet) {
-		scheme = fs.String("scheme", "", "scheme (default: the project directory's name)")
+		scheme = fs.String("scheme", "", "build scheme (x86sim: Xcode projects and workspaces only); omit to use the default")
 	})
 	if err != nil {
 		return err

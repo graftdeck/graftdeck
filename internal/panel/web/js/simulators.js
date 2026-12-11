@@ -34,6 +34,18 @@ async function thumb(id) {
 }
 const DEVICE_BUILD ="Built for a real iPhone. It may not start in a simulator: build it for the simulator, or add the project instead.";
 
+function runtimeField(engine, admin) {
+  if (engine.runtimes?.length) {
+    return field("iOS version", `<select class="input" name="runtime"><option value="">Engine default</option>${engine.runtimes.map(r =>
+      `<option value="${esc(r.build)}">${esc(r.name)} (${esc(r.build)})</option>`).join("")}</select>`);
+  }
+  const label = engine.runtime_missing ? "Download an iOS runtime" : engine.runtime_note ||
+    (engine.runtime_checking ? "Checking…" : "Could not read installed runtimes");
+  const hint = engine.runtime_missing && admin ? `<a href="#/versions/${esc(encodeURIComponent(engine.name))}">Open Xcode &amp; iOS</a>` :
+    engine.runtime_note ? "The engine chooses the version for new simulators." : esc(engine.runtime_error || "");
+  return field("iOS version", `<input class="input" value="${esc(label)}" readonly>`, hint);
+}
+
 // newSimulator: pick the app (or none), the device and the iOS version; it opens the simulator's screen at once
 async function newSimulator(preset = {}) {
   const d = formDialog({title: "New simulator", ok: "Open", size: "lg", body: `<div class="empty small"><span class="spin"></span></div>`,
@@ -54,7 +66,7 @@ async function newSimulator(preset = {}) {
   let o, apps = [];
   try {
     [o, apps] = await Promise.all([api("/api/options"), api("/api/apps").then(r => (r.apps || []).filter(a => !a.error), () => [])]);
-    for (let i = 0; i < 6 && o.backends.some(b => b.models_checking && !(b.models || []).length); i++) { await new Promise(r => setTimeout(r, 1500)); o = await api("/api/options"); }
+    for (let i = 0; !d.closed && i < 6 && o.backends.some(b => b.runtime_checking || b.models_checking && !(b.models || []).length); i++) { await new Promise(r => setTimeout(r, 1500)); o = await api("/api/options"); }
   } catch (e) { if (!d.closed) $("form", d.el).innerHTML = `<p class="bad-text">${esc(e.message)}</p>`; return; }
   if (d.closed) return;
   const has = id => (o.sources || []).some(s => s.id === id);
@@ -67,15 +79,14 @@ async function newSimulator(preset = {}) {
     <div data-src="upload">${field("File", `<input class="input" name="file" type="file" accept=".zip,.ipa,.tar,.tgz,.gz" style="padding:6px">`, "A built .app (zipped), an .ipa, or a project folder as .zip. It is kept under Apps.")}<div class="progress" hidden style="margin-bottom:14px"><i style="width:0"></i></div></div>
     <div data-src="git"><div class="fields2">${field("Repository", `<input class="input" name="git" type="url" placeholder="https://github.com/you/app.git">`)}${field("Branch or tag", `<input class="input" name="git_ref" placeholder="main">`)}</div></div>
     <div data-src="server">${field("Project", `<select class="input" name="project">${(o.projects || []).map(p => `<option>${esc(p)}</option>`).join("")}</select>`)}</div>
-    <div class="fields2">${field("Device", `<select class="input" name="device"></select>`)}${field("iOS version", `<select class="input" name="runtime"></select>`)}</div>
+    <div class="fields2">${field("Device", `<select class="input" name="device"></select>`)}<div id="nsRuntime"></div></div>
     ${multi ? `<details><summary class="muted small" style="cursor:pointer;margin-bottom:10px">Advanced</summary>${field("Engine", `<select class="input" name="backend">${o.backends.map(b => `<option ${b.default ? "selected" : ""}>${esc(b.name)}</option>`).join("")}</select>`)}</details>` : ""}
     <p class="faint small">A simulator that was off takes a few minutes to start. You can follow it on the next screen.</p>`;
   const f = $("form", d.el), be = () => multi ? fval(f, "backend") : o.backends[0]?.name, eng = () => o.backends.find(x => x.name === be()) || {};
   const fill = () => {
     const ms = (eng().models || []).length ? eng().models : [o.default_device];
     f.elements.device.innerHTML = ms.map(m => `<option ${m === o.default_device ? "selected" : ""}>${esc(m)}</option>`).join("");
-    const rs = eng().runtimes || [];
-    f.elements.runtime.innerHTML = rs.length ? rs.map((r, i) => `<option value="${esc(r.build || "")}">${esc(r.name)}${i === 0 ? " (newest)" : ""}</option>`).join("") : `<option value="">Newest installed</option>`;
+    $("#nsRuntime", f).innerHTML = runtimeField(eng(), can("instance"));
   };
   const show = () => { const v = f.elements.src.value; $$("[data-src]", f).forEach(el => { el.hidden = el.dataset.src !== v; });
     const opt = f.elements.app?.selectedOptions?.[0], dev = v === "lib" && opt && opt.dataset.plat === "device";
@@ -115,17 +126,29 @@ function simList(parts, q) {
   };
   $("#simMine").onchange = draw; if ($("#simQ")) $("#simQ").oninput = draw;
   every(R(), async () => { list = await api("/api/sessions" + (hist ? "" : "?live=1")); draw(); });
-  if (can("instance") && !hist) setupStrip();
+  if (can("instance") && !hist) {
+    const el = $("#simSetup");
+    every(3 * R(), () => setupStrip(el));
+  }
 }
 // The installation's first steps, for its admins, until each is done.
-async function setupStrip() {
-  let tok = {agent: [], personal: []}, org = {members: []}, hist = [];
-  try { [tok, org, hist] = await Promise.all([api("/api/tokens"), api("/api/org"), api("/api/sessions")]); } catch (e) { return; }
-  const bs = S.info?.backends || [];
-  const steps = [[bs.some(b => !(b.health || {}).error), "Engine ready", "#/engines"], [hist.length > 0, "Run a first app", "#/simulators"],
+async function setupStrip(el) {
+  const [bs, tok, org, hist] = await Promise.all([api("/api/backends"), api("/api/tokens"), api("/api/org"), api("/api/sessions")]);
+  const healthy = bs.filter(b => engState(b) === "ready");
+  const hasRuntime = b => !b.toolchain?.error && installedIOS(b.toolchain?.value).length > 0;
+  const usable = healthy.filter(hasRuntime);
+  const sdk = b => !b.toolchain?.error && b.toolchain?.value?.sdk_ready === true;
+  const engine = usable.find(sdk) || usable[0] || healthy[0] || bs.find(b => b.default) || bs[0];
+  const suffix = engine ? "/" + encodeURIComponent(engine.name) : "";
+  const steps = [[healthy.length > 0, "Check the engine host", "#/engines" + suffix],
+    [usable.length > 0, "Download an iOS runtime", "#/versions" + suffix],
+    [engine && sdk(engine), "Install SDK (for source builds)", "#/versions" + suffix],
+    [hist.some(s => s.stats?.app_launched === true || s.stats?.app && !s.stats.crash), "Run a first app", "#/simulators"],
     [(tok.agent || []).length + (tok.personal || []).length > 0, "Connect an agent", "#/agents"], [(org.members || []).length > 1, "Invite your team", "#/team"]];
-  const left = steps.filter(s => !s[0]), el = $("#simSetup"); if (!el || !left.length) return;
-  el.innerHTML = `<div class="banner">${ic("info")}<span><b>Finish setting up</b> · ${steps.length - left.length} of ${steps.length} done. Next: <a href="${esc(left[0][2])}">${esc(left[0][1])}</a></span></div>`;
+  const left = steps.filter(s => !s[0]);
+  if (!el.isConnected) return;
+  el.innerHTML = left.length ? `<div class="banner">${ic("info")}<div><b>Finish setting up</b> · ${steps.length - left.length} of ${steps.length} done
+    <ul>${left.map(([, label, link]) => `<li><a href="${esc(link)}">${esc(label)}</a></li>`).join("")}</ul></div></div>` : "";
 }
 
 // ---------- one simulator ----------

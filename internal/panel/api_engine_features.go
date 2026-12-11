@@ -3,6 +3,7 @@ package panel
 import (
 	"context"
 	"fmt"
+	"net"
 	"net/http"
 	"sync"
 	"time"
@@ -169,6 +170,12 @@ func (s *Server) engineOverview(w http.ResponseWriter, r *http.Request) {
 	health := s.backendHealth(n, b)
 	out := map[string]any{"name": n, "default": n == s.Manager.Default, "caps": caps(b),
 		"health": map[string]any{"ok": health.Err == "" && !health.At.IsZero(), "error": health.Err, "checked": health.At, "checking": health.Checking, "facts": health.Val}}
+	if n == "x86sim" {
+		if _, port, err := net.SplitHostPort(s.X86SimListen); err == nil {
+			local := net.JoinHostPort("127.0.0.1", port)
+			out["setup_url"], out["setup_forward"] = "http://"+local+"/", "ssh -L "+port+":"+local+" <engine-host>"
+		}
+	}
 	if _, ok := b.(backend.Toolchain); ok {
 		tc := s.backendToolchain(n, b)
 		t := map[string]any{"error": tc.Err, "checked": tc.At, "checking": tc.Checking}

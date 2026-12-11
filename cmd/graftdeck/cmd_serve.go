@@ -70,7 +70,8 @@ func cmdServe(cfg config.Config, _ []string) error {
 		XcodesDir: cfg.Paths.Xcodes, CacheDir: cfg.Paths.Cache, ProjectsDir: cfg.Paths.Projects, DefaultDev: cfg.Session.DefaultDevice,
 		PublicURL: cfg.Panel.PublicURL, DevicePublicURL: cfg.Panel.DevicePublicURL, AllowExec: cfg.Panel.AllowExec,
 		Refresh: config.Dur(cfg.Panel.Refresh), HealthEvery: config.Dur(cfg.Panel.HealthEvery), EngineTimeout: config.Dur(cfg.Panel.EngineTimeout), PretranslationStall: config.Dur(cfg.Panel.PretranslationStall), HostedTimeout: config.Dur(cfg.Panel.HostedTimeout), ConfigFile: cfgFile, ConfigJSON: func() any { return cfg }, Restart: restart,
-		Host: host, CheckEvery: config.Dur(cfg.Session.DeviceCheck), MCP: ms.HTTP(panel.MCPIdentity), MCPServer: ms,
+		X86SimListen: cfg.Backend.X86Sim.Serve.Listen,
+		Host:         host, CheckEvery: config.Dur(cfg.Session.DeviceCheck), MCP: ms.HTTP(panel.MCPIdentity), MCPServer: ms,
 		Extra: map[string]string{"home": cfg.Paths.Home, "config": cfgFile, "projects": cfg.Paths.Projects, "xcodes": cfg.Paths.Xcodes,
 			"sessions": cfg.Paths.Sessions, "logs": cfg.Paths.Logs, "mcp": cfg.Panel.PublicURL + "/mcp"}}
 

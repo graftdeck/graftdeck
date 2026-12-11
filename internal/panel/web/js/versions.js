@@ -24,28 +24,64 @@ function jobStrip(el, kinds, onEnd) {
     $$("[data-joblog]", el).forEach(b => b.onclick = () => { const id = b.dataset.joblog; if (open.has(id)) open.delete(id); else open.add(id); });
   });
 }
-// uploadXip sends an Xcode .xip to the library in chunks; a broken connection resumes where it stopped
+const xipResumeKey = f => "graftdeck:xip:" + JSON.stringify([f.name, f.size, f.lastModified]);
+function xipUploadID(f) {
+  try { return sessionStorage.getItem(xipResumeKey(f)); } catch (e) { return null; }
+}
+function xipResumeHint(input, button, label, resumeLabel) {
+  input.onchange = () => {
+    const file = input.files[0];
+    const resume = file && xipUploadID(file);
+    $("[data-xip-resume]", input.form).textContent = resume ? "An earlier upload of this file can resume in this tab." : "";
+    button.textContent = resume ? resumeLabel : label;
+  };
+}
+
+// uploadXip keeps the server's progress when the same file is chosen again in this tab.
 async function uploadXip(f, tick) {
-  const st = await api("/api/xcodes/uploads", {method: "POST", body: {name: f.name, size: f.size}});
-  let off = 0, tries = 0; const chunk = Math.min(st.chunk || (16 << 20), 16 << 20);
+  const key = xipResumeKey(f), id = xipUploadID(f);
+  let url = id ? "/api/xcodes/uploads/" + encodeURIComponent(id) : "", off = 0, tries = 0, chunk = 16 << 20;
+  if (url) {
+    try {
+      const saved = await api(url);
+      if (saved.name === f.name && saved.size === f.size && saved.received < f.size) off = saved.received;
+      else url = "";
+    } catch (e) { if (e.status !== 404) throw e; url = ""; }
+  }
+  if (!url) {
+    const st = await api("/api/xcodes/uploads", {method: "POST", body: {name: f.name, size: f.size}});
+    url = st.url;
+    chunk = Math.min(st.chunk || chunk, chunk);
+    try { sessionStorage.setItem(key, st.upload.id); } catch (e) {}
+  }
+  tick(off / f.size);
   while (off < f.size) {
     const end = Math.min(f.size, off + chunk);
     try {
-      const r = await fetch(st.url, {method: "PUT", headers: {"Upload-Offset": String(off), "Content-Type": "application/octet-stream"}, body: f.slice(off, end)});
+      const r = await fetch(url, {method: "PUT", headers: {"Upload-Offset": String(off), "Content-Type": "application/octet-stream"}, body: f.slice(off, end)});
       if (!r.ok && r.status !== 409) throw new Error((await r.json().catch(() => ({}))).error || r.statusText);
-      off = +(r.headers.get("Upload-Offset") ?? end); tries = 0;
-    } catch (e) { if (++tries > 8) throw e; await new Promise(r => setTimeout(r, 1500 * tries)); try { off = (await api(st.url)).received; } catch (x) {} }
+      const next = +(r.headers.get("Upload-Offset") ?? end);
+      if (r.status === 409 && (next === off || next === f.size)) throw new Error("Could not finish the upload.");
+      off = next; tries = 0;
+    } catch (e) {
+      if (++tries > 8) throw e;
+      await new Promise(r => setTimeout(r, 1500 * tries));
+      try { const saved = await api(url); if (saved.received < f.size) off = saved.received; } catch (x) {}
+    }
     tick(off / f.size);
   }
+  try { sessionStorage.removeItem(key); } catch (e) {}
 }
 const xipName = f => f.file.split("/").pop();
+const xcodeStatus = tc => tc.error ? "Could not read the Xcode version" : tc.value?.xcode ||
+  (tc.checking && !tc.value ? "Checking…" : "No Xcode version reported");
 
 // addXcodeFile: a .xip into the library by upload, from a link, or from a path on this machine
 function addXcodeFile(x, done) {
   const d = formDialog({title: "Add an Xcode file", ok: "Add",
     body: `<p class="muted small" style="margin-bottom:12px">An <code>Xcode_&lt;version&gt;.xip</code> from <a href="https://developer.apple.com/download/all/?q=xcode" target="_blank" rel="noopener">developer.apple.com</a>, downloaded with your Apple account.</p>
       ${choices("how", [["up", "Upload", "from this computer"], ["url", "From a link", "an address that needs no sign-in"], ["path", "On the server", "a file already on this machine"]], "up")}
-      <div data-how="up">${field("File", `<input class="input" name="file" type="file" accept=".xip" style="padding:6px">`, `Up to ${Math.round(x.max_xip_mb / 1024)} GB. A broken connection resumes.`)}<div class="progress" hidden><i style="width:0"></i></div></div>
+      <div data-how="up">${field("File", `<input class="input" name="file" type="file" accept=".xip" style="padding:6px">`, `Up to ${Math.round(x.max_xip_mb / 1024)} GB. Choose the same file again in this tab to resume.`)}<p class="hint" data-xip-resume></p><div class="progress" hidden><i style="width:0"></i></div></div>
       <div data-how="url" hidden>${field("Address", `<input class="input" name="url" type="url" placeholder="https://…/Xcode_27.2.xip">`)}${field("File name", `<input class="input" name="name" placeholder="Xcode_27.2.xip">`, "Only when the address ends in another name.")}</div>
       <div data-how="path" hidden>${field("Path", `<input class="input" name="path" placeholder="/path/to/Xcode_27.2.xip">`)}</div>`,
     submit: async f => {
@@ -62,7 +98,12 @@ function addXcodeFile(x, done) {
       }
       done();
     }});
-  $$("[name=how]", d.el).forEach(r => r.onchange = () => $$("[data-how]", d.el).forEach(b => { b.hidden = b.dataset.how !== r.value; }));
+  const input = $("[name=file]", d.el), button = $("[data-ok]", d.el);
+  xipResumeHint(input, button, "Add", "Resume upload");
+  $$("[name=how]", d.el).forEach(r => r.onchange = () => {
+    $$("[data-how]", d.el).forEach(b => { b.hidden = b.dataset.how !== r.value; });
+    if (r.value === "up") input.onchange(); else button.textContent = "Add";
+  });
 }
 
 // changeXcode: put another Xcode on an engine, from a file in the library or with the engine's Apple Account
@@ -72,7 +113,7 @@ async function changeXcode(b, x, done) {
   if (b.can?.apple_account) ways.push(["acct", "Apple Account", "the engine downloads it itself"]);
   const d = formDialog({title: "Change Xcode on " + b.backend, ok: "Install",
     body: `${ways.length > 1 ? choices("way", ways, ways[0][0]) : `<input type="hidden" name="way" value="${ways[0][0]}">`}
-      <div data-way="up">${field("Xcode file", `<input class="input" name="upfile" type="file" accept=".xip" style="padding:6px">`, `Xcode_&lt;version&gt;.xip from <a href="https://developer.apple.com/download/all/?q=xcode" target="_blank" rel="noopener">developer.apple.com</a>, downloaded with your Apple account. Up to ${Math.round(x.max_xip_mb / 1024)} GB; a broken connection resumes.`)}<div class="progress" hidden style="margin-bottom:14px"><i style="width:0"></i></div></div>
+      <div data-way="up">${field("Xcode file", `<input class="input" name="upfile" type="file" accept=".xip" style="padding:6px">`, `Xcode_&lt;version&gt;.xip from <a href="https://developer.apple.com/download/all/?q=xcode" target="_blank" rel="noopener">developer.apple.com</a>, downloaded with your Apple account. Up to ${Math.round(x.max_xip_mb / 1024)} GB. Choose the same file again in this tab to resume.`)}<p class="hint" data-xip-resume></p><div class="progress" hidden style="margin-bottom:14px"><i style="width:0"></i></div></div>
       <div data-way="lib" hidden>${field("Xcode file", `<select class="input" name="file">${x.xips.map(f => `<option value="${esc(xipName(f))}">Xcode ${esc(f.version)} · ${(f.size / 1e9).toFixed(1)} GB</option>`).join("")}</select>`)}</div>
       <div data-way="acct" hidden><div id="acctBox" class="muted small"><span class="spin"></span></div>${field("Xcode version", `<input class="input" name="version" placeholder="27.2">`, "Empty for the newest.")}</div>
       <p class="faint small">The engine builds with this Xcode from then on. It takes a while; running simulators keep working.</p>`,
@@ -90,7 +131,9 @@ async function changeXcode(b, x, done) {
         : await api(`/api/engines/${encodeURIComponent(b.backend)}/xcode/install`, {method: "POST", body: {file}});
       toast(j.title + "…"); done();
     }});
-  const show = w => { $$("[data-way]", d.el).forEach(el => { el.hidden = el.dataset.way !== w; }); $("[data-ok]", d.el).textContent = w === "up" ? "Upload and install" : w === "acct" ? "Download and install" : "Install"; };
+  const input = $("[name=upfile]", d.el), button = $("[data-ok]", d.el);
+  xipResumeHint(input, button, "Upload and install", "Resume upload and install");
+  const show = w => { $$("[data-way]", d.el).forEach(el => { el.hidden = el.dataset.way !== w; }); if (w === "up") input.onchange(); else button.textContent = w === "acct" ? "Download and install" : "Install"; };
   $$("input[name=way][type=radio]", d.el).forEach(r => r.onchange = () => show(r.value)); show(ways[0][0]);
   if (b.can?.apple_account) api(`/api/engines/${encodeURIComponent(b.backend)}/account`).then(a => { const box = $("#acctBox", d.el); if (box) box.innerHTML = `<pre class="log" style="margin-bottom:10px">${esc(a.status || a.error || "")}</pre>${a.hint ? `<p style="margin-bottom:12px">${esc(a.hint)}</p>` : ""}`; },
     e => { const box = $("#acctBox", d.el); if (box) box.textContent = e.message; });
@@ -128,8 +171,8 @@ page("versions", {title: "Xcode & iOS", perm: "instance", async render(parts) {
   const drawXcode = () => {
     const e = b(), tc = e.toolchain || {}, v = tc.value || {}, change = e.can?.install_xcode || e.can?.apple_account;
     $("#vXcode").innerHTML = `<div class="shead"><h2>Xcode</h2></div><div class="list"><div class="row" style="--cols:minmax(0,1fr) auto"><div class="main"><div class="t">
-      <b>${esc(v.xcode || (tc.error ? "Could not read the Xcode version" : "Checking…"))}</b><span class="s">${tc.error ? esc(tc.error) : "In use on " + esc(cur)}</span></div></div>
-      <div class="act">${change ? `<button class="btn" id="vChange">Change Xcode</button>` : ""}</div></div></div>`;
+      <b>${esc(xcodeStatus(tc))}</b><span class="s">${tc.error ? esc(tc.error) : v.xcode ? "In use on " + esc(cur) : ""}</span></div></div>
+      <div class="act">${change ? `<button class="btn" id="vChange">${tc.value && !v.sdk_ready ? "Install SDK" : "Change Xcode"}</button>` : ""}</div></div></div>`;
     if ($("#vChange")) $("#vChange").onclick = () => changeXcode(e, x, reload);
   };
   const drawFiles = () => {
@@ -177,6 +220,6 @@ page("versions", {title: "Xcode & iOS", perm: "instance", async render(parts) {
   };
   drawXcode(); drawRt(); drawFiles(); loadRt(false);
   // an engine still answering its first check: ask again until it has
-  S.timers.push(setInterval(() => { if (!(b().toolchain || {}).value && !$(".overlay")) reload().then(drawRt).catch(() => {}); }, 2 * R()));
+  S.timers.push(setInterval(() => { if (b().toolchain?.checking && !b().toolchain.value && !$(".overlay")) reload().then(drawRt).catch(() => {}); }, 2 * R()));
   jobStrip($("#vJobs"), ["xcode.", "runtime."], () => { reload(); loadRt(true); });
 }});

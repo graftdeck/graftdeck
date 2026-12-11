@@ -420,6 +420,9 @@ func (m *Manager) Run(ctx context.Context, actor store.Actor, id, scheme string,
 	defer o.done()
 	s, l := o.s, o.l
 	if rel, _ := s.Stats[StatPrebuiltApp].(string); rel != "" { // a device build on an engine that cannot install one
+		if scheme != "" {
+			return backend.BuildResult{}, errors.New("prebuilt apps have no build scheme; leave scheme empty")
+		}
 		platform, _ := s.Stats[StatAppPlatform].(string)
 		if platform == "" && s.Project != "" {
 			if ai, err := projects.ProjectAppInfo(s.Project, filepath.FromSlash(rel), m.InspectBytes); err == nil {
@@ -429,6 +432,15 @@ func (m *Manager) Run(ctx context.Context, actor store.Actor, id, scheme string,
 		if err := m.DeviceBuildProblem(o.b, path.Base(rel), platform); err != nil {
 			l.Error("app not installed", "event", "app.install", "ok", false, "err", err.Error(), "reason", "device_build")
 			return backend.BuildResult{}, err
+		}
+	}
+	if scheme == "" {
+		if b, ok := o.b.(interface{ DefaultBuildScheme() string }); ok {
+			scheme = b.DefaultBuildScheme()
+		} else if v, _ := s.Stats[StatScheme].(string); v != "" {
+			scheme = v // read from the project when it came in (an upload unpacks into "src", a clone into its repo's name)
+		} else {
+			scheme = filepath.Base(strings.TrimRight(s.Project, "/"))
 		}
 	}
 	logName := fmt.Sprintf("build-%s.log", time.Now().UTC().Format("150405"))
@@ -444,13 +456,6 @@ func (m *Manager) Run(ctx context.Context, actor store.Actor, id, scheme string,
 		if err := m.sync(ctx, o.b, s, l); err != nil {
 			l.Error("sync failed", "event", "project.synced", "ok", false, "err", err.Error())
 			return backend.BuildResult{}, err
-		}
-	}
-	if scheme == "" {
-		if v, _ := s.Stats[StatScheme].(string); v != "" {
-			scheme = v // read from the project when it came in (an upload unpacks into "src", a clone into its repo's name)
-		} else {
-			scheme = filepath.Base(strings.TrimRight(s.Project, "/"))
 		}
 	}
 	var res backend.BuildResult
@@ -544,6 +549,8 @@ func (m *Manager) Run(ctx context.Context, actor store.Actor, id, scheme string,
 		delete(x.Stats, StatCrash)
 		if closed {
 			x.Stats[StatCrash] = reason
+		} else {
+			x.Stats["app_launched"] = true
 		}
 	}
 	if closed {
