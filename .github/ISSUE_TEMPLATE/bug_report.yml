@@ -1,0 +1,82 @@
+name: Bug report
+description: Report an error or unexpected behaviour in Graftdeck.
+labels:
+  - bug
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use this form for bugs in Graftdeck. Do not post security vulnerabilities here; use the Security tab's "Report a vulnerability" button instead.
+
+  - type: input
+    id: version
+    attributes:
+      label: Graftdeck version
+      description: Output of `graftdeck --version` or the release tag (for example, `v0.1.0`).
+      placeholder: v0.1.0
+    validations:
+      required: true
+
+  - type: input
+    id: host_os
+    attributes:
+      label: Host OS
+      description: Linux distribution and kernel version, or Windows and WSL2 version.
+      placeholder: Ubuntu 24.04 (x86_64) or Windows 11 WSL2
+    validations:
+      required: true
+
+  - type: dropdown
+    id: engine
+    attributes:
+      label: Engine
+      description: Select the engine you were using when the bug occurred.
+      options:
+        - x86sim
+        - xnulinux
+        - android
+        - Not engine-specific
+    validations:
+      required: true
+
+  - type: textarea
+    id: what_happened
+    attributes:
+      label: What happened
+      description: Describe the bug and the steps to reproduce it.
+    validations:
+      required: true
+
+  - type: textarea
+    id: what_expected
+    attributes:
+      label: What you expected
+      description: Describe what should have happened instead.
+    validations:
+      required: true
+
+  - type: textarea
+    id: doctor_logs
+    attributes:
+      label: Output of graftdeck doctor
+      description: Run `graftdeck doctor` and paste the output here.
+      render: text
+    validations:
+      required: true
+
+  - type: textarea
+    id: panel_logs
+    attributes:
+      label: Panel logs
+      description: Paste relevant logs from the Graftdeck server and web panel.
+      render: text
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: no_secrets
+    attributes:
+      label: Secrets check
+      options:
+        - label: I have checked that this report and all logs contain no tokens, passwords, private keys, or other secrets.
+          required: true

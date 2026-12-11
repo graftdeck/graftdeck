@@ -1,0 +1,45 @@
+name: Feature request
+description: Propose a new feature or improvement for Graftdeck.
+labels:
+  - enhancement
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem to solve
+      description: Describe the workflow or problem that Graftdeck does not currently handle.
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behaviour
+      description: Describe how the feature should work, including any configuration, CLI, panel, or MCP changes.
+    validations:
+      required: true
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      description: Select the parts of Graftdeck this feature affects.
+      multiple: true
+      options:
+        - Control panel / Web UI
+        - MCP server
+        - x86sim engine
+        - xnulinux engine
+        - Android engine
+        - Configuration / CLI
+        - Documentation
+    validations:
+      required: false
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Describe any workarounds or other options you considered.
+    validations:
+      required: false

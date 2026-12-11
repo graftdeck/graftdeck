@@ -1,0 +1,7 @@
+version: 2
+updates:
+  # Go uses the standard library only, so only GitHub Actions are tracked.
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
