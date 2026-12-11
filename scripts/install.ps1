@@ -41,10 +41,17 @@ param(
   [switch]$NoKeepRunning,
   [switch]$NoBrowser,
   [switch]$NoPackages,
-  [string]$Packages = "binutils git unzip gnupg2 libc6-dev libcurl4-openssl-dev libedit2 libgcc-13-dev libpython3-dev libsqlite3-0 libstdc++-13-dev libxml2-dev libncurses-dev libz3-dev pkg-config tzdata zlib1g-dev libncurses6 libssl-dev",
+  [string]$Packages = "binutils git unzip gnupg2 build-essential libcurl4-openssl-dev libedit2 libpython3-dev libsqlite3-0 libxml2-dev libncurses-dev libz3-dev pkg-config tzdata zlib1g-dev libncurses6 libssl-dev",
   [switch]$DryRun
 )
+# Cmdlet errors stop the script; native programs (wsl.exe, curl.exe) are checked through $LASTEXITCODE instead, because
+# Windows PowerShell 5.1 turns their redirected stderr into a terminating error under "Stop" (NativeCommandError).
 $ErrorActionPreference = "Stop"
+function Native([scriptblock]$b) {
+  $prev = $ErrorActionPreference
+  $ErrorActionPreference = "Continue"
+  try { & $b } finally { $ErrorActionPreference = $prev }
+}
 function Say($m) { Write-Host "==> $m" -ForegroundColor Cyan }
 function Fail($m) { Write-Host "error: $m" -ForegroundColor Red; exit 1 }
 # wsl.exe writes UTF-16 for its own messages; the distro's programs write UTF-8
@@ -54,7 +61,12 @@ function Clean($s) { (($s | Out-String) -replace "`0", "").Trim() }
 function Wsl([string[]]$a, [switch]$Root) {
   $pre = @("-d", $Distro)
   if ($Root) { $pre += @("-u", "root") }
-  $out = & wsl.exe @($pre + @("--exec") + $a) 2>&1
+  # Windows PowerShell 5.1 turns a native program's stderr into a terminating error under "Stop" (NativeCommandError,
+  # seen on win-desk 12 Dec 2026): collect it as text instead
+  $prev = $ErrorActionPreference
+  $ErrorActionPreference = "Continue"
+  try { $out = & wsl.exe @($pre + @("--exec") + $a) 2>&1 | ForEach-Object { "$_" } }
+  finally { $ErrorActionPreference = $prev }
   $code = $LASTEXITCODE
   return @{ Code = $code; Out = (Clean $out) }
 }
@@ -85,11 +97,17 @@ function ImportUbuntu {
   $code = $LASTEXITCODE
   Remove-Item -Recurse -Force $tmp
   if ($code -ne 0) { Fail "wsl --import $Distro failed (exit $code)" }
-  # the image has no first-start screen: make the Linux user and the distro's default
+  NewLinuxUser
+}
+# The imported image has no first-start screen: make the Linux user (named after the Windows one, or -LinuxUser) and
+# the distro's default. Also finishes an import that stopped before this step.
+function NewLinuxUser {
   $lu = $LinuxUser
   if ($lu -eq "") { $lu = $env:USERNAME.ToLower() -replace '[^a-z0-9_-]', '-' }
   if ($lu -notmatch '^[a-z_][a-z0-9_-]{0,31}$') { Fail "Linux user name '$lu' is not valid: pass -LinuxUser NAME" }
-  $r = Wsl -Root @("useradd", "-m", "-s", "/bin/bash", $lu)
+  # by its full path: wsl --exec looks programs up without /usr/sbin, whatever PATH the process then gets (Ubuntu 26.04
+  # answered "execvpe(useradd) failed: No such file or directory" with /usr/sbin/useradd present, 12 Dec 2026)
+  $r = Wsl -Root @("/usr/sbin/useradd", "-m", "-s", "/bin/bash", $lu)
   if ($r.Code -ne 0 -and $r.Code -ne 9) { Fail "could not make the Linux user $lu`: $($r.Out)" }
   $r = Wsl -Root @("sh", "-c", "grep -q ^default= /etc/wsl.conf || { echo; echo '[user]'; echo default=$lu; } >> /etc/wsl.conf")
   if ($r.Code -ne 0) { Fail "could not set $lu as the default user: $($r.Out)" }
@@ -124,10 +142,10 @@ function WinToWsl([string]$p) {
 if (-not (Get-Command wsl.exe -ErrorAction SilentlyContinue)) {
   Fail "WSL is not available on this Windows. Windows 10 version 2004 or later, or Windows 11, is needed."
 }
-$have = (Clean (& wsl.exe -l -q 2>$null)) -split "\r?\n" | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne "" }
+$have = (Clean (Native { & wsl.exe -l -q 2>$null })) -split "\r?\n" | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne "" }
 if (-not ($have -contains $Distro)) {
   $admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
-  & wsl.exe --status *> $null
+  Native { & wsl.exe --status *> $null }
   $wslReady = ($LASTEXITCODE -eq 0)
   if (-not $admin -and -not $wslReady) { Fail "WSL is not set up on this Windows yet. Run this script once in an administrator PowerShell to install it." }
 }
@@ -144,7 +162,7 @@ if (-not ($have -contains $Distro) -and -not $admin) {
   }
 }
 Say "WSL2 distro: $Distro"
-$list = Clean (& wsl.exe -l -v 2>$null)
+$list = Clean (Native { & wsl.exe -l -v 2>$null })
 if ($list -match "(?m)^\*?\s*$([regex]::Escape($Distro))\s+\S+\s+1\s*$") {
   Say "converting $Distro to WSL2"
   if (-not $DryRun) {
@@ -153,6 +171,11 @@ if ($list -match "(?m)^\*?\s*$([regex]::Escape($Distro))\s+\S+\s+1\s*$") {
   }
 }
 $user = (Wsl @("id", "-un")).Out
+if ($user -eq "root") {
+  $mine = Get-ChildItem "HKCU:\Software\Microsoft\Windows\CurrentVersion\Lxss" -ErrorAction SilentlyContinue |
+    Get-ItemProperty | Where-Object { $_.DistributionName -eq $Distro -and $_.BasePath -like (Join-Path $env:LOCALAPPDATA "graftdeck\wsl\*") }
+  if ($mine) { NewLinuxUser; $user = (Wsl @("id", "-un")).Out }
+}
 if ($user -eq "" -or $user -eq "root") { Fail "$Distro has no Linux user yet: open $Distro once from the Start menu, create one, then run this script again" }
 
 # 2. Keep the distro running with no window open (see the header), then systemd and linger. The [boot] section of
@@ -240,7 +263,7 @@ if ($r.Code -ne 0) { Fail "could not prepare install.sh in $Distro`: $($r.Out)" 
 Say "running install.sh inside $Distro"
 & wsl.exe -d $Distro --exec bash "$tmp/install.sh" @shArgs
 $code = $LASTEXITCODE
-& wsl.exe -d $Distro --exec rm -rf $tmp 2>$null | Out-Null
+Native { & wsl.exe -d $Distro --exec rm -rf $tmp 2>$null | Out-Null }
 if ($code -ne 0) { Fail "install.sh failed inside $Distro (exit $code); its messages are above" }
 Say "open the panel from Windows at http://127.0.0.1:7390/ (localhost works too)"
 Say "x86sim's own page for its Setup: http://127.0.0.1:7380/ in this Windows browser"

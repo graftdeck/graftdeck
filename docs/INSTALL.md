@@ -232,6 +232,14 @@ The same dialog offers two alternatives:
 
 You can also manage simulator runtimes from **Xcode & iOS**. After signing in to your Apple Account on x86sim's browser page, x86sim can download Xcode itself.
 
+### Building from source on Ubuntu (known limit)
+
+x86sim builds its `xtool` helper with your system's libimobiledevice, and that build needs version 1.4 or newer.
+Ubuntu 24.04 (also the default under WSL2) offers 1.3.0, so the SDK step and source builds stop there; running built
+apps (`.app`, `.ipa`) works. Ubuntu 26.04 has 1.4.0, but x86sim 0.12.9 still installs Swift's Ubuntu 24.04 toolchain,
+which needs `libxml2.so.2` and Python 3.12 that 26.04 no longer has. Both were seen on 12 Dec 2026 and are reported
+to x86sim; until then, build on a Mac or with a newer libimobiledevice built from source on 24.04.
+
 ## 7. Run a first app
 
 To verify the setup with the sample app in this repository ([examples/HelloWorld](../examples/HelloWorld/README.md)).
