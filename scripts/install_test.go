@@ -317,3 +317,21 @@ func TestInstallerOpensTheSetupPage(t *testing.T) {
 		}
 	}
 }
+
+// On x86-64 Debian/Ubuntu the installer names, in one apt line, the packages x86sim's Xcode setup and builds need
+// and this system lacks (it never runs sudo itself).
+func TestInstallerNamesMissingPackages(t *testing.T) {
+	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
+		t.Skip("the x86sim host checks run on x86-64 Linux only")
+	}
+	srv := mirror(t, sum(appImage)+"  x86sim-9.9.9-x86_64.AppImage\n")
+	fakes := t.TempDir()
+	// every package is installed except libc6-dev and libncurses6
+	must(t, os.WriteFile(filepath.Join(fakes, "dpkg-query"), []byte("#!/bin/sh\nfor a; do p=$a; done\ncase $p in libc6-dev|libncurses6) exit 1;; esac\nprintf 'install ok installed'\n"), 0o700))
+	t.Setenv("PATH", fakes+":"+os.Getenv("PATH"))
+	t.Setenv("GRAFTDECK_X86SIM_PACKAGES", "libc6-dev zlib1g-dev libncurses6")
+	in := runInstall(t, "--backend", "x86sim", "--x86sim", "yes", "--x86sim-url", srv.URL)
+	if in.err != nil || !strings.Contains(in.out, "install them with: sudo apt install libc6-dev libncurses6") {
+		t.Errorf("%v\n%s", in.err, in.out)
+	}
+}

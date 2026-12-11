@@ -52,7 +52,7 @@ Secrets travel in bodies, never in paths (the access log records paths).
 |---|---|---|---|
 | GET | `/api/sessions[?live=1]` | view | the organization's sessions with `can_drive` and `mine` |
 | POST | `/api/sessions` | use | `{backend, device, runtime, run, scheme}` and one of `{upload}`, `{git, git_ref}`, `{project}` → 202 job. For x86sim use an installed runtime build (e.g. `24B8117`) or version. Omit `runtime` for the engine's default. `scheme` applies to source builds with `run: true`. On x86sim, scheme selection is supported for builds that use its Xcode project or workspace builder. |
-| POST | `/api/uploads` | use | `{name, size}` → `{upload, url, chunk}` |
+| POST | `/api/uploads` | use | `{name, size}` → `{upload: {id, size, received, done, …}, url, chunk}`: PUT the bytes to `url` (`/api/uploads/{upload.id}`) in parts of at most `chunk` bytes; `upload.id` is what `POST /api/sessions {upload}` takes |
 | PUT, GET | `/api/uploads/{uid}` | use | PUT a chunk with `Upload-Offset: <bytes sent>` (409 + the right offset when it differs); GET where to resume |
 | GET | `/api/apps` | use | the organization's library: `{apps: [{id, name, title, kind, platform, bundle_id, size, created, last_used, expires, owner_name, mine, can_delete, error}], keep_days, max_mb}` (see below) |
 | DELETE | `/api/apps/{id}` | use | the uploader or an admin of the organization; 409 while a live session runs from it |

@@ -35,6 +35,13 @@ FROM="" URL="${GRAFTDECK_BASE_URL:-}" PREFIX="$HOME/.local/bin" HOME_DIR="${GRAF
 REPO="${GRAFTDECK_REPO:-}" VERSION="${GRAFTDECK_VERSION:-latest}"
 X86SIM=auto X86SIM_FROM="" X86SIM_URL="${GRAFTDECK_X86SIM_URL:-}" X86SIM_REPO="${GRAFTDECK_X86SIM_REPO:-x86sim/x86sim}"
 X86SIM_VERSION="${GRAFTDECK_X86SIM_VERSION:-latest}" X86SIM_DIR="${GRAFTDECK_X86SIM_DIR:-$HOME/.local/share/graftdeck/x86sim}"
+# What x86sim's Xcode setup and app builds need from Debian/Ubuntu: Swift's own list for Ubuntu 24.04 (swiftlang/swift-docker
+# 6.2/ubuntu/24.04/Dockerfile) and the narrow curses library its lldb links (without it x86sim aliases the wide one,
+# whose symbol versions lldb lacks; seen 12 Dec 2026 on a fresh Ubuntu 24.04 WSL image), and libssl-dev (xtool's CXKit
+# includes openssl/pkcs7.h). Not Ubuntu's libimobiledevice-dev: its 1.3.0 lacks idevice_events_subscribe, which xtool's
+# SwiftyMobileDevice needs, and the build then fails where it would otherwise build its own copy (seen the same day).
+# GRAFTDECK_X86SIM_PACKAGES sets it.
+X86SIM_PACKAGES="${GRAFTDECK_X86SIM_PACKAGES:-binutils git unzip gnupg2 libc6-dev libcurl4-openssl-dev libedit2 libgcc-13-dev libpython3-dev libsqlite3-0 libstdc++-13-dev libxml2-dev libncurses-dev libz3-dev pkg-config tzdata zlib1g-dev libncurses6 libssl-dev}"
 BACKEND=auto LISTEN="127.0.0.1:7390" DEVICE_LISTEN="127.0.0.1:7391" SERVICE=1 DRY=0 BROWSER=1
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -179,6 +186,11 @@ x86sim_checks() { # what x86sim's own Setup checks first; warnings only, its Set
   free=$(df -Pk "$HOME" 2>/dev/null | awk 'NR == 2 {print int($4 / 1048576)}' || true)
   [ "${free:-0}" -ge 45 ] || warn "x86sim: ${free:-0} GB free in $HOME; about 45 GB is needed while iOS downloads and unpacks"
   for p in curl openssl setsid ip; do command -v "$p" >/dev/null || warn "x86sim needs '$p' (ip is in iproute2, setsid in util-linux)"; done
+  if command -v dpkg-query >/dev/null; then
+    local missing="" p
+    for p in $X86SIM_PACKAGES; do dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep -q "install ok installed" || missing="$missing $p"; done
+    [ -z "$missing" ] || warn "x86sim's Xcode setup and app builds need packages this system lacks; install them with: sudo apt install$missing"
+  fi
   if [ ! -e /dev/fuse ] || ! { command -v fusermount3 || command -v fusermount; } >/dev/null; then
     warn "no FUSE here: AppImages mount themselves with it. Install fuse3 (e.g. sudo apt install fuse3), or run x86sim with APPIMAGE_EXTRACT_AND_RUN=1"
   fi

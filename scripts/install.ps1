@@ -5,7 +5,7 @@
 #       [-From "C:\path\to\graftdeck-linux-amd64" | -Url BASE | -Repo OWNER/NAME [-Version latest|vX.Y.Z]]
 #       [-X86Sim auto|yes|no] [-X86SimFrom "C:\path\to\x86sim-*.AppImage" | -X86SimUrl BASE |
 #        -X86SimRepo OWNER/NAME [-X86SimVersion latest|vX.Y.Z]] [-X86SimDir DIR]
-#       [-LinuxUser NAME] [-UbuntuImageBase https://...] [-NoKeepRunning] [-NoBrowser] [-DryRun]
+#       [-LinuxUser NAME] [-UbuntuImageBase https://...] [-NoKeepRunning] [-NoBrowser] [-NoPackages] [-Packages "a b"] [-DryRun]
 #
 # Steps, each checked (the script stops with the reason when one fails):
 #   1. WSL2 and the distro. Installing WSL itself needs an administrator PowerShell and may need a restart: the script
@@ -18,7 +18,8 @@
 #      graftdeck's service with them): instanceIdleTimeout=-1 under [general] and vmIdleTimeout=-1 under [wsl2] in your
 #      %USERPROFILE%\.wslconfig, unless the file already sets them (-NoKeepRunning skips this). It applies to every
 #      distro of this Windows user. Then systemd inside the distro ([boot] systemd=true in /etc/wsl.conf; WSL restarts,
-#      which stops every running distro), and linger for your Linux user.
+#      which stops every running distro), and linger for your Linux user. Then, on Debian/Ubuntu, the packages x86sim's
+#      Xcode setup and app builds need (Swift's own list and the narrow curses library; -Packages, -NoPackages).
 #   3. install.sh inside WSL with the same options (Windows paths are turned into WSL paths). install.sh is taken from
 #      next to this script, or from the GitHub release named by -Repo when it is not there. Windows line endings in it
 #      are removed first.
@@ -39,6 +40,8 @@ param(
   [string]$UbuntuImageBase = "https://releases.ubuntu.com/24.04",
   [switch]$NoKeepRunning,
   [switch]$NoBrowser,
+  [switch]$NoPackages,
+  [string]$Packages = "binutils git unzip gnupg2 libc6-dev libcurl4-openssl-dev libedit2 libgcc-13-dev libpython3-dev libsqlite3-0 libstdc++-13-dev libxml2-dev libncurses-dev libz3-dev pkg-config tzdata zlib1g-dev libncurses6 libssl-dev",
   [switch]$DryRun
 )
 $ErrorActionPreference = "Stop"
@@ -182,6 +185,21 @@ if ($restart -and -not $DryRun) {
   if ($LASTEXITCODE -ne 0) { Fail "wsl --shutdown failed (exit $LASTEXITCODE)" }
 }
 Say "systemd runs in $Distro"
+# x86sim's Xcode setup and app builds need Swift's Ubuntu packages and the narrow curses library (see install.sh,
+# X86SIM_PACKAGES); WSL gives this script root in the distro, so it installs them (-NoPackages skips, -Packages sets)
+if (-not $NoPackages) {
+  $want = @($Packages -split '\s+' | Where-Object { $_ -ne "" })
+  $r = Wsl @("sh", "-c", "command -v apt-get")
+  if ($r.Code -ne 0) { Say "not a Debian/Ubuntu distro: install these yourself if builds fail: $($want -join ' ')" }
+  elseif ($DryRun) { Write-Host "    [dry-run] apt-get install $($want -join ' ')" }
+  else {
+    Say "installing the packages x86sim's Xcode setup and builds need ($($want.Count), apt)"
+    $r = Wsl -Root @("env", "DEBIAN_FRONTEND=noninteractive", "apt-get", "update", "-qq")
+    if ($r.Code -ne 0) { Fail "apt-get update failed in $Distro`: $($r.Out)" }
+    $r = Wsl -Root (@("env", "DEBIAN_FRONTEND=noninteractive", "apt-get", "install", "-y", "-qq") + $want)
+    if ($r.Code -ne 0) { Fail "apt-get install failed in $Distro`: $($r.Out)" }
+  }
+}
 if (-not $DryRun) {
   $r = Wsl -Root @("loginctl", "enable-linger", $user)
   if ($r.Code -ne 0) { Fail "loginctl enable-linger $user failed: $($r.Out)" }
