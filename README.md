@@ -74,7 +74,7 @@ graftdeck down $id                                                 # release the
 <table>
 <tr>
 <td width="50%"><img src="docs/screens/02-run.png" alt="The Run an app dialog: upload, git repository or a folder on the server, device, iOS version and engine"><br><b>Run an app</b>: from an upload (resumable), a git repository or the server; a built app installs without a build.</td>
-<td width="50%"><img src="docs/screens/03-session.png" alt="A session's timeline: created, device created, the engine's load when its boot ran out of time, failed"><br><b>Sessions</b>: live screen, apps, timeline, logs, media. Here a cold boot that ran out of time on a busy engine: the timeline records the engine's load.</td>
+<td width="50%"><img src="docs/screens/03-session.png" alt="A session's live screen: HelloWorld running on an iPhone 17 Pro (iOS 27.2) in x86sim, with Build and run, Screenshot, Record and Close"><br><b>Sessions</b>: the live screen with touch and keys (here HelloWorld on x86sim), apps, timeline, logs, media.</td>
 </tr>
 </table>
 
@@ -205,8 +205,9 @@ On the lab machine (x86sim under FEX-Emu in an ARM64 VM with 6 vCPUs on an Apple
 
 | Step | Time |
 |---|---|
-| Fresh simulator ready (cold, nothing else running) | 362–470 s |
-| Fresh simulator with another simulator already running on the same VM | over 15 min (2 tries, load 31–67) |
+| Fresh simulator ready (cold, nothing else running) | 362–470 s; 359 s from the panel on 11 Dec evening |
+| Fresh simulator with another simulator already running on the same VM | over 15–30 min (3 tries, load 31–67) |
+| First build of HelloWorld in a new session / install / launch (11 Dec evening, panel) | 51 s / 48 s / 31 s |
 | Build after a one-line edit | 8.8–14.3 s |
 | Install a new build / first launch of it | 29.6–38.7 s / 16.5–22.5 s |
 | A run whose build did not change (install skipped) | 17 s in all (launch 5.2 s) |
