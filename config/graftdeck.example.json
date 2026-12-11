@@ -8,7 +8,9 @@
     "cache": "~/.graftdeck/cache",
     "sessions": "~/.graftdeck/sessions",
     "logs": "~/.graftdeck/logs",
-    "projects": "~/.graftdeck/projects"
+    "projects": "~/.graftdeck/projects",
+    "uploads": "~/.graftdeck/uploads",
+    "checkouts": "~/.graftdeck/checkouts"
   },
   "engine": {
     "runtime": "docker",
@@ -148,10 +150,22 @@
     "device_listen": "",
     "device_public_url": "",
     "allow_exec": false,
-    "refresh": "5s"
+    "refresh": "5s",
+    "health_every": "2m"
   },
   "agents": {
-    "max_ttl_days": 30
+    "max_ttl_days": 30,
+    "oauth_access": "8h"
+  },
+  "update": {
+    "url": ""
+  },
+  "uploads": {
+    "max_mb": 4096,
+    "max_unpacked_mb": 8192,
+    "max_files": 200000,
+    "max_xip_mb": 20480,
+    "keep_days": 14
   },
   "log": {
     "level": "info",
