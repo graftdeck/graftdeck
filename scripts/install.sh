@@ -2,15 +2,27 @@
 # graftdeck installer: one command on Linux (x86-64, arm64) and macOS (Apple Silicon). On Windows, scripts/install.ps1
 # sets up WSL2 (Ubuntu) and runs this script inside it.
 #
-#   bash install.sh [--from FILE | --url BASE] [--prefix DIR] [--home DIR] [--backend auto|x86sim|xnulinux]
+#   bash install.sh [--from FILE | --url BASE | --repo OWNER/NAME [--version latest|vX.Y.Z]] [--prefix DIR] [--home DIR]
+#                   [--backend auto|x86sim|xnulinux|none] [--x86sim auto|yes|no] [--x86sim-dir DIR]
+#                   [--x86sim-from FILE | --x86sim-url BASE | --x86sim-repo OWNER/NAME [--x86sim-version latest|vX.Y.Z]]
 #                   [--listen ADDR] [--device-listen ADDR] [--no-service] [--dry-run]
 #
 # What it does, in order (every step is printed; --dry-run only prints):
-#   1. picks the graftdeck binary for this OS/CPU: a local file (--from) or BASE/graftdeck-<os>-<arch> with its .sha256
+#   1. picks the graftdeck binary for this OS/CPU: a local file (--from), BASE/graftdeck-<os>-<arch> with its .sha256
+#      (--url), or the same files from a GitHub release (--repo, --version; defaults: GRAFTDECK_REPO, GRAFTDECK_VERSION)
 #   2. installs it to PREFIX (default ~/.local/bin) and creates GRAFTDECK_HOME (default ~/.graftdeck)
-#   3. writes a configuration for the backend this host can run, unless one exists (never overwritten)
-#   4. installs a user service (systemd --user on Linux, a LaunchAgent on macOS) running `graftdeck serve`
-#   5. runs `graftdeck doctor` and prints the panel's address
+#   3. installs x86sim when this host runs it (x86-64 Linux) and none is found (--x86sim auto; yes reinstalls, no
+#      skips): the AppImage from x86sim's GitHub releases (--x86sim-repo, default x86sim/x86sim; --x86sim-version,
+#      default latest), a mirror folder holding SHA256SUMS and the AppImage (--x86sim-url) or a local file
+#      (--x86sim-from), checked against SHA256SUMS. It goes to DIR/x86sim.AppImage (--x86sim-dir, default
+#      ~/.local/share/graftdeck/x86sim; a version-less name, so x86sim's self-update replaces it in place), linked as
+#      PREFIX/x86sim. GRAFTDECK_X86SIM_REPO, _VERSION, _URL and _DIR set the defaults. x86sim's own Setup (it checks
+#      the computer, installs Darling and downloads iOS from Apple) is left to the owner: x86sim's page at
+#      http://127.0.0.1:7380/ in a browser on this machine (or through SSH port forwarding), or `x86sim aot setup`.
+#      xnulinux is not installed (a kernel module, a reboot and a macOS disk made on a Mac): its host checks are shown.
+#   4. writes a configuration for the backend this host can run, unless one exists (never overwritten)
+#   5. installs a user service (systemd --user on Linux, a LaunchAgent on macOS) running `graftdeck serve`
+#   6. runs `graftdeck doctor` and prints the panel's address
 # The service gets the PATH of the shell that ran the installer (launchd and systemd start services with a bare PATH,
 # and a backend's command may be a tool such as limactl or nerdctl).
 # It installs no Apple software and asks for no Apple account: Xcode and simulator runtimes are the user's own
@@ -18,19 +30,30 @@
 set -euo pipefail
 
 FROM="" URL="${GRAFTDECK_BASE_URL:-}" PREFIX="$HOME/.local/bin" HOME_DIR="${GRAFTDECK_HOME:-$HOME/.graftdeck}"
+REPO="${GRAFTDECK_REPO:-}" VERSION="${GRAFTDECK_VERSION:-latest}"
+X86SIM=auto X86SIM_FROM="" X86SIM_URL="${GRAFTDECK_X86SIM_URL:-}" X86SIM_REPO="${GRAFTDECK_X86SIM_REPO:-x86sim/x86sim}"
+X86SIM_VERSION="${GRAFTDECK_X86SIM_VERSION:-latest}" X86SIM_DIR="${GRAFTDECK_X86SIM_DIR:-$HOME/.local/share/graftdeck/x86sim}"
 BACKEND=auto LISTEN="127.0.0.1:7390" DEVICE_LISTEN="127.0.0.1:7391" SERVICE=1 DRY=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --from) FROM=$2; shift ;;
     --url) URL=$2; shift ;;
+    --repo) REPO=$2; shift ;;
+    --version) VERSION=$2; shift ;;
     --prefix) PREFIX=$2; shift ;;
     --home) HOME_DIR=$2; shift ;;
     --backend) BACKEND=$2; shift ;;
+    --x86sim) X86SIM=$2; shift ;;
+    --x86sim-from) X86SIM_FROM=$2; shift ;;
+    --x86sim-url) X86SIM_URL=$2; shift ;;
+    --x86sim-repo) X86SIM_REPO=$2; shift ;;
+    --x86sim-version) X86SIM_VERSION=$2; shift ;;
+    --x86sim-dir) X86SIM_DIR=$2; shift ;;
     --listen) LISTEN=$2; shift ;;
     --device-listen) DEVICE_LISTEN=$2; shift ;;
     --no-service) SERVICE=0 ;;
     --dry-run) DRY=1 ;;
-    -h|--help) sed -n '2,18p' "$0"; exit 0 ;;
+    -h|--help) awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$0"; exit 0 ;;
     *) echo "unknown option $1 (--help)" >&2; exit 2 ;;
   esac
   shift
@@ -40,6 +63,36 @@ say() { printf '\033[1m==>\033[0m %s\n' "$*"; }
 warn() { printf '\033[33mwarning:\033[0m %s\n' "$*" >&2; }
 die() { printf '\033[31merror:\033[0m %s\n' "$*" >&2; exit 1; }
 run() { if [ "$DRY" = 1 ]; then printf '    [dry-run] %s\n' "$*"; else "$@"; fi; }
+sha256_of() { if command -v sha256sum >/dev/null; then sha256sum "$1"; else shasum -a 256 "$1"; fi | awk '{print $1}'; }
+json_str() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'; }
+sd_env() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g; s/%/%%/g'; }   # inside "..." of a systemd Environment=
+sd_exec() { sd_env "$1" | sed 's/\$/$$/g'; }                               # inside "..." of ExecStart= (no $VAR expansion)
+xml_str() { printf '%s' "$1" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g'; }
+
+# Downloads: HTTPS, or plain HTTP to this machine only (a local mirror); redirects only to HTTPS.
+url_ok() {
+  local octet='(0|[1-9][0-9]?|1[0-9]{2}|2[0-4][0-9]|25[0-5])'
+  local loopback="^http://(localhost|127\\.$octet\\.$octet\\.$octet|\\[::1\\])(:[0-9]+)?(/|$)"
+  [[ $1 =~ $loopback ]] && { echo '=http,https'; return; }
+  [[ $1 == https://* ]] && { echo '=https'; return; }
+  return 1
+}
+fetch() { # fetch URL OUT
+  local proto; proto=$(url_ok "$1") || die "$1: downloads need HTTPS (or plain HTTP on this machine)"
+  run curl -q -fsSL --globoff --proto "$proto" --proto-redir =https -o "$2" "$1"
+}
+repo_ok() { [[ $1 =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; }
+version_ok() { [[ $1 == latest || $1 =~ ^[A-Za-z0-9][A-Za-z0-9._+-]*$ ]]; }
+release_base() { # release_base OWNER/NAME VERSION: where a GitHub release's files download from
+  if [ "$2" = latest ]; then echo "https://github.com/$1/releases/latest/download"; else echo "https://github.com/$1/releases/download/$2"; fi
+}
+[ -z "$REPO" ] || repo_ok "$REPO" || die "--repo $REPO: OWNER/NAME"
+version_ok "$VERSION" || die "--version $VERSION: latest or a release tag"
+repo_ok "$X86SIM_REPO" || die "--x86sim-repo $X86SIM_REPO: OWNER/NAME"
+version_ok "$X86SIM_VERSION" || die "--x86sim-version $X86SIM_VERSION: latest or a release tag"
+case "$X86SIM" in auto|yes|no) ;; *) die "--x86sim $X86SIM: auto, yes or no" ;; esac
+[ -z "$URL" ] || url_ok "$URL" >/dev/null || die "--url requires HTTPS or loopback HTTP"
+[ -z "$X86SIM_URL" ] || url_ok "$X86SIM_URL" >/dev/null || die "--x86sim-url requires HTTPS or loopback HTTP"
 
 # 1. platform
 OS=$(uname -s | tr '[:upper:]' '[:lower:]'); ARCH=$(uname -m)
@@ -59,64 +112,150 @@ detect_backend() {
 [ "$BACKEND" = auto ] && BACKEND=$(detect_backend)
 say "backend: $BACKEND"
 case "$BACKEND" in
-  x86sim) command -v x86sim >/dev/null || warn "x86sim is not installed yet: install it from https://github.com/x86sim/x86sim (its README), then run 'graftdeck doctor'" ;;
-  xnulinux) warn "xnulinux needs its kernel module and a macOS system disk made on a Mac (its README, 'Requirements'); graftdeck drives it once it runs" ;;
+  x86sim|xnulinux) ;;
   none) warn "this host runs neither backend directly. On a Mac: run the backends in Linux VMs (docs/INSTALL.md, 'macOS'); elsewhere x86-64 Linux is the simplest host" ;;
-  *) die "--backend $BACKEND: auto, x86sim or xnulinux" ;;
+  *) die "--backend $BACKEND: auto, x86sim, xnulinux or none" ;;
 esac
 
-# Only a loopback download may start with plain HTTP.
-proto='=https'
-if [ -n "$URL" ]; then
-  octet='(0|[1-9][0-9]?|1[0-9]{2}|2[0-4][0-9]|25[0-5])'
-  loopback="^http://(localhost|127\\.$octet\\.$octet\\.$octet|\\[::1\\])(:[0-9]+)?(/|$)"
-  if [[ $URL =~ $loopback ]]; then proto='=http,https'
-  elif [[ $URL != https://* ]]; then die "--url requires HTTPS or loopback HTTP"
-  fi
-fi
+# xnulinux is not installed here: it needs a kernel module, a reboot for its memory carve-out and a macOS system disk
+# made on a Mac. Show what this host has for it, then where the steps are.
+xnulinux_checks() {
+  local ok=1 mem
+  if [ "$OS/$ARCH" != linux/arm64 ]; then warn "xnulinux runs on arm64 Linux; this host is $OS/$ARCH"; ok=0; fi
+  grep -qw paca /proc/cpuinfo 2>/dev/null || { warn "xnulinux: no pointer authentication (paca) on this CPU"; ok=0; }
+  [ "$(getconf PAGESIZE 2>/dev/null)" = 4096 ] || { warn "xnulinux: the page size is not 4K"; ok=0; }
+  mem=$(awk '/^MemTotal:/ {print int($2 / 1048576)}' /proc/meminfo 2>/dev/null || echo 0)
+  [ "${mem:-0}" -ge 15 ] || { warn "xnulinux: ${mem:-0} GB of memory; at least 16 GB (24 GB with a simulator and a build)"; ok=0; }
+  [ $ok = 1 ] && say "xnulinux: this host has what it needs (PAC, 4K pages, ${mem} GB)"
+  say "xnulinux is set up by hand (kernel module, reboot, a macOS disk made on a Mac): docs/INSTALL.md, 'xnulinux'"
+}
+[ "$BACKEND" = xnulinux ] && xnulinux_checks
 
 # 2. binary
 BIN="$PREFIX/graftdeck"
 TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT
+UPDATE_URL=$URL
+if [ -z "$FROM" ] && [ -z "$URL" ] && [ -n "$REPO" ]; then
+  URL=$(release_base "$REPO" "$VERSION")
+  UPDATE_URL=$(release_base "$REPO" latest)
+fi
 if [ -n "$FROM" ]; then
   [ -f "$FROM" ] || die "--from $FROM: no such file"
   SRC=$FROM
 elif [ -n "$URL" ]; then
   NAME="graftdeck-$OS-$ARCH"
   say "downloading $URL/$NAME"
-  run curl -q -fsSL --globoff --proto "$proto" --proto-redir =https -o "$TMP/$NAME" "$URL/$NAME"
-  run curl -q -fsSL --globoff --proto "$proto" --proto-redir =https -o "$TMP/$NAME.sha256" "$URL/$NAME.sha256"
+  fetch "$URL/$NAME" "$TMP/$NAME"
+  fetch "$URL/$NAME.sha256" "$TMP/$NAME.sha256"
   if [ "$DRY" = 0 ]; then
     want=$(awk '{print $1}' "$TMP/$NAME.sha256")
-    if command -v sha256sum >/dev/null; then got=$(sha256sum "$TMP/$NAME" | awk '{print $1}'); else got=$(shasum -a 256 "$TMP/$NAME" | awk '{print $1}'); fi
+    got=$(sha256_of "$TMP/$NAME")
     [ "$want" = "$got" ] || die "checksum mismatch for $NAME (want $want, got $got)"
   fi
   SRC="$TMP/$NAME"
 else
-  die "no binary: pass --from FILE (a build of graftdeck for $OS/$ARCH) or --url BASE (where graftdeck-$OS-$ARCH and its .sha256 are)"
+  die "no binary: pass --from FILE (a build of graftdeck for $OS/$ARCH), --url BASE (where graftdeck-$OS-$ARCH and its .sha256 are) or --repo OWNER/NAME (its GitHub releases)"
 fi
 say "installing $BIN"
 run mkdir -p "$PREFIX" "$HOME_DIR"
 run install -m 0755 "$SRC" "$BIN"
 case ":$PATH:" in *":$PREFIX:"*) ;; *) warn "$PREFIX is not on PATH; add it to your shell profile" ;; esac
 
-# 3. configuration (written once; the panel's Settings page edits it afterwards)
+# 3. x86sim. X86SIM_CMD names the installed AppImage for the configuration.
+X86SIM_CMD=""
+x86sim_checks() { # what x86sim's own Setup checks first; warnings only, its Setup has the last word
+  local v mem free flags
+  v=$(getconf GNU_LIBC_VERSION 2>/dev/null | awk '{print $2}' || true)
+  if [ -n "$v" ] && [ "$(printf '%s\n2.39\n' "$v" | sort -V | head -1)" != 2.39 ]; then
+    warn "x86sim needs glibc 2.39 or newer (Ubuntu 24.04, Debian 13, Fedora 39 or later); this system has $v"
+  fi
+  flags=$(grep -m1 '^flags' /proc/cpuinfo 2>/dev/null || true)
+  for f in sse4_1 popcnt cx16; do [[ " $flags " == *" $f "* ]] || warn "x86sim: this CPU has no $f"; done
+  mem=$(awk '/^MemTotal:/ {print int($2 / 1048576)}' /proc/meminfo 2>/dev/null || echo 0)
+  [ "${mem:-0}" -ge 7 ] || warn "x86sim: ${mem:-0} GB of memory; 8 GB minimum, 16 GB recommended"
+  free=$(df -Pk "$HOME" 2>/dev/null | awk 'NR == 2 {print int($4 / 1048576)}' || true)
+  [ "${free:-0}" -ge 45 ] || warn "x86sim: ${free:-0} GB free in $HOME; about 45 GB is needed while iOS downloads and unpacks"
+  for p in curl openssl setsid ip; do command -v "$p" >/dev/null || warn "x86sim needs '$p' (ip is in iproute2, setsid in util-linux)"; done
+  if [ ! -e /dev/fuse ] || ! { command -v fusermount3 || command -v fusermount; } >/dev/null; then
+    warn "no FUSE here: AppImages mount themselves with it. Install fuse3 (e.g. sudo apt install fuse3), or run x86sim with APPIMAGE_EXTRACT_AND_RUN=1"
+  fi
+}
+install_x86sim() {
+  local app="$X86SIM_DIR/x86sim.AppImage" link="$PREFIX/x86sim" src name want="" got base
+  case "$X86SIM" in
+    no) return 0 ;;
+    auto)
+      [ "$BACKEND" = x86sim ] || return 0
+      if [ "$OS/$ARCH" != linux/amd64 ]; then
+        say "x86sim: it runs on x86-64 Linux, not on this $OS/$ARCH host; install it where it runs (docs/INSTALL.md) and set backend.x86sim.command"
+        return 0
+      fi
+      if [ -x "$app" ]; then say "x86sim: keeping $app (it updates itself)"; X86SIM_CMD=$app; return 0; fi
+      if command -v x86sim >/dev/null; then say "x86sim: using $(command -v x86sim)"; return 0; fi ;;
+    yes) [ "$OS/$ARCH" = linux/amd64 ] || warn "x86sim runs on x86-64 Linux only; installing it on this $OS/$ARCH host as asked" ;;
+  esac
+  [ "$OS/$ARCH" = linux/amd64 ] && x86sim_checks
+  if [ -n "$X86SIM_FROM" ]; then
+    [ -f "$X86SIM_FROM" ] || die "--x86sim-from $X86SIM_FROM: no such file"
+    src=$X86SIM_FROM name=$(basename "$X86SIM_FROM")
+    if [ -f "$(dirname "$X86SIM_FROM")/SHA256SUMS" ]; then
+      want=$(awk -v n="$name" '{ f = $2; sub(/^\*/, "", f) } f == n { print $1 }' "$(dirname "$X86SIM_FROM")/SHA256SUMS")
+    fi
+    [ -n "$want" ] || warn "x86sim: $name is not checked (no SHA256SUMS next to it lists it)"
+  else
+    if [ -n "$X86SIM_URL" ]; then base=${X86SIM_URL%/}; else base=$(release_base "$X86SIM_REPO" "$X86SIM_VERSION"); fi
+    say "x86sim: reading $base/SHA256SUMS"
+    fetch "$base/SHA256SUMS" "$TMP/x86sim-SHA256SUMS"
+    if [ "$DRY" = 1 ]; then
+      printf '    [dry-run] download the x86sim-<version>-x86_64.AppImage it lists, check it, install %s, link %s\n' "$app" "$link"
+      X86SIM_CMD=$app; return 0
+    fi
+    name=$(awk '{ f = $2; sub(/^\*/, "", f) } f ~ /^x86sim-[0-9A-Za-z._+-]+-x86_64\.AppImage$/ { print f }' "$TMP/x86sim-SHA256SUMS" | tail -1)
+    [ -n "$name" ] || die "x86sim: $base/SHA256SUMS lists no x86sim-<version>-x86_64.AppImage"
+    want=$(awk -v n="$name" '{ f = $2; sub(/^\*/, "", f) } f == n { print $1 }' "$TMP/x86sim-SHA256SUMS" | tail -1)
+    say "x86sim: downloading $name (about 280 MB)"
+    fetch "$base/$name" "$TMP/$name"
+    src="$TMP/$name"
+  fi
+  if [ -n "$want" ] && [ "$DRY" = 0 ]; then
+    got=$(sha256_of "$src")
+    [ "$want" = "$got" ] || die "checksum mismatch for $name (want $want, got $got); nothing was installed"
+  fi
+  say "x86sim: installing $app"
+  run mkdir -p "$X86SIM_DIR"
+  run install -m 0755 "$src" "$app.part"
+  run mv -f "$app.part" "$app"
+  if [ -L "$link" ] || [ ! -e "$link" ]; then
+    run ln -sfn "$app" "$link"
+  else
+    warn "$link exists and is not a link: left as it is; the configuration names $app"
+  fi
+  X86SIM_CMD=$app
+}
+install_x86sim
+
+# 4. configuration (written once; the panel's Settings page edits it afterwards)
 CFG="$HOME_DIR/graftdeck.json"
 if [ -f "$CFG" ]; then
   say "keeping the existing configuration $CFG"
+  if [ -n "$X86SIM_CMD" ] && ! grep -qF "$X86SIM_CMD" "$CFG"; then
+    case ":$PATH:" in *":$PREFIX:"*) ;; *) warn "the kept configuration does not name $X86SIM_CMD: set backend.x86sim.command to it (panel > Settings) unless x86sim is on the service's PATH" ;; esac
+  fi
 else
   say "writing $CFG"
   KIND=$BACKEND; [ "$KIND" = none ] && KIND=x86sim
   if [ "$KIND" = x86sim ]; then
     # Graftdeck starts x86sim serve (live screens, device tools, agent audit) on loopback and relays it to the panel
-    BE="\"kind\": \"x86sim\", \"enabled\": [\"x86sim\"], \"x86sim\": { \"serve\": { \"url\": \"http://127.0.0.1:7380\", \"listen\": \"127.0.0.1:7380\" } }"
+    # command runs x86sim directly; shell_bin is what Boot and Build run through the shell: both name the AppImage
+    CMD=""; [ -n "$X86SIM_CMD" ] && CMD="\"command\": [\"$(json_str "$X86SIM_CMD")\"], \"shell_bin\": \"$(json_str "$X86SIM_CMD")\", "
+    BE="\"kind\": \"x86sim\", \"enabled\": [\"x86sim\"], \"x86sim\": { $CMD\"serve\": { \"url\": \"http://127.0.0.1:7380\", \"listen\": \"127.0.0.1:7380\" } }"
     PANEL="\"listen\": \"$LISTEN\", \"device_listen\": \"$DEVICE_LISTEN\""
   else
     BE="\"kind\": \"$KIND\", \"enabled\": [\"$KIND\"]"
     PANEL="\"listen\": \"$LISTEN\""
   fi
-  UPD=""; [ -n "$URL" ] && UPD=",
-  \"update\": { \"url\": \"$URL\" }"
+  UPD=""; [ -n "$UPDATE_URL" ] && UPD=",
+  \"update\": { \"url\": \"$(json_str "$UPDATE_URL")\" }"
   if [ "$DRY" = 0 ]; then
     cat > "$CFG" <<EOF
 // graftdeck configuration: only the keys that differ from the built-in defaults (panel > Settings shows them all).
@@ -132,7 +271,14 @@ EOF
   fi
 fi
 
-# 4. service
+# The environment every graftdeck command needs to find this installation (empty for the default home).
+ENVP=""
+if [ "$HOME_DIR" != "$HOME/.graftdeck" ] || [ "$CFG" != "$HOME_DIR/graftdeck.json" ]; then
+  ENVP="GRAFTDECK_HOME=$(printf '%q' "$HOME_DIR") GRAFTDECK_CONFIG=$(printf '%q' "$CFG") "
+fi
+START="${ENVP}$(printf '%q' "$BIN") serve"
+
+# 5. service
 if [ "$SERVICE" = 1 ] && [ "$OS" = darwin ]; then
   case "$HOME_DIR" in "$HOME/Documents"*|"$HOME/Desktop"*|"$HOME/Downloads"*)
     warn "$HOME_DIR is in a folder macOS protects: the service waits on a permission dialog the first time (and after each new graftdeck build) until someone answers it. A home such as ~/.graftdeck avoids it" ;;
@@ -150,10 +296,10 @@ Description=graftdeck control panel, device relay and MCP endpoint
 After=network-online.target
 
 [Service]
-Environment=GRAFTDECK_HOME=$HOME_DIR
-Environment=GRAFTDECK_CONFIG=$CFG
-Environment="PATH=$PATH"
-ExecStart=$BIN serve
+Environment="GRAFTDECK_HOME=$(sd_env "$HOME_DIR")"
+Environment="GRAFTDECK_CONFIG=$(sd_env "$CFG")"
+Environment="PATH=$(sd_env "$PATH")"
+ExecStart="$(sd_exec "$BIN")" serve
 Restart=on-failure
 RestartSec=3
 
@@ -166,7 +312,7 @@ EOF
       run systemctl --user enable --now graftdeck.service
       loginctl show-user "$USER" 2>/dev/null | grep -q 'Linger=yes' || warn "to keep graftdeck running after you log out: sudo loginctl enable-linger $USER"
     else
-      warn "no systemd user manager here$([ $WSL = 1 ] && echo ' (WSL: set [boot] systemd=true in /etc/wsl.conf and restart WSL)'); start graftdeck with: $BIN serve"
+      warn "no systemd user manager here$([ $WSL = 1 ] && echo ' (WSL: set [boot] systemd=true in /etc/wsl.conf and restart WSL)'); start graftdeck with: $START"
     fi
   else
     PL="$HOME/Library/LaunchAgents/dev.graftdeck.serve.plist"
@@ -178,11 +324,11 @@ EOF
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
   <key>Label</key><string>dev.graftdeck.serve</string>
-  <key>ProgramArguments</key><array><string>$BIN</string><string>serve</string></array>
-  <key>EnvironmentVariables</key><dict><key>GRAFTDECK_HOME</key><string>$HOME_DIR</string><key>GRAFTDECK_CONFIG</key><string>$CFG</string>
-    <key>PATH</key><string>$PATH</string></dict>
+  <key>ProgramArguments</key><array><string>$(xml_str "$BIN")</string><string>serve</string></array>
+  <key>EnvironmentVariables</key><dict><key>GRAFTDECK_HOME</key><string>$(xml_str "$HOME_DIR")</string><key>GRAFTDECK_CONFIG</key><string>$(xml_str "$CFG")</string>
+    <key>PATH</key><string>$(xml_str "$PATH")</string></dict>
   <key>RunAtLoad</key><true/><key>KeepAlive</key><true/>
-  <key>StandardOutPath</key><string>$HOME_DIR/logs/serve.out</string><key>StandardErrorPath</key><string>$HOME_DIR/logs/serve.out</string>
+  <key>StandardOutPath</key><string>$(xml_str "$HOME_DIR/logs/serve.out")</string><key>StandardErrorPath</key><string>$(xml_str "$HOME_DIR/logs/serve.out")</string>
 </dict></plist>
 EOF
     fi
@@ -191,18 +337,30 @@ EOF
   fi
 fi
 
-# 5. check and tell
+# 6. check and tell
 if [ "$DRY" = 0 ]; then
   say "graftdeck doctor"
   GRAFTDECK_HOME="$HOME_DIR" GRAFTDECK_CONFIG="$CFG" "$BIN" doctor || warn "doctor found problems (above); the panel's Backends and Xcode pages show the same checks"
-  for _ in $(seq 1 20); do curl -fs "http://$LISTEN/healthz" >/dev/null 2>&1 && break; sleep 0.5; done
+  # the address the service really uses (a kept configuration may differ from this run's --listen)
+  EFF=$(GRAFTDECK_HOME="$HOME_DIR" GRAFTDECK_CONFIG="$CFG" "$BIN" config 2>/dev/null |
+    python3 -c 'import json, sys; print(json.load(sys.stdin)["panel"]["listen"])' 2>/dev/null || true)
+  [ -n "$EFF" ] && LISTEN=$EFF
+  UP=0
+  for _ in $(seq 1 20); do curl -q --noproxy '*' -fs --max-time 2 "http://$LISTEN/healthz" >/dev/null 2>&1 && { UP=1; break; }; sleep 0.5; done
   CODE=""
   if curl -q --noproxy '*' -fs --max-time 3 "http://$LISTEN/api/auth/state" |
       python3 -c 'import json, sys; sys.exit(json.load(sys.stdin).get("setup_needed") is not True)' 2>/dev/null; then
     CODE=$(cat "$HOME_DIR/panel.token" 2>/dev/null || true)
   fi
   echo
-  say "Graftdeck is installed"
+  if [ $UP = 1 ]; then
+    say "Graftdeck is installed and its panel answers"
+  else
+    say "Graftdeck is installed, but its panel does not answer yet at http://$LISTEN/"
+    if [ "$SERVICE" = 0 ]; then echo "    start it with: $START"
+    elif [ "$OS" = linux ]; then echo "    why: systemctl --user status graftdeck; journalctl --user -u graftdeck -n 50   (or start it by hand: $START)"
+    else echo "    why: tail -50 $(printf '%q' "$HOME_DIR/logs/serve.out")"; fi
+  fi
   echo "    panel:  http://$LISTEN/"
   if [ -n "$CODE" ]; then
     echo "    first visit: create the owner account with the setup code: $CODE"
@@ -210,9 +368,19 @@ if [ "$DRY" = 0 ]; then
   else
     echo "    setup code file: $HOME_DIR/panel.token"
   fi
+  if [ -n "$X86SIM_CMD" ]; then
+    echo "    engine: x86sim at $X86SIM_CMD. Next, finish x86sim's Setup: it checks this computer, installs Darling"
+    echo "            (it may ask for your password once) and downloads iOS from Apple (about 8 GB). Open x86sim's page at"
+    echo "            http://127.0.0.1:7380/ in a browser on this machine (Windows: the same address; another computer:"
+    echo "            ssh -L 7380:127.0.0.1:7380 <this machine> first), or in a terminal here: x86sim aot setup check,"
+    echo "            then x86sim aot setup install-darling. Apple's terms allow its simulators and SDKs only on"
+    echo "            Apple-branded computers: README, 'Apple's software and terms'."
+  fi
   echo "    agents: on the panel's AI agents page (one command per client; MCP clients can also sign in through the browser)"
   echo "    others: open the panel's address from their machine (a private network such as NetBird or Tailscale, or a"
   echo "            reverse proxy with TLS: set panel.public_url) and join with an invitation from the Team page"
-  echo "    later:  graftdeck update (newest release) · graftdeck backup · graftdeck users reset EMAIL (forgotten password)"
+  echo "    later:  ${ENVP}graftdeck update (newest release)"
+  echo "            ${ENVP}graftdeck backup"
+  echo "            ${ENVP}graftdeck users reset EMAIL (forgotten password)"
   echo "    config: $CFG"
 fi

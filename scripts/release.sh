@@ -4,6 +4,7 @@
 #   VERSION                      the version
 #   graftdeck-<os>-<arch>        the binary (linux/amd64, linux/arm64, darwin/arm64, darwin/amd64)
 #   graftdeck-<os>-<arch>.sha256 its SHA-256 ("<hash>  <name>")
+#   install.sh, install.ps1      the installers (REPO=OWNER/NAME makes that repository their default source)
 #   SHA256SUMS                   all of them
 # Publish OUT's files at one address (BASE); install with `install.sh --url BASE`, update with `graftdeck update`.
 set -euo pipefail
@@ -21,6 +22,14 @@ for t in linux/amd64 linux/arm64 darwin/arm64 darwin/amd64; do
   h=$(sum "$OUT/$name")
   echo "$h  $name" > "$OUT/$name.sha256"
   echo "$h  $name" >> "$OUT/SHA256SUMS"
+done
+# The installers go with the binaries. REPO=OWNER/NAME (the GitHub repository the release is published in) becomes
+# their default source, so `install.sh` and `install.ps1` from a release need no --repo.
+REPO=${REPO:-}
+if [ -n "$REPO" ] && ! [[ $REPO =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then echo "bad REPO $REPO (OWNER/NAME)" >&2; exit 2; fi
+for f in install.sh install.ps1; do
+  sed -e "s#GRAFTDECK_REPO:-}#GRAFTDECK_REPO:-$REPO}#" -e "s#\[string\]\$Repo = \"\"#[string]\$Repo = \"$REPO\"#" "scripts/$f" > "$OUT/$f"
+  echo "$(sum "$OUT/$f")  $f" >> "$OUT/SHA256SUMS"
 done
 echo "$V" > "$OUT/VERSION"
 echo "done: $OUT"

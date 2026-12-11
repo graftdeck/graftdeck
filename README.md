@@ -9,7 +9,8 @@ Install it on a server or a PC, invite your team, and build, run, watch, touch a
 AI agents, from any browser.
 
 [Quick start](#quick-start) · [The panel](#the-panel) · [Teams and access](#teams-and-access) ·
-[For AI agents](#for-ai-agents) · [Engines](#engines) · [How it works](#how-it-works) · [Documentation](#documentation)
+[For AI agents](#for-ai-agents) · [Engines](#engines) · [How it works](#how-it-works) ·
+[Apple's software and terms](#apples-software-and-terms) · [Documentation](#documentation)
 
 <img src="docs/screens/03-simulator.png" alt="A simulator in Graftdeck: the iPhone's live screen with its buttons on the left, the activity of the session on the right, and Run again, Screenshot, Record, Share and Stop on top" width="100%">
 
@@ -17,50 +18,96 @@ AI agents, from any browser.
 
 ## What is Graftdeck?
 
-Apple ships Xcode and its device simulators for Macs only. Two open-source projects run them elsewhere:
-[x86sim](https://github.com/x86sim/x86sim) runs Apple's own iOS simulator on x86-64 Linux, and
-[xnulinux](#engines) runs real macOS and Xcode inside an ARM64 Linux kernel. Each is powerful on its own, and each
-is a different world to install, drive and watch.
+Apple ships Xcode and its device simulators for Macs only. Two open-source projects run them on Linux:
+[x86sim](https://github.com/x86sim/x86sim) runs Apple's iOS simulator on x86-64 Linux, and
+[xnulinux](#engines) runs real macOS and Xcode on an arm64 Linux kernel. Each has its own setup, commands and
+interface.
 
-**Graftdeck puts one product on top of them.** Pick an app and a device, press Run: a fresh simulator starts on
-whichever engine the machine runs, the app is built (or, if you sent a built app, installed as it is) and opens, and
-you get its live screen. Everything that happens, every build, tap and log line, and who did it, is recorded.
+**Graftdeck puts one product on top of them.** Pick an app and a device, then press Run. A fresh simulator starts on
+the engine your host runs, the app is built (or installed directly if you uploaded a built app) and opens, and you get
+its live screen. Every build, tap, log line and actor is recorded.
 
-- **No Mac.** Graftdeck runs on Linux (and on Windows through WSL2). The engines run Apple's real simulator runtimes.
+- **No Mac needed on the host.** The supported engine host is x86-64 Linux or Windows through WSL2. Graftdeck itself
+  also runs on macOS and arm64 Linux.
 - **For a team.** Accounts, organizations, roles (owner, admin, developer, viewer) and invitation links. Install it on
-  a VPS or your desktop, open it to friends over NetBird, Tailscale or a reverse proxy, and hand out access.
-- **Built for agents.** An MCP server with the whole loop. Claude Code, Codex, Gemini CLI or any MCP client connect with
-  one command, or sign in through the browser (MCP authorization, OAuth 2.1). A person can watch the agent's device and
-  take over.
-- **Everything from the panel.** Run apps, upload builds, add Xcode versions, download simulator runtimes, open each
-  engine's own console, manage members and tokens, read every log.
-- **Easy to run.** One install command, `graftdeck update` with checksum and rollback, `graftdeck backup`.
-- **Not tied to one platform.** Engines plug in behind one backend interface. Apple platforms today; another platform
-  (Android) can join the same panel, sessions and MCP tools.
-- **Open source.** Ships nothing of Apple's and asks for no Apple account.
-
-> Status: a local project, not published yet.
+  a VPS or your desktop, share it over NetBird, Tailscale or a reverse proxy, and hand out access.
+- **Built for agents.** An MCP server covers the whole loop. Claude Code, Codex, Gemini CLI or any MCP client connect
+  with one command, or sign in through the browser (MCP authorization, OAuth 2.1). A person can watch the agent's
+  device and take over.
+- **Managed from the panel.** Run apps, upload builds, add Xcode versions, download simulator runtimes, open each
+  engine's own console, manage members and tokens, and read logs.
+- **Simple to operate.** One installer sets up Graftdeck and x86sim. Maintenance uses `graftdeck update` (with
+  checksum and rollback) and `graftdeck backup`.
+- **Not tied to one platform.** Engines plug in behind one backend interface. Apple platforms run today; another
+  platform (such as Android) can use the same panel, sessions and MCP tools.
+- **No Apple software included.** Graftdeck ships nothing from Apple and asks for no Apple account.
 
 ## Quick start
 
-```bash
-# Linux (x86-64 or arm64) or macOS: installs the binary, writes a config, starts a user service
-bash scripts/install.sh --from graftdeck-linux-amd64        # or --url BASE once releases are published
+The installer (`scripts/install.sh` on Linux; `scripts/install.ps1` on Windows, which sets up WSL2 with Ubuntu 24.04
+and systemd and runs the same script inside it) installs Graftdeck and x86sim, writes a configuration and starts a
+user service. The supported host is x86-64 Linux or Windows with WSL2 (see [Engines](#engines)). `OWNER/graftdeck`
+below stands for the repository Graftdeck is published in, which is not decided yet.
 
-# Windows 10/11: sets up WSL2 (Ubuntu) with systemd, then runs the same installer inside it
-powershell -ExecutionPolicy Bypass -File scripts\install.ps1 -From C:\path\graftdeck-linux-amd64
+```bash
+# x86-64 Linux (Ubuntu 24.04 or later): the installer from the newest release
+curl -fsSLO https://github.com/OWNER/graftdeck/releases/latest/download/install.sh
+bash install.sh                                         # or: bash install.sh --repo OWNER/graftdeck --version vX.Y.Z
+
+# from a checkout or a build of your own
+bash scripts/install.sh --from graftdeck-linux-amd64    # or --url BASE: a folder with graftdeck-<os>-<arch> and .sha256
 ```
 
-The installer prints the panel's address and a **setup code**. Open the address:
+```powershell
+# Windows 11 or 10 (2004+): put install.ps1 and install.sh in one folder (both are in each release), then
+powershell -ExecutionPolicy Bypass -File "$HOME\Downloads\graftdeck\install.ps1" -Repo OWNER/graftdeck
+# or with a build of your own:  ... install.ps1 -From "$HOME\Downloads\graftdeck\graftdeck-linux-amd64"
+```
 
-1. **Create the owner account** with the setup code (it is also in `~/.graftdeck/panel.token`). You name your team.
-2. **New simulator**: pick the app (upload a project as .zip, a built `.app` or an `.ipa`; a git repository; a folder
-   on the server; or none), a device and an iOS version. The screen opens when the simulator is up, and the page
-   shows each step while you wait.
-3. **Connect an AI agent** (Agents › Connect an agent): the dialog ends with the finished command for your client.
-4. **Invite your team** (Team › Invite): send the link; they choose their own password.
+On Windows the first run installs WSL2 and Ubuntu (in an administrator PowerShell; Windows may restart). Open Ubuntu
+once to create your Linux user, then run the script again. Open the panel at `http://127.0.0.1:7390/` (not
+`localhost`: the live screens are allowed for the panel's own address only).
 
-From a terminal on the machine the same loop is:
+Installer options:
+
+- **Graftdeck binary:** `--from FILE` (a local build), `--url BASE` (a folder with `graftdeck-<os>-<arch>` and
+  `.sha256`), or `--repo OWNER/NAME [--version latest|vX.Y.Z]` (GitHub releases).
+- **x86sim:** `--x86sim auto|yes|no` (`auto` installs it when this host's engine is x86sim and no x86sim is found).
+  Source options: `--x86sim-repo OWNER/NAME` (default `x86sim/x86sim`, GitHub releases),
+  `--x86sim-version latest|vX.Y.Z` (default `latest`), `--x86sim-url BASE` (a mirror folder holding `SHA256SUMS` and the
+  AppImage), `--x86sim-from FILE` (a local AppImage), and `--x86sim-dir DIR` (default
+  `~/.local/share/graftdeck/x86sim`).
+- **Windows:** `install.ps1 -X86Sim auto|yes|no -X86SimVersion ... -X86SimUrl ... -X86SimFrom ... -Repo ... -Version ...`.
+
+Every download is checked against the release's `SHA256SUMS`. x86sim is installed as `DIR/x86sim.AppImage`, linked as
+`PREFIX/x86sim`, and written to the configuration (`backend.x86sim.command` and `shell_bin`). x86sim updates itself
+in place.
+
+The installer never runs `sudo` and never accepts a licence for you. It does not run x86sim's Setup. With a home other
+than `~/.graftdeck` (`--home`), the commands it prints carry `GRAFTDECK_HOME` and `GRAFTDECK_CONFIG`; use them as shown.
+
+**Opening it to others.** The panel listens on this machine only by default. To reach it from other machines over a
+private network (NetBird, Tailscale, WireGuard), install with that network's address of this machine:
+`bash install.sh --listen 100.64.0.5:7390 --device-listen 100.64.0.5:7391` (both ports must be reachable). Behind a
+reverse proxy with TLS, set `panel.public_url` and `panel.device_public_url` instead. Do this before you invite people
+or connect remote agents: invitation and agent links use this address. Details: [docs/INSTALL.md](docs/INSTALL.md).
+
+After the install, the installer prints the panel's address and a **setup code**. Open the address:
+
+1. **Create the owner account** with the setup code (also saved in `~/.graftdeck/panel.token`). Name your team.
+2. **Finish x86sim's Setup.** It checks the computer, makes Darling usable and downloads iOS from Apple (about 8 GB).
+   Open x86sim's own page at `http://127.0.0.1:7380/` in a browser on the machine (on Windows, the same address in the
+   Windows browser; from another computer, `ssh -L 7380:127.0.0.1:7380 <machine>` first). x86sim installs Darling and
+   signs in to an Apple Account only from a browser on its own machine. From a terminal on the machine instead:
+   `x86sim aot setup check`, then `x86sim aot setup install-darling`. On Ubuntu, where unprivileged user namespaces
+   are blocked, the Darling step asks for your password once.
+3. **Open a New simulator.** Pick the app (upload a project as `.zip`, a built `.app` or an `.ipa`; a git repository; a
+   folder on the server; or none), a device and an iOS version. The screen opens when the simulator is ready, and the
+   page shows each step while you wait.
+4. **Connect an AI agent** (**Agents › Connect an agent**): the dialog ends with the command for your client.
+5. **Invite your team** (**Team › Invite**): send the link; each person chooses their own password.
+
+From a terminal on the machine, the same loop is:
 
 ```bash
 id=$(graftdeck up -device "iPhone 17 Pro" -project ~/code/MyApp)   # a fresh simulator with the project
@@ -92,7 +139,7 @@ Seven entries: **Simulators**, **Apps**, **Agents**, **Team**, and for the insta
 - **Activity**: every step with who did it (a person, an agent, this machine) and how long it took. **Logs** (build
   logs, the app's own log and crash report, live), **Apps** on the device, **Files** (screenshots, MP4 recordings).
 - **An app that closes right after it opens is reported as a crash with its reason**, not as running; a device build
-  (an .ipa made for a real iPhone) is marked before you run it.
+  (an `.ipa` made for a real iPhone) is marked before you run it.
 - **Phones**: a tab bar at the bottom, lists instead of tables, dialogs as sheets.
 
 <table>
@@ -102,7 +149,7 @@ Seven entries: **Simulators**, **Apps**, **Agents**, **Team**, and for the insta
 </tr>
 </table>
 
-### Engines
+### Engine views
 
 <table>
 <tr>
@@ -114,9 +161,9 @@ Seven entries: **Simulators**, **Apps**, **Agents**, **Team**, and for the insta
 **The hosted macOS** (xnulinux) has its own tab: its screen in the panel, and a click on it sends the mouse and the
 keyboard to macOS; "Type text" and "Send keys" cover what a browser keeps for itself (⌘ Space, ⌘ Tab, ⌘ W).
 
-x86sim's own page stays one click away ("Its own console") for its inspector and network tools. Its Versions,
+x86sim's own page stays one click away ("Its own console") for its inspector and network tools. Its Setup, Versions,
 Pre-translate and Settings pages are open only to x86sim's owner, so Graftdeck shows versions and pre-translation
-itself.
+itself, and x86sim's Setup is done on its own page (Quick start, step 2).
 
 ## Teams and access
 
@@ -145,7 +192,7 @@ itself.
   repeated failures, every change from a browser checked against the panel's own origin.
 - **Everyone sees only their organization.** A user can be in several and switch between them.
 - **Sharing with friends**: install on a VPS or your desktop, make the panel reachable (NetBird, Tailscale, a LAN, or a
-  reverse proxy with TLS and `panel.public_url`), and send an invitation from Team › Invite.
+  reverse proxy with TLS and `panel.public_url`), and send an invitation from **Team › Invite**.
 - **Forgotten password**: an installation admin makes a reset link; on the machine, `graftdeck users reset EMAIL`.
 - **Activity**: sign-ins, invitations, role changes, tokens, Xcode and runtime changes go to an audit log.
 - **Limits**: an installation admin can cap an organization's live sessions.
@@ -196,12 +243,76 @@ Details: [docs/AGENTS.md](docs/AGENTS.md).
 
 | | x86sim | xnulinux |
 |---|---|---|
-| What runs | Apple's iOS, iPadOS, tvOS, watchOS, visionOS simulators on Darling, translated to x86-64 | real macOS 27 with real Xcode 27 and its Simulator, as a module of the Linux kernel |
-| Host | x86-64 Linux (bare metal, a VM, WSL2); ARM64 Linux through FEX-Emu (lab) | ARM64 Linux with pointer authentication, 4K pages, kernel at EL1 (DGX Spark, an Apple Silicon Mac's Linux VM) |
+| Status | Supported | Experimental |
+| What runs | Apple's iOS, iPadOS, tvOS, watchOS, visionOS simulators on Darling, translated to x86-64 | Real macOS and Xcode with its Simulator, as a module of the Linux kernel |
+| Host | x86-64 Linux (bare metal, a VM, WSL2) | arm64 Linux with pointer authentication (PAC), 4K pages, kernel at EL1 |
 | Build | Xcode-compatible (Swift Build, the Xcode SDK) | `xcodebuild` |
-| In the panel | live screen with touch, device tools for agents, app logs, recordings, Xcode installs, runtimes, its console | macOS screen (watch only), apps, app logs, Xcode and runtimes, its console |
+| In the panel | live screen with touch, device tools for agents, app logs, recordings, Xcode installs, runtimes, its console | macOS screen, apps, app logs, Xcode and runtimes, its console |
 
 One installation can run both (`backend.enabled`); a session picks one.
+
+### Supported: x86sim on x86-64 Linux and WSL2
+
+- **x86-64 Linux:** Ubuntu 24.04+, Debian 13, or Fedora 39+; glibc 2.39 or newer; kernel 6.11+ recommended; CPU with
+  SSE4.1, POPCNT and CX16; 8 GB RAM minimum, 16 GB recommended (x86sim's CI notes about 2.5–3 GB per booted device);
+  about 45 GB free disk while a runtime unpacks and about 27 GB per runtime; no KVM needed; a Vulkan GPU is optional.
+  `ffmpeg` is needed for recordings, and `git` for sessions from a repository.
+- **Windows:** Windows 11 or Windows 10 2004+ through WSL2 (Ubuntu 24.04).
+- **Graftdeck itself** also runs on macOS and arm64 Linux, but the supported engine host is x86-64 Linux or WSL2.
+
+### Experimental: xnulinux on arm64 Linux
+
+`xnulinux` is an experimental second engine that runs real macOS and Xcode on arm64 Linux.
+
+- **Host requirements:** arm64 Linux with pointer authentication (PAC), 4K pages, kernel at EL1, at least 16 GB RAM
+  (24 GB for macOS with a simulator and a build), a kernel module, a reboot for its memory carve-out, and a macOS
+  system disk made on a Mac.
+- **Install:** the installer does not set up xnulinux. Running the installer with `--backend xnulinux` checks the host
+  and prints the steps.
+- **What would make it supported:** an install that a user can repeat on more than one kind of host, a published guide
+  for building the macOS disk, and the same end-to-end tests that the x86sim path passes.
+
+### Experimental and unsupported: x86sim on arm64 through FEX-Emu
+
+Running `x86sim` on arm64 Linux through FEX-Emu is experimental and not supported. We ran it in the lab (an arm64 VM on
+an Apple Silicon Mac), where it works only with local fixes that are not published. Anyone who tries it does so on
+their own.
+
+Problems we hit in the lab, each needing a local fix or a workaround:
+
+- FEX places the x86 stack at the top of the address space and the host's `mmap` just under the 47-bit limit, so
+  Darling cannot map its commpage (`Cannot mmap commpage: File exists`). Fixed locally by reserving the range at start.
+- Darling's main stack is a growable 64 KB mapping; under FEX the next library lands 1 MB below it, and the kernel
+  refuses to grow the stack.
+- FEX does not write `uc_link` in the x86-64 signal frame; Darling's signal trampoline follows the garbage pointer and
+  crashes.
+- Started through `binfmt_misc`, `/proc/self/exe` returns the raw `execve` path (with `..` and symlinks), which
+  `darlingserver` refuses.
+- `FEXServer` keeps the pipes of the first FEX process open after it detaches, so `docker exec`, `nerdctl exec` and
+  pipelines never see end of file until `FEXServer` exits.
+- Slow boots and high memory use: a fresh simulator takes 6 to 8 minutes cold, x86sim's own boot watcher may restart a
+  slow boot, a second simulator in the same VM took 15 to 30 minutes, and one device used 8.5 to 10.9 GB of memory.
+- `x86sim serve --bg` reports an exit while the server keeps running, so `serve status` and `serve link` say
+  `not running`.
+
+#### FEX lab measurements
+
+These are **FEX lab numbers**, not what a native x86-64 host does. Measured on the lab machine (x86sim under FEX-Emu
+in an arm64 VM with 6 vCPUs on an Apple Silicon Mac, HelloWorld), 11 Dec 2026:
+
+| Step | Time (FEX lab) |
+|---|---|
+| Fresh simulator ready (cold, nothing else running) | 362–470 s; 359 s from the panel on 11 Dec evening |
+| Fresh simulator with another simulator already running on the same VM | over 15–30 min (3 tries, load 31–67) |
+| First build of HelloWorld in a new session / install / launch (11 Dec evening, panel) | 51 s / 48 s / 31 s |
+| Uploaded built `.app` (zip): install without a build / launch (11 Dec evening) | 82 s / 19 s |
+| Build after a one-line edit | 8.8–14.3 s |
+| Install a new build / first launch of it | 29.6–38.7 s / 16.5–22.5 s |
+| A run whose build did not change (install skipped) | 17 s in all (launch 5.2 s) |
+| A stopped simulator noticed (session marked lost) | 12.6 s |
+
+FEX translation and the VM account for most of this time. On a native x86-64 Linux host, the same engine boots in about
+half a minute (x86sim's and simbox's own figures, not measured here).
 
 ## How it works
 
@@ -224,34 +335,6 @@ state: ~/.graftdeck/{graftdeck.json, identity.json, audit.jsonl, panel.token, se
 Every API route declares the permission it needs; a test walks all of them. Design:
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
-## Measured
-
-On the lab machine (x86sim under FEX-Emu in an ARM64 VM with 6 vCPUs on an Apple Silicon Mac, HelloWorld), 11 Dec 2026:
-
-| Step | Time |
-|---|---|
-| Fresh simulator ready (cold, nothing else running) | 362–470 s; 359 s from the panel on 11 Dec evening |
-| Fresh simulator with another simulator already running on the same VM | over 15–30 min (3 tries, load 31–67) |
-| First build of HelloWorld in a new session / install / launch (11 Dec evening, panel) | 51 s / 48 s / 31 s |
-| Uploaded built `.app` (zip): install without a build / launch (11 Dec evening) | 82 s / 19 s |
-| Build after a one-line edit | 8.8–14.3 s |
-| Install a new build / first launch of it | 29.6–38.7 s / 16.5–22.5 s |
-| A run whose build did not change (install skipped) | 17 s in all (launch 5.2 s) |
-| A stopped simulator noticed (session marked lost) | 12.6 s |
-
-FEX translation and the VM cost most of this; on a native x86-64 Linux host the same engine boots in about half a
-minute (x86sim's and simbox's own figures, not measured here). Size an x86sim host for the simulators it runs at
-once: x86sim's CI notes about 2.5–3 GB of memory per booted device.
-
-## Requirements
-
-- **x86sim host:** x86-64 Linux, glibc 2.39+, kernel 6.11+ recommended, 16 GB RAM, ~45 GB free while a runtime
-  unpacks and ~27 GB per runtime, no KVM needed. A GPU with Vulkan is optional. `ffmpeg` for recordings; `git` for
-  sessions from a repository.
-- **xnulinux host:** ARM64 Linux with pointer authentication, 4K pages and EL1, at least 16 GB RAM; the macOS system
-  disk is made on a Mac (xnulinux's README). Not a typical VPS.
-- **Graftdeck:** any of those hosts, or macOS reaching them in VMs (the lab setup). Windows through WSL2 (not tested).
-
 ## Maintenance
 
 ```bash
@@ -262,17 +345,29 @@ graftdeck users reset EMAIL # a password link when nobody can sign in
 graftdeck doctor            # every engine's checks with the fix for each
 ```
 
-Releases: `scripts/release.sh VERSION` builds every OS/CPU with checksums; publish the folder and install with
-`install.sh --url BASE`.
+Releases: `REPO=OWNER/graftdeck scripts/release.sh VERSION` builds every OS/CPU with checksums and the two installers
+(with that repository as their default source); publish the folder's files as the release's assets.
 
 ## What doesn't work yet
 
-- **Windows** (WSL2) and a **native x86-64 host** have not been run end to end yet.
+- **Published releases and a container image** do not exist yet.
+- **Windows (WSL2)** is being tested now.
+- **xnulinux** and **x86sim on arm64 through FEX-Emu** are experimental as described under [Engines](#engines).
 - **Warm simulators**: x86sim's pools (devices kept booted so a session starts in seconds) are not used yet.
-- **xnulinux**: the macOS screen is watch only; a guest of 4 CPUs / 7.9 GB can run out of memory with a simulator and
-  a build (the hosted kernel stopped during a build on 11 Dec).
 - **Sign-in with OpenID Connect** (Google, Microsoft, Keycloak) and two-factor codes are not there yet.
-- **Container image** and published releases: not built yet.
+
+## Apple's software and terms
+
+Graftdeck and x86sim contain no Apple software. Simulator runtimes are downloaded from Apple's public catalogue on your
+machine, and SDK parts come from your own copy of Xcode.
+
+Apple's Xcode and Apple SDKs Agreement allows its SDKs and simulators only on Apple-branded computers, so running them
+on other hardware is outside Apple's terms. xnulinux runs macOS itself, whose licence also limits it to Apple hardware.
+If you publish to the App Store or run a commercial service, read the Apple Developer Program License Agreement as
+well.
+
+This section is not legal advice. Apple, Mac, macOS, iOS and Xcode are trademarks of Apple Inc.; Graftdeck is not
+affiliated with Apple.
 
 ## Documentation
 
@@ -305,7 +400,7 @@ any key can be overridden by `GRAFTDECK_<SECTION>_<KEY>`.
 
 ```bash
 go build ./cmd/graftdeck                 # Go 1.27, standard library only
-scripts/release.sh 0.3.0                 # every OS/CPU with SHA256SUMS into dist/0.3.0
+scripts/release.sh 0.3.0                 # every OS/CPU, the installers and SHA256SUMS into dist/0.3.0
 go test -race ./...                      # fake engines cover accounts, roles, sessions, uploads, the panel, MCP, OAuth
 ```
 
@@ -314,10 +409,5 @@ go test -race ./...                      # fake engines cover accounts, roles, s
 Licence: to be decided before the first release.
 
 Graftdeck drives, and depends on the work of: [x86sim](https://github.com/x86sim/x86sim) (GPL-3.0-or-later, run as a
-separate program), xnulinux, [FEX-Emu](https://github.com/FEX-Emu/FEX) (the lab's ARM64 path),
+separate program), xnulinux, [FEX-Emu](https://github.com/FEX-Emu/FEX) (the lab's arm64 path),
 [Darling](https://github.com/darlinghq/darling) and [Lima](https://github.com/lima-vm/lima) (the lab's VMs).
-
-Graftdeck ships no Apple software. Users bring their own `Xcode_*.xip`; simulator runtimes come from Apple's servers.
-Running Apple's SDK, simulator runtimes or macOS on hardware that is not Apple's is outside Apple's licence terms; that
-is the user's decision. Apple, Mac, macOS, iOS and Xcode are trademarks of Apple Inc.; Graftdeck is not affiliated with
-Apple.
