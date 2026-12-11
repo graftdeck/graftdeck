@@ -486,3 +486,36 @@ func TestBootFailureRecordsEngineLoad(t *testing.T) {
 		t.Fatalf("no device.boot_load in %+v", tl)
 	}
 }
+
+// A failed session whose device release was cut short (Graftdeck stopped) gets its device released by the reaper,
+// once; a released one is left alone.
+func TestReaperReleasesWhatAFailedSessionLeftBehind(t *testing.T) {
+	fb := &fakeBackend{}
+	m := newTestManager(t, fb)
+	s, err := m.Prepare(store.Actor{Kind: "human", Name: "t"}, "", backend.Target{}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	host, _ := os.Hostname()
+	m.Store.Update(s.ID, func(x *store.Session) error {
+		x.State, x.Closed, x.Worker = store.Failed, &now, host+":999999"
+		x.Endpoints["device"] = "dev-left"
+		return nil
+	})
+	if _, err := m.Reap(context.Background(), time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(fb.got(), ","); !strings.Contains(got, "release") {
+		t.Fatalf("calls %s", got)
+	}
+	x, _ := m.Store.Get(s.ID)
+	if x.Stats[StatReleased] != true {
+		t.Fatalf("not marked: %+v", x.Stats)
+	}
+	before := len(fb.got())
+	m.Reap(context.Background(), time.Hour)
+	if len(fb.got()) != before {
+		t.Fatal("released twice")
+	}
+}

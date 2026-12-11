@@ -630,7 +630,7 @@ func (m *Manager) Reap(ctx context.Context, maxAge time.Duration) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	n := 0
+	n := m.releaseLeftovers(ctx)
 	for _, s := range stale {
 		why := "reaped: stuck in " + string(s.State)
 		if store.WorkerGone(s.Worker) {
@@ -865,6 +865,9 @@ func (m *Manager) fail(s *store.Session, l *slog.Logger, stepName string, err er
 			rctx, cancel := context.WithTimeout(context.Background(), m.Timeouts.Release+time.Minute)
 			if rerr := b.Release(rctx, backend.Device{ID: dev}); rerr != nil {
 				l.Warn("release after failure failed", "event", "device.release", "err", rerr.Error())
+			} else {
+				m.markReleased(s.ID)
+				l.Info("device released after the failure", "event", "device.release", "device", dev)
 			}
 			cancel()
 		}
@@ -967,4 +970,54 @@ func summarizeArgs(args map[string]any) string {
 		parts = append(parts, k+"="+v)
 	}
 	return strings.Join(parts, " ")
+}
+
+// StatReleased marks a failed session whose device was released.
+const StatReleased = "device_released"
+
+func (m *Manager) markReleased(id string) {
+	_, _ = m.Store.Update(id, func(x *store.Session) error {
+		if x.Stats == nil {
+			x.Stats = map[string]any{}
+		}
+		x.Stats[StatReleased] = true
+		return nil
+	})
+}
+
+// releaseLeftovers releases the devices of sessions that failed in the last day without their device being released:
+// Graftdeck stopped while it was releasing it (seen on 11 Dec: a restart one minute after a failed boot left the
+// simulator running). It skips a session whose worker still runs (it may be releasing it right now).
+func (m *Manager) releaseLeftovers(ctx context.Context) int {
+	all, err := m.Store.List(false)
+	if err != nil {
+		return 0
+	}
+	n := 0
+	for _, s := range all {
+		dev := s.Endpoints["device"]
+		if s.State != store.Failed || dev == "" || s.Closed == nil || time.Since(*s.Closed) > 24*time.Hour {
+			continue
+		}
+		if done, _ := s.Stats[StatReleased].(bool); done || !store.WorkerGone(s.Worker) {
+			continue
+		}
+		b, err := m.Backend(s.Backend)
+		if err != nil {
+			continue
+		}
+		l, finish := m.logger(s, store.Actor{Kind: "system", Name: "reaper"})
+		rctx, cancel := step(ctx, m.Timeouts.Release)
+		err = b.Release(rctx, backend.Device{ID: dev})
+		cancel()
+		if err != nil {
+			l.Warn("releasing a failed session's device failed", "event", "device.release", "device", dev, "err", err.Error())
+		} else {
+			m.markReleased(s.ID)
+			l.Info("released the device a failed session left behind", "event", "device.release", "device", dev)
+			n++
+		}
+		finish()
+	}
+	return n
 }
