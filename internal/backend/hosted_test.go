@@ -31,7 +31,7 @@ func TestParseXNUToolchain(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ti.Host.CPUs != 4 || ti.Host.MemoryMB < 7900 || ti.Xcode != "Xcode 27.2 Build version 27B52" || len(ti.Runtimes) != 2 || ti.Runtimes[1].Note != "not available" {
+	if ti.Host.CPUs != 4 || ti.Host.MemoryMB < 7900 || ti.Xcode != "Xcode 27.2 Build version 27B52" || len(ti.Runtimes) != 2 || ti.Runtimes[1].Note != "not available" || ti.XcodeSource == "" {
 		t.Fatalf("%+v", ti)
 	}
 }

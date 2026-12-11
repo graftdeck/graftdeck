@@ -25,7 +25,9 @@ outlives your login, x86sim's Darling layer in its system mode) are printed for 
    7391:127.0.0.1:7391 host`) rather than listening on a public address.
 2. Backends page: the host check of each backend, with the command that fixes each warning. x86sim's own first-run
    setup (Darling, the iOS runtime from Apple's catalogue) is in its own panel, opened from there.
-3. Xcode page: put your `Xcode_*.xip` (from developer.apple.com, with your own Apple account) into `~/.graftdeck/xcodes/`.
+3. Xcode page: which Xcode each backend builds with. Each backend brings its own: x86sim's setup builds its SDK from an
+   `Xcode_*.xip` you download from developer.apple.com with your Apple account (`x86sim dev setup sdk --xip`); xnulinux
+   has Xcode installed in its macOS. Graftdeck lists .xip files in `~/.graftdeck/xcodes/` but does not prepare them yet.
 4. Agents page: make a token for each agent and add Graftdeck's MCP to it (`docs/AGENTS.md`).
 5. Settings page: every setting with its default; saving validates first and keeps the old file.
 

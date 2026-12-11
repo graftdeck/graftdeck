@@ -431,7 +431,8 @@ func (x *X86Sim) StopDevice(ctx context.Context, id string) error {
 
 // Toolchain: x86sim's version and AOT image (serve's hub state), installed runtimes, and `x86sim dev status`.
 func (x *X86Sim) Toolchain(ctx context.Context) (ToolchainInfo, error) {
-	ti := ToolchainInfo{Runtimes: []Runtime{}}
+	ti := ToolchainInfo{Runtimes: []Runtime{},
+		XcodeSource: "x86sim builds its SDK from an Xcode .xip you download: x86sim dev setup sdk --xip Xcode_<version>.xip"}
 	out, _ := x.sim(ctx, nil, "dev", "status")
 	ti.Checks = parseDevStatus(out)
 	for _, c := range ti.Checks {

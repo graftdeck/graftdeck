@@ -186,11 +186,13 @@ type Runtime struct {
 
 // ToolchainInfo is what a backend builds and runs with: its Xcode (or Xcode-compatible SDK), runtimes and checks.
 type ToolchainInfo struct {
-	Xcode    string    `json:"xcode,omitempty"`
-	Version  string    `json:"version,omitempty"` // the backend's own version (x86sim) or the hosted macOS's
-	Runtimes []Runtime `json:"runtimes"`
-	Checks   []Check   `json:"checks,omitempty"`
-	Host     Host      `json:"host"`
+	Xcode string `json:"xcode,omitempty"`
+	// XcodeSource says where the backend's Xcode comes from and how to change it (each backend brings its own).
+	XcodeSource string    `json:"xcode_source,omitempty"`
+	Version     string    `json:"version,omitempty"` // the backend's own version (x86sim) or the hosted macOS's
+	Runtimes    []Runtime `json:"runtimes"`
+	Checks      []Check   `json:"checks,omitempty"`
+	Host        Host      `json:"host"`
 }
 
 // Host is the machine a backend runs Apple's tools on (the hosted macOS for xnulinux, the container for x86sim).

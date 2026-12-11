@@ -1,7 +1,7 @@
-// Package xcodes manages the user's Xcode downloads: Xcode_*.xip files dropped into the xcodes folder. Graftdeck never
-// ships Apple files; it prepares each .xip once (the iOS SDK and the matching simulator runtime) into the cache and
-// records the result in <cache>/<version>/prepared.json. Preparation is started as soon as a .xip appears (Graftdeck
-// serve watches the folder), so `up` normally finds it ready.
+// Package xcodes lists the user's Xcode downloads: Xcode_*.xip files dropped into the xcodes folder, with the state
+// recorded in <cache>/<version>/prepared.json. Graftdeck never ships Apple files. Preparing a .xip for a backend (its
+// SDK and the matching simulator runtime) is planned and not implemented: today each backend sets up its own Xcode
+// (x86sim: `x86sim dev setup sdk --xip`; xnulinux: Xcode inside the hosted macOS).
 package xcodes
 
 import (

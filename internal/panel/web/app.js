@@ -439,13 +439,19 @@ function pageAgents() {
 // ---------- xcode ----------
 function pageXcodes() {
   $("#subtitle").textContent = "Xcode versions, SDKs and simulator runtimes";
-  $("#page").innerHTML = `<div class="card" id="xcX"><h2>Xcode .xip files</h2></div><div id="xcB"></div>`;
+  $("#page").innerHTML = `<div class="card" id="xcUse"><h2>Xcode in use</h2></div><div id="xcB"></div><div class="card" id="xcX"><h2>Xcode .xip files</h2></div>`;
   every(2 * R(), async () => {
     const x = await api("/api/xcodes");
-    $("#xcX").innerHTML = `<h2>Xcode .xip files</h2><div class="hint" style="margin-bottom:8px">Download Xcode from developer.apple.com and put the .xip into <code>${esc(x.folder)}</code>; graftdeck notices it.</div>` +
-      (x.xips.length ? `<table><tr><th>Version</th><th>Status</th><th>Size</th><th>File</th></tr>${x.xips.map(v => `<tr><td><b>${esc(v.Version || v.version)}</b></td><td>${pill(v.Status || v.status)}</td><td>${((v.Size || v.size || 0) / 1e9).toFixed(1)} GB</td><td class="mono small">${esc(v.File || v.file)}</td></tr>`).join("")}</table>` : `<div class="empty">No Xcode .xip in the folder.</div>`) +
-      (x.error ? `<div class="hint" style="color:var(--bad)">${esc(x.error)}</div>` : "");
+    // which Xcode each backend builds with: what a session gets today
+    $("#xcUse").innerHTML = `<h2>Xcode in use</h2><div class="hint" style="margin-bottom:10px">Each backend brings its own Xcode: a session builds with the one listed here.</div>
+      <table><tr><th>Backend</th><th>Xcode / SDK</th><th>Runtimes</th><th>Where it comes from</th></tr>${x.backends.map(b => { const v = (b.toolchain || {}).value || {};
+        return `<tr><td style="white-space:nowrap"><b>${esc(b.backend)}</b></td><td>${esc(v.xcode || (b.toolchain || {}).error || "checking…")}</td><td>${esc((v.runtimes || []).map(r => r.name + (r.build ? " (" + r.build + ")" : "")).join(", ") || "—")}</td>
+          <td class="muted small">${esc(v.xcode_source || "")}</td></tr>`; }).join("")}</table>`;
     $("#xcB").innerHTML = `<div class="grid g2">${x.backends.map(b => toolchainCard(b.backend, b.toolchain)).join("")}</div>`;
+    $("#xcX").innerHTML = `<h2>Xcode .xip files <span class="chip" style="text-transform:none;letter-spacing:0">listed only</span></h2>
+      <div class="hint" style="margin-bottom:8px">Xcode .xip files in <code>${esc(x.folder)}</code> are listed here. Graftdeck does not prepare them for the backends yet: to give a backend another Xcode today, use that backend's own setup (above).</div>` +
+      (x.xips.length ? `<table><tr><th>Version</th><th>Status</th><th>Size</th><th>File</th></tr>${x.xips.map(v => `<tr><td><b>${esc(v.Version || v.version)}</b></td><td>${pill(v.Status || v.status)}</td><td>${((v.Size || v.size || 0) / 1e9).toFixed(1)} GB</td><td class="mono small">${esc(v.File || v.file)}</td></tr>`).join("")}</table>` : `<div class="hint">The folder is empty. That is fine: the backends above have their Xcode.</div>`) +
+      (x.error ? `<div class="hint" style="color:var(--bad)">${esc(x.error)}</div>` : "");
   });
 }
 function toolchainCard(name, tc) {
