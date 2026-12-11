@@ -15,7 +15,9 @@ import (
 	"graftdeck/internal/backend"
 	"graftdeck/internal/config"
 	"graftdeck/internal/hoststat"
+	"graftdeck/internal/identity"
 	"graftdeck/internal/logx"
+	"graftdeck/internal/projects"
 	"graftdeck/internal/session"
 	"graftdeck/internal/store"
 	"graftdeck/internal/xcodes"
@@ -35,6 +37,8 @@ type Deps struct {
 	Host            *hoststat.Reader
 	Restart         func() error // nil in the stdio server (it is not the long-running Graftdeck)
 	AllowExec       bool
+	Uploads         *projects.Store // apps and projects sent by agents (upload_start); nil: no uploads
+	CheckoutsDir    string          // where git repositories are fetched ("" : no git)
 }
 
 // Instructions tell an agent how to use Graftdeck in a few lines (sent at initialize).
@@ -55,25 +59,33 @@ func sessionArg() map[string]any {
 // Register adds Graftdeck's own tools; device tools are added through s.Dynamic.
 func Register(s *Server, d Deps) {
 	m := d.Manager
-	who := func(c Caller) store.Actor { return store.Actor{Kind: "agent", Name: c.Name()} }
-	// own reads the "session" argument and checks the caller may act on it: an agent-scope token only on the
-	// sessions it opened.
-	own := func(c Caller, a map[string]any) (string, error) {
+	who := func(c Caller) store.Actor {
+		return store.Actor{Kind: "agent", Name: c.Name(), Org: c.sessionOrg(c.P.Org), Owner: c.P.Subject()}
+	}
+	// own reads the "session" argument and checks the caller may see it (control=false) or drive it: its own
+	// sessions, or every session of its organization for an admin.
+	own := func(c Caller, a map[string]any, control bool) (string, error) {
 		id, err := Need(a, "session")
 		if err != nil {
 			return "", err
-		}
-		if c.AllSessions() {
-			return id, nil
 		}
 		x, err := m.Store.Get(id)
 		if err != nil {
 			return "", err
 		}
-		if x.Actor.Kind != "agent" || x.Actor.Name != c.Name() {
-			return "", fmt.Errorf("session %s was opened by %s:%s; this token (%s) may act only on its own sessions", id, x.Actor.Kind, x.Actor.Name, c.Name())
+		if control && !c.Drives(x.Org, x.Owner) || !control && !c.Sees(x.Org, x.Owner) {
+			return "", fmt.Errorf("session %s is not yours to %s (opened by %s:%s)", id, map[bool]string{true: "drive", false: "see"}[control], x.Actor.Kind, x.Actor.Name)
 		}
 		return id, nil
+	}
+	visible := func(c Caller, l []*store.Session) []*store.Session {
+		out := []*store.Session{}
+		for _, x := range l {
+			if c.Sees(x.Org, x.Owner) {
+				out = append(out, x)
+			}
+		}
+		return out
 	}
 
 	s.Add(Tool{Name: "status", ReadOnly: true, Description: "graftdeck at a glance: enabled backends (default first) and what each can do, live sessions, the host's CPU, memory and disk.",
@@ -85,16 +97,9 @@ func Register(s *Server, d Deps) {
 				bs = append(bs, map[string]any{"name": n, "default": n == m.Default, "can": capList(b)})
 			}
 			live, _ := m.Store.List(true)
-			if !c.AllSessions() {
-				var mine []*store.Session
-				for _, x := range live {
-					if x.Actor.Kind == "agent" && x.Actor.Name == c.Name() {
-						mine = append(mine, x)
-					}
-				}
-				live = mine
-			}
-			out := map[string]any{"backends": bs, "live_sessions": brief(live), "you": map[string]string{"name": c.Name(), "scope": c.Scope}}
+			live = visible(c, live)
+			out := map[string]any{"backends": bs, "live_sessions": brief(live), "you": map[string]any{"name": c.Name(), "org": c.P.Org,
+				"role": c.P.Role, "instance_admin": c.P.InstanceAdmin}}
 			if d.Host != nil {
 				out["host"] = d.Host.Read()
 			}
@@ -141,29 +146,34 @@ func Register(s *Server, d Deps) {
 			if err != nil {
 				return nil, err
 			}
-			if !c.AllSessions() {
-				var mine []*store.Session
-				for _, x := range l {
-					if x.Actor.Kind == "agent" && x.Actor.Name == c.Name() {
-						mine = append(mine, x)
-					}
-				}
-				l = mine
-			}
-			return []Content{JSON(brief(l))}, nil
+			return []Content{JSON(brief(visible(c, l)))}, nil
 		}})
 
-	s.Add(Tool{Name: "session_open", Description: "Open a session: a fresh simulator on a backend, with a project folder synced into it. Returns at once with the session id; the device boots in the background (minutes on a cold machine): call session_wait.",
+	s.Add(Tool{Name: "session_open", Description: "Open a session: a fresh simulator on a backend with your app: an upload (upload_start), a git repository, or a project folder on the server. Returns at once with the session id; the device boots in the background (minutes on a cold machine): call session_wait.",
 		Schema: Object(map[string]any{
 			"backend": P("string", "backend name (status lists them); default: the default backend"),
 			"device":  P("string", "device model, e.g. \"iPhone 17 Pro\" (devices_models lists them); default: "+d.DefaultDevice),
-			"project": P("string", "project folder: a name under the projects folder ("+d.ProjectsDir+"); an absolute path only for the owner or a local stdio agent"),
-			"run":     P("boolean", "build and run the project as soon as the device is up"),
+			"upload":  P("string", "an upload id from upload_start, once its file is sent: a project as .zip/.tar.gz, or a built .app (zipped) or .ipa"),
+			"git":     P("string", "an https git repository to fetch (shallow)"),
+			"git_ref": P("string", "branch or tag of git"),
+			"project": P("string", "a project folder on the server: a name under the projects folder ("+d.ProjectsDir+"); an absolute path only for an instance admin"),
+			"run":     P("boolean", "build (or, for a built app, install) and run it as soon as the device is up"),
 		}),
 		Run: func(ctx context.Context, c Caller, a map[string]any) ([]Content, error) {
-			// a token's agent may pick only projects under the projects folder (as the panel); the owner and a local
-			// stdio agent (the user's own) may name any folder
-			project, err := projectPath(d.ProjectsDir, Str(a, "project"), c.Scope != "owner" && c.Transport != "stdio")
+			// an agent may pick only projects under the projects folder (as the panel); an instance admin (and this
+			// machine's stdio agent) may name any folder
+			serverPath := func(p string) (string, error) { return projectPath(d.ProjectsDir, p, !c.P.InstanceAdmin) }
+			var project string
+			var built *projects.Unpacked
+			var err error
+			src := projects.Source{Project: Str(a, "project"), Upload: Str(a, "upload"), Git: Str(a, "git"), GitRef: Str(a, "git_ref")}
+			if d.Uploads != nil {
+				project, built, err = d.Uploads.Resolve(ctx, d.CheckoutsDir, c.sessionOrg(c.P.Org), c.P.Subject(), c.P.Can(identity.PermManage), src, serverPath)
+			} else if src.Upload != "" || src.Git != "" {
+				err = errors.New("uploads and git repositories are not available on this server")
+			} else {
+				project, err = serverPath(src.Project)
+			}
 			if err != nil {
 				return nil, err
 			}
@@ -175,11 +185,17 @@ func Register(s *Server, d Deps) {
 			if err != nil {
 				return nil, err
 			}
+			if built != nil && built.Kind == "app" {
+				if err := m.SetPrebuilt(sess.ID, built.App, built.BundleID); err != nil {
+					return nil, err
+				}
+			}
 			run := Bool(a, "run")
 			go func() {
 				bctx, cancel := context.WithTimeout(context.Background(), 2*time.Hour)
 				defer cancel()
 				if _, err := m.Start(bctx, who(c), sess.ID); err == nil && run && project != "" {
+					// a built app installs without a build
 					_, _ = m.Run(bctx, who(c), sess.ID, "", nil)
 				}
 			}()
@@ -187,10 +203,24 @@ func Register(s *Server, d Deps) {
 				"next": "session_wait with this session"})}, nil
 		}})
 
+	if d.Uploads != nil {
+		s.Add(Tool{Name: "upload_start", Description: "Start sending your app to Graftdeck: returns an upload id and the address to PUT the file to (chunks of at most 64 MB, each with the header Upload-Offset: <bytes already sent> and your Authorization header; a GET tells where to resume). Then pass the upload id to session_open.",
+			Schema: Object(map[string]any{"name": P("string", "file name: MyApp.zip, MyApp.tar.gz, MyApp.ipa or MyApp.app.zip"), "size": P("integer", "file size in bytes")}, "name", "size"),
+			Run: func(ctx context.Context, c Caller, a map[string]any) ([]Content, error) {
+				u, err := d.Uploads.Start(c.sessionOrg(c.P.Org), c.P.Subject(), Str(a, "name"), int64(Int(a, "size", 0)))
+				if err != nil {
+					return nil, err
+				}
+				url := d.PanelURL + "/api/uploads/" + u.ID
+				return []Content{JSON(map[string]any{"upload": u.ID, "url": url, "max_chunk_bytes": 64 << 20,
+					"example": "curl -X PUT --data-binary @" + u.Name + " -H 'Upload-Offset: 0' -H 'Authorization: Bearer $TOKEN' " + url})}, nil
+			}})
+	}
+
 	s.Add(Tool{Name: "session_wait", ReadOnly: true, Description: "Wait until a session is ready (or failed, lost, closed). Returns its state and, on failure, the reason. Call again if it is still preparing.",
 		Schema: Object(map[string]any{"session": sessionArg(), "timeout_s": P("integer", "longest wait in seconds (default 120, at most 900)")}, "session"),
 		Run: func(ctx context.Context, c Caller, a map[string]any) ([]Content, error) {
-			id, err := own(c, a)
+			id, err := own(c, a, false)
 			if err != nil {
 				return nil, err
 			}
@@ -215,7 +245,7 @@ func Register(s *Server, d Deps) {
 	s.Add(Tool{Name: "session_get", ReadOnly: true, Description: "A session's record, its files (build logs, screenshots, recordings) and its last 30 timeline entries.",
 		Schema: Object(map[string]any{"session": sessionArg()}, "session"),
 		Run: func(ctx context.Context, c Caller, a map[string]any) ([]Content, error) {
-			id, err := own(c, a)
+			id, err := own(c, a, false)
 			if err != nil {
 				return nil, err
 			}
@@ -240,7 +270,7 @@ func Register(s *Server, d Deps) {
 	s.Add(Tool{Name: "session_run", Description: "Copy the session's project again, build it for the simulator, install and launch it (as Xcode's Run). On a build failure the answer has the end of the build log. Blocks until the app runs (or fails).",
 		Schema: Object(map[string]any{"session": sessionArg(), "scheme": P("string", "scheme (default: the project folder's name)")}, "session"),
 		Run: func(ctx context.Context, c Caller, a map[string]any) ([]Content, error) {
-			id, err := own(c, a)
+			id, err := own(c, a, true)
 			if err != nil {
 				return nil, err
 			}
@@ -255,7 +285,7 @@ func Register(s *Server, d Deps) {
 	s.Add(Tool{Name: "session_screenshot", ReadOnly: true, Description: "The session's screen as a PNG (also saved in the session's screenshots). For finding and acting on elements, device_snapshot is cheaper when the backend has it.",
 		Schema: Object(map[string]any{"session": sessionArg()}, "session"),
 		Run: func(ctx context.Context, c Caller, a map[string]any) ([]Content, error) {
-			id, err := own(c, a)
+			id, err := own(c, a, false)
 			if err != nil {
 				return nil, err
 			}
@@ -273,7 +303,7 @@ func Register(s *Server, d Deps) {
 	s.Add(Tool{Name: "session_apps", ReadOnly: true, Description: "Apps installed on the session's device (user apps first): bundle id, name, version, type.",
 		Schema: Object(map[string]any{"session": sessionArg()}, "session"),
 		Run: func(ctx context.Context, c Caller, a map[string]any) ([]Content, error) {
-			id, err := own(c, a)
+			id, err := own(c, a, false)
 			if err != nil {
 				return nil, err
 			}
@@ -288,7 +318,7 @@ func Register(s *Server, d Deps) {
 		Schema: Object(map[string]any{"session": sessionArg(), "action": map[string]any{"type": "string", "enum": []string{"launch", "terminate", "uninstall"}},
 			"bundle_id": P("string", "the app's bundle identifier")}, "session", "action", "bundle_id"),
 		Run: func(ctx context.Context, c Caller, a map[string]any) ([]Content, error) {
-			id, err := own(c, a)
+			id, err := own(c, a, true)
 			if err != nil {
 				return nil, err
 			}
@@ -298,7 +328,7 @@ func Register(s *Server, d Deps) {
 	s.Add(Tool{Name: "session_app_log", ReadOnly: true, Description: "The app's log (os_log and print output) and the crash report of its last run, newest lines last.",
 		Schema: Object(map[string]any{"session": sessionArg(), "bundle_id": P("string", "the app's bundle identifier"), "lines": P("integer", "how many lines (default 200)")}, "session", "bundle_id"),
 		Run: func(ctx context.Context, c Caller, a map[string]any) ([]Content, error) {
-			id, err := own(c, a)
+			id, err := own(c, a, false)
 			if err != nil {
 				return nil, err
 			}
@@ -314,7 +344,7 @@ func Register(s *Server, d Deps) {
 	s.Add(Tool{Name: "session_timeline", ReadOnly: true, Description: "Everything that happened in a session, oldest first: Graftdeck's steps (who did each, how long it took) and the agents' device tool calls.",
 		Schema: Object(map[string]any{"session": sessionArg(), "limit": P("integer", "only the last N entries (default 100)")}, "session"),
 		Run: func(ctx context.Context, c Caller, a map[string]any) ([]Content, error) {
-			id, err := own(c, a)
+			id, err := own(c, a, false)
 			if err != nil {
 				return nil, err
 			}
@@ -331,14 +361,14 @@ func Register(s *Server, d Deps) {
 	s.Add(Tool{Name: "session_live_link", Description: "An expiring browser link to the session's live screen with touch and keys, for a person to watch or take over. Needs the relay (panel.device_listen) and a backend with a device UI.",
 		Schema: Object(map[string]any{"session": sessionArg()}, "session"),
 		Run: func(ctx context.Context, c Caller, a map[string]any) ([]Content, error) {
-			id, err := own(c, a)
+			id, err := own(c, a, true)
 			if err != nil {
 				return nil, err
 			}
 			if d.DevicePublicURL == "" {
 				return nil, errors.New("no relay to the device UI is configured (panel.device_listen)")
 			}
-			l, err := m.LiveLink(ctx, who(c), id)
+			l, err := m.LiveLink(ctx, who(c), id, c.P.Subject(), true)
 			if err != nil {
 				return nil, err
 			}
@@ -349,7 +379,7 @@ func Register(s *Server, d Deps) {
 		Schema: Object(map[string]any{"session": sessionArg(), "action": map[string]any{"type": "string", "enum": []string{"start", "stop"}},
 			"max_secs": P("integer", "longest recording (default 300)")}, "session", "action"),
 		Run: func(ctx context.Context, c Caller, a map[string]any) ([]Content, error) {
-			id, err := own(c, a)
+			id, err := own(c, a, true)
 			if err != nil {
 				return nil, err
 			}
@@ -366,7 +396,7 @@ func Register(s *Server, d Deps) {
 	s.Add(Tool{Name: "session_close", Destructive: true, Description: "Close a session: its simulator is released and the session archived (its timeline, logs and media stay readable).",
 		Schema: Object(map[string]any{"session": sessionArg()}, "session"),
 		Run: func(ctx context.Context, c Caller, a map[string]any) ([]Content, error) {
-			id, err := own(c, a)
+			id, err := own(c, a, true)
 			if err != nil {
 				return nil, err
 			}
@@ -505,7 +535,7 @@ func Register(s *Server, d Deps) {
 		s.Add(Tool{Name: "session_exec", Admin: true, Description: "Run one shell command in the session's backend (panel.allow_exec). The command and its exit code are recorded in the timeline.",
 			Schema: Object(map[string]any{"session": sessionArg(), "cmd": P("string", "shell command")}, "session", "cmd"),
 			Run: func(ctx context.Context, c Caller, a map[string]any) ([]Content, error) {
-				id, err := own(c, a)
+				id, err := own(c, a, true)
 				if err != nil {
 					return nil, err
 				}
@@ -543,7 +573,7 @@ func Register(s *Server, d Deps) {
 }
 
 // deviceTool wraps a backend device tool: "phone" becomes "session" (Graftdeck fills in the session's device).
-func deviceTool(m *session.Manager, name string, def backend.ToolDef, who func(Caller) store.Actor, own func(Caller, map[string]any) (string, error)) Tool {
+func deviceTool(m *session.Manager, name string, def backend.ToolDef, who func(Caller) store.Actor, own func(Caller, map[string]any, bool) (string, error)) Tool {
 	var schema map[string]any
 	_ = json.Unmarshal(def.InputSchema, &schema)
 	if schema == nil {
@@ -573,7 +603,7 @@ func deviceTool(m *session.Manager, name string, def backend.ToolDef, who func(C
 	tool := def.Name
 	return Tool{Name: name, Description: "[device] " + def.Description, Schema: schema, ReadOnly: ann.ReadOnly, Destructive: ann.Destructive,
 		Raw: func(ctx context.Context, c Caller, a map[string]any) (json.RawMessage, error) {
-			id, err := own(c, a)
+			id, err := own(c, a, !ann.ReadOnly)
 			if err != nil {
 				return nil, err
 			}

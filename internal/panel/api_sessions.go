@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"graftdeck/internal/backend"
+	"graftdeck/internal/projects"
 	"graftdeck/internal/store"
 )
 
@@ -37,15 +38,32 @@ func caps(b backend.Backend) map[string]bool {
 }
 
 func (s *Server) sessions(w http.ResponseWriter, r *http.Request) {
-	l, err := s.Manager.Store.List(r.URL.Query().Get("live") == "1")
+	all, err := s.Manager.Store.List(r.URL.Query().Get("live") == "1")
 	if err != nil {
 		fail(w, err)
 		return
 	}
-	if l == nil {
-		l = []*store.Session{}
+	writeJSON(w, s.visibleSessions(r, all))
+}
+
+// visibleSessions keeps the sessions of the caller's organization (an instance admin's list too: they open another
+// organization's sessions by switching into it), each with whether the caller may drive it.
+func (s *Server) visibleSessions(r *http.Request, all []*store.Session) []map[string]any {
+	p := principalOf(r)
+	out := []map[string]any{}
+	for _, x := range all {
+		org := s.sessionOrg(x.Org)
+		if org != p.Org || !p.CanSession(org, x.Owner, false) {
+			continue
+		}
+		b, _ := json.Marshal(x)
+		var m map[string]any
+		_ = json.Unmarshal(b, &m)
+		m["can_drive"] = p.CanSession(org, x.Owner, true)
+		m["mine"] = x.Owner != "" && x.Owner == p.Subject()
+		out = append(out, m)
 	}
-	writeJSON(w, l)
+	return out
 }
 
 // projectPath resolves a project the page names: a folder under projects (by name or absolute path inside it).
@@ -73,9 +91,9 @@ func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
 		Backend string `json:"backend"`
 		Device  string `json:"device"`
 		Runtime string `json:"runtime"`
-		Project string `json:"project"`
-		Run     bool   `json:"run"` // build and run the project once the device is up
-		Scheme  string `json:"scheme"`
+		projects.Source
+		Run    bool   `json:"run"` // build and run the project once the device is up
+		Scheme string `json:"scheme"`
 	}
 	if err := decode(r, &req); err != nil {
 		badRequest(w, "body: "+err.Error())
@@ -85,7 +103,7 @@ func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
-	project, err := s.projectPath(req.Project)
+	project, built, err := s.resolveApp(r.Context(), principalOf(r), req.Source)
 	if err != nil {
 		badRequest(w, err.Error())
 		return
@@ -97,8 +115,18 @@ func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
 	title := fmt.Sprintf("Open %s on %s", req.Device, nameOr(req.Backend, s.Manager.Default))
 	sess, err := s.Manager.Prepare(who, req.Backend, backend.Target{Device: req.Device, Runtime: req.Runtime}, project)
 	if err != nil {
+		if strings.Contains(err.Error(), "limit") {
+			writeError(w, http.StatusConflict, err.Error())
+			return
+		}
 		fail(w, err)
 		return
+	}
+	if built != nil && built.Kind == "app" {
+		if err := s.Manager.SetPrebuilt(sess.ID, built.App, built.BundleID); err != nil {
+			fail(w, err)
+			return
+		}
 	}
 	jb := s.jobs.start("up", sess.ID, title, 2*time.Hour, func(ctx context.Context, jb *job) (any, error) {
 		x, err := s.Manager.Start(ctx, who, sess.ID)
@@ -139,7 +167,10 @@ func (s *Server) session(w http.ResponseWriter, r *http.Request) {
 		sort.Slice(out, func(i, j int) bool { return out[i]["name"].(string) > out[j]["name"].(string) })
 		files[kind] = out
 	}
-	resp := map[string]any{"session": x, "files": files, "jobs": s.jobs.snapshot(id), "caps": map[string]bool{}}
+	p := principalOf(r)
+	org := s.sessionOrg(x.Org)
+	resp := map[string]any{"session": x, "files": files, "jobs": s.jobs.snapshot(id), "caps": map[string]bool{},
+		"can_drive": p.CanSession(org, x.Owner, true), "mine": x.Owner != "" && x.Owner == p.Subject()}
 	if b, err := s.Manager.Backend(x.Backend); err == nil {
 		resp["caps"] = caps(b)
 	}
@@ -264,12 +295,20 @@ func (s *Server) live(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), time.Minute)
 	defer cancel()
-	l, err := s.Manager.LiveLink(ctx, actor(r), r.PathValue("id"))
+	// drivers get touch and keys; whoever may only watch gets a watch-only link
+	p := principalOf(r)
+	x, err := s.Manager.Store.Get(r.PathValue("id"))
 	if err != nil {
 		fail(w, err)
 		return
 	}
-	writeJSON(w, map[string]any{"url": s.DevicePublicURL + l.Path, "expires": l.Expires})
+	control := p.CanSession(s.sessionOrg(x.Org), x.Owner, true)
+	l, err := s.Manager.LiveLink(ctx, actor(r), r.PathValue("id"), p.Subject(), control)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	writeJSON(w, map[string]any{"url": s.DevicePublicURL + l.Path, "expires": l.Expires, "control": control})
 }
 
 func (s *Server) apps(w http.ResponseWriter, r *http.Request) {
@@ -374,6 +413,10 @@ func (s *Server) record(w http.ResponseWriter, r *http.Request) {
 // exec runs one shell command in the session's backend (panel.allow_exec, off by default); the command and its exit
 // code are recorded in the session's timeline.
 func (s *Server) exec(w http.ResponseWriter, r *http.Request) {
+	if !principalOf(r).InstanceAdmin {
+		writeError(w, http.StatusForbidden, "the command box is for the installation's admins")
+		return
+	}
 	if !s.AllowExec {
 		http.Error(w, `{"error":"the command box is off (panel.allow_exec)"}`, http.StatusForbidden)
 		return

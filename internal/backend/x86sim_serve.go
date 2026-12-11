@@ -188,9 +188,13 @@ type linkResp struct {
 
 // LiveLink makes an expiring control link for one device (live screen, touch, keys), or for the whole device UI when
 // d.ID is empty, labelled so it can be revoked.
-func (x *X86Sim) LiveLink(ctx context.Context, d Device, label string, ttl time.Duration) (LiveLink, error) {
+func (x *X86Sim) LiveLink(ctx context.Context, d Device, label string, ttl time.Duration, control bool) (LiveLink, error) {
 	var r linkResp
-	body := map[string]any{"role": "control", "ttl_s": int(ttl.Seconds()), "label": label}
+	role := "view"
+	if control {
+		role = "control"
+	}
+	body := map[string]any{"role": role, "ttl_s": int(ttl.Seconds()), "label": label}
 	if d.ID != "" { // no device: the whole device UI (x86sim's hub: every device, runtimes, pools, settings)
 		body["phone"] = d.ID
 	}
@@ -221,7 +225,8 @@ func linkFrom(r linkResp) (LiveLink, error) {
 	return LiveLink{}, errors.New("x86sim serve returned no link")
 }
 
-// RevokeLinks ends every link of the device whose label is label (x86sim stores it as "link:<label>").
+// RevokeLinks ends every link of the device whose label is label or starts with label+"-" (x86sim stores it as
+// "link:<label>").
 func (x *X86Sim) RevokeLinks(ctx context.Context, d Device, label string) error {
 	var links []struct {
 		ID    string `json:"id"`
@@ -233,7 +238,8 @@ func (x *X86Sim) RevokeLinks(ctx context.Context, d Device, label string) error 
 	}
 	var errs []string
 	for _, l := range links {
-		if (l.Phone == d.ID || l.Phone == "device-a64-"+d.ID) && (l.Label == label || l.Label == "link:"+label) {
+		lb := strings.TrimPrefix(l.Label, "link:")
+		if (l.Phone == d.ID || l.Phone == "device-a64-"+d.ID) && (lb == label || strings.HasPrefix(lb, label+"-")) {
 			if err := x.call(ctx, http.MethodPost, "/api/links/revoke", map[string]string{"id": l.ID}, nil); err != nil {
 				errs = append(errs, err.Error())
 			}

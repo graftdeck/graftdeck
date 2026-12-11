@@ -27,12 +27,14 @@ type Config struct {
 	Name string `json:"name"` // product/CLI name shown in the UI and logs (working title, changeable)
 
 	Paths struct {
-		Home     string `json:"home"`     // state root; everything below defaults to it
-		Xcodes   string `json:"xcodes"`   // drop Xcode_*.xip files here
-		Cache    string `json:"cache"`    // prepared Apple parts per Xcode build (never shipped)
-		Sessions string `json:"sessions"` // live and archived sessions
-		Logs     string `json:"logs"`     // Graftdeck's own logs
-		Projects string `json:"projects"` // default project root mounted into sessions
+		Home      string `json:"home"`      // state root; everything below defaults to it
+		Xcodes    string `json:"xcodes"`    // drop Xcode_*.xip files here
+		Cache     string `json:"cache"`     // prepared Apple parts per Xcode build (never shipped)
+		Sessions  string `json:"sessions"`  // live and archived sessions
+		Logs      string `json:"logs"`      // Graftdeck's own logs
+		Projects  string `json:"projects"`  // projects on the server a session can pick
+		Uploads   string `json:"uploads"`   // apps and projects sent from browsers and agents
+		Checkouts string `json:"checkouts"` // git repositories fetched for sessions
 	} `json:"paths"`
 
 	Engine struct {
@@ -152,6 +154,13 @@ type Config struct {
 		MaxTTLDays int `json:"max_ttl_days"` // longest lifetime of an agent token
 	} `json:"agents"`
 
+	Uploads struct {
+		MaxMB         int `json:"max_mb"`          // largest file one upload may be
+		MaxUnpackedMB int `json:"max_unpacked_mb"` // largest an upload may unpack to
+		MaxFiles      int `json:"max_files"`       // most files an upload may unpack to
+		KeepDays      int `json:"keep_days"`       // uploads and git checkouts are removed after this (unless a live session uses them)
+	} `json:"uploads"`
+
 	Log struct {
 		Level  string `json:"level"`  // debug | info | warn | error
 		Format string `json:"format"` // json | text
@@ -221,6 +230,10 @@ func Default() Config {
 	c.Panel.Listen = "127.0.0.1:7390"
 	c.Panel.Refresh = "5s"
 	c.Agents.MaxTTLDays = 30
+	c.Uploads.MaxMB = 4096
+	c.Uploads.MaxUnpackedMB = 8192
+	c.Uploads.MaxFiles = 200000
+	c.Uploads.KeepDays = 14
 	c.Log.Level = "info"
 	c.Log.Format = "json"
 	return c
@@ -307,7 +320,7 @@ func expandHome(p string) string {
 
 func (c *Config) fillPaths() {
 	for _, p := range []*string{&c.Paths.Home, &c.Paths.Xcodes, &c.Paths.Cache, &c.Paths.Sessions, &c.Paths.Logs,
-		&c.Paths.Projects, &c.Panel.TokenFile, &c.Backend.XNULinux.KeyFile} {
+		&c.Paths.Projects, &c.Paths.Uploads, &c.Paths.Checkouts, &c.Panel.TokenFile, &c.Backend.XNULinux.KeyFile} {
 		*p = expandHome(*p)
 	}
 	def := func(p *string, sub string) {
@@ -320,6 +333,8 @@ func (c *Config) fillPaths() {
 	def(&c.Paths.Sessions, "sessions")
 	def(&c.Paths.Logs, "logs")
 	def(&c.Paths.Projects, "projects")
+	def(&c.Paths.Uploads, "uploads")
+	def(&c.Paths.Checkouts, "checkouts")
 	def(&c.Panel.TokenFile, "panel.token")
 	if c.Panel.PublicURL == "" {
 		c.Panel.PublicURL = "http://" + c.Panel.Listen

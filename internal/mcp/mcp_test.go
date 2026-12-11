@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"graftdeck/internal/backend"
+	"graftdeck/internal/identity"
 	"graftdeck/internal/session"
 	"graftdeck/internal/store"
 )
@@ -101,6 +102,17 @@ func toolNames(t *testing.T, s *Server, c *Caller) map[string]map[string]any {
 	return out
 }
 
+// agentTok is an agent token's caller in organization o1 with a role.
+func agentTok(id, label string, role identity.Role) *Caller {
+	return &Caller{Transport: "test", DefaultOrg: "o1", P: identity.Principal{Kind: "token", Org: "o1", Role: role, Via: "token",
+		Token: &identity.Token{ID: id, Kind: identity.Agent, Org: "o1", Label: label, Role: role}}}
+}
+
+// local is this machine's caller (instance admin).
+func local(client string) *Caller {
+	return &Caller{Client: client, Transport: "test", DefaultOrg: "o1", P: identity.Local("o1", "test")}
+}
+
 func TestInitializeAnswersTheClientsVersion(t *testing.T) {
 	s, _, _ := newServer(t)
 	c := &Caller{Transport: "test"}
@@ -118,18 +130,18 @@ func TestInitializeAnswersTheClientsVersion(t *testing.T) {
 	}
 }
 
-// Scopes: an agent token sees no installation tools and cannot reach another agent's session; device tools are
+// Roles: a developer token sees no installation tools and cannot drive another agent's session; device tools are
 // offered with "session" in place of the backend's "phone" and act on that session's device only.
-func TestAgentScopeSeesOnlyItsOwnSessions(t *testing.T) {
+func TestDeveloperDrivesOnlyItsOwnSessions(t *testing.T) {
 	s, m, fb := newServer(t)
-	alice := &Caller{Label: "alice", Scope: "agent", Transport: "test"}
-	bob := &Caller{Label: "bob", Scope: "agent", Transport: "test"}
-	owner := &Caller{Scope: "owner", Client: "panel-owner", Transport: "test"}
+	alice := agentTok("t_alice", "alice", identity.Developer)
+	bob := agentTok("t_bob", "bob", identity.Developer)
+	owner := local("panel-owner")
 
 	tools := toolNames(t, s, alice)
 	for _, admin := range []string{"config_set", "config_get", "device_power", "logs_query", "devices_list"} {
 		if _, ok := tools[admin]; ok {
-			t.Fatalf("agent scope sees %s", admin)
+			t.Fatalf("a developer sees %s", admin)
 		}
 	}
 	tap, ok := tools["device_tap"]
@@ -153,16 +165,34 @@ func TestAgentScopeSeesOnlyItsOwnSessions(t *testing.T) {
 	json.Unmarshal([]byte(txt), &opened)
 	id := opened["session"].(string)
 	waitReady(t, m, id)
-	if x, _ := m.Store.Get(id); x.Actor != (store.Actor{Kind: "agent", Name: "alice"}) {
-		t.Fatalf("actor %+v, want the token's label", x.Actor)
+	if x, _ := m.Store.Get(id); x.Actor != (store.Actor{Kind: "agent", Name: "alice", Org: "o1", Owner: "token:t_alice"}) || x.Org != "o1" || x.Owner != "token:t_alice" {
+		t.Fatalf("session %+v, want alice's in o1", x)
 	}
 
-	// bob may not tap on alice's session, list it, or close it
-	if txt, isErr := toolText(t, call(t, s, bob, "tools/call", map[string]any{"name": "device_tap", "arguments": map[string]any{"session": id, "target": "OK"}})); !isErr || !strings.Contains(txt, "only on its own sessions") {
+	// bob may see alice's session (same organization) but not tap on it or close it
+	if txt, isErr := toolText(t, call(t, s, bob, "tools/call", map[string]any{"name": "device_tap", "arguments": map[string]any{"session": id, "target": "OK"}})); !isErr || !strings.Contains(txt, "not yours to drive") {
 		t.Fatalf("bob tapped alice's session: %q", txt)
 	}
-	if txt, _ := toolText(t, call(t, s, bob, "tools/call", map[string]any{"name": "sessions_list", "arguments": map[string]any{}})); strings.Contains(txt, id) {
-		t.Fatalf("bob lists alice's session: %s", txt)
+	if txt, _ := toolText(t, call(t, s, bob, "tools/call", map[string]any{"name": "sessions_list", "arguments": map[string]any{}})); !strings.Contains(txt, id) {
+		t.Fatalf("bob does not see the organization's session: %s", txt)
+	}
+	// an agent of another organization sees nothing of it
+	eve := agentTok("t_eve", "eve", identity.Admin)
+	eve.P.Org, eve.P.Token.Org = "o2", "o2"
+	if txt, _ := toolText(t, call(t, s, eve, "tools/call", map[string]any{"name": "sessions_list", "arguments": map[string]any{}})); strings.Contains(txt, id) {
+		t.Fatalf("another organization lists the session: %s", txt)
+	}
+	if _, isErr := toolText(t, call(t, s, eve, "tools/call", map[string]any{"name": "session_get", "arguments": map[string]any{"session": id}})); !isErr {
+		t.Fatal("another organization read the session")
+	}
+	// a viewer token gets only read-only tools
+	viewer := agentTok("t_v", "watcher", identity.Viewer)
+	vt := toolNames(t, s, viewer)
+	if _, ok := vt["session_open"]; ok {
+		t.Fatal("a viewer may open sessions")
+	}
+	if _, ok := vt["session_get"]; !ok {
+		t.Fatal("a viewer lacks session_get")
 	}
 	if _, isErr := toolText(t, call(t, s, bob, "tools/call", map[string]any{"name": "session_close", "arguments": map[string]any{"session": id}})); !isErr {
 		t.Fatal("bob closed alice's session")
@@ -183,16 +213,19 @@ func TestAgentScopeSeesOnlyItsOwnSessions(t *testing.T) {
 	if !found {
 		t.Fatalf("no tool.tap by agent:alice in %+v", tl)
 	}
-	// a team token may act on every session
-	team := &Caller{Label: "ci", Scope: "team", Transport: "test"}
-	if _, isErr := toolText(t, call(t, s, team, "tools/call", map[string]any{"name": "session_screenshot", "arguments": map[string]any{"session": id}})); isErr {
-		t.Fatal("team scope refused")
+	// an admin token may drive every session of its organization
+	team := agentTok("t_ci", "ci", identity.Admin)
+	if _, isErr := toolText(t, call(t, s, team, "tools/call", map[string]any{"name": "session_record", "arguments": map[string]any{"session": id, "action": "stop"}})); isErr {
+		// the fake backend cannot record: what matters is that the call got past the check
+		if txt, _ := toolText(t, call(t, s, team, "tools/call", map[string]any{"name": "session_record", "arguments": map[string]any{"session": id, "action": "stop"}})); strings.Contains(txt, "not yours") {
+			t.Fatal("admin refused")
+		}
 	}
 }
 
 func TestScreenshotIsAnImageAndUnknownToolIsAnError(t *testing.T) {
 	s, m, _ := newServer(t)
-	c := &Caller{Scope: "owner", Client: "x", Transport: "test"}
+	c := local("x")
 	sess, err := m.Up(context.Background(), store.Actor{Kind: "agent", Name: "x"}, "", backend.Target{}, "")
 	if err != nil {
 		t.Fatal(err)
@@ -210,7 +243,7 @@ func TestScreenshotIsAnImageAndUnknownToolIsAnError(t *testing.T) {
 
 func TestConfigSetValidatesAndSaves(t *testing.T) {
 	s, _, _ := newServer(t)
-	c := &Caller{Scope: "owner", Transport: "test"}
+	c := local("")
 	if txt, isErr := toolText(t, call(t, s, c, "tools/call", map[string]any{"name": "config_set", "arguments": map[string]any{"text": `{"panel":{"nope":1}}`}})); !isErr || !strings.Contains(txt, "nope") {
 		t.Fatalf("bad config accepted: %q", txt)
 	}
@@ -225,7 +258,7 @@ func TestStdio(t *testing.T) {
 	in := strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"clientInfo":{"name":"t"}}}` + "\n" +
 		`{"jsonrpc":"2.0","method":"notifications/initialized"}` + "\n" + `{"jsonrpc":"2.0","id":2,"method":"tools/list"}` + "\n")
 	var out bytes.Buffer
-	if err := s.ServeStdio(context.Background(), in, &out, "team"); err != nil {
+	if err := s.ServeStdio(context.Background(), in, &out, identity.Principal{Kind: "local", Org: "o1", Role: identity.Admin, Via: "stdio"}, "o1"); err != nil {
 		t.Fatal(err)
 	}
 	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
@@ -256,17 +289,17 @@ func toStrings(v any) []string {
 	return out
 }
 
-// A token's agent may open only projects under the projects folder; the owner may name any folder.
+// A token's agent may open only projects under the projects folder; an instance admin may name any folder.
 func TestSessionOpenConfinesTokenAgentsToTheProjectsFolder(t *testing.T) {
 	s, m, _ := newServer(t)
-	agentC := &Caller{Label: "a", Scope: "team", Transport: "http"}
+	agentC := agentTok("t_a", "a", identity.Admin)
 	for _, p := range []string{"/etc", "../../etc"} {
 		txt, isErr := toolText(t, call(t, s, agentC, "tools/call", map[string]any{"name": "session_open", "arguments": map[string]any{"project": p}}))
 		if !isErr || !strings.Contains(txt, "not inside the projects folder") {
 			t.Fatalf("project %q: %q", p, txt)
 		}
 	}
-	owner := &Caller{Scope: "owner", Transport: "http"}
+	owner := local("")
 	txt, isErr := toolText(t, call(t, s, owner, "tools/call", map[string]any{"name": "session_open", "arguments": map[string]any{"project": t.TempDir()}}))
 	if isErr {
 		t.Fatalf("owner with an absolute path: %q", txt)

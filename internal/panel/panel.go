@@ -3,14 +3,14 @@
 // every backend's simulators and hosted macOS, the agents connected through the backends' MCP servers, the Xcode
 // versions and runtimes, Graftdeck's own log, and its configuration (edited and validated here).
 //
-// Access needs the token in <home>/panel.token (made on first start). Actions (POST, PUT) also need the browser's
-// Origin to be the panel's own (panel.public_url): another page on the same machine cannot act through the cookie.
+// People sign in with an account (identity package): the first one is made on the setup page with the setup key in
+// <home>/panel.token. Every API route declares the permission it needs (auth.go). Actions (POST, PUT, DELETE) from a
+// browser also need its Origin to be the panel's own: another page on the same machine cannot act through the cookie.
 package panel
 
 import (
 	"context"
 	"crypto/rand"
-	"crypto/subtle"
 	"embed"
 	"encoding/hex"
 	"encoding/json"
@@ -26,13 +26,15 @@ import (
 	"strings"
 	"time"
 
+	"graftdeck/internal/audit"
 	"graftdeck/internal/backend"
 	"graftdeck/internal/hoststat"
+	"graftdeck/internal/identity"
 	"graftdeck/internal/logx"
 	"graftdeck/internal/mcp"
+	"graftdeck/internal/projects"
 	"graftdeck/internal/session"
 	"graftdeck/internal/store"
-	"graftdeck/internal/tokens"
 )
 
 //go:embed web
@@ -43,8 +45,16 @@ type Server struct {
 	Name    string
 	Version string
 	Manager *session.Manager
-	Token   string
 	LogsDir string
+
+	Identity         *identity.Store // users, organizations, members, sessions, tokens
+	Audit            *audit.Log      // who changed what
+	SetupKey         string          // creates the first account; afterwards a local admin key (bearer only)
+	SetupKeyFile     string          // where the setup key is kept (named on the setup page)
+	LegacyTokensFile string          // agent-tokens.json from before accounts (moved into the first organization)
+	Uploads          *projects.Store // apps and projects sent from browsers and agents
+	CheckoutsDir     string          // git repositories fetched for sessions
+	KeepUploads      time.Duration   // uploads and checkouts older than this are removed (0: kept)
 
 	XcodesDir   string // Xcode_*.xip files
 	CacheDir    string // prepared Xcode parts
@@ -63,9 +73,11 @@ type Server struct {
 	CheckEvery time.Duration     // device check interval (housekeeping)
 	Extra      map[string]string // shown on the overview (paths, versions)
 	MCP        http.Handler      // Graftdeck's MCP endpoint for agents (bearer token), mounted at /mcp
-	Tokens     *tokens.Store     // agent tokens (accepted at /mcp only)
+	MCPServer  *mcp.Server       // the same server, for the tool list the Agents page shows
 	log        *slog.Logger
 	jobs       jobs
+	routes     []routeInfo
+	limits     throttle
 }
 
 const healthTTL = 30 * time.Second
@@ -106,44 +118,91 @@ func (s *Server) Handler() http.Handler {
 		files.ServeHTTP(w, r)
 	}))
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte("ok\n")) })
-	a := func(p string, h http.HandlerFunc) { mux.HandleFunc(p, s.auth(h)) }
+	s.routes = nil
+	pub, in, sess := identity.PermPublic, identity.PermSignedIn, s.handleSession
+	h := func(pattern string, perm identity.Perm, fn http.HandlerFunc) { s.handle(mux, pattern, perm, fn) }
 
-	a("GET /api/info", s.info)
-	a("GET /api/options", s.options)
-	a("GET /api/jobs", s.listJobs)
+	// signing in
+	h("GET /api/auth/state", pub, s.authState)
+	h("POST /api/auth/setup", pub, s.setup)
+	h("POST /api/auth/login", pub, s.login)
+	h("POST /api/auth/logout", pub, s.logout)
+	h("POST /api/auth/invite", pub, s.inviteLookup)
+	h("POST /api/auth/invite/accept", pub, s.inviteAccept)
+	h("POST /api/auth/reset", pub, s.resetLookup)
+	h("POST /api/auth/reset/use", pub, s.resetUse)
 
-	a("GET /api/sessions", s.sessions)
-	a("POST /api/sessions", s.createSession)
-	a("GET /api/sessions/{id}", s.session)
-	a("GET /api/sessions/{id}/events", s.events)
-	a("GET /api/sessions/{id}/timeline", s.timeline)
-	a("GET /api/sessions/{id}/files/{kind}/{name}", s.file)
-	a("POST /api/sessions/{id}/run", s.run)
-	a("POST /api/sessions/{id}/screenshot", s.screenshot)
-	a("POST /api/sessions/{id}/down", s.down)
-	a("GET /api/sessions/{id}/live", s.live)
-	a("GET /api/sessions/{id}/apps", s.apps)
-	a("POST /api/sessions/{id}/apps/{bundle}/{action}", s.appAction)
-	a("GET /api/sessions/{id}/applog", s.appLog)
-	a("POST /api/sessions/{id}/record/{what}", s.record)
-	a("POST /api/sessions/{id}/exec", s.exec)
+	// the signed-in user
+	h("GET /api/me", in, s.me)
+	h("PUT /api/me", in, s.updateMe)
+	h("POST /api/me/password", in, s.changePassword)
+	h("GET /api/me/browsers", in, s.myBrowsers)
+	h("POST /api/me/browsers/{bid}/end", in, s.endBrowser)
+	h("POST /api/me/org", in, s.switchOrg)
+	h("POST /api/me/leave", identity.PermView, s.leaveOrg)
+	h("GET /api/tokens", in, s.tokens)
+	h("POST /api/tokens", in, s.createTokenFor)
+	h("POST /api/tokens/{tid}/revoke", in, s.revokeTokenByID)
 
-	a("GET /api/devices", s.devices)
-	a("POST /api/devices/{backend}/{id}/{action}", s.deviceAction)
-	a("GET /api/agents", s.agents)
-	a("GET /api/xcodes", s.xcodes)
-	a("GET /api/backends", s.backends)
-	a("GET /api/backends/{name}/ui", s.backendUI)
-	a("GET /api/backends/{name}/extras", s.backendExtras)
-	a("GET /api/backends/{name}/screen", s.hostedScreen)
-	a("POST /api/backends/{name}/links/{id}/revoke", s.revokeBackendLink)
-	a("GET /api/config", s.getConfig)
-	a("PUT /api/config", s.putConfig)
-	a("POST /api/restart", s.restart)
-	a("GET /api/logs", s.graftdeckLog)
-	a("GET /api/agent-tokens", s.listTokens)
-	a("POST /api/agent-tokens", s.createToken)
-	a("POST /api/agent-tokens/{id}/revoke", s.revokeToken)
+	// the organization
+	h("GET /api/org", identity.PermView, s.orgInfo)
+	h("PUT /api/org", identity.PermOrg, s.renameOrg)
+	h("PUT /api/org/members/{uid}", identity.PermMembers, s.setMemberRole)
+	h("DELETE /api/org/members/{uid}", identity.PermMembers, s.removeMember)
+	h("GET /api/org/invites", identity.PermMembers, s.invites)
+	h("POST /api/org/invites", identity.PermMembers, s.createInvite)
+	h("POST /api/org/invites/{iid}/revoke", identity.PermMembers, s.revokeInvite)
+	h("GET /api/audit", identity.PermMembers, s.auditLog)
+
+	// the installation (instance admins)
+	h("GET /api/admin/users", identity.PermInstance, s.adminUsers)
+	h("POST /api/admin/users", identity.PermInstance, s.adminCreateUser)
+	h("PUT /api/admin/users/{uid}", identity.PermInstance, s.adminUpdateUser)
+	h("POST /api/admin/users/{uid}/reset", identity.PermInstance, s.adminResetUser)
+	h("DELETE /api/admin/users/{uid}", identity.PermInstance, s.adminDeleteUser)
+	h("GET /api/admin/orgs", identity.PermInstance, s.adminOrgs)
+	h("POST /api/admin/orgs", identity.PermInstance, s.adminCreateOrg)
+	h("PUT /api/admin/orgs/{oid}", identity.PermInstance, s.adminSetOrg)
+	h("DELETE /api/admin/orgs/{oid}", identity.PermInstance, s.adminDeleteOrg)
+
+	h("GET /api/info", identity.PermView, s.info)
+	h("GET /api/options", identity.PermUse, s.options)
+	h("GET /api/jobs", identity.PermView, s.listJobs)
+
+	h("POST /api/uploads", identity.PermUse, s.startUpload)
+	h("GET /api/uploads/{uid}", identity.PermUse, s.uploadState)
+	h("PUT /api/uploads/{uid}", identity.PermUse, s.uploadChunk)
+
+	h("GET /api/sessions", identity.PermView, s.sessions)
+	h("POST /api/sessions", identity.PermUse, s.createSession)
+	sess(mux, "GET /api/sessions/{id}", false, s.session)
+	sess(mux, "GET /api/sessions/{id}/events", false, s.events)
+	sess(mux, "GET /api/sessions/{id}/timeline", false, s.timeline)
+	sess(mux, "GET /api/sessions/{id}/files/{kind}/{name}", false, s.file)
+	sess(mux, "POST /api/sessions/{id}/run", true, s.run)
+	sess(mux, "POST /api/sessions/{id}/screenshot", true, s.screenshot)
+	sess(mux, "POST /api/sessions/{id}/down", true, s.down)
+	sess(mux, "GET /api/sessions/{id}/live", false, s.live)
+	sess(mux, "GET /api/sessions/{id}/apps", false, s.apps)
+	sess(mux, "POST /api/sessions/{id}/apps/{bundle}/{action}", true, s.appAction)
+	sess(mux, "GET /api/sessions/{id}/applog", false, s.appLog)
+	sess(mux, "POST /api/sessions/{id}/record/{what}", true, s.record)
+	sess(mux, "POST /api/sessions/{id}/exec", true, s.exec)
+
+	h("GET /api/xcodes", identity.PermView, s.xcodes)
+	h("GET /api/devices", identity.PermInstance, s.devices)
+	h("POST /api/devices/{backend}/{id}/{action}", identity.PermInstance, s.deviceAction)
+	h("GET /api/agents", identity.PermInstance, s.agents)
+	h("GET /api/agents/tools", identity.PermView, s.agentTools)
+	h("GET /api/backends", identity.PermInstance, s.backends)
+	h("GET /api/backends/{name}/ui", identity.PermInstance, s.backendUI)
+	h("GET /api/backends/{name}/extras", identity.PermInstance, s.backendExtras)
+	h("GET /api/backends/{name}/screen", identity.PermInstance, s.hostedScreen)
+	h("POST /api/backends/{name}/links/{id}/revoke", identity.PermInstance, s.revokeBackendLink)
+	h("GET /api/config", identity.PermInstance, s.getConfig)
+	h("PUT /api/config", identity.PermInstance, s.putConfig)
+	h("POST /api/restart", identity.PermInstance, s.restart)
+	h("GET /api/logs", identity.PermInstance, s.graftdeckLog)
 	if s.MCP != nil {
 		mux.HandleFunc("POST /mcp", s.mcpAuth(s.MCP.ServeHTTP))
 		mux.HandleFunc("DELETE /mcp", s.mcpAuth(s.MCP.ServeHTTP))
@@ -184,58 +243,24 @@ func (w *statusWriter) Flush() {
 	}
 }
 
-// auth accepts "Authorization: Bearer <token>", a cookie, or ?t=<token> (which sets the cookie). State-changing
-// requests from a browser must come from the panel's own origin.
-func (s *Server) auth(next http.HandlerFunc) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		// An explicit token (header or ?t=) is tried before the cookie: after a token change the browser still sends
-		// the old cookie, which must not lock out a link with the new token.
-		var tries []string
-		bearer := false
-		if h := r.Header.Get("Authorization"); strings.HasPrefix(h, "Bearer ") {
-			tries, bearer = append(tries, strings.TrimPrefix(h, "Bearer ")), true
-		}
-		if t := r.URL.Query().Get("t"); t != "" {
-			tries = append(tries, t)
-		}
-		if c, err := r.Cookie("graftdeck_token"); err == nil {
-			tries = append(tries, c.Value)
-		}
-		ok := false
-		for _, got := range tries {
-			if subtle.ConstantTimeCompare([]byte(got), []byte(s.Token)) == 1 {
-				ok = true
-				break
-			}
-		}
-		if !ok {
-			http.Error(w, "unauthorized: open the panel with ?t=<token from panel.token>", http.StatusUnauthorized)
-			return
-		}
-		if r.Method != http.MethodGet && r.Method != http.MethodHead && !bearer && !s.sameOrigin(r) {
-			http.Error(w, "forbidden: actions are accepted only from the panel's own page ("+s.PublicURL+")", http.StatusForbidden)
-			return
-		}
-		http.SetCookie(w, &http.Cookie{Name: "graftdeck_token", Value: s.Token, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode})
-		next(w, r)
-	}
-}
-
 type identityKey struct{}
 
-// mcpAuth lets the owner (panel token, bearer or the panel page's cookie) or an agent token reach /mcp, and puts
-// who it is into the request for the MCP server.
+// mcpAuth lets a token (bearer) reach /mcp and puts who it is into the request for the MCP server. Browsers' cookies
+// are not accepted here: an MCP client always carries its own credential.
 func (s *Server) mcpAuth(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if h := r.Header.Get("Authorization"); strings.HasPrefix(h, "Bearer ") && s.Tokens != nil {
-			if t, ok := s.Tokens.Check(strings.TrimPrefix(h, "Bearer ")); ok {
-				next(w, r.WithContext(context.WithValue(r.Context(), identityKey{}, mcp.Caller{Label: t.Label, Scope: t.Scope})))
-				return
+		p, bearer, err := s.resolve(r)
+		if !bearer || p.Kind == "" {
+			msg := "an MCP client needs a token: Authorization: Bearer <token> (Agents page)"
+			if err != nil {
+				msg = err.Error()
 			}
+			w.Header().Set("WWW-Authenticate", `Bearer realm="graftdeck"`)
+			writeError(w, http.StatusUnauthorized, msg)
+			return
 		}
-		s.auth(func(w http.ResponseWriter, r *http.Request) {
-			next(w, r.WithContext(context.WithValue(r.Context(), identityKey{}, mcp.Caller{Scope: "owner"})))
-		})(w, r)
+		c := mcp.Caller{P: p, DefaultOrg: s.Identity.FirstOrg()}
+		next(w, r.WithContext(context.WithValue(r.Context(), identityKey{}, c)))
 	}
 }
 
@@ -244,7 +269,7 @@ func MCPIdentity(r *http.Request) mcp.Caller {
 	if c, ok := r.Context().Value(identityKey{}).(mcp.Caller); ok {
 		return c
 	}
-	return mcp.Caller{Scope: "agent"}
+	return mcp.Caller{}
 }
 
 // sameOrigin: the Origin header (or, without it, the Referer) names the panel's public origin or the address the
@@ -300,13 +325,11 @@ func badRequest(w http.ResponseWriter, msg string) {
 	_ = json.NewEncoder(w).Encode(map[string]string{"error": msg})
 }
 
-// actor is who acts from the panel: a person, named by the panel's ?as= / X-Graftdeck-Actor (default "panel").
+// actor is who acts: the signed-in person (or the token) the request was let in as, with the organization a session
+// they open belongs to and its owner.
 func actor(r *http.Request) store.Actor {
-	name := r.Header.Get("X-Graftdeck-Actor")
-	if name == "" {
-		name = "panel"
-	}
-	return store.Actor{Kind: "human", Name: name}
+	p := principalOf(r)
+	return store.Actor{Kind: p.ActorKind(), Name: p.Name(), Org: p.Org, Owner: p.Subject()}
 }
 
 func decode(r *http.Request, v any) error {
@@ -350,6 +373,9 @@ func (s *Server) Housekeeping(ctx context.Context, stuckAfter, keep time.Duratio
 		if time.Since(lastPrune) > time.Hour {
 			if n, err := s.Manager.Store.Prune(keep); err == nil && n > 0 {
 				l.Info("pruned old sessions", "event", "prune", "count", n)
+			}
+			if n := s.pruneUploads(); n > 0 {
+				l.Info("removed old uploads and checkouts", "event", "prune.uploads", "count", n)
 			}
 			lastPrune = time.Now()
 		}

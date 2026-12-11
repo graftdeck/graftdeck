@@ -80,5 +80,23 @@ func (j *jobs) setSession(jb *job, id string) {
 }
 
 func (s *Server) listJobs(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, s.jobs.snapshot(r.URL.Query().Get("session")))
+	writeJSON(w, s.visibleJobs(r, s.jobs.snapshot(r.URL.Query().Get("session"))))
+}
+
+// visibleJobs keeps the jobs of sessions the caller may see (jobs without a session: instance admins only).
+func (s *Server) visibleJobs(r *http.Request, all []job) []job {
+	p := principalOf(r)
+	out := []job{}
+	for _, j := range all {
+		if j.Session == "" {
+			if p.InstanceAdmin {
+				out = append(out, j)
+			}
+			continue
+		}
+		if x, err := s.Manager.Store.Get(j.Session); err == nil && p.CanSession(s.sessionOrg(x.Org), x.Owner, false) {
+			out = append(out, j)
+		}
+	}
+	return out
 }

@@ -279,7 +279,8 @@ func cmdLive(cfg config.Config, args []string) error {
 	}
 	ctx, cancel := ctxFor(2 * time.Minute)
 	defer cancel()
-	l, err := m.LiveLink(ctx, parseActor(actorFlag(fs)), id)
+	a := parseActor(actorFlag(fs))
+	l, err := m.LiveLink(ctx, a, id, "cli:"+a.Kind+":"+a.Name, true)
 	if err != nil {
 		return err
 	}

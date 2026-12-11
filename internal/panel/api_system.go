@@ -16,6 +16,7 @@ import (
 
 	"graftdeck/internal/backend"
 	"graftdeck/internal/config"
+	"graftdeck/internal/identity"
 	"graftdeck/internal/logx"
 	"graftdeck/internal/store"
 	"graftdeck/internal/xcodes"
@@ -94,8 +95,12 @@ func (s *Server) info(w http.ResponseWriter, r *http.Request) {
 		bs = append(bs, map[string]any{"name": n, "default": n == s.Manager.Default, "caps": caps(b), "health": s.backendHealth(n, b)})
 	}
 	counts := map[string]int{}
+	p := principalOf(r)
 	if all, err := s.Manager.Store.List(false); err == nil {
 		for _, x := range all {
+			if s.sessionOrg(x.Org) != p.Org {
+				continue
+			}
 			counts[string(x.State)]++
 			counts["total"]++
 			if x.State.Live() {
@@ -108,8 +113,8 @@ func (s *Server) info(w http.ResponseWriter, r *http.Request) {
 		host = s.Host.Read()
 	}
 	writeJSON(w, map[string]any{"name": s.Name, "version": s.Version, "backends": bs, "host": host, "counts": counts,
-		"refresh_ms": s.Refresh.Milliseconds(), "device_ui": s.DevicePublicURL != "", "allow_exec": s.AllowExec, "extra": s.Extra,
-		"jobs": s.jobs.snapshot("")})
+		"refresh_ms": s.Refresh.Milliseconds(), "device_ui": s.DevicePublicURL != "", "allow_exec": s.AllowExec && p.InstanceAdmin, "extra": extraFor(p, s.Extra),
+		"jobs": s.visibleJobs(r, s.jobs.snapshot(""))})
 }
 
 // options feeds the new-session form: backends with their device models, the projects folder's projects.
@@ -117,7 +122,10 @@ func (s *Server) options(w http.ResponseWriter, r *http.Request) {
 	var bs []map[string]any
 	for _, n := range s.Manager.Names() {
 		b, _ := s.Manager.Backend(n)
-		e := map[string]any{"name": n, "default": n == s.Manager.Default, "models": []string{}}
+		e := map[string]any{"name": n, "default": n == s.Manager.Default, "models": []string{}, "runtimes": []any{}}
+		if tc, ok := s.backendToolchain(n, b).Val.(backend.ToolchainInfo); ok && len(tc.Runtimes) > 0 {
+			e["runtime_note"] = tc.Runtimes[0].Name // the engine picks its newest runtime for a new device
+		}
 		if c, ok := b.(backend.Catalog); ok {
 			v := slow.get("models/"+n, 10*time.Minute, func(ctx context.Context) (any, error) { return c.Models(ctx) })
 			if v.Val != nil {
@@ -135,7 +143,8 @@ func (s *Server) options(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	writeJSON(w, map[string]any{"backends": bs, "projects": projects, "projects_dir": s.ProjectsDir, "default_device": s.DefaultDev})
+	writeJSON(w, map[string]any{"backends": bs, "projects": projects, "projects_dir": s.ProjectsDir, "default_device": s.DefaultDev,
+		"sources": s.appSources(len(projects) > 0)})
 }
 
 // devices lists every backend's simulators with the session (if any) that owns each.
@@ -379,7 +388,7 @@ func (s *Server) backendUI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = lv.RevokeLinks(ctx, backend.Device{}, "graftdeck-panel") // the previous page's link ends with this one
-	l, err := lv.LiveLink(ctx, backend.Device{}, "graftdeck-panel", s.Manager.LinkTTL)
+	l, err := lv.LiveLink(ctx, backend.Device{}, "graftdeck-panel", s.Manager.LinkTTL, true)
 	if err != nil {
 		fail(w, err)
 		return
@@ -481,57 +490,6 @@ func (s *Server) graftdeckLog(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, out)
 }
 
-func (s *Server) listTokens(w http.ResponseWriter, r *http.Request) {
-	if s.Tokens == nil {
-		writeJSON(w, []any{})
-		return
-	}
-	l, err := s.Tokens.List()
-	if err != nil {
-		fail(w, err)
-		return
-	}
-	writeJSON(w, l)
-}
-
-// createToken makes an agent token; the answer carries it in clear once (the panel shows it with the MCP command).
-func (s *Server) createToken(w http.ResponseWriter, r *http.Request) {
-	if s.Tokens == nil {
-		fail(w, fmt.Errorf("agent tokens are not set up"))
-		return
-	}
-	var req struct {
-		Label   string `json:"label"`
-		Scope   string `json:"scope"`
-		TTLDays int    `json:"ttl_days"`
-	}
-	if err := decode(r, &req); err != nil {
-		badRequest(w, "body: "+err.Error())
-		return
-	}
-	tok, rec, err := s.Tokens.Create(req.Label, req.Scope, time.Duration(req.TTLDays)*24*time.Hour)
-	if err != nil {
-		badRequest(w, err.Error())
-		return
-	}
-	s.log.Info("agent token created", "event", "token.created", "id", rec.ID, "label", rec.Label, "scope", rec.Scope, "actor", "human:"+actor(r).Name)
-	writeJSON(w, map[string]any{"token": tok, "record": rec})
-}
-
-func (s *Server) revokeToken(w http.ResponseWriter, r *http.Request) {
-	if s.Tokens == nil {
-		fail(w, fmt.Errorf("agent tokens are not set up"))
-		return
-	}
-	if err := s.Tokens.Revoke(r.PathValue("id")); err != nil {
-		fail(w, err)
-		return
-	}
-	s.log.Info("agent token revoked", "event", "token.revoked", "id", r.PathValue("id"), "actor", "human:"+actor(r).Name)
-	writeJSON(w, map[string]string{"ok": "revoked"})
-}
-
-// backendExtras shows a backend's own state pages (host check, limits, links, pools; the hosted macOS).
 func (s *Server) backendExtras(w http.ResponseWriter, r *http.Request) {
 	n := r.PathValue("name")
 	b, err := s.Manager.Backend(n)
@@ -590,4 +548,12 @@ func (s *Server) revokeBackendLink(w http.ResponseWriter, r *http.Request) {
 	slow.forget("extras/" + b.Name())
 	s.log.Info("backend link revoked", "event", "backend.link.revoke", "backend", b.Name(), "id", r.PathValue("id"), "actor", "human:"+actor(r).Name)
 	writeJSON(w, map[string]string{"ok": "revoked"})
+}
+
+// extraFor shows the installation's paths and versions to its admins only.
+func extraFor(p identity.Principal, extra map[string]string) map[string]string {
+	if !p.InstanceAdmin {
+		return map[string]string{}
+	}
+	return extra
 }

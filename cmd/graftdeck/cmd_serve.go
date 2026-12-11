@@ -13,14 +13,17 @@ import (
 	"syscall"
 	"time"
 
+	"graftdeck/internal/audit"
 	"graftdeck/internal/backend"
 	"graftdeck/internal/config"
 	"graftdeck/internal/hoststat"
+	"graftdeck/internal/identity"
 	"graftdeck/internal/logx"
 	"graftdeck/internal/mcp"
 	"graftdeck/internal/panel"
+	"graftdeck/internal/projects"
 	"graftdeck/internal/relay"
-	"graftdeck/internal/tokens"
+	"graftdeck/internal/store"
 )
 
 // cmdServe runs the control panel, the relay to the device UI, the MCP endpoint and housekeeping until stopped.
@@ -30,6 +33,10 @@ func cmdServe(cfg config.Config, _ []string) error {
 		return err
 	}
 	tok, err := panel.LoadToken(cfg.Panel.TokenFile)
+	if err != nil {
+		return err
+	}
+	ids, err := openIdentity(cfg)
 	if err != nil {
 		return err
 	}
@@ -46,20 +53,28 @@ func cmdServe(cfg config.Config, _ []string) error {
 		return syscall.Exec(exe, os.Args, os.Environ())
 	}
 
+	uploads := newUploads(cfg)
 	ms := mcp.New(cfg.Name, version, mcp.Instructions)
-	ms.AllowAdmin = true // the panel token is the installation owner's
+	ms.AllowAdmin = true // installation tools need an instance admin's token
 	mcp.Register(ms, mcp.Deps{Manager: m, ConfigFile: cfgFile, LogsDir: cfg.Paths.Logs, XcodesDir: cfg.Paths.Xcodes, CacheDir: cfg.Paths.Cache,
 		ProjectsDir: cfg.Paths.Projects, DefaultDevice: cfg.Session.DefaultDevice, DevicePublicURL: cfg.Panel.DevicePublicURL,
-		PanelURL: cfg.Panel.PublicURL, Host: host, Restart: restart, AllowExec: cfg.Panel.AllowExec})
+		PanelURL: cfg.Panel.PublicURL, Host: host, Restart: restart, AllowExec: cfg.Panel.AllowExec, Uploads: uploads, CheckoutsDir: cfg.Paths.Checkouts})
 
-	srv := &panel.Server{Name: cfg.Name, Version: version, Manager: m, Token: tok, LogsDir: cfg.Paths.Logs,
-		XcodesDir: cfg.Paths.Xcodes, CacheDir: cfg.Paths.Cache, ProjectsDir: cfg.Paths.Projects, DefaultDev: cfg.Session.DefaultDevice,
+	srv := &panel.Server{Name: cfg.Name, Version: version, Manager: m, LogsDir: cfg.Paths.Logs,
+		Identity: ids, Audit: &audit.Log{Path: filepath.Join(cfg.Paths.Home, "audit.jsonl")}, SetupKey: tok, SetupKeyFile: cfg.Panel.TokenFile,
+		LegacyTokensFile: filepath.Join(cfg.Paths.Home, "agent-tokens.json"), Uploads: uploads, CheckoutsDir: cfg.Paths.Checkouts,
+		KeepUploads: time.Duration(cfg.Uploads.KeepDays) * 24 * time.Hour,
+		XcodesDir:   cfg.Paths.Xcodes, CacheDir: cfg.Paths.Cache, ProjectsDir: cfg.Paths.Projects, DefaultDev: cfg.Session.DefaultDevice,
 		PublicURL: cfg.Panel.PublicURL, DevicePublicURL: cfg.Panel.DevicePublicURL, AllowExec: cfg.Panel.AllowExec,
 		Refresh: config.Dur(cfg.Panel.Refresh), ConfigFile: cfgFile, ConfigJSON: func() any { return cfg }, Restart: restart,
-		Host: host, CheckEvery: config.Dur(cfg.Session.DeviceCheck), MCP: ms.HTTP(panel.MCPIdentity),
-		Tokens: &tokens.Store{Path: filepath.Join(cfg.Paths.Home, "agent-tokens.json"), MaxTTL: time.Duration(cfg.Agents.MaxTTLDays) * 24 * time.Hour},
+		Host: host, CheckEvery: config.Dur(cfg.Session.DeviceCheck), MCP: ms.HTTP(panel.MCPIdentity), MCPServer: ms,
 		Extra: map[string]string{"home": cfg.Paths.Home, "config": cfgFile, "projects": cfg.Paths.Projects, "xcodes": cfg.Paths.Xcodes,
 			"sessions": cfg.Paths.Sessions, "logs": cfg.Paths.Logs, "mcp": cfg.Panel.PublicURL + "/mcp"}}
+
+	m.Admit = func(a store.Actor) error { return srv.AdmitSession(a.Org) }
+	if !ids.NeedsSetup() {
+		srv.MigrateLegacyTokens(ids.FirstOrg())
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -101,8 +116,12 @@ func cmdServe(cfg config.Config, _ []string) error {
 		}
 		go func(hs *http.Server, ln net.Listener) { errc <- hs.Serve(ln) }(hs, ln)
 	}
-	fmt.Printf("%s panel: %s/?t=<token in %s>\n", cfg.Name, cfg.Panel.PublicURL, cfg.Panel.TokenFile)
-	fmt.Printf("MCP for agents: %s/mcp (Authorization: Bearer <the same token>) or `graftdeck mcp` on stdio\n", cfg.Panel.PublicURL)
+	if ids.NeedsSetup() {
+		fmt.Printf("%s panel: %s (first visit: create the owner account with the setup code in %s)\n", cfg.Name, cfg.Panel.PublicURL, cfg.Panel.TokenFile)
+	} else {
+		fmt.Printf("%s panel: %s\n", cfg.Name, cfg.Panel.PublicURL)
+	}
+	fmt.Printf("MCP for agents: %s/mcp (Authorization: Bearer <a token from the Agents page>) or `graftdeck mcp` on stdio\n", cfg.Panel.PublicURL)
 	l.Info("serving", "event", "panel.start", "listen", cfg.Panel.Listen, "public", cfg.Panel.PublicURL, "backends", m.Names())
 	select {
 	case <-ctx.Done():
@@ -128,13 +147,34 @@ func cmdMCP(cfg config.Config, args []string) error {
 	}
 	ms := mcp.New(cfg.Name, version, mcp.Instructions)
 	ms.AllowAdmin = os.Getenv("GRAFTDECK_MCP_ADMIN") == "1"
+	ids, err := openIdentity(cfg)
+	if err != nil {
+		return err
+	}
+	org := ids.FirstOrg()
+	if o := os.Getenv("GRAFTDECK_ORG"); o != "" {
+		org = o
+	}
 	mcp.Register(ms, mcp.Deps{Manager: m, ConfigFile: config.Path(configFlag), LogsDir: cfg.Paths.Logs, XcodesDir: cfg.Paths.Xcodes,
 		CacheDir: cfg.Paths.Cache, ProjectsDir: cfg.Paths.Projects, DefaultDevice: cfg.Session.DefaultDevice,
 		DevicePublicURL: cfg.Panel.DevicePublicURL, PanelURL: cfg.Panel.PublicURL, Host: &hoststat.Reader{Dir: cfg.Paths.Home, TTL: 3 * time.Second},
 		AllowExec: cfg.Panel.AllowExec})
-	scope := "team" // the local user's own agent: every session, no installation tools
+	// this machine's own agent: an admin of the first organization (GRAFTDECK_ORG picks another); installation tools
+	// only with GRAFTDECK_MCP_ADMIN=1
+	p := identity.Principal{Kind: "local", Org: org, Role: identity.Admin, Via: "stdio"}
 	if ms.AllowAdmin {
-		scope = "admin"
+		p = identity.Local(org, "stdio")
 	}
-	return ms.ServeStdio(context.Background(), os.Stdin, os.Stdout, scope)
+	m.Admit = func(a store.Actor) error { return nil }
+	return ms.ServeStdio(context.Background(), os.Stdin, os.Stdout, p, ids.FirstOrg())
+}
+
+// openIdentity opens the accounts file in the Graftdeck home.
+func openIdentity(cfg config.Config) (*identity.Store, error) {
+	return identity.Open(filepath.Join(cfg.Paths.Home, "identity.json"))
+}
+
+func newUploads(cfg config.Config) *projects.Store {
+	return &projects.Store{Root: cfg.Paths.Uploads, Limits: projects.Limits{MaxUpload: int64(cfg.Uploads.MaxMB) << 20,
+		MaxUnpacked: int64(cfg.Uploads.MaxUnpackedMB) << 20, MaxFiles: cfg.Uploads.MaxFiles}}
 }

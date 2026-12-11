@@ -50,6 +50,7 @@ func commands() []command {
 		{"down", "close a session and archive it: down SESSION", cmdDown},
 		{"serve", "run the control panel, the device relay, the MCP endpoint and housekeeping", cmdServe},
 		{"mcp", "MCP server for AI agents on stdin/stdout (claude mcp add graftdeck -- graftdeck mcp)", cmdMCP},
+		{"users", "accounts on this machine: users list | reset EMAIL | admin EMAIL on|off | enable|disable EMAIL", cmdUsers},
 	}
 }
 

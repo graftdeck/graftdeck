@@ -38,11 +38,17 @@ const (
 type Actor struct {
 	Kind string `json:"kind"` // agent | human | ci
 	Name string `json:"name"`
+	// Org and Owner say whose a new session is (set by Prepare from the actor that opens it): the organization and
+	// the owner (user:<id>, token:<id> or local). Empty on sessions from before organizations existed.
+	Org   string `json:"org,omitempty"`
+	Owner string `json:"owner,omitempty"`
 }
 
 type Session struct {
 	ID         string            `json:"id"`
 	Actor      Actor             `json:"actor"`
+	Org        string            `json:"org,omitempty"`   // the organization it belongs to
+	Owner      string            `json:"owner,omitempty"` // who may drive it besides the organization's admins
 	Xcode      string            `json:"xcode"`
 	XcodeBuild string            `json:"xcode_build,omitempty"`
 	Runtime    string            `json:"runtime,omitempty"` // simulator runtime build

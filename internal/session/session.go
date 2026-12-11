@@ -8,12 +8,15 @@ package session
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -30,6 +33,8 @@ type Timeouts struct {
 }
 
 type Manager struct {
+	// Admit, when set, may refuse a new session (an organization at its limit of live sessions).
+	Admit    func(actor store.Actor) error
 	Store    *store.Store
 	Backends map[string]backend.Backend // every enabled backend by name
 	Default  string                     // backend of a session that does not name one
@@ -117,6 +122,11 @@ func (m *Manager) Prepare(actor store.Actor, backendName string, t backend.Targe
 	if err != nil {
 		return nil, err
 	}
+	if m.Admit != nil {
+		if err := m.Admit(actor); err != nil {
+			return nil, err
+		}
+	}
 	// A project that is not there fails now, before a simulator is created and booted for nothing.
 	if project != "" {
 		if fi, err := os.Stat(project); err != nil {
@@ -126,7 +136,7 @@ func (m *Manager) Prepare(actor store.Actor, backendName string, t backend.Targe
 		}
 	}
 	now := time.Now().UTC()
-	s := &store.Session{ID: store.NewID(), Actor: actor, Xcode: t.Xcode, Runtime: t.Runtime, Device: t.Device, Project: project,
+	s := &store.Session{ID: store.NewID(), Actor: actor, Org: actor.Org, Owner: actor.Owner, Xcode: t.Xcode, Runtime: t.Runtime, Device: t.Device, Project: project,
 		Backend: b.Name(), Versions: m.Versions, State: store.Preparing, Created: now, LastActive: now,
 		Endpoints: map[string]string{}, Stats: map[string]any{}}
 	if err := m.Store.Create(s); err != nil {
@@ -240,6 +250,24 @@ func (m *Manager) touch(id string, fn func(*store.Session)) {
 	})
 }
 
+// Session stats that mark an app built elsewhere (set by SetPrebuilt): Run installs it without building.
+const (
+	StatPrebuiltApp    = "prebuilt_app"    // the .app's path inside the project folder
+	StatPrebuiltBundle = "prebuilt_bundle" // its bundle id
+)
+
+// SetPrebuilt marks a prepared session's project as an app built elsewhere: rel is the .app inside the project.
+func (m *Manager) SetPrebuilt(id, rel, bundleID string) error {
+	_, err := m.Store.Update(id, func(x *store.Session) error {
+		if x.Stats == nil {
+			x.Stats = map[string]any{}
+		}
+		x.Stats[StatPrebuiltApp], x.Stats[StatPrebuiltBundle] = rel, bundleID
+		return nil
+	})
+	return err
+}
+
 // Run copies the project, builds it for the simulator, installs and launches it. The build log is kept.
 func (m *Manager) Run(ctx context.Context, actor store.Actor, id, scheme string, out io.Writer) (backend.BuildResult, error) {
 	o, err := m.begin(id, "run", actor)
@@ -266,17 +294,26 @@ func (m *Manager) Run(ctx context.Context, actor store.Actor, id, scheme string,
 	if scheme == "" {
 		scheme = filepath.Base(strings.TrimRight(s.Project, "/"))
 	}
-	l.Info("build started", "event", "build.start", "scheme", scheme, "log", logName)
-	bctx, cancel := step(ctx, m.Timeouts.Build)
-	res, err := o.b.Build(bctx, id, o.d, s.Endpoints["workspace"], scheme, w)
-	err = stepErr(bctx, "build", m.Timeouts.Build, err)
-	cancel()
-	if err != nil {
-		l.Error("build failed", "event", "build.end", "ok", false, "duration_ms", res.Duration.Milliseconds(), "log", logName, "err", err.Error())
-		m.touch(id, func(x *store.Session) { x.Stats["builds_failed"] = toInt(x.Stats["builds_failed"]) + 1 })
-		return res, err
+	var res backend.BuildResult
+	if rel, _ := s.Stats[StatPrebuiltApp].(string); rel != "" {
+		// an app built elsewhere (an uploaded .app or .ipa): installed as it is
+		bundle, _ := s.Stats[StatPrebuiltBundle].(string)
+		res = backend.BuildResult{App: path.Join(s.Endpoints["workspace"], rel), BundleID: bundle}
+		fmt.Fprintf(w, "prebuilt app %s (%s): no build\n", rel, bundle)
+		l.Info("prebuilt app: no build", "event", "build.end", "ok", true, "prebuilt", true, "app", res.App, "bundle_id", bundle, "log", logName)
+	} else {
+		l.Info("build started", "event", "build.start", "scheme", scheme, "log", logName)
+		bctx, cancel := step(ctx, m.Timeouts.Build)
+		res, err = o.b.Build(bctx, id, o.d, s.Endpoints["workspace"], scheme, w)
+		err = stepErr(bctx, "build", m.Timeouts.Build, err)
+		cancel()
+		if err != nil {
+			l.Error("build failed", "event", "build.end", "ok", false, "duration_ms", res.Duration.Milliseconds(), "log", logName, "err", err.Error())
+			m.touch(id, func(x *store.Session) { x.Stats["builds_failed"] = toInt(x.Stats["builds_failed"]) + 1 })
+			return res, err
+		}
+		l.Info("build done", "event", "build.end", "ok", true, "duration_ms", res.Duration.Milliseconds(), "app", res.App, "bundle_id", res.BundleID, "log", logName)
 	}
-	l.Info("build done", "event", "build.end", "ok", true, "duration_ms", res.Duration.Milliseconds(), "app", res.App, "bundle_id", res.BundleID, "log", logName)
 	// The same app as the last install (the build changed nothing): relaunch it without installing again.
 	fp := ""
 	if f, ok := o.b.(backend.Fingerprinter); ok {
@@ -431,7 +468,9 @@ func (m *Manager) AppLog(ctx context.Context, id, bundleID string, lines int, fo
 }
 
 // LiveLink hands out an expiring link to the session's live screen (touch, keys, buttons); it is revoked at Down.
-func (m *Manager) LiveLink(ctx context.Context, actor store.Actor, id string) (backend.LiveLink, error) {
+// LiveLink hands a viewer (who: a stable id of the person or agent) a live-screen link of the session's device;
+// control=false makes it watch-only. Each viewer has one link at a time: a new one ends their previous one.
+func (m *Manager) LiveLink(ctx context.Context, actor store.Actor, id, who string, control bool) (backend.LiveLink, error) {
 	s, b, err := m.liveBackend(id)
 	if err != nil {
 		return backend.LiveLink{}, err
@@ -444,21 +483,27 @@ func (m *Manager) LiveLink(ctx context.Context, actor store.Actor, id string) (b
 		return backend.LiveLink{}, err
 	}
 	d := backend.Device{ID: s.Endpoints["device"]}
-	// one live link per session at a time: the previous one ends when a new one is handed out
-	if err := lv.RevokeLinks(ctx, d, linkLabel(id)); err != nil {
+	label := linkLabel(id) + "-" + viewerKey(who)
+	if err := lv.RevokeLinks(ctx, d, label); err != nil {
 		logx.For("session").Warn("revoking the previous live link failed", "event", "live.revoke", "session_id", id, "err", err.Error())
 	}
-	link, err := lv.LiveLink(ctx, d, linkLabel(id), m.LinkTTL)
+	link, err := lv.LiveLink(ctx, d, label, m.LinkTTL, control)
 	if err != nil {
 		return link, err
 	}
 	l, done := m.logger(s, actor)
 	defer done()
-	l.Info("live screen opened", "event", "live.link", "expires", link.Expires)
+	l.Info("live screen opened", "event", "live.link", "expires", link.Expires, "control", control)
 	return link, nil
 }
 
 func linkLabel(id string) string { return "graftdeck-" + id }
+
+// viewerKey is a short, stable, non-reversible name for a viewer in a link label.
+func viewerKey(who string) string {
+	h := sha256.Sum256([]byte(who))
+	return hex.EncodeToString(h[:4])
+}
 
 // RecordStart starts a screen recording; RecordStop saves it into the session's recordings folder.
 func (m *Manager) RecordStart(ctx context.Context, actor store.Actor, id string, maxSecs int) error {

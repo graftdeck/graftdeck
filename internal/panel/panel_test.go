@@ -1,6 +1,8 @@
 package panel
 
 import (
+	"archive/zip"
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
@@ -8,20 +10,26 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"graftdeck/internal/audit"
 	"graftdeck/internal/backend"
+	"graftdeck/internal/identity"
 	"graftdeck/internal/logx"
 	"graftdeck/internal/mcp"
+	"graftdeck/internal/projects"
 	"graftdeck/internal/session"
 	"graftdeck/internal/store"
-	"graftdeck/internal/tokens"
 )
 
 // fake is a backend that answers instantly, so the panel can be tested without a simulator.
-type fake struct{ released int }
+type fake struct {
+	released          int
+	installed, launch string
+}
 
 func (f *fake) Name() string { return "fake" }
 func (f *fake) Health(context.Context) (map[string]string, error) {
@@ -30,11 +38,17 @@ func (f *fake) Health(context.Context) (map[string]string, error) {
 func (f *fake) Create(context.Context, string, backend.Target) (backend.Device, error) {
 	return backend.Device{ID: "DEV-1"}, nil
 }
-func (f *fake) Boot(context.Context, backend.Device) error            { return nil }
-func (f *fake) Release(context.Context, backend.Device) error         { f.released++; return nil }
-func (f *fake) Sync(context.Context, string, string) (string, error)  { return "/remote/proj", nil }
-func (f *fake) Install(context.Context, backend.Device, string) error { return nil }
-func (f *fake) Launch(context.Context, backend.Device, string) error  { return nil }
+func (f *fake) Boot(context.Context, backend.Device) error           { return nil }
+func (f *fake) Release(context.Context, backend.Device) error        { f.released++; return nil }
+func (f *fake) Sync(context.Context, string, string) (string, error) { return "/remote/proj", nil }
+func (f *fake) Install(_ context.Context, _ backend.Device, app string) error {
+	f.installed = app
+	return nil
+}
+func (f *fake) Launch(_ context.Context, _ backend.Device, id string) error {
+	f.launch = id
+	return nil
+}
 func (f *fake) Exec(_ context.Context, cmd string, w io.Writer) (int, error) {
 	io.WriteString(w, "ran: "+cmd)
 	return 0, nil
@@ -59,9 +73,27 @@ type env struct {
 	m        *session.Manager
 	projects string
 	cfgFile  string
+	home     string
+	owner    *http.Cookie // the first account (instance admin, owner of the first organization)
+	org      string
 }
 
+func init() { identity.TestIterations = 1000 }
+
 func newEnv(t *testing.T) *env {
+	t.Helper()
+	e := newBareEnv(t)
+	code, b, c := e.send(t, nil, "POST", "/api/auth/setup", map[string]any{"code": token, "email": "owner@example.com", "name": "Owner",
+		"password": "owner password!", "org": "Team"})
+	if code != 200 || c == nil {
+		t.Fatalf("setup: %d %s", code, b)
+	}
+	e.owner, e.org = c, e.s.Identity.FirstOrg()
+	return e
+}
+
+// newBareEnv is a panel with no account yet.
+func newBareEnv(t *testing.T) *env {
 	t.Helper()
 	home := t.TempDir()
 	logs := filepath.Join(home, "logs")
@@ -70,21 +102,30 @@ func newEnv(t *testing.T) *env {
 	}
 	st, _ := store.New(filepath.Join(home, "sessions"))
 	m := &session.Manager{Store: st, Backends: map[string]backend.Backend{"fake": &fake{}}, Default: "fake"}
-	projects := filepath.Join(home, "projects")
-	os.MkdirAll(filepath.Join(projects, "HelloWorld"), 0o755)
+	projDir := filepath.Join(home, "projects")
+	os.MkdirAll(filepath.Join(projDir, "HelloWorld"), 0o755)
+	ids, err := identity.Open(filepath.Join(home, "identity.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	ms := mcp.New("graftdeck", "test", mcp.Instructions)
-	mcp.Register(ms, mcp.Deps{Manager: m, ProjectsDir: projects, LogsDir: logs, DefaultDevice: "iPhone 17 Pro"})
-	s := &Server{Name: "graftdeck", Version: "test", Manager: m, Token: token, LogsDir: logs, ProjectsDir: projects, DefaultDev: "iPhone 17 Pro",
+	ms.AllowAdmin = true
+	mcp.Register(ms, mcp.Deps{Manager: m, ProjectsDir: projDir, LogsDir: logs, DefaultDevice: "iPhone 17 Pro"})
+	s := &Server{Name: "graftdeck", Version: "test", Manager: m, LogsDir: logs, ProjectsDir: projDir, DefaultDev: "iPhone 17 Pro",
 		ConfigFile: filepath.Join(home, "graftdeck.json"), MCP: ms.HTTP(MCPIdentity), AllowExec: true,
-		Tokens: &tokens.Store{Path: filepath.Join(home, "agent-tokens.json")}}
+		Identity: ids, Audit: &audit.Log{Path: filepath.Join(home, "audit.jsonl")}, SetupKey: token, SetupKeyFile: filepath.Join(home, "panel.token"),
+		LegacyTokensFile: filepath.Join(home, "agent-tokens.json"), Uploads: &projects.Store{Root: filepath.Join(home, "uploads"), Limits: projects.DefaultLimits},
+		CheckoutsDir: filepath.Join(home, "checkouts")}
+	m.Admit = func(a store.Actor) error { return s.AdmitSession(a.Org) }
 	srv := httptest.NewServer(s.Handler())
 	s.PublicURL = srv.URL
 	t.Cleanup(srv.Close)
-	return &env{srv: srv, s: s, m: m, projects: projects, cfgFile: s.ConfigFile}
+	return &env{srv: srv, s: s, m: m, projects: projDir, cfgFile: s.ConfigFile, home: home}
 }
 
-// do sends a request as the panel page would: cookie plus the page's own Origin on actions.
-func (e *env) do(t *testing.T, method, path string, body any) (int, []byte) {
+// send makes a request as a browser page would (cookie c, the page's Origin on actions) and returns the sign-in
+// cookie the answer set, if any.
+func (e *env) send(t *testing.T, c *http.Cookie, method, path string, body any) (int, []byte, *http.Cookie) {
 	t.Helper()
 	var rd io.Reader
 	if body != nil {
@@ -92,7 +133,9 @@ func (e *env) do(t *testing.T, method, path string, body any) (int, []byte) {
 		rd = strings.NewReader(string(b))
 	}
 	req, _ := http.NewRequest(method, e.srv.URL+path, rd)
-	req.AddCookie(&http.Cookie{Name: "graftdeck_token", Value: token})
+	if c != nil {
+		req.AddCookie(c)
+	}
 	if method != http.MethodGet {
 		req.Header.Set("Origin", e.srv.URL)
 	}
@@ -102,7 +145,37 @@ func (e *env) do(t *testing.T, method, path string, body any) (int, []byte) {
 	}
 	defer resp.Body.Close()
 	b, _ := io.ReadAll(resp.Body)
-	return resp.StatusCode, b
+	var set *http.Cookie
+	for _, x := range resp.Cookies() {
+		if x.Name == sessionCookie && x.Value != "" {
+			set = x
+		}
+	}
+	return resp.StatusCode, b, set
+}
+
+// do sends a request as the owner.
+func (e *env) do(t *testing.T, method, path string, body any) (int, []byte) {
+	t.Helper()
+	code, b, _ := e.send(t, e.owner, method, path, body)
+	return code, b
+}
+
+// member makes an account with a role in the first organization (through an invitation) and returns its cookie.
+func (e *env) member(t *testing.T, email string, role identity.Role) *http.Cookie {
+	t.Helper()
+	code, b := e.do(t, "POST", "/api/org/invites", map[string]any{"role": role})
+	if code != 200 {
+		t.Fatalf("invite: %d %s", code, b)
+	}
+	var inv struct{ URL string }
+	json.Unmarshal(b, &inv)
+	secret := inv.URL[strings.LastIndex(inv.URL, "/")+1:]
+	code, b, c := e.send(t, nil, "POST", "/api/auth/invite/accept", map[string]any{"secret": secret, "email": email, "name": email, "password": "member password!"})
+	if code != 200 || c == nil {
+		t.Fatalf("accept: %d %s", code, b)
+	}
+	return c
 }
 
 func (e *env) waitJob(t *testing.T, id string) job {
@@ -120,20 +193,36 @@ func (e *env) waitJob(t *testing.T, id string) job {
 	return job{}
 }
 
-func TestAuthTokenCookieAndOrigin(t *testing.T) {
-	e := newEnv(t)
-	resp, _ := http.Get(e.srv.URL + "/api/info")
-	if resp.StatusCode != 401 {
-		t.Fatalf("no token: %d", resp.StatusCode)
+func TestSetupSignInAndOrigin(t *testing.T) {
+	e := newBareEnv(t)
+	code, b, _ := e.send(t, nil, "GET", "/api/auth/state", nil)
+	if code != 200 || !strings.Contains(string(b), `"setup_needed":true`) {
+		t.Fatalf("state: %d %s", code, b)
 	}
-	resp, _ = http.Get(e.srv.URL + "/api/info?t=" + token)
-	if resp.StatusCode != 200 || !strings.Contains(resp.Header.Get("Set-Cookie"), "graftdeck_token=") {
-		t.Fatalf("?t: %d %q", resp.StatusCode, resp.Header.Get("Set-Cookie"))
+	if code, _, _ := e.send(t, nil, "GET", "/api/info", nil); code != 401 {
+		t.Fatalf("no sign-in: %d", code)
 	}
-	// an action with the cookie but from another page (no or foreign Origin) is refused
+	// the old ?t= link no longer signs anyone in
+	if code, _, _ := e.send(t, nil, "GET", "/api/info?t="+token, nil); code != 401 {
+		t.Fatalf("?t= still works: %d", code)
+	}
+	if code, b, _ := e.send(t, nil, "POST", "/api/auth/setup", map[string]any{"code": "wrong", "email": "a@example.com", "password": "long enough pw"}); code != 403 || !strings.Contains(string(b), "panel.token") {
+		t.Fatalf("wrong setup code: %d %s", code, b)
+	}
+	code, b, c := e.send(t, nil, "POST", "/api/auth/setup", map[string]any{"code": token, "email": "a@example.com", "name": "A", "password": "long enough pw", "org": "Lab"})
+	if code != 200 || c == nil || !c.HttpOnly || c.SameSite != http.SameSiteLaxMode {
+		t.Fatalf("setup: %d %s %+v", code, b, c)
+	}
+	if code, _, _ := e.send(t, nil, "POST", "/api/auth/setup", map[string]any{"code": token, "email": "b@example.com", "password": "long enough pw"}); code != 409 {
+		t.Fatalf("second setup: %d", code)
+	}
+	if code, b, _ := e.send(t, c, "GET", "/api/me", nil); code != 200 || !strings.Contains(string(b), `"instance_admin":true`) || !strings.Contains(string(b), `"Lab"`) {
+		t.Fatalf("me: %d %s", code, b)
+	}
+	// an action with the cookie but from another page (no or a foreign Origin) is refused
 	for _, origin := range []string{"", "http://127.0.0.1:9999"} {
 		req, _ := http.NewRequest("POST", e.srv.URL+"/api/restart", nil)
-		req.AddCookie(&http.Cookie{Name: "graftdeck_token", Value: token})
+		req.AddCookie(c)
 		if origin != "" {
 			req.Header.Set("Origin", origin)
 		}
@@ -142,12 +231,287 @@ func TestAuthTokenCookieAndOrigin(t *testing.T) {
 			t.Fatalf("origin %q: %d, want 403", origin, resp.StatusCode)
 		}
 	}
-	// a bearer token (CLI, an agent) needs no Origin
+	// the setup key stays a local admin key for a bearer client (no Origin needed)
 	req, _ := http.NewRequest("POST", e.srv.URL+"/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`))
 	req.Header.Set("Authorization", "Bearer "+token)
-	resp, _ = http.DefaultClient.Do(req)
+	resp, _ := http.DefaultClient.Do(req)
 	if resp.StatusCode != 200 {
 		t.Fatalf("bearer POST: %d", resp.StatusCode)
+	}
+	// MCP refuses a browser cookie: an MCP client carries its own credential
+	req, _ = http.NewRequest("POST", e.srv.URL+"/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`))
+	req.AddCookie(c)
+	resp, _ = http.DefaultClient.Do(req)
+	if resp.StatusCode != 401 || !strings.Contains(resp.Header.Get("WWW-Authenticate"), "Bearer") {
+		t.Fatalf("cookie at /mcp: %d", resp.StatusCode)
+	}
+	// sign-in: wrong password, then throttled after five, right one, sign-out
+	e.s.limits = throttle{}
+	for i := 0; i < 5; i++ {
+		if code, _, _ := e.send(t, nil, "POST", "/api/auth/login", map[string]any{"email": "a@example.com", "password": "nope nope nope"}); code != 401 {
+			t.Fatalf("wrong password %d: %d", i, code)
+		}
+	}
+	if code, _, _ := e.send(t, nil, "POST", "/api/auth/login", map[string]any{"email": "a@example.com", "password": "long enough pw"}); code != 429 {
+		t.Fatalf("not throttled: %d", code)
+	}
+	e.s.limits = throttle{}
+	code, _, c2 := e.send(t, nil, "POST", "/api/auth/login", map[string]any{"email": "A@example.com ", "password": "long enough pw"})
+	if code != 200 || c2 == nil {
+		t.Fatalf("login: %d", code)
+	}
+	if code, _, _ := e.send(t, c2, "POST", "/api/auth/logout", nil); code != 200 {
+		t.Fatalf("logout: %d", code)
+	}
+	if code, _, _ := e.send(t, c2, "GET", "/api/me", nil); code != 401 {
+		t.Fatalf("after logout: %d", code)
+	}
+	// audit has the setup, the failures and the sign-in; never a password
+	raw, _ := os.ReadFile(filepath.Join(e.home, "audit.jsonl"))
+	if !strings.Contains(string(raw), `"setup"`) || !strings.Contains(string(raw), `"login.failed"`) || strings.Contains(string(raw), "long enough") {
+		t.Fatalf("audit %s", raw)
+	}
+}
+
+// Every API route declares a permission: without a sign-in only public routes answer; a viewer gets 403 (or 404 for
+// a session) on everything above viewing.
+func TestEveryRouteDeclaresAPermission(t *testing.T) {
+	e := newEnv(t)
+	viewer := e.member(t, "viewer@example.com", identity.Viewer)
+	sess, err := e.m.Up(context.Background(), store.Actor{Kind: "human", Name: "Owner", Org: e.org, Owner: "user:x"}, "", backend.Target{}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(e.s.routes) < 50 {
+		t.Fatalf("only %d routes registered", len(e.s.routes))
+	}
+	fill := strings.NewReplacer("{id}", sess.ID, "{kind}", "screenshots", "{name}", "x.png", "{bundle}", "lab.x", "{action}", "launch",
+		"{what}", "stop", "{backend}", "fake", "{uid}", "u_x", "{iid}", "i_x", "{tid}", "t_x", "{oid}", "o_x", "{bid}", "abcdefabcdef")
+	for _, rt := range e.s.routes {
+		method, path, _ := strings.Cut(rt.Pattern, " ")
+		path = fill.Replace(path)
+		if strings.Contains(path, "{") {
+			t.Fatalf("route %s has an unfilled parameter", rt.Pattern)
+		}
+		code, _, _ := e.send(t, nil, method, path, map[string]any{})
+		if rt.Perm == identity.PermPublic { // sign-in pages: they answer for themselves (a wrong password is a 401)
+			continue
+		}
+		if code != 401 {
+			t.Errorf("%s without sign-in: %d, want 401", rt.Pattern, code)
+		}
+		if rt.Perm > identity.PermView {
+			code, b, _ := e.send(t, viewer, method, path, map[string]any{})
+			if code != 403 && code != 404 {
+				t.Errorf("%s (needs %s) as a viewer: %d %s", rt.Pattern, rt.Perm, code, b)
+			}
+		}
+	}
+}
+
+// A friend is invited, joins with a new account, opens a session of their own; roles decide who drives what.
+func TestInvitationsRolesAndSessionOwnership(t *testing.T) {
+	e := newEnv(t)
+	dev := e.member(t, "dev@example.com", identity.Developer)
+	viewer := e.member(t, "viewer@example.com", identity.Viewer)
+	admin := e.member(t, "admin@example.com", identity.Admin)
+
+	// an invitation is used once
+	code, b := e.do(t, "POST", "/api/org/invites", map[string]any{"role": "viewer", "ttl_days": 1})
+	var inv struct{ URL string }
+	json.Unmarshal(b, &inv)
+	secret := inv.URL[strings.LastIndex(inv.URL, "/")+1:]
+	if code != 200 || !strings.Contains(inv.URL, "/#/invite/gdi_") {
+		t.Fatalf("invite %d %s", code, b)
+	}
+	if code, b, _ := e.send(t, nil, "POST", "/api/auth/invite", map[string]any{"secret": secret}); code != 200 || !strings.Contains(string(b), `"Team"`) {
+		t.Fatalf("lookup %d %s", code, b)
+	}
+	e.send(t, nil, "POST", "/api/auth/invite/accept", map[string]any{"secret": secret, "email": "v2@example.com", "password": "member password!"})
+	if code, _, _ := e.send(t, nil, "POST", "/api/auth/invite/accept", map[string]any{"secret": secret, "email": "v3@example.com", "password": "member password!"}); code == 200 {
+		t.Fatal("invitation used twice")
+	}
+	// a developer cannot invite above their role (they cannot invite at all), an admin cannot make owners
+	if code, _, _ := e.send(t, dev, "POST", "/api/org/invites", map[string]any{"role": "viewer"}); code != 403 {
+		t.Fatalf("developer invited: %d", code)
+	}
+	if code, _, _ := e.send(t, admin, "POST", "/api/org/invites", map[string]any{"role": "owner"}); code != 403 {
+		t.Fatalf("admin invited an owner: %d", code)
+	}
+
+	// the developer's own session
+	code, b, _ = e.send(t, dev, "POST", "/api/sessions", map[string]any{"project": "HelloWorld"})
+	var j job
+	json.Unmarshal(b, &j)
+	if code != 202 || e.waitJob(t, j.ID).State != "done" {
+		t.Fatalf("developer session: %d %s", code, b)
+	}
+	x, _ := e.m.Store.Get(j.Session)
+	if x.Org != e.org || !strings.HasPrefix(x.Owner, "user:") || x.Actor.Name != "dev@example.com" {
+		t.Fatalf("session %+v", x)
+	}
+	if code, _, _ := e.send(t, viewer, "POST", "/api/sessions", map[string]any{}); code != 403 {
+		t.Fatalf("viewer opened a session: %d", code)
+	}
+	// the viewer sees it but may not drive it; the admin drives it; the developer drives their own
+	if code, b, _ := e.send(t, viewer, "GET", "/api/sessions", nil); code != 200 || !strings.Contains(string(b), j.Session) || !strings.Contains(string(b), `"can_drive":false`) {
+		t.Fatalf("viewer list %d %s", code, b)
+	}
+	if code, _, _ := e.send(t, viewer, "POST", "/api/sessions/"+j.Session+"/screenshot", nil); code != 403 {
+		t.Fatalf("viewer drove: %d", code)
+	}
+	if code, _, _ := e.send(t, dev, "POST", "/api/sessions/"+j.Session+"/screenshot", nil); code != 200 {
+		t.Fatalf("owner of the session refused: %d", code)
+	}
+	if code, _, _ := e.send(t, admin, "POST", "/api/sessions/"+j.Session+"/screenshot", nil); code != 200 {
+		t.Fatalf("admin refused: %d", code)
+	}
+	// a second developer may watch but not drive the first one's session
+	dev2 := e.member(t, "dev2@example.com", identity.Developer)
+	if code, _, _ := e.send(t, dev2, "POST", "/api/sessions/"+j.Session+"/down", nil); code != 403 {
+		t.Fatalf("another developer closed it: %d", code)
+	}
+	// command box: instance admins only
+	if code, _, _ := e.send(t, admin, "POST", "/api/sessions/"+j.Session+"/exec", map[string]string{"cmd": "id"}); code != 403 {
+		t.Fatalf("org admin used exec: %d", code)
+	}
+
+	// roles: an admin cannot touch the owner, the owner can promote; nobody removes the last owner
+	var org struct {
+		Members []identity.MemberInfo `json:"members"`
+	}
+	_, b = e.do(t, "GET", "/api/org", nil)
+	json.Unmarshal(b, &org)
+	ids := map[string]string{}
+	for _, m := range org.Members {
+		ids[m.Email] = m.User
+	}
+	if code, _, _ := e.send(t, admin, "PUT", "/api/org/members/"+ids["owner@example.com"], map[string]any{"role": "viewer"}); code != 403 {
+		t.Fatalf("admin demoted the owner: %d", code)
+	}
+	if code, _, _ := e.send(t, admin, "PUT", "/api/org/members/"+ids["dev@example.com"], map[string]any{"role": "viewer"}); code != 200 {
+		t.Fatalf("admin changed a developer: %d", code)
+	}
+	if code, _ := e.do(t, "DELETE", "/api/org/members/"+ids["owner@example.com"], nil); code != 400 {
+		t.Fatalf("removed the last owner: %d", code)
+	}
+	if code, _ := e.do(t, "DELETE", "/api/org/members/"+ids["dev2@example.com"], nil); code != 200 {
+		t.Fatalf("remove: %d", code)
+	}
+	if code, _, _ := e.send(t, dev2, "GET", "/api/sessions", nil); code != 403 {
+		t.Fatalf("a removed member still lists sessions: %d", code)
+	}
+}
+
+// Organizations are walled off from each other; an organization's limit of live sessions holds.
+func TestOrganizationsAreSeparateAndLimited(t *testing.T) {
+	e := newEnv(t)
+	code, b := e.do(t, "POST", "/api/admin/orgs", map[string]any{"name": "Other"})
+	var o2 identity.Org
+	json.Unmarshal(b, &o2)
+	if code != 200 || o2.ID == "" {
+		t.Fatalf("org: %d %s", code, b)
+	}
+	sess, _ := e.m.Up(context.Background(), store.Actor{Kind: "human", Name: "Owner", Org: e.org, Owner: "user:x"}, "", backend.Target{}, "")
+	// a member of Other only (invited there by the owner switching into it)
+	if code, _ := e.do(t, "POST", "/api/me/org", map[string]any{"org": o2.ID}); code != 200 {
+		t.Fatalf("switch: %d", code)
+	}
+	outsider := e.member(t, "out@example.com", identity.Admin)
+	if code, b, _ := e.send(t, outsider, "GET", "/api/sessions", nil); code != 200 || strings.Contains(string(b), sess.ID) {
+		t.Fatalf("another organization's session listed: %d %s", code, b)
+	}
+	if code, _, _ := e.send(t, outsider, "GET", "/api/sessions/"+sess.ID, nil); code != 404 {
+		t.Fatalf("another organization's session readable: %d", code)
+	}
+	if code, _, _ := e.send(t, outsider, "POST", "/api/me/org", map[string]any{"org": e.org}); code != 403 {
+		t.Fatalf("switched into an organization they are not in: %d", code)
+	}
+	// limit of 1 live session in Other
+	if code, b := e.do(t, "PUT", "/api/admin/orgs/"+o2.ID, map[string]any{"limits": map[string]any{"live_sessions": 1}}); code != 200 {
+		t.Fatalf("limits: %d %s", code, b)
+	}
+	code, b, _ = e.send(t, outsider, "POST", "/api/sessions", map[string]any{})
+	var j job
+	json.Unmarshal(b, &j)
+	if code != 202 || e.waitJob(t, j.ID).State != "done" {
+		t.Fatalf("first: %d %s", code, b)
+	}
+	if code, b, _ := e.send(t, outsider, "POST", "/api/sessions", map[string]any{}); code == 202 || !strings.Contains(string(b), "limit") {
+		t.Fatalf("over the limit: %d %s", code, b)
+	}
+}
+
+// Agent tokens: made by an admin, shown once, accepted at /mcp with the token's role; revoked tokens stop at once.
+// Tokens from before accounts existed keep working in the first organization.
+func TestTokensAndLegacyMigration(t *testing.T) {
+	e := newBareEnv(t)
+	legacy := "gdk_" + strings.Repeat("ab", 24)
+	os.WriteFile(e.s.LegacyTokensFile, []byte(`[{"id":"a1","label":"old-bot","scope":"team","hash":"`+identity.Hash(legacy)+`","created":"2026-12-01T00:00:00Z"}]`), 0o600)
+	_, _, c := e.send(t, nil, "POST", "/api/auth/setup", map[string]any{"code": token, "email": "o@example.com", "password": "owner password!"})
+	e.owner = c
+	mcpCall := func(tok, body string) int {
+		req, _ := http.NewRequest("POST", e.srv.URL+"/mcp", strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+tok)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+	if code := mcpCall(legacy, `{"jsonrpc":"2.0","id":1,"method":"ping"}`); code != 200 {
+		t.Fatalf("migrated token: %d", code)
+	}
+	if _, err := os.Stat(e.s.LegacyTokensFile + ".migrated"); err != nil {
+		t.Fatal("agent-tokens.json not renamed")
+	}
+	code, b := e.do(t, "POST", "/api/tokens", map[string]any{"kind": "agent", "label": "claude", "role": "developer", "ttl_days": 30})
+	var made struct {
+		Token  string
+		Record tokenView
+	}
+	json.Unmarshal(b, &made)
+	if code != 200 || !strings.HasPrefix(made.Token, "gdk_") || made.Record.Role != identity.Developer {
+		t.Fatalf("token: %d %s", code, b)
+	}
+	if code := mcpCall(made.Token, `{"jsonrpc":"2.0","id":1,"method":"ping"}`); code != 200 {
+		t.Fatalf("new token: %d", code)
+	}
+	// the token never appears in a list again
+	_, b = e.do(t, "GET", "/api/tokens", nil)
+	if strings.Contains(string(b), made.Token) || !strings.Contains(string(b), "claude") {
+		t.Fatalf("list %s", b)
+	}
+	if code, _ := e.do(t, "POST", "/api/tokens/"+made.Record.ID+"/revoke", nil); code != 200 {
+		t.Fatalf("revoke %d", code)
+	}
+	if code := mcpCall(made.Token, `{"jsonrpc":"2.0","id":1,"method":"ping"}`); code != 401 {
+		t.Fatalf("revoked token: %d", code)
+	}
+}
+
+// A forgotten password: an instance admin makes a reset link; it works once.
+func TestPasswordResetLink(t *testing.T) {
+	e := newEnv(t)
+	code, b := e.do(t, "POST", "/api/admin/users", map[string]any{"email": "new@example.com", "name": "New", "org": e.org, "role": "developer"})
+	var made struct{ URL string }
+	json.Unmarshal(b, &made)
+	if code != 200 || !strings.Contains(made.URL, "/#/reset/gdr_") {
+		t.Fatalf("create: %d %s", code, b)
+	}
+	secret := made.URL[strings.LastIndex(made.URL, "/")+1:]
+	if code, b, _ := e.send(t, nil, "POST", "/api/auth/reset", map[string]any{"secret": secret}); code != 200 || !strings.Contains(string(b), "new@example.com") {
+		t.Fatalf("lookup %d %s", code, b)
+	}
+	if code, _, _ := e.send(t, nil, "POST", "/api/auth/reset/use", map[string]any{"secret": secret, "password": "a new password!"}); code != 200 {
+		t.Fatalf("use %d", code)
+	}
+	if code, _, _ := e.send(t, nil, "POST", "/api/auth/reset/use", map[string]any{"secret": secret, "password": "another password"}); code == 200 {
+		t.Fatal("reset link used twice")
+	}
+	if code, _, c := e.send(t, nil, "POST", "/api/auth/login", map[string]any{"email": "new@example.com", "password": "a new password!"}); code != 200 || c == nil {
+		t.Fatalf("login with the new password: %d", code)
 	}
 }
 
@@ -167,7 +531,7 @@ func TestCreateRunScreenshotCloseFromThePanel(t *testing.T) {
 		t.Fatalf("job %+v", done)
 	}
 	sess, _ := e.m.Store.Get(j.Session)
-	if sess.State != store.Ready || sess.Actor.Kind != "human" || sess.Project != filepath.Join(e.projects, "HelloWorld") {
+	if sess.State != store.Ready || sess.Actor.Kind != "human" || sess.Actor.Name != "Owner" || sess.Org != e.org || sess.Project != filepath.Join(e.projects, "HelloWorld") {
 		t.Fatalf("session %+v", sess)
 	}
 	code, b = e.do(t, "GET", "/api/sessions/"+j.Session+"/timeline", nil)
@@ -347,5 +711,66 @@ func TestMCPOverHTTP(t *testing.T) {
 	r, _ = call(sid, `{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"session_close","arguments":{"session":"`+id+`"}}}`)
 	if r["result"].(map[string]any)["isError"] == true {
 		t.Fatalf("close: %v", r)
+	}
+}
+
+// A built app sent from the browser (an .ipa, in two chunks) runs without a build: installed and launched as it is.
+func TestUploadedAppRunsWithoutABuild(t *testing.T) {
+	e := newEnv(t)
+	info, _ := os.ReadFile(filepath.Join("..", "projects", "testdata", "Info.bin.plist"))
+	var zb bytes.Buffer
+	zw := zip.NewWriter(&zb)
+	w, _ := zw.Create("Payload/Hello.app/Info.plist")
+	w.Write(info)
+	zw.Close()
+	data := zb.Bytes()
+	code, b := e.do(t, "POST", "/api/uploads", map[string]any{"name": "Hello.ipa", "size": len(data)})
+	var st struct {
+		URL    string
+		Upload projects.Upload
+	}
+	json.Unmarshal(b, &st)
+	if code != 200 || st.Upload.ID == "" {
+		t.Fatalf("start: %d %s", code, b)
+	}
+	put := func(off int, part []byte) int {
+		req, _ := http.NewRequest("PUT", e.srv.URL+st.URL, bytes.NewReader(part))
+		req.AddCookie(e.owner)
+		req.Header.Set("Origin", e.srv.URL)
+		req.Header.Set("Upload-Offset", strconv.Itoa(off))
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+	if c := put(0, data[:10]); c != 200 {
+		t.Fatalf("chunk 1: %d", c)
+	}
+	if c := put(0, data[10:]); c != 409 { // wrong offset
+		t.Fatalf("wrong offset: %d", c)
+	}
+	if c := put(10, data[10:]); c != 200 {
+		t.Fatalf("chunk 2: %d", c)
+	}
+	// another member cannot use someone else's upload
+	dev := e.member(t, "dev@example.com", identity.Developer)
+	if code, _, _ := e.send(t, dev, "POST", "/api/sessions", map[string]any{"upload": st.Upload.ID}); code != 400 {
+		t.Fatalf("someone else's upload: %d", code)
+	}
+	code, b = e.do(t, "POST", "/api/sessions", map[string]any{"upload": st.Upload.ID, "run": true})
+	var j job
+	json.Unmarshal(b, &j)
+	if code != 202 || e.waitJob(t, j.ID).State != "done" {
+		t.Fatalf("session: %d %s", code, b)
+	}
+	f := e.m.Backends["fake"].(*fake)
+	if f.installed != "/remote/proj/Payload/Hello.app" || f.launch != "dev.graftdeck.hello" {
+		t.Fatalf("installed %q launched %q", f.installed, f.launch)
+	}
+	x, _ := e.m.Store.Get(j.Session)
+	if x.Stats[session.StatPrebuiltBundle] != "dev.graftdeck.hello" {
+		t.Fatalf("stats %+v", x.Stats)
 	}
 }

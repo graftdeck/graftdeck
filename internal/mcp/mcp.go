@@ -4,7 +4,7 @@
 // installation: backends, simulators, Xcode versions, Graftdeck's log and its configuration.
 //
 // Transports: stdio (`graftdeck mcp`, newline-delimited JSON-RPC) and Streamable HTTP at the panel's /mcp (one JSON
-// answer per POST, bearer token = the panel token). Every call is logged with the caller's name.
+// answer per POST; a token or the panel's sign-in). Every call is logged with the caller's name.
 package mcp
 
 import (
@@ -22,6 +22,7 @@ import (
 	"sync"
 	"time"
 
+	"graftdeck/internal/identity"
 	"graftdeck/internal/logx"
 )
 
@@ -63,39 +64,54 @@ func JSON(v any) Content {
 	return Text(string(b))
 }
 
-// Caller is who calls: the MCP client's name (from initialize), the transport, and, for an agent token, its label
-// and scope. Scopes, widest first: owner (the panel token), admin, team, agent (only its own sessions).
+// Caller is who calls: the MCP client's name (from initialize), the transport, and the principal the request was let
+// in as (a user, a token, or this machine) with its organization and role.
 type Caller struct {
 	Client    string
 	Transport string
-	Label     string // the agent token's label ("" for the owner): the name sessions and timelines record
-	Scope     string
+	P         identity.Principal
+	// DefaultOrg owns sessions from before organizations existed.
+	DefaultOrg string
 }
 
-// Name is how the caller appears as an actor: the token's label, else the client's name.
+// Name is how the caller appears as an actor: the token's or user's name, else (this machine) the client's name.
 func (c Caller) Name() string {
-	if c.Label != "" {
-		return c.Label
+	if c.P.Kind == "local" || c.P.Kind == "" {
+		return c.Client
 	}
-	return c.Client
+	return c.P.Name()
 }
 
-var scopeRank = map[string]int{"agent": 0, "team": 1, "admin": 2, "owner": 3}
+// key binds an MCP session id to the rights it was opened with.
+func (c Caller) key() string {
+	return fmt.Sprint(c.P.Kind, "|", c.P.Subject(), "|", c.P.Org, "|", c.P.Role, "|", c.P.InstanceAdmin)
+}
 
-// May is true when the caller's scope reaches the tool's.
+// May is true when the caller's role reaches the tool's: installation tools need an instance admin, Team tools an
+// organization admin, changing tools a developer, read-only tools a viewer.
 func (c Caller) May(t Tool) bool {
-	r := scopeRank[c.Scope]
-	if t.Admin {
-		return r >= scopeRank["admin"]
+	switch {
+	case t.Admin:
+		return c.P.Can(identity.PermInstance)
+	case t.Team:
+		return c.P.Can(identity.PermManage)
+	case !t.ReadOnly:
+		return c.P.Can(identity.PermUse)
 	}
-	if t.Team {
-		return r >= scopeRank["team"]
-	}
-	return true
+	return c.P.Can(identity.PermView)
 }
 
-// AllSessions is true when the caller may act on sessions it did not open.
-func (c Caller) AllSessions() bool { return scopeRank[c.Scope] >= scopeRank["team"] }
+// sessionOrg is the organization a session belongs to (old sessions: the first organization).
+func (c Caller) sessionOrg(org string) string {
+	if org == "" {
+		return c.DefaultOrg
+	}
+	return org
+}
+
+// Sees is true when the caller may see a session; Drives when it may act on it.
+func (c Caller) Sees(org, owner string) bool   { return c.P.CanSession(c.sessionOrg(org), owner, false) }
+func (c Caller) Drives(org, owner string) bool { return c.P.CanSession(c.sessionOrg(org), owner, true) }
 
 // Server dispatches JSON-RPC requests to tools. Tools can be added and refreshed while it runs (device tools come
 // from the backends and are listed lazily).
@@ -120,6 +136,24 @@ func (s *Server) Add(t Tool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.tools[t.Name] = t
+}
+
+// ToolInfo is a tool as a page lists it.
+type ToolInfo struct {
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	ReadOnly    bool   `json:"read_only"`
+	Device      bool   `json:"device"`
+}
+
+// Tools lists the tools a caller may use (what tools/list answers it).
+func (s *Server) Tools(ctx context.Context, c Caller) []ToolInfo {
+	out := []ToolInfo{}
+	for _, t := range s.all(ctx, c) {
+		out = append(out, ToolInfo{Name: t.Name, Description: t.Description, ReadOnly: t.ReadOnly, Device: strings.HasPrefix(t.Description, "[device]")})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out
 }
 
 func (s *Server) all(ctx context.Context, c Caller) []Tool {
@@ -190,15 +224,12 @@ func (s *Server) Handle(ctx context.Context, c *Caller, raw []byte) *response {
 		if p.ClientInfo.Name != "" {
 			c.Client = p.ClientInfo.Name
 		}
-		if c.Scope == "" {
-			c.Scope = "agent"
-		}
 		v := ProtocolVersion
 		if knownVersions[p.ProtocolVersion] {
 			v = p.ProtocolVersion
 		}
 		s.log.Info("agent connected", "event", "mcp.initialize", "client", c.Client, "client_version", p.ClientInfo.Version, "transport", c.Transport,
-			"agent", c.Label, "scope", c.Scope)
+			"agent", c.Name(), "role", string(c.P.Role), "org", c.P.Org)
 		resp.Result = map[string]any{"protocolVersion": v, "capabilities": map[string]any{"tools": map[string]any{"listChanged": false}},
 			"serverInfo": map[string]any{"name": s.Name, "version": s.Version}, "instructions": s.Instructions}
 	case "ping":
@@ -257,16 +288,16 @@ func (s *Server) call(ctx context.Context, c Caller, name string, args map[strin
 
 func (s *Server) logCall(c Caller, name string, start time.Time, err error) {
 	if err != nil {
-		s.log.Warn("tool failed", "event", "mcp.call", "tool", name, "client", c.Client, "agent", c.Label, "scope", c.Scope, "transport", c.Transport, logx.Since(start), "err", err.Error())
+		s.log.Warn("tool failed", "event", "mcp.call", "tool", name, "client", c.Client, "agent", c.Name(), "org", c.P.Org, "transport", c.Transport, logx.Since(start), "err", err.Error())
 		return
 	}
-	s.log.Info("tool", "event", "mcp.call", "tool", name, "client", c.Client, "agent", c.Label, "scope", c.Scope, "transport", c.Transport, logx.Since(start))
+	s.log.Info("tool", "event", "mcp.call", "tool", name, "client", c.Client, "agent", c.Name(), "org", c.P.Org, "transport", c.Transport, logx.Since(start))
 }
 
 // ServeStdio reads one JSON-RPC message per line and writes one answer per line, until r ends. Calls run one at a
 // time in order (an agent's client waits for each answer anyway).
-func (s *Server) ServeStdio(ctx context.Context, r io.Reader, w io.Writer, scope string) error {
-	c := &Caller{Client: "stdio", Transport: "stdio", Scope: scope}
+func (s *Server) ServeStdio(ctx context.Context, r io.Reader, w io.Writer, p identity.Principal, defaultOrg string) error {
+	c := &Caller{Client: "stdio", Transport: "stdio", P: p, DefaultOrg: defaultOrg}
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 1<<20), 32<<20)
 	enc := json.NewEncoder(w)
@@ -313,9 +344,9 @@ func (s *Server) HTTP(who func(*http.Request) Caller) http.Handler {
 		sid := r.Header.Get("Mcp-Session-Id")
 		mu.Lock()
 		c := clients[sid]
-		if c == nil || c.Label != id.Label || c.Scope != id.Scope { // a session id never carries another token's rights
+		if c == nil || c.key() != id.key() { // a session id never carries another principal's rights
 			sid = newSessionID()
-			c = &Caller{Client: "http", Transport: "http", Label: id.Label, Scope: id.Scope}
+			c = &Caller{Client: "http", Transport: "http", P: id.P, DefaultOrg: id.DefaultOrg}
 			clients[sid] = c
 		}
 		mu.Unlock()

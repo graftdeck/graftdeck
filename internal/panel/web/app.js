@@ -1,23 +1,21 @@
 "use strict";
-// Graftdeck control panel. One page, hash routes: #/overview, #/sessions[/<id>[/<tab>]], #/devices, #/agents, #/xcodes,
-// #/backends[/<name>], #/logs, #/settings. Everything comes from /api/* (same origin; the cookie set by ?t= logs in).
+// Graftdeck control panel. One page, hash routes. Signed out: #/login, #/setup, #/invite/<secret>, #/reset/<secret>.
+// Signed in: #/home, #/sessions[/<id>[/<tab>]], #/agents, #/team, #/account, and for the installation's admins
+// #/devices, #/xcodes, #/backends[/<name>], #/users, #/logs, #/settings. Everything comes from /api/* (same origin,
+// the sign-in cookie).
 
 // ---------- helpers ----------
 const $ = (s, el = document) => el.querySelector(s);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;"}[c]));
-const params = new URLSearchParams(location.search);
-if (params.get("t")) { // first visit with the token: it is now a cookie; keep it out of the address bar
-  fetch("/api/info?t=" + encodeURIComponent(params.get("t"))).finally(() => history.replaceState(null, "", location.pathname + location.hash));
-}
+class HTTPError extends Error { constructor(msg, status) { super(msg); this.status = status; } }
 async function api(path, opts = {}) {
   const o = {...opts, headers: {...(opts.headers || {})}};
   if (o.body && typeof o.body !== "string") { o.body = JSON.stringify(o.body); o.headers["Content-Type"] = "application/json"; }
-  const t = params.get("t");
-  const url = t && !document.cookie.includes("graftdeck") ? path + (path.includes("?") ? "&" : "?") + "t=" + encodeURIComponent(t) : path;
-  const r = await fetch(url, o);
+  const r = await fetch(path, o);
   const ct = r.headers.get("content-type") || "";
   const body = ct.includes("json") ? await r.json() : await r.text();
-  if (!r.ok) throw new Error((body && body.error) || (typeof body === "string" ? body : r.statusText) || r.status);
+  if (r.status === 401 && S.me && !path.startsWith("/api/auth/")) { S.me = null; showAuth("login"); }
+  if (!r.ok) throw new HTTPError((body && body.error) || (typeof body === "string" ? body : r.statusText) || r.status, r.status);
   return body;
 }
 function toast(msg, kind = "") {
@@ -35,39 +33,54 @@ const stClass = s => ({ready:"ok", running:"ok", Booted:"ok", done:"ok", prepari
   lost:"bad", failed:"bad", off:"", Shutdown:"", closed:""}[s] ?? "info");
 const pill = (s, extra = "") => `<span class="pill ${stClass(s)}"><span class="dot"></span>${esc(s)}${extra}</span>`;
 const icon = n => ({
+  home:'<path d="M3 11l9-8 9 8"/><path d="M5 10v10h14V10"/><path d="M10 20v-6h4v6"/>',
   overview:'<path d="M3 13h8V3H3zM13 21h8V11h-8zM13 3v6h8V3zM3 21h8v-6H3z"/>',
   sessions:'<rect x="6" y="2" width="12" height="20" rx="3"/><path d="M11 18h2"/>',
   devices:'<rect x="2" y="4" width="13" height="16" rx="2"/><rect x="17" y="8" width="5" height="12" rx="1.5"/>',
-  agents:'<circle cx="12" cy="8" r="4"/><path d="M4 21c1.5-4 4.5-6 8-6s6.5 2 8 6"/>',
+  agents:'<rect x="4" y="7" width="16" height="12" rx="3"/><path d="M12 3v4M9 12h.01M15 12h.01M9 16h6"/>',
+  team:'<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c1-3.5 3.5-5.5 6.5-5.5s5.5 2 6.5 5.5"/><circle cx="17" cy="9" r="2.5"/><path d="M16 14.5c2.6 0 4.6 1.8 5.5 4.5"/>',
+  users:'<circle cx="12" cy="8" r="4"/><path d="M4 21c1.5-4 4.5-6 8-6s6.5 2 8 6"/>',
   xcodes:'<path d="M14 3l7 7-11 11H3v-7z"/><path d="M12 5l7 7"/>',
   backends:'<rect x="3" y="3" width="18" height="7" rx="2"/><rect x="3" y="14" width="18" height="7" rx="2"/><path d="M7 6.5h.01M7 17.5h.01"/>',
   logs:'<path d="M4 5h16M4 10h16M4 15h10M4 20h7"/>',
   settings:'<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>',
   play:'<path d="M7 4v16l13-8z"/>', camera:'<path d="M3 7h4l2-3h6l2 3h4v13H3z"/><circle cx="12" cy="13" r="4"/>',
   rec:'<circle cx="12" cy="12" r="7"/>', stop:'<rect x="6" y="6" width="12" height="12" rx="2"/>', x:'<path d="M6 6l12 12M18 6L6 18"/>',
-  ext:'<path d="M14 4h6v6M20 4l-9 9M18 14v6H4V6h6"/>', plus:'<path d="M12 5v14M5 12h14"/>', refresh:'<path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/>'
+  ext:'<path d="M14 4h6v6M20 4l-9 9M18 14v6H4V6h6"/>', plus:'<path d="M12 5v14M5 12h14"/>', refresh:'<path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/>',
+  phone:'<rect x="7" y="2" width="10" height="20" rx="2.5"/><path d="M11 18h2"/>', upload:'<path d="M12 16V4M7 9l5-5 5 5"/><path d="M4 16v4h16v-4"/>',
+  copy:'<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a1 1 0 0 1 1-1h10"/>', out:'<path d="M15 4h4v16h-4M10 8l-4 4 4 4M6 12h10"/>'
 }[n] || "");
-const svg = n => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${icon(n)}</svg>`;
+const svg = n => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${icon(n)}</svg>`;
+// copyable shows a value with a copy button (tokens, links, commands)
+const copyable = (v, pre = false) => `<div class="copy">${pre ? `<pre>${esc(v)}</pre>` : `<code>${esc(v)}</code>`}<button class="btn ghost" data-copy="${esc(v)}" title="copy">${svg("copy")}</button></div>`;
+document.addEventListener("click", e => {
+  const b = e.target.closest("[data-copy]"); if (!b) return;
+  navigator.clipboard?.writeText(b.dataset.copy).then(() => toast("Copied", "ok"), () => toast("Copy failed: select and copy by hand", "bad"));
+});
 
 // ---------- state ----------
-const S = {info: null, timers: [], es: null, route: [], sessionsTab: "live"};
-// every runs fn now and every ms; a failure shows in the top bar (the panel stopped, the token changed) instead of
-// piling up in the console, and clears on the next success
+const S = {info: null, me: null, timers: [], es: null, route: [], sessionsTab: "live"};
+const can = p => !!(S.me && (S.me.perms || []).includes(p));
 function every(ms, fn) {
   const safe = async () => { try { await fn(); conn(null); } catch (e) { conn(e); } };
   safe(); S.timers.push(setInterval(safe, ms));
 }
 function conn(e) {
   const el = $("#conn"); if (!el) return;
-  if (!e) { el.style.display = "none"; return; }
+  if (!e || e.status === 403) { el.style.display = "none"; return; }
   const m = String(e.message || e);
-  el.textContent = m.startsWith("unauthorized") ? "signed out: open the panel's link (with ?t=) again" : /fetch|network|refused/i.test(m) ? "Graftdeck is not answering" : m.slice(0, 120);
+  el.textContent = /fetch|network|refused/i.test(m) ? "Graftdeck is not answering" : m.slice(0, 120);
   el.style.display = "";
 }
-// the page's refresh interval comes from the configuration (panel.refresh)
 const R = () => Math.max(1000, (S.info && S.info.refresh_ms) || 5000);
 function clearPage() { S.timers.forEach(clearInterval); S.timers = []; if (S.es) { S.es.close(); S.es = null; } }
-const PAGES = [["overview","Overview"],["sessions","Sessions"],["devices","Simulators"],["agents","Agents"],["xcodes","Xcode"],["backends","Backends"],["logs","Logs"],["settings","Settings"]];
+// The menu: everyone sees what their role allows; the installation's admins also see the Installation section.
+const NAV = [
+  ["home", "Home", "view"], ["sessions", "Sessions", "view"], ["agents", "AI agents", "view"], ["team", "Team", "view"],
+  ["-", "Installation", "instance"],
+  ["backends", "Engines", "instance"], ["devices", "Simulators", "instance"], ["xcodes", "Xcode", "instance"],
+  ["users", "Users & organizations", "instance"], ["logs", "Logs", "instance"], ["settings", "Settings", "instance"]];
+const PAGES = Object.fromEntries(NAV.filter(n => n[0] !== "-").map(n => [n[0], n[1]]).concat([["account", "Your account"]]));
 
 // ---------- theme ----------
 (function theme() {
@@ -80,23 +93,92 @@ const PAGES = [["overview","Overview"],["sessions","Sessions"],["devices","Simul
   };
 })();
 
-// ---------- chrome: nav, host meters, backend dots ----------
-function renderNav() {
-  const cur = S.route[0] || "overview";
-  const live = S.info?.counts?.live ?? "";
-  $("#nav").innerHTML = PAGES.map(([k, l]) => `<a href="#/${k}" class="${k === cur ? "on" : ""}">${svg(k)}${l}${k === "sessions" && live !== "" ? `<span class="cnt">${live}</span>` : ""}</a>`).join("");
+// ---------- signing in ----------
+function authCard(title, sub, body) {
+  $("#auth").innerHTML = `<div class="auth-card card"><div class="brand"><div class="logo">G</div><div><b>${esc(S.name || "Graftdeck")}</b><small>iOS simulators for people and AI agents</small></div></div>
+    <h1>${esc(title)}</h1>${sub ? `<div class="hint" style="margin-bottom:14px">${sub}</div>` : ""}<form id="af" autocomplete="on">${body}<div id="aMsg" class="hint bad-text" role="alert"></div></form></div>`;
 }
+const field = (id, label, type = "text", attrs = "") => `<label class="f">${esc(label)}<input id="${id}" type="${type}" ${attrs}></label>`;
+function authErr(e) { $("#aMsg").textContent = e.message || e; }
+function showAuth(kind, arg) {
+  clearPage();
+  $(".app").hidden = true; $("#auth").hidden = false;
+  if (kind === "setup") {
+    authCard("Create the owner account", `First visit of this installation. The setup code is in <code>panel.token</code> in Graftdeck's home folder on the machine it runs on (the installer printed it too).`,
+      field("aCode", "Setup code", "password", 'autocomplete="off" required') + field("aName", "Your name", "text", 'autocomplete="name"') +
+      field("aEmail", "E-mail", "email", 'autocomplete="email" required') + field("aPw", "Password (at least 10 characters)", "password", 'autocomplete="new-password" minlength="10" required') +
+      field("aOrg", "Team or organization name", "text", 'placeholder="My team"') + `<button class="btn primary wide" type="submit">Create account</button>`);
+    const code = new URLSearchParams(location.search).get("setup"); if (code) $("#aCode").value = code;
+    $("#af").onsubmit = async e => { e.preventDefault(); try {
+      await api("/api/auth/setup", {method: "POST", body: {code: $("#aCode").value.trim(), name: $("#aName").value, email: $("#aEmail").value, password: $("#aPw").value, org: $("#aOrg").value}});
+      history.replaceState(null, "", location.pathname + "#/home"); boot(); } catch (x) { authErr(x); } };
+  } else if (kind === "invite") {
+    authCard("You are invited", "", `<div id="invInfo" class="empty"><span class="spin"></span></div>`);
+    (async () => {
+      let r; try { r = await api("/api/auth/invite", {method: "POST", body: {secret: arg}}); } catch (x) { $("#invInfo").innerHTML = `<div class="bad-text">${esc(x.message)}</div><a class="btn" href="#/login">Sign in</a>`; return; }
+      const i = r.invite;
+      const head = `<div class="hint" style="margin-bottom:12px"><b>${esc(i.by)}</b> invites you to <b>${esc(i.org_name)}</b> as <b>${esc(i.role)}</b>. The invitation expires ${dt(i.expires)}.</div>`;
+      if (r.signed_in) {
+        $("#invInfo").outerHTML = head + `<div class="hint">You are signed in as ${esc(r.you)}.</div><button class="btn primary wide" type="submit">Join ${esc(i.org_name)}</button>`;
+      } else {
+        $("#invInfo").outerHTML = head + field("aName", "Your name", "text", 'autocomplete="name"') +
+          field("aEmail", "E-mail", "email", `autocomplete="email" required ${i.email ? `value="${esc(i.email)}" readonly` : ""}`) +
+          field("aPw", "Choose a password (at least 10 characters)", "password", 'autocomplete="new-password" minlength="10" required') +
+          `<button class="btn primary wide" type="submit">Create account and join</button><div class="hint" style="margin-top:10px">Already have an account here? <a href="#/login?next=invite/${esc(arg)}">Sign in first</a>, then open the link again.</div>`;
+      }
+      $("#af").onsubmit = async e => { e.preventDefault(); try {
+        const b = {secret: arg}; if (!r.signed_in) Object.assign(b, {name: $("#aName").value, email: $("#aEmail").value, password: $("#aPw").value});
+        await api("/api/auth/invite/accept", {method: "POST", body: b}); toast("Welcome to " + i.org_name, "ok");
+        history.replaceState(null, "", location.pathname + "#/home"); boot(); } catch (x) { authErr(x); } };
+    })();
+  } else if (kind === "reset") {
+    authCard("Set a new password", "", `<div id="rsInfo" class="empty"><span class="spin"></span></div>`);
+    (async () => {
+      let r; try { r = await api("/api/auth/reset", {method: "POST", body: {secret: arg}}); } catch (x) { $("#rsInfo").innerHTML = `<div class="bad-text">${esc(x.message)}</div>`; return; }
+      $("#rsInfo").outerHTML = `<div class="hint" style="margin-bottom:12px">For <b>${esc(r.email)}</b>. Every browser signed in to this account is signed out.</div>` +
+        field("aPw", "New password (at least 10 characters)", "password", 'autocomplete="new-password" minlength="10" required') + `<button class="btn primary wide" type="submit">Set password</button>`;
+      $("#af").onsubmit = async e => { e.preventDefault(); try {
+        await api("/api/auth/reset/use", {method: "POST", body: {secret: arg, password: $("#aPw").value}}); toast("Password set: sign in", "ok"); location.hash = "#/login"; } catch (x) { authErr(x); } };
+    })();
+  } else {
+    authCard("Sign in", "", field("aEmail", "E-mail", "email", 'autocomplete="username" required autofocus') + field("aPw", "Password", "password", 'autocomplete="current-password" required') +
+      `<button class="btn primary wide" type="submit">Sign in</button><div class="hint" style="margin-top:12px">Forgot your password? Ask an admin of this installation for a reset link (Users page), or run <code>graftdeck users reset you@example.com</code> on its machine.</div>`);
+    $("#af").onsubmit = async e => { e.preventDefault(); try {
+      await api("/api/auth/login", {method: "POST", body: {email: $("#aEmail").value, password: $("#aPw").value}});
+      const next = new URLSearchParams(location.hash.split("?")[1] || "").get("next");
+      location.hash = next ? "#/" + next : "#/home"; boot(); } catch (x) { authErr(x); } };
+  }
+}
+
+// ---------- chrome: nav, organization, account, meters ----------
+function renderNav() {
+  const cur = S.route[0] || "home";
+  const live = S.info?.counts?.live ?? "";
+  $("#nav").innerHTML = NAV.filter(([k, , p]) => can(p)).map(([k, l]) => k === "-" ? `<div class="navhead">${esc(l)}</div>` :
+    `<a href="#/${k}" class="${k === cur ? "on" : ""}">${svg(k)}${esc(l)}${k === "sessions" && live !== "" && live > 0 ? `<span class="cnt">${live}</span>` : ""}</a>`).join("");
+}
+function renderAccount() {
+  const me = S.me; if (!me) return;
+  const orgs = me.orgs || [];
+  $("#orgSel").innerHTML = orgs.length > 1 || me.instance_admin ? `<select id="orgPick" title="organization" aria-label="organization">${orgs.map(o => `<option value="${esc(o.id)}" ${o.id === me.org?.id ? "selected" : ""}>${esc(o.name)}</option>`).join("")}
+      ${me.org && !orgs.some(o => o.id === me.org.id) ? `<option value="${esc(me.org.id)}" selected>${esc(me.org.name)} (as admin)</option>` : ""}</select>` : `<span class="orgname">${esc(me.org?.name || "")}</span>`;
+  const pick = $("#orgPick"); if (pick) pick.onchange = async () => { try { await api("/api/me/org", {method: "POST", body: {org: pick.value}}); await loadMe(); route(); } catch (e) { toast(e.message, "bad"); } };
+  $("#userBtn").innerHTML = `<span class="avatar">${esc((me.user?.name || me.user?.email || "?")[0].toUpperCase())}</span><span class="uname">${esc(me.user?.name || me.user?.email || me.name)}</span><span class="chip">${esc(me.role || "")}</span>`;
+}
+$("#userBtn").onclick = () => { location.hash = "#/account"; };
 function meter(el, label, pct, text) {
   el.innerHTML = `${label} <span class="bar"><i style="width:${Math.max(0, Math.min(100, pct || 0)).toFixed(0)}%"></i></span> ${text}`;
 }
 async function refreshInfo() {
+  if (!S.me) return;
   try {
-    conn(null);
     S.info = await api("/api/info");
     const i = S.info;
-    $("#brandName").textContent = i.name; $("#logo").textContent = (i.name || "a")[0];
-    $("#brandVer").textContent = "v" + i.version; document.title = i.name + " · " + (PAGES.find(p => p[0] === (S.route[0] || "overview"))?.[1] || "");
-    if (i.host) {
+    $("#brandName").textContent = i.name; $("#logo").textContent = (i.name || "G")[0];
+    $("#brandVer").textContent = "v" + i.version; document.title = i.name + " · " + (PAGES[S.route[0] || "home"] || "");
+    const admin = can("instance");
+    ["#mCPU", "#mMEM", "#mDISK"].forEach(s => $(s).hidden = !admin);
+    if (i.host && admin) {
       const h = i.host;
       meter($("#mCPU"), "CPU", h.cpu_pct, h.cpu_pct.toFixed(0) + "%");
       meter($("#mMEM"), "RAM", h.mem_total_mb ? 100 * h.mem_used_mb / h.mem_total_mb : 0, mb(h.mem_used_mb) + "/" + mb(h.mem_total_mb));
@@ -110,111 +192,179 @@ async function refreshInfo() {
   } catch (e) { conn(e); }
 }
 setTimeout(function tick() { refreshInfo().finally(() => setTimeout(tick, R())); }, 5000);
+$("#signOut").onclick = async () => { try { await api("/api/auth/logout", {method: "POST"}); } catch (e) {} S.me = null; location.hash = "#/login"; showAuth("login"); };
 
 // ---------- router ----------
+async function loadMe() { S.me = await api("/api/me"); renderAccount(); }
 function route() {
   clearPage();
-  S.route = (location.hash.replace(/^#\/?/, "") || "overview").split("/").map(decodeURIComponent);
+  const h = location.hash.replace(/^#\/?/, "");
+  const [path] = h.split("?");
+  S.route = (path || "home").split("/").map(decodeURIComponent);
   const p = S.route[0];
-  const title = PAGES.find(x => x[0] === p)?.[1] || "Overview";
-  $("#title").textContent = title; $("#subtitle").textContent = "";
+  if (["invite", "reset", "setup", "login"].includes(p)) { if (p === "invite" || p === "reset") return showAuth(p, S.route[1]); if (S.me) { location.hash = "#/home"; return; } return showAuth(p); }
+  if (!S.me) return boot();
+  $(".app").hidden = false; $("#auth").hidden = true;
+  const pages = {home: pageHome, sessions: pageSessions, agents: pageAgents, team: pageTeam, account: pageAccount,
+    devices: pageDevices, xcodes: pageXcodes, backends: pageBackends, users: pageUsers, logs: pageLogs, settings: pageSettings};
+  const need = (NAV.find(n => n[0] === p) || [])[2];
+  const fn = pages[p] && (!need || can(need)) ? pages[p] : pageHome;
+  $("#title").textContent = PAGES[fn === pageHome ? "home" : p] || "Home"; $("#subtitle").textContent = "";
   renderNav();
-  ({overview: pageOverview, sessions: pageSessions, devices: pageDevices, agents: pageAgents, xcodes: pageXcodes,
-    backends: pageBackends, logs: pageLogs, settings: pageSettings}[p] || pageOverview)();
+  fn();
 }
 addEventListener("hashchange", route);
-refreshInfo().then(route);
+async function boot() {
+  const r0 = (location.hash.replace(/^#\/?/, "").split("/")[0] || "").split("?")[0];
+  if (r0 === "invite" || r0 === "reset") { try { S.me = await api("/api/me"); renderAccount(); } catch (e) { S.me = null; } return route(); }
+  let st; try { st = await api("/api/auth/state"); } catch (e) { $("#auth").hidden = false; $("#auth").innerHTML = `<div class="auth-card card"><h1>Graftdeck is not answering</h1><div class="hint">${esc(e.message)}</div></div>`; return; }
+  S.name = st.name;
+  if (st.setup_needed) return showAuth("setup");
+  if (!st.signed_in) return showAuth("login");
+  try { await loadMe(); } catch (e) { return showAuth("login"); }
+  await refreshInfo();
+  if (!location.hash || ["#/login", "#/setup", "#/"].includes(location.hash.split("?")[0])) history.replaceState(null, "", location.pathname + "#/home");
+  route();
+}
+boot();
 
-// ---------- overview ----------
-function pageOverview() {
-  $("#subtitle").textContent = "everything this installation runs";
-  const pg = $("#page");
-  pg.innerHTML = `<div class="grid g4" id="ovStats"></div>
-    <div class="grid g2"><div class="card" id="ovBackends"><h2>Backends</h2></div><div class="card" id="ovHost"><h2>This machine</h2></div></div>
-    <div class="grid g2"><div class="card" id="ovSessions"><h2>Live sessions<span class="sp"></span><button class="btn primary" id="ovNew">${svg("plus")}New session</button></h2></div>
-    <div class="card" id="ovJobs"><h2>Recent actions</h2></div></div>`;
-  $("#ovNew").onclick = newSessionDialog;
+// ---------- home ----------
+function pageHome() {
+  const me = S.me, first = (me.user?.name || "").split(" ")[0];
+  $("#subtitle").textContent = me.org ? me.org.name : "";
+  $("#page").innerHTML = `<div class="hero"><div><h2 class="hello">${first ? "Hi " + esc(first) + "." : "Welcome."}</h2>
+      <div class="hint">Run an iOS app on a simulator, watch it live, and let AI agents do the same: everything they do is recorded.</div></div></div>
+    ${can("use") ? `<div class="grid g2 actions">
+      <button class="action" id="hRun">${svg("play")}<span><b>Run an app</b><small>Pick the app, a device and an iOS version. It builds, installs and opens; you get the live screen.</small></span></button>
+      <button class="action" id="hSim">${svg("phone")}<span><b>Open a simulator</b><small>An empty device with its live screen: install from a link, try the system, hand it to an agent.</small></span></button></div>`
+      : `<div class="card"><div class="hint">You are a <b>viewer</b> in ${esc(me.org?.name || "this organization")}: you can watch sessions and their history. Ask an admin for the developer role to run apps.</div></div>`}
+    <div id="hSetup"></div>
+    <div class="grid g2"><div class="card" id="hMine"><h2>Your sessions</h2></div><div class="card" id="hTeam"><h2>Team's live sessions</h2></div></div>`;
+  if ($("#hRun")) { $("#hRun").onclick = () => runDialog(true); $("#hSim").onclick = () => runDialog(false); }
+  const row = s => `<tr class="click" onclick="location.hash='#/sessions/${esc(s.id)}'"><td>${pill(s.state)}</td><td class="nw"><b>${esc(s.device)}</b><div class="hint">${esc(s.project ? s.project.split("/").pop() : "no app")}</div></td>
+    <td class="nw">${esc(s.actor.kind === "agent" ? "🤖 " : "")}${esc(s.actor.name)}</td><td class="muted small nw">${ago(s.created)}</td></tr>`;
   every(R(), async () => {
-    const i = S.info || await api("/api/info");
-    const [live, devs, ag] = await Promise.all([api("/api/sessions?live=1"), api("/api/devices").catch(() => []), api("/api/agents").catch(() => ({}))]);
-    const running = devs.flatMap(b => b.devices || []).filter(d => d.device.running).length;
-    const total = devs.flatMap(b => b.devices || []).length;
-    const hour = (ag.calls || []).filter(c => Date.now() - new Date(c.ts) < 3600e3).length;
-    $("#ovStats").innerHTML = [
-      [live.length, "live sessions", `${i.counts?.lost || 0} lost · ${i.counts?.total || 0} in history`],
-      [`${running}/${total}`, "simulators running", "across " + (i.backends || []).length + " backend(s)"],
-      [(ag.agents || []).length, "agents seen", hour + " device tool calls in the last hour"],
-      [(i.backends || []).filter(b => !(b.health || {}).error).length + "/" + (i.backends || []).length, "backends healthy", (i.backends || []).map(b => b.name).join(", ")],
-    ].map(([v, l, s]) => `<div class="card stat"><div class="v">${esc(v)}</div><div class="l">${esc(l)}</div><div class="hint">${esc(s)}</div></div>`).join("");
-    $("#ovBackends").innerHTML = `<h2>Backends</h2>` + (i.backends || []).map(b => {
-      const h = b.health || {}; const v = h.value || {};
-      const st = h.error ? pill("error") : h.checking && !h.checked ? pill("checking") : pill("ready");
-      const caps = Object.entries(b.caps || {}).filter(([k, on]) => on).map(([k]) => `<span class="chip">${esc(k.replace("_", " "))}</span>`).join(" ");
-      return `<div style="padding:10px 0;border-bottom:1px solid var(--line)"><div class="row"><b><a href="#/backends/${esc(b.name)}">${esc(b.name)}</a></b>${b.default ? '<span class="chip">default</span>' : ""}<span class="sp" style="flex:1"></span>${st}</div>
-        <div class="hint" style="margin:6px 0">${esc(h.error || Object.entries(v).map(([k, x]) => k + ": " + x).join(" · "))}</div><div class="row">${caps}</div></div>`;
-    }).join("");
-    const h = i.host || {};
-    $("#ovHost").innerHTML = `<h2>This machine</h2><div class="bars">
-      <div class="barrow"><span>CPU</span><span class="bar"><i style="width:${(h.cpu_pct || 0).toFixed(0)}%"></i></span><span class="mono">${(h.cpu_pct || 0).toFixed(0)}% of ${h.cpus} · load ${(h.load1 || 0).toFixed(1)}</span></div>
-      <div class="barrow"><span>Memory</span><span class="bar"><i style="width:${h.mem_total_mb ? (100 * h.mem_used_mb / h.mem_total_mb).toFixed(0) : 0}%"></i></span><span class="mono">${mb(h.mem_used_mb)} / ${mb(h.mem_total_mb)}</span></div>
-      <div class="barrow"><span>Disk</span><span class="bar"><i style="width:${h.disk_total_gb ? (100 * (1 - h.disk_free_gb / h.disk_total_gb)).toFixed(0) : 0}%"></i></span><span class="mono">${(h.disk_free_gb || 0).toFixed(0)} GB free</span></div></div>
-      <div class="kv" style="margin-top:14px">${Object.entries(i.extra || {}).map(([k, v]) => `<div>${esc(k)}</div><div class="mono">${esc(v)}</div>`).join("")}</div>`;
-    $("#ovSessions").innerHTML = `<h2>Live sessions<span class="sp"></span><button class="btn primary" id="ovNew2">${svg("plus")}New session</button></h2>` +
-      (live.length ? `<table><tr><th>Session</th><th>State</th><th>Backend</th><th>Device</th><th>Opened by</th><th></th></tr>${live.map(s =>
-        `<tr class="click" onclick="location.hash='#/sessions/${s.id}'"><td class="mono">${esc(s.id)}</td><td>${pill(s.state)}</td><td>${esc(s.backend)}</td><td class="nw">${esc(s.device)}</td><td class="nw">${esc(s.actor.kind + ":" + s.actor.name)}</td><td class="muted small nw">${ago(s.created)}</td></tr>`).join("")}</table>`
-        : `<div class="empty">No live session. Open one here, or let an agent open one through MCP.</div>`);
-    $("#ovNew2").onclick = newSessionDialog;
-    const jobs = i.jobs || [];
-    $("#ovJobs").innerHTML = `<h2>Recent actions</h2>` + (jobs.length ? `<table>${jobs.slice(0, 10).map(j =>
-      `<tr><td>${pill(j.state)}</td><td>${esc(j.title)}${j.error ? `<div class="hint" style="color:var(--bad)">${esc(j.error)}</div>` : ""}</td><td class="mono small">${j.session_id ? `<a href="#/sessions/${esc(j.session_id)}">${esc(j.session_id)}</a>` : ""}</td><td class="muted small">${ago(j.started)}</td></tr>`).join("")}</table>`
-      : `<div class="empty">Actions started from this panel show here.</div>`);
+    const all = await api("/api/sessions?live=1");
+    const mine = all.filter(s => s.mine), others = all.filter(s => !s.mine);
+    $("#hMine").innerHTML = `<h2>Your sessions</h2>` + (mine.length ? `<table>${mine.map(row).join("")}</table>` : `<div class="empty">No live session of yours.${can("use") ? " Run an app or open a simulator above." : ""}</div>`);
+    $("#hTeam").innerHTML = `<h2>Team's live sessions</h2>` + (others.length ? `<table>${others.map(row).join("")}</table>` : `<div class="empty">Nobody else has a live session. Agents' sessions show here too.</div>`);
+    if (can("instance")) setupChecklist();
   });
 }
 
-// ---------- new session ----------
-async function newSessionDialog() {
-  let o = await api("/api/options");
-  // device models are read from each backend in the background: ask again briefly while they are still coming
-  for (let i = 0; i < 6 && o.backends.some(b => b.models_checking && !(b.models || []).length); i++) { await new Promise(r => setTimeout(r, 1500)); o = await api("/api/options"); }
+// The installation's first steps, for its admins, until each is done.
+async function setupChecklist() {
+  const el = $("#hSetup"); if (!el) return;
+  let tok = {agent: [], personal: []}, org = {members: []}, hist = [];
+  try { [tok, org, hist] = await Promise.all([api("/api/tokens"), api("/api/org"), api("/api/sessions")]); } catch (e) {}
+  const bs = S.info?.backends || [];
+  const steps = [
+    [bs.some(b => !(b.health || {}).error), "An engine is ready", bs.length ? bs.map(b => b.name + ((b.health || {}).error ? " (not answering)" : "")).join(", ") : "none configured", "#/backends"],
+    [hist.length > 0, "Run a first app", "Run an app above: it opens a simulator and shows its live screen.", "#/home"],
+    [tok.agent.length + tok.personal.length > 0, "Connect an AI agent", "One command for Claude Code, Codex, Gemini CLI or any MCP client.", "#/agents"],
+    [(org.members || []).length > 1, "Invite your team", "Send a link; they choose their own password.", "#/team"]];
+  if (steps.every(s => s[0])) { el.innerHTML = ""; return; }
+  el.innerHTML = `<div class="card"><h2>Getting started<span class="sp"></span><span class="muted small">${steps.filter(s => s[0]).length} of ${steps.length}</span></h2>
+    <div class="steps">${steps.map(([ok, t, d, href]) => `<a class="step ${ok ? "done" : ""}" href="${href}"><span class="tick">${ok ? "✓" : ""}</span><span><b>${esc(t)}</b><small>${esc(d)}</small></span></a>`).join("")}</div></div>`;
+}
+
+// ---------- run an app / open a simulator ----------
+async function runDialog(withApp) {
   const m = document.createElement("div"); m.className = "modal";
-  const models = b => (o.backends.find(x => x.name === b) || {}).models || [];
-  m.innerHTML = `<div class="card"><h2>New session</h2>
-    <label class="f">Backend<select id="nsB">${o.backends.map(b => `<option ${b.default ? "selected" : ""}>${esc(b.name)}</option>`).join("")}</select></label>
-    <label class="f">Device<select id="nsD"></select></label>
-    <label class="f">Project (a folder in ${esc(o.projects_dir)})<select id="nsP"><option value="">— none: an empty simulator —</option>${o.projects.map(p => `<option>${esc(p)}</option>`).join("")}</select></label>
-    <label class="row small"><input type="checkbox" id="nsR" checked> build and run the project once the device is up</label>
-    <div class="hint">A cold device takes minutes to boot. The session shows up at once; its timeline follows the boot.</div>
-    <div class="row" style="justify-content:flex-end"><button class="btn ghost" id="nsC">Cancel</button><button class="btn primary" id="nsO">Open</button></div></div>`;
+  m.innerHTML = `<div class="card" role="dialog" aria-modal="true" aria-labelledby="rdT"><h2 id="rdT">${withApp ? "Run an app" : "Open a simulator"}</h2><div class="empty"><span class="spin"></span> reading the engines…</div></div>`;
   document.body.appendChild(m);
-  const fill = () => { const ms = models($("#nsB", m).value); $("#nsD", m).innerHTML = (ms.length ? ms : [o.default_device]).map(d => `<option ${d === o.default_device ? "selected" : ""}>${esc(d)}</option>`).join(""); };
-  fill(); $("#nsB", m).onchange = fill;
-  $("#nsC", m).onclick = () => m.remove();
   m.onclick = e => { if (e.target === m) m.remove(); };
-  $("#nsO", m).onclick = async () => {
-    try {
-      const j = await api("/api/sessions", {method: "POST", body: {backend: $("#nsB", m).value, device: $("#nsD", m).value, project: $("#nsP", m).value, run: $("#nsR", m).checked}});
-      m.remove(); toast("Opening " + $("#nsD", m).value + "…", "ok"); location.hash = "#/sessions/" + j.session_id;
-    } catch (e) { toast(e.message, "bad"); }
+  let o;
+  try {
+    o = await api("/api/options");
+    for (let i = 0; i < 6 && o.backends.some(b => b.models_checking && !(b.models || []).length); i++) { await new Promise(r => setTimeout(r, 1500)); o = await api("/api/options"); }
+  } catch (e) { m.querySelector(".card").innerHTML = `<h2>Cannot start</h2><div class="hint bad-text">${esc(e.message)}</div>`; return; }
+  const models = b => (o.backends.find(x => x.name === b) || {}).models || [];
+  const runtimes = b => (o.backends.find(x => x.name === b) || {}).runtimes || [];
+  const multi = o.backends.length > 1;
+  m.querySelector(".card").innerHTML = `<h2>${withApp ? "Run an app" : "Open a simulator"}</h2>
+    ${withApp ? `<div class="srcs" role="radiogroup" aria-label="Where the app comes from">${(o.sources || [{id: "server", label: "A project on the server"}]).map((s, i) =>
+      `<label class="src"><input type="radio" name="src" value="${esc(s.id)}" ${i === 0 ? "checked" : ""}><span><b>${esc(s.label)}</b><small>${esc(s.hint || "")}</small></span></label>`).join("")}</div>
+      <div id="srcBox"></div>` : ""}
+    <div class="grid g2">
+      <label class="f">Device<select id="rdD"></select></label>
+      <label class="f">iOS version<select id="rdV"></select></label></div>
+    ${multi ? `<label class="f">Engine<select id="rdB">${o.backends.map(b => `<option ${b.default ? "selected" : ""}>${esc(b.name)}</option>`).join("")}</select></label>` : ""}
+    <div class="hint">A device that was off takes a few minutes to start; the session shows up at once and follows it.</div>
+    <div class="row" style="justify-content:flex-end;margin-top:12px"><button class="btn ghost" id="rdC">Cancel</button><button class="btn primary" id="rdO">${svg(withApp ? "play" : "phone")}${withApp ? "Run" : "Open"}</button></div>`;
+  const be = () => multi ? $("#rdB", m).value : o.backends[0]?.name;
+  const fill = () => {
+    const ms = models(be()); $("#rdD", m).innerHTML = (ms.length ? ms : [o.default_device]).map(d => `<option ${d === o.default_device ? "selected" : ""}>${esc(d)}</option>`).join("");
+    const rs = runtimes(be()); $("#rdV", m).innerHTML = rs.length ? rs.map((r, i) => `<option value="${esc(r.build || "")}" ${i === 0 ? "selected" : ""}>${esc(r.name)}${r.build ? " (" + esc(r.build) + ")" : ""}</option>`).join("") : `<option value="">${esc((o.backends.find(x => x.name === be()) || {}).runtime_note || "the engine's newest")}</option>`;
   };
+  fill(); if (multi) $("#rdB", m).onchange = fill;
+  const drawSrc = () => {
+    if (!withApp) return;
+    const src = m.querySelector("input[name=src]:checked").value;
+    const box = $("#srcBox", m);
+    if (src === "server") box.innerHTML = o.projects.length ? `<label class="f">Project<select id="rdP">${o.projects.map(p => `<option>${esc(p)}</option>`).join("")}</select></label>`
+      : `<div class="hint">No project on the server yet${can("instance") ? ` (folder <code>${esc(o.projects_dir)}</code>)` : ""}. Upload one instead.</div>`;
+    else if (src === "upload") box.innerHTML = `<label class="f">Your app: a project folder as .zip, or a built .app (zipped) or .ipa<input type="file" id="rdF" accept=".zip,.ipa,.tar,.tgz,.gz"></label><div id="rdProg" class="hint"></div>`;
+    else if (src === "git") box.innerHTML = `<label class="f">Git repository (https)<input type="url" id="rdG" placeholder="https://github.com/you/app.git"></label><label class="f">Branch or tag (optional)<input type="text" id="rdGB" placeholder="main"></label>`;
+  };
+  m.querySelectorAll("input[name=src]").forEach(r => r.onchange = drawSrc); drawSrc();
+  $("#rdC", m).onclick = () => m.remove();
+  $("#rdO", m).onclick = async () => {
+    const btn = $("#rdO", m); btn.disabled = true;
+    try {
+      const body = {backend: be(), device: $("#rdD", m).value, runtime: $("#rdV", m).value, run: withApp};
+      if (withApp) {
+        const src = m.querySelector("input[name=src]:checked").value;
+        if (src === "server") { if (!$("#rdP", m)) throw new Error("pick a project"); body.project = $("#rdP", m).value; }
+        if (src === "upload") { const f = $("#rdF", m).files[0]; if (!f) throw new Error("choose a file"); body.upload = await uploadFile(f, $("#rdProg", m)); }
+        if (src === "git") { body.git = $("#rdG", m).value.trim(); body.git_ref = $("#rdGB", m).value.trim(); if (!body.git) throw new Error("enter the repository's address"); }
+      }
+      const j = await api("/api/sessions", {method: "POST", body});
+      m.remove(); toast((withApp ? "Starting " : "Opening ") + body.device + "…", "ok"); location.hash = "#/sessions/" + j.session_id;
+    } catch (e) { toast(e.message, "bad"); btn.disabled = false; }
+  };
+}
+
+// uploadFile sends a file in chunks; a chunk that fails is retried from where the server says it stopped.
+async function uploadFile(f, prog) {
+  const st = await api("/api/uploads", {method: "POST", body: {name: f.name, size: f.size}});
+  const url = st.url, chunk = st.chunk || (8 << 20);
+  let off = 0, tries = 0;
+  while (off < f.size) {
+    const end = Math.min(f.size, off + Math.min(chunk, 16 << 20));
+    try {
+      const r = await fetch(url, {method: "PUT", headers: {"Upload-Offset": String(off), "Content-Type": "application/octet-stream"}, body: f.slice(off, end)});
+      const nxt = r.headers.get("Upload-Offset");
+      if (!r.ok && r.status !== 409) throw new Error((await r.json().catch(() => ({}))).error || r.statusText);
+      off = nxt != null ? +nxt : end; tries = 0;
+    } catch (e) {
+      if (++tries > 5) throw e;
+      await new Promise(r => setTimeout(r, 1000 * tries));
+      try { off = (await api(url)).received; } catch (x) {}
+    }
+    if (prog) prog.textContent = `uploading ${f.name}: ${(100 * off / f.size).toFixed(0)}% of ${mb(f.size / 1048576)}`;
+  }
+  if (prog) prog.textContent = "uploaded " + f.name;
+  return st.upload.id;
 }
 
 // ---------- sessions ----------
 function pageSessions() {
   const id = S.route[1];
-  $("#page").innerHTML = `<div class="split"><div class="card"><h2>Sessions<span class="sp"></span><button class="btn primary" id="sNew">${svg("plus")}New</button></h2>
-      <div class="row" style="margin-bottom:10px"><div class="tabs" style="margin:0;border:none"><button data-t="live">Live</button><button data-t="all">History</button></div><input type="search" id="sQ" placeholder="filter" style="flex:1"></div>
+  $("#page").innerHTML = `<div class="split"><div class="card"><h2>Sessions<span class="sp"></span>${can("use") ? `<button class="btn primary" id="sNew">${svg("plus")}New</button>` : ""}</h2>
+      <div class="row" style="margin-bottom:10px"><div class="tabs" style="margin:0;border:none"><button data-t="live">Live</button><button data-t="all">History</button></div><input type="search" id="sQ" placeholder="filter" aria-label="filter sessions" style="flex:1"></div>
       <div class="list" id="sList"></div></div>
     <div class="card" id="sDetail">${id ? "" : `<div class="empty">Pick a session to see its live screen, apps, timeline, logs and media.</div>`}</div></div>`;
-  $("#sNew").onclick = newSessionDialog;
+  if ($("#sNew")) $("#sNew").onclick = () => runDialog(true);
   document.querySelectorAll("[data-t]").forEach(b => { b.classList.toggle("on", b.dataset.t === S.sessionsTab); b.onclick = () => { S.sessionsTab = b.dataset.t; route(); }; });
   $("#sQ").oninput = () => drawList();
   let list = [];
   const drawList = () => {
     const q = $("#sQ").value.toLowerCase();
     const l = list.filter(s => !q || JSON.stringify([s.id, s.backend, s.device, s.actor, s.state, s.project]).toLowerCase().includes(q));
-    $("#sList").innerHTML = l.length ? l.map(s => `<div class="item ${s.id === id ? "sel" : ""}" onclick="location.hash='#/sessions/${s.id}'">
-      <div class="t"><span class="id">${esc(s.id)}</span>${pill(s.state)}</div>
-      <div class="m">${esc(s.backend)} · ${esc(s.device)} · ${esc(s.actor.kind)}:${esc(s.actor.name)} · ${ago(s.created)}</div></div>`).join("") : `<div class="empty">none</div>`;
+    $("#sList").innerHTML = l.length ? l.map(s => `<div class="item ${s.id === id ? "sel" : ""}" onclick="location.hash='#/sessions/${esc(s.id)}'">
+      <div class="t"><b>${esc(s.device)}</b>${pill(s.state)}</div>
+      <div class="m">${esc(s.project ? s.project.split("/").pop() : "no app")} · ${esc(s.actor.kind === "agent" ? "agent " : "")}${esc(s.actor.name)}${s.mine ? " (you)" : ""} · ${ago(s.created)}</div></div>`).join("") : `<div class="empty">none</div>`;
   };
   every(R(), async () => { list = await api("/api/sessions" + (S.sessionsTab === "live" ? "?live=1" : "")); drawList(); });
   if (id) sessionDetail(id, S.route[2] || "live");
@@ -223,43 +373,218 @@ function pageSessions() {
 async function sessionDetail(id, tab) {
   let d;
   try { d = await api("/api/sessions/" + encodeURIComponent(id)); } catch (e) { $("#sDetail").innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
-  const s = d.session, caps = d.caps || {}, live = ["ready"].includes(s.state);
-  $("#subtitle").textContent = s.id;
-  const tabs = [["live", "Live screen"], ["overview", "Overview"], ["apps", "Apps"], ["timeline", "Timeline"], ["logs", "Logs"], ["media", "Media"]];
+  const s = d.session, caps = d.caps || {}, live = ["ready"].includes(s.state), drive = d.can_drive;
+  $("#subtitle").textContent = s.device + " · " + s.id;
+  const tabs = [["live", "Live screen"], ["apps", "Apps"], ["timeline", "Timeline"], ["logs", "Logs"], ["media", "Media"], ["overview", "Details"]];
   if (S.info?.allow_exec) tabs.push(["console", "Console"]);
   const rec = s.stats && s.stats.recording;
-  $("#sDetail").innerHTML = `<div class="row" style="margin-bottom:12px"><div><div class="row"><b class="mono">${esc(s.id)}</b>${pill(s.state)}</div>
-      <div class="hint">${esc(s.backend)} · ${esc(s.device)} · opened by ${esc(s.actor.kind + ":" + s.actor.name)} ${ago(s.created)}${s.project ? " · " + esc(s.project) : ""}</div>
+  $("#sDetail").innerHTML = `<div class="row" style="margin-bottom:12px"><div><div class="row"><b>${esc(s.device)}</b>${pill(s.state)}${drive ? "" : '<span class="chip">watch only</span>'}</div>
+      <div class="hint">${esc(s.project ? s.project.split("/").pop() : "no app")} · opened by ${esc(s.actor.kind === "agent" ? "agent " : "")}${esc(s.actor.name)}${d.mine ? " (you)" : ""} ${ago(s.created)} · ${esc(s.backend)}</div>
       ${s.reason ? `<div class="hint" style="color:${s.state === "closed" ? "var(--muted)" : "var(--bad)"}">${esc(s.reason)}</div>` : ""}</div>
       <span style="flex:1"></span>
-      <div class="row">${live ? `<button class="btn primary" id="aRun" ${s.project ? "" : "disabled title='no project'"}>${svg("play")}Build &amp; run</button>
+      <div class="row">${live && drive ? `<button class="btn primary" id="aRun" ${s.project ? "" : "disabled title='no app in this session'"}>${svg("play")}Build &amp; run</button>
         <button class="btn" id="aShot">${svg("camera")}Screenshot</button>
         ${caps.record ? `<button class="btn" id="aRec">${svg(rec ? "stop" : "rec")}${rec ? "Stop recording" : "Record"}</button>` : ""}` : ""}
-        ${["ready", "lost", "preparing"].includes(s.state) ? `<button class="btn danger" id="aDown">${svg("x")}Close</button>` : ""}</div></div>
-    <div class="tabs">${tabs.map(([k, l]) => `<button class="${k === tab ? "on" : ""}" onclick="location.hash='#/sessions/${id}/${k}'">${l}</button>`).join("")}</div>
+        ${drive && ["ready", "lost", "preparing"].includes(s.state) ? `<button class="btn danger" id="aDown">${svg("x")}Close</button>` : ""}</div></div>
+    <div class="tabs" role="tablist">${tabs.map(([k, l]) => `<button role="tab" aria-selected="${k === tab}" class="${k === tab ? "on" : ""}" onclick="location.hash='#/sessions/${esc(id)}/${k}'">${l}</button>`).join("")}</div>
     <div id="tab"></div>`;
   const act = async (fn, okMsg) => { try { const r = await fn(); if (okMsg) toast(okMsg, "ok"); return r; } catch (e) { toast(e.message, "bad"); } };
   if ($("#aRun")) $("#aRun").onclick = () => act(() => api(`/api/sessions/${id}/run`, {method: "POST", body: {}}), "Building… the timeline follows it");
   if ($("#aShot")) $("#aShot").onclick = () => act(() => api(`/api/sessions/${id}/screenshot`, {method: "POST"}), "Screenshot saved (Media)");
   if ($("#aRec")) $("#aRec").onclick = async () => { await act(() => api(`/api/sessions/${id}/record/${rec ? "stop" : "start"}`, {method: "POST", body: {}}), rec ? "Recording saved (Media)" : "Recording…"); route(); };
-  if ($("#aDown")) $("#aDown").onclick = () => { if (confirm("Close session " + id + "? Its simulator is released; its history stays.")) act(() => api(`/api/sessions/${id}/down`, {method: "POST"}), "Closing…").then(() => setTimeout(route, 1500)); };
+  if ($("#aDown")) $("#aDown").onclick = () => { if (confirm("Close this session? Its simulator is released; its history stays.")) act(() => api(`/api/sessions/${id}/down`, {method: "POST"}), "Closing…").then(() => setTimeout(route, 1500)); };
   ({live: tabLive, overview: tabOverview, apps: tabApps, timeline: tabTimeline, logs: tabLogs, media: tabMedia, console: tabConsole}[tab] || tabLive)(id, d);
 }
 
 async function tabLive(id, d) {
   const s = d.session, el = $("#tab");
+  if (s.state === "preparing") { el.innerHTML = `<div class="empty"><span class="spin"></span> The simulator is starting. A device that was off takes a few minutes; the timeline shows each step.</div>`;
+    S.timers.push(setTimeout(() => { if (location.hash.includes(id)) route(); }, 8000)); return; }
   if (s.state !== "ready") { el.innerHTML = `<div class="empty">The live screen is there while the session is ready (it is ${esc(s.state)}).</div>`; return; }
   if (!d.caps.live) {
     el.innerHTML = `<div class="hint" style="margin-bottom:8px">${esc(s.backend)} has no live screen with touch; this view refreshes a screenshot.</div><div class="shots"><img id="lvImg" alt="screen"></div>`;
+    if (!d.can_drive) return;
     const shot = async () => { try { const r = await api(`/api/sessions/${id}/screenshot`, {method: "POST"}); $("#lvImg").src = `/api/sessions/${id}/files/screenshots/${encodeURIComponent(r.file)}`; } catch (e) {} };
     every(8000, shot); return;
   }
   el.innerHTML = `<div class="empty"><span class="spin"></span> opening the screen…</div>`;
   try {
     const r = await api(`/api/sessions/${id}/live`);
-    el.innerHTML = `<div class="live-wrap"><div class="row"><span class="hint">Touch, type and use the buttons here; the agent sees the same device. Link expires ${tm(r.expires)}.</span><span style="flex:1"></span><a class="btn" href="${esc(r.url)}" target="_blank" rel="noopener">${svg("ext")}Open in a new tab</a></div>
-      <iframe class="live-frame" src="${esc(r.url)}" allow="clipboard-read; clipboard-write; fullscreen" referrerpolicy="no-referrer"></iframe></div>`;
+    el.innerHTML = `<div class="live-wrap"><div class="row"><span class="hint">${r.control ? "Touch, type and use the buttons here; an agent on this session sees the same device." : "Watch only: the session's owner or an admin drives it."} Link expires ${tm(r.expires)}.</span><span style="flex:1"></span><a class="btn" href="${esc(r.url)}" target="_blank" rel="noopener">${svg("ext")}Full screen</a></div>
+      <iframe class="live-frame" title="live screen of ${esc(s.device)}" src="${esc(r.url)}" allow="clipboard-read; clipboard-write; fullscreen" referrerpolicy="no-referrer"></iframe></div>`;
   } catch (e) { el.innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
+}
+
+// ---------- AI agents ----------
+function pageAgents() {
+  $("#subtitle").textContent = "connect Claude Code, Codex, Gemini CLI or any MCP client";
+  const url = location.origin + "/mcp";
+  $("#page").innerHTML = `<div class="card"><h2>1 · Make a token</h2>
+      <div class="hint" style="margin-bottom:10px">An agent signs in with a token. A <b>personal</b> token acts as you (your role, your sessions). ${can("tokens") ? "An <b>agent</b> token is a separate team member with its own role (for a shared bot or CI)." : ""} A token is shown once; revoke it here at any time.</div>
+      <div class="row"><input type="text" id="tkL" placeholder="name, e.g. claude-laptop" aria-label="token name">
+        ${can("tokens") ? `<select id="tkK" aria-label="kind"><option value="personal">personal (acts as you)</option><option value="agent">agent (its own role)</option></select>
+        <select id="tkR" aria-label="role"><option value="developer">developer</option><option value="viewer">viewer</option>${can("manage") ? '<option value="admin">admin</option>' : ""}</select>` : ""}
+        <select id="tkT" aria-label="expiry"><option value="1">1 day</option><option value="7">7 days</option><option value="30" selected>30 days</option><option value="90">90 days</option></select>
+        <button class="btn primary" id="tkC">Create token</button></div>
+      <div id="tkNew"></div></div>
+    <div class="card"><h2>2 · Add Graftdeck to your agent</h2><div class="hint" style="margin-bottom:10px">Replace <code>TOKEN</code> with the token. The MCP address is <code>${esc(url)}</code>.</div>
+      <div class="tabs" id="clTabs"></div><div id="clBody"></div></div>
+    <div class="grid g2"><div class="card"><h2>Your tokens</h2><div id="tkMine"></div></div>${can("tokens") ? `<div class="card"><h2>Agent tokens of ${esc(S.me.org?.name || "the organization")}</h2><div id="tkAgents"></div></div>` : ""}</div>
+    <div class="card"><h2>What an agent can do<span class="sp"></span><span class="muted small" id="agN"></span></h2><div id="agTools" class="small"><span class="spin"></span></div></div>
+    ${can("instance") ? `<div class="card"><h2>Agents seen by the engines</h2><div id="agList"></div></div>` : ""}`;
+  const clients = [
+    ["Claude Code", `claude mcp add --transport http graftdeck ${url} --header "Authorization: Bearer TOKEN"`],
+    ["Codex", `# ~/.codex/config.toml\n[mcp_servers.graftdeck]\nurl = "${url}"\nbearer_token_env_var = "GRAFTDECK_TOKEN"\n\n# then: export GRAFTDECK_TOKEN=TOKEN`],
+    ["Gemini CLI", `# ~/.gemini/settings.json\n{"mcpServers": {"graftdeck": {"httpUrl": "${url}",\n  "headers": {"Authorization": "Bearer TOKEN"}}}}`],
+    ["Cursor / VS Code", `// .cursor/mcp.json or .vscode/mcp.json\n{"mcpServers": {"graftdeck": {"url": "${url}",\n  "headers": {"Authorization": "Bearer TOKEN"}}}}`],
+    ["Any MCP client", `Transport: Streamable HTTP\nURL:       ${url}\nHeader:    Authorization: Bearer TOKEN`]];
+  if (can("instance")) clients.push(["On this machine (stdio)", `claude mcp add graftdeck -- graftdeck mcp`]);
+  let cur = 0;
+  const drawCl = () => {
+    $("#clTabs").innerHTML = clients.map(([n], i) => `<button class="${i === cur ? "on" : ""}" data-cl="${i}">${esc(n)}</button>`).join("");
+    $("#clBody").innerHTML = copyable(clients[cur][1], true);
+    document.querySelectorAll("[data-cl]").forEach(b => b.onclick = () => { cur = +b.dataset.cl; drawCl(); });
+  };
+  drawCl();
+  const tokRow = t => `<tr><td><b>${esc(t.label)}</b>${t.client ? ` <span class="chip">${esc(t.client)}</span>` : ""}</td><td><span class="chip">${esc(t.role || S.me.role)}</span></td><td class="small">${t.expires ? "until " + dt(t.expires) : "no expiry"}</td>
+    <td class="small muted">${t.last_used ? "used " + ago(t.last_used) : "never used"}</td><td><button class="btn danger" data-rv="${esc(t.id)}">Revoke</button></td></tr>`;
+  const tokens = async () => {
+    const r = await api("/api/tokens");
+    $("#tkMine").innerHTML = r.personal.length ? `<table>${r.personal.map(tokRow).join("")}</table>` : `<div class="hint">None yet.</div>`;
+    if ($("#tkAgents")) $("#tkAgents").innerHTML = r.agent.length ? `<table>${r.agent.map(t => tokRow(t).replace("</b>", "</b><div class='hint'>by " + esc(t.by || "") + "</div>")).join("")}</table>` : `<div class="hint">None yet.</div>`;
+    document.querySelectorAll("[data-rv]").forEach(b => b.onclick = async () => { if (!confirm("Revoke this token? Its agent loses access at once.")) return; try { await api(`/api/tokens/${b.dataset.rv}/revoke`, {method: "POST"}); tokens(); } catch (e) { toast(e.message, "bad"); } });
+  };
+  tokens();
+  $("#tkC").onclick = async () => {
+    try {
+      const kind = $("#tkK") ? $("#tkK").value : "personal";
+      const r = await api("/api/tokens", {method: "POST", body: {kind, label: $("#tkL").value.trim(), role: kind === "agent" ? $("#tkR").value : "", ttl_days: +$("#tkT").value}});
+      $("#tkNew").innerHTML = `<div class="card newtok"><b>Token "${esc(r.record.label)}"</b> <span class="hint">shown once: copy it now</span>${copyable(r.token)}</div>`;
+      clients.forEach(c => c[1] = c[1].split("TOKEN").join(r.token)); drawCl();
+      $("#tkL").value = ""; tokens();
+    } catch (e) { toast(e.message, "bad"); }
+  };
+  (async () => {
+    try {
+      const tools = await api("/api/agents/tools");
+      const own = tools.filter(t => !t.device), dev = tools.filter(t => t.device);
+      $("#agN").textContent = `${tools.length} tools with your role`;
+      $("#agTools").innerHTML = `<table>${own.map(t => `<tr><td class="mono nw">${esc(t.name)}</td><td class="muted">${esc(t.description)}</td></tr>`).join("")}</table>
+        ${dev.length ? `<details style="margin-top:8px"><summary>${dev.length} device tools (tap, type, swipe, read the screen…) on the agent's own session</summary><div class="row" style="margin-top:8px">${dev.map(t => `<span class="chip" title="${esc(t.description)}">${esc(t.name)}</span>`).join(" ")}</div></details>` : ""}`;
+    } catch (e) { $("#agTools").textContent = e.message; }
+  })();
+  if ($("#agList")) every(3 * R(), async () => {
+    const a = await api("/api/agents");
+    $("#agList").innerHTML = (a.agents || []).length ? `<table><tr><th>Caller</th><th>Engine</th><th>Calls</th><th>Failed</th><th>Top tools</th><th>Last</th></tr>${a.agents.map(x => `<tr><td>${esc(x.who)}</td><td>${esc(x.backend)}</td><td>${x.calls}</td><td>${x.failed ? `<span class="bad-text">${x.failed}</span>` : 0}</td><td class="small">${Object.entries(x.tools).sort((p, q) => q[1] - p[1]).slice(0, 4).map(([k, v]) => esc(k) + " ×" + v).join(", ")}</td><td class="muted small">${ago(x.last)}</td></tr>`).join("")}</table>`
+      : `<div class="empty">No device tool calls recorded yet.${(a.errors || []).length ? "<br>" + esc(a.errors.join("; ")) : ""}</div>`;
+  });
+}
+
+// ---------- team ----------
+function pageTeam() {
+  $("#subtitle").textContent = S.me.org?.name || "";
+  const roleHelp = {viewer: "watches sessions and their history", developer: "runs apps, drives own sessions, makes personal tokens",
+    admin: "also every session, members, invitations, agent tokens", owner: "also renames the organization and manages owners"};
+  $("#page").innerHTML = `${can("members") ? `<div class="card"><h2>Invite someone</h2>
+      <div class="hint" style="margin-bottom:10px">Make a link and send it (chat, e-mail). Whoever opens it chooses a password and joins with the role you pick. Useful on a private network too (NetBird, Tailscale, a LAN): the link uses the address this panel was opened at.</div>
+      <div class="row"><select id="ivR" aria-label="role">${["viewer", "developer", "admin"].concat(can("org") ? ["owner"] : []).map(r => `<option ${r === "developer" ? "selected" : ""} value="${r}">${r}</option>`).join("")}</select>
+        <input type="email" id="ivE" placeholder="their e-mail (optional: only they may use it)" style="flex:1" aria-label="e-mail">
+        <select id="ivT" aria-label="expiry"><option value="1">1 day</option><option value="7" selected>7 days</option><option value="30">30 days</option></select><button class="btn primary" id="ivC">Make link</button></div>
+      <div class="hint" id="ivHelp" style="margin-top:6px"></div><div id="ivNew"></div></div>` : ""}
+    <div class="card"><h2>Members<span class="sp"></span><span class="muted small" id="tmN"></span></h2><div id="tmL"></div></div>
+    ${can("members") ? `<div class="grid g2"><div class="card"><h2>Open invitations</h2><div id="ivL"></div></div><div class="card"><h2>Activity</h2><div id="auL" class="small"></div></div></div>` : ""}
+    <div class="card"><h2>Organization</h2><div id="orgBox"></div></div>`;
+  const help = () => { if ($("#ivHelp")) $("#ivHelp").textContent = "A " + $("#ivR").value + " " + roleHelp[$("#ivR").value] + "."; };
+  if ($("#ivR")) { $("#ivR").onchange = help; help();
+    $("#ivC").onclick = async () => { try {
+      const r = await api("/api/org/invites", {method: "POST", body: {role: $("#ivR").value, email: $("#ivE").value.trim(), ttl_days: +$("#ivT").value}});
+      $("#ivNew").innerHTML = `<div class="card newtok"><b>Invitation link</b> <span class="hint">send it to the person; it works once, until ${dt(r.invite.expires)}</span>${copyable(r.url)}</div>`; $("#ivE").value = ""; draw();
+    } catch (e) { toast(e.message, "bad"); } }; }
+  const draw = async () => {
+    const o = await api("/api/org");
+    $("#tmN").textContent = o.members.length + " members · " + o.live_sessions + " live sessions";
+    const myId = S.me.user?.id;
+    $("#tmL").innerHTML = `<table><tr><th>Name</th><th>E-mail</th><th>Role</th><th>Last sign-in</th><th></th></tr>${o.members.map(x => `<tr><td><b>${esc(x.name || "—")}</b>${x.user === myId ? ' <span class="chip">you</span>' : ""}${x.disabled ? ' <span class="chip">disabled</span>' : ""}</td><td>${esc(x.email)}</td>
+      <td>${can("members") && x.user !== myId && (x.role !== "owner" || can("org")) ? `<select data-role="${esc(x.user)}" aria-label="role of ${esc(x.email)}">${["viewer", "developer", "admin"].concat(can("org") ? ["owner"] : []).map(r => `<option ${r === x.role ? "selected" : ""}>${r}</option>`).join("")}</select>` : `<span class="chip">${esc(x.role)}</span>`}</td>
+      <td class="small muted">${x.last_login ? ago(x.last_login) : "never"}</td>
+      <td>${can("members") && x.user !== myId && (x.role !== "owner" || can("org")) ? `<button class="btn danger" data-rm="${esc(x.user)}">Remove</button>` : ""}</td></tr>`).join("")}</table>
+      <div class="hint" style="margin-top:8px">${Object.entries(roleHelp).map(([k, v]) => `<b>${k}</b>: ${esc(v)}`).join(" · ")}</div>`;
+    document.querySelectorAll("[data-role]").forEach(sel => sel.onchange = async () => { try { await api(`/api/org/members/${sel.dataset.role}`, {method: "PUT", body: {role: sel.value}}); toast("Role changed", "ok"); } catch (e) { toast(e.message, "bad"); draw(); } });
+    document.querySelectorAll("[data-rm]").forEach(b => b.onclick = async () => { if (!confirm("Remove this member from " + (S.me.org?.name || "the organization") + "? Their personal tokens stop working here.")) return; try { await api(`/api/org/members/${b.dataset.rm}`, {method: "DELETE"}); draw(); } catch (e) { toast(e.message, "bad"); } });
+    if ($("#ivL")) {
+      const iv = await api("/api/org/invites");
+      $("#ivL").innerHTML = iv.length ? `<table>${iv.map(i => `<tr><td><span class="chip">${esc(i.role)}</span></td><td>${esc(i.email || "anyone with the link")}</td><td class="small muted">by ${esc(i.by)} · until ${dt(i.expires)}</td><td><button class="btn danger" data-iv="${esc(i.id)}">Revoke</button></td></tr>`).join("")}</table>` : `<div class="hint">None.</div>`;
+      document.querySelectorAll("[data-iv]").forEach(b => b.onclick = async () => { try { await api(`/api/org/invites/${b.dataset.iv}/revoke`, {method: "POST"}); draw(); } catch (e) { toast(e.message, "bad"); } });
+      const au = await api("/api/audit?limit=40");
+      $("#auL").innerHTML = au.length ? `<table>${au.map(a => `<tr><td class="muted nw">${ago(a.ts)}</td><td>${esc(a.actor_name)}</td><td class="mono">${esc(a.action)}</td><td class="muted">${esc(a.target || "")} ${esc(Object.entries(a.detail || {}).map(([k, v]) => k + "=" + v).join(" "))}</td></tr>`).join("")}</table>` : `<div class="hint">Nothing yet.</div>`;
+    }
+    $("#orgBox").innerHTML = `<div class="kv"><div>name</div><div>${can("org") ? `<span class="row"><input type="text" id="orgN" value="${esc(o.org.name)}" aria-label="organization name"><button class="btn" id="orgSave">Rename</button></span>` : esc(o.org.name)}</div>
+      <div>your role</div><div>${esc(o.your_role)}</div><div>live sessions</div><div>${o.live_sessions}${o.org.limits?.live_sessions ? " of at most " + o.org.limits.live_sessions : ""}</div><div>created</div><div>${dt(o.org.created)}</div></div>
+      ${S.me.user && o.your_role !== "owner" ? `<button class="btn ghost" id="orgLeave" style="margin-top:10px">${svg("out")}Leave ${esc(o.org.name)}</button>` : ""}`;
+    if ($("#orgSave")) $("#orgSave").onclick = async () => { try { await api("/api/org", {method: "PUT", body: {name: $("#orgN").value}}); await loadMe(); toast("Renamed", "ok"); } catch (e) { toast(e.message, "bad"); } };
+    if ($("#orgLeave")) $("#orgLeave").onclick = async () => { if (!confirm("Leave " + o.org.name + "?")) return; try { await api("/api/me/leave", {method: "POST"}); await loadMe(); location.hash = "#/home"; } catch (e) { toast(e.message, "bad"); } };
+  };
+  draw();
+}
+
+// ---------- your account ----------
+function pageAccount() {
+  const u = S.me.user || {};
+  $("#subtitle").textContent = u.email || "";
+  $("#page").innerHTML = `<div class="grid g2"><div class="card"><h2>Profile</h2>
+      <label class="f">Name<input type="text" id="acN" value="${esc(u.name || "")}" autocomplete="name"></label><div class="kv"><div>e-mail</div><div>${esc(u.email || "")}</div><div>role here</div><div>${esc(S.me.role || "")}${S.me.instance_admin ? " · admin of this installation" : ""}</div></div>
+      <button class="btn" id="acSave" style="margin-top:10px">Save</button></div>
+    <div class="card"><h2>Password</h2><form id="pwF"><label class="f">Current password<input type="password" id="pwC" autocomplete="current-password" required></label>
+      <label class="f">New password (at least 10 characters)<input type="password" id="pwN" autocomplete="new-password" minlength="10" required></label>
+      <button class="btn" type="submit">Change password</button><div class="hint">Other browsers signed in to your account are signed out.</div></form></div></div>
+    <div class="card"><h2>Where you are signed in</h2><div id="brL"></div></div>
+    <div class="card"><h2>Organizations</h2>${(S.me.orgs || []).map(o => `<div class="row" style="padding:4px 0"><b>${esc(o.name)}</b><span class="chip">${esc(o.role)}</span>${o.id === S.me.org?.id ? '<span class="hint">current</span>' : ""}</div>`).join("")}</div>`;
+  $("#acSave").onclick = async () => { try { await api("/api/me", {method: "PUT", body: {name: $("#acN").value}}); await loadMe(); toast("Saved", "ok"); } catch (e) { toast(e.message, "bad"); } };
+  $("#pwF").onsubmit = async e => { e.preventDefault(); try { await api("/api/me/password", {method: "POST", body: {current: $("#pwC").value, new: $("#pwN").value}}); $("#pwF").reset(); toast("Password changed", "ok"); route(); } catch (x) { toast(x.message, "bad"); } };
+  (async () => {
+    const l = await api("/api/me/browsers");
+    $("#brL").innerHTML = `<table>${l.map(b => `<tr><td>${esc(b.agent.replace(/\(.*?\)/g, "").slice(0, 60) || "browser")}${b.current ? ' <span class="chip">this browser</span>' : ""}</td><td class="mono small">${esc(b.ip)}</td><td class="small muted">signed in ${ago(b.created)} · seen ${ago(b.last_seen)}</td>
+      <td>${b.current ? "" : `<button class="btn danger" data-br="${esc(b.id)}">Sign out</button>`}</td></tr>`).join("")}</table>`;
+    document.querySelectorAll("[data-br]").forEach(b => b.onclick = async () => { try { await api(`/api/me/browsers/${b.dataset.br}/end`, {method: "POST"}); route(); } catch (e) { toast(e.message, "bad"); } });
+  })();
+}
+
+// ---------- users and organizations (installation admins) ----------
+function pageUsers() {
+  $("#subtitle").textContent = "every account and organization of this installation";
+  $("#page").innerHTML = `<div class="card"><h2>Add a person</h2><div class="hint" style="margin-bottom:10px">Makes the account and a one-time link where its person sets a password (or invite them from the Team page instead).</div>
+      <div class="row"><input type="email" id="nuE" placeholder="e-mail" aria-label="e-mail"><input type="text" id="nuN" placeholder="name" aria-label="name"><select id="nuO" aria-label="organization"></select>
+        <select id="nuR" aria-label="role"><option>viewer</option><option selected>developer</option><option>admin</option><option>owner</option></select><button class="btn primary" id="nuC">Add</button></div><div id="nuNew"></div></div>
+    <div class="card"><h2>Users</h2><div id="usL"></div></div>
+    <div class="card"><h2>Organizations<span class="sp"></span><input type="text" id="noN" placeholder="new organization" aria-label="new organization name"><button class="btn" id="noC">${svg("plus")}Create</button></h2><div id="orL"></div></div>
+    <div class="card"><h2>Activity of the whole installation</h2><div id="auAll" class="small"></div></div>`;
+  const draw = async () => {
+    const [users, orgs, au] = await Promise.all([api("/api/admin/users"), api("/api/admin/orgs"), api("/api/audit?all=1&limit=60")]);
+    $("#nuO").innerHTML = orgs.map(o => `<option value="${esc(o.id)}" ${o.id === S.me.org?.id ? "selected" : ""}>${esc(o.name)}</option>`).join("");
+    const myId = S.me.user?.id;
+    $("#usL").innerHTML = `<table><tr><th>Name</th><th>E-mail</th><th>Organizations</th><th>Admin</th><th>Last sign-in</th><th></th></tr>${users.map(u => `<tr><td><b>${esc(u.name || "—")}</b>${u.disabled ? ' <span class="chip">disabled</span>' : ""}</td><td>${esc(u.email)}</td>
+      <td class="small">${(u.orgs || []).map(o => esc(o.name) + " (" + esc(o.role) + ")").join(", ") || '<span class="muted">none</span>'}</td>
+      <td><input type="checkbox" data-adm="${esc(u.id)}" ${u.instance_admin ? "checked" : ""} ${u.id === myId ? "disabled" : ""} aria-label="installation admin"></td><td class="small muted">${u.last_login ? ago(u.last_login) : "never"}</td>
+      <td class="row">${u.id === myId ? "" : `<button class="btn" data-rs="${esc(u.id)}">Reset link</button><button class="btn" data-dis="${esc(u.id)}" data-v="${!u.disabled}">${u.disabled ? "Enable" : "Disable"}</button><button class="btn danger" data-del="${esc(u.id)}">Delete</button>`}</td></tr>`).join("")}</table>`;
+    $("#orL").innerHTML = `<table><tr><th>Name</th><th>Members</th><th>Live sessions</th><th>Limit of live sessions</th><th></th></tr>${orgs.map(o => `<tr><td><b>${esc(o.name)}</b></td><td>${o.members}</td><td>${o.live_sessions}</td>
+      <td><span class="row"><input type="number" min="0" value="${o.limits?.live_sessions || 0}" data-lim="${esc(o.id)}" style="width:80px" aria-label="limit"><span class="hint">0 = none</span></span></td>
+      <td class="row"><button class="btn" data-go="${esc(o.id)}">Open</button>${orgs.length > 1 ? `<button class="btn danger" data-odel="${esc(o.id)}">Delete</button>` : ""}</td></tr>`).join("")}</table>`;
+    $("#auAll").innerHTML = au.length ? `<table>${au.map(a => `<tr><td class="muted nw">${ago(a.ts)}</td><td>${esc(a.actor_name)}</td><td class="mono">${esc(a.action)}</td><td class="muted">${esc(a.target || "")}</td><td class="mono small muted">${esc(a.ip || "")}</td></tr>`).join("")}</table>` : `<div class="hint">Nothing yet.</div>`;
+    const on = (sel, fn) => document.querySelectorAll(sel).forEach(fn);
+    on("[data-adm]", c => c.onchange = async () => { try { await api(`/api/admin/users/${c.dataset.adm}`, {method: "PUT", body: {instance_admin: c.checked}}); toast("Saved", "ok"); } catch (e) { toast(e.message, "bad"); draw(); } });
+    on("[data-dis]", b => b.onclick = async () => { try { await api(`/api/admin/users/${b.dataset.dis}`, {method: "PUT", body: {disabled: b.dataset.v === "true"}}); draw(); } catch (e) { toast(e.message, "bad"); } });
+    on("[data-del]", b => b.onclick = async () => { if (!confirm("Delete this account? It cannot be undone.")) return; try { await api(`/api/admin/users/${b.dataset.del}`, {method: "DELETE"}); draw(); } catch (e) { toast(e.message, "bad"); } });
+    on("[data-rs]", b => b.onclick = async () => { try { const r = await api(`/api/admin/users/${b.dataset.rs}/reset`, {method: "POST"}); $("#nuNew").innerHTML = `<div class="card newtok"><b>Password link</b> <span class="hint">one use, 24 hours</span>${copyable(r.url)}</div>`; scrollTo(0, 0); } catch (e) { toast(e.message, "bad"); } });
+    on("[data-lim]", i => i.onchange = async () => { try { await api(`/api/admin/orgs/${i.dataset.lim}`, {method: "PUT", body: {limits: {live_sessions: +i.value}}}); toast("Limit saved", "ok"); } catch (e) { toast(e.message, "bad"); } });
+    on("[data-go]", b => b.onclick = async () => { try { await api("/api/me/org", {method: "POST", body: {org: b.dataset.go}}); await loadMe(); location.hash = "#/team"; } catch (e) { toast(e.message, "bad"); } });
+    on("[data-odel]", b => b.onclick = async () => { if (!confirm("Delete this organization with its members' access and tokens? Sessions history stays on disk.")) return; try { await api(`/api/admin/orgs/${b.dataset.odel}`, {method: "DELETE"}); await loadMe(); draw(); } catch (e) { toast(e.message, "bad"); } });
+  };
+  $("#nuC").onclick = async () => { try {
+    const r = await api("/api/admin/users", {method: "POST", body: {email: $("#nuE").value.trim(), name: $("#nuN").value, org: $("#nuO").value, role: $("#nuR").value}});
+    $("#nuNew").innerHTML = `<div class="card newtok"><b>Send this link to ${esc($("#nuE").value)}</b> <span class="hint">they set their password there (one use, 24 hours)</span>${copyable(r.url)}</div>`; $("#nuE").value = $("#nuN").value = ""; draw();
+  } catch (e) { toast(e.message, "bad"); } };
+  $("#noC").onclick = async () => { try { await api("/api/admin/orgs", {method: "POST", body: {name: $("#noN").value}}); $("#noN").value = ""; await loadMe(); draw(); } catch (e) { toast(e.message, "bad"); } };
+  draw();
 }
 
 function tabOverview(id, d) {
@@ -377,62 +702,6 @@ function pageDevices() {
       if (btn.dataset.dv === "stop" && !confirm("Stop " + btn.dataset.id + "? A session using it becomes lost.")) return;
       try { await api(`/api/devices/${btn.dataset.be}/${encodeURIComponent(btn.dataset.id)}/${btn.dataset.dv}`, {method: "POST"}); toast(btn.dataset.dv + " " + btn.dataset.id + "…", "ok"); } catch (e) { toast(e.message, "bad"); }
     });
-  });
-}
-
-// ---------- agents ----------
-function pageAgents() {
-  $("#subtitle").textContent = "AI agents connected through MCP, and who opened sessions";
-  const panel = location.origin;
-  $("#page").innerHTML = `<div class="card"><h2>Connect an agent</h2>
-      <div class="grid g2"><div><div class="hint">Graftdeck's MCP server gives an agent the whole loop: open a session, build and run, read and drive the screen (device_* tools, bound to its own session), logs, timeline, close. Every call lands in the session's timeline.</div>
-        <h2 class="muted small" style="margin-top:14px">CLAUDE CODE (HTTP)</h2><pre>claude mcp add --transport http graftdeck ${esc(panel)}/mcp \\
-  --header "Authorization: Bearer $(cat ${esc(S.info?.extra?.home || "~/.graftdeck")}/panel.token)"</pre>
-        <h2 class="muted small" style="margin-top:14px">ON THIS MACHINE (STDIO)</h2><pre>claude mcp add graftdeck -- graftdeck mcp</pre>
-        <h2 class="muted small" style="margin-top:14px">ANY MCP CLIENT</h2><pre>{"mcpServers":{"graftdeck":{"type":"http","url":"${esc(panel)}/mcp",
-  "headers":{"Authorization":"Bearer &lt;agent token&gt;"}}}}</pre></div>
-      <div><h2 class="muted small">TOOLS</h2><div id="agTools" class="small"><span class="spin"></span></div></div></div></div>
-    <div class="card"><h2>Agent tokens<span class="sp"></span></h2>
-      <div class="hint" style="margin-bottom:10px">Give each agent its own token instead of the panel token: its label names it in every timeline, it expires, and you can revoke it. <b>agent</b>: only sessions it opened · <b>team</b>: every session · <b>admin</b>: also configuration, restart and devices outside sessions.</div>
-      <div class="row"><input type="text" id="tkL" placeholder="label, e.g. claude-laptop"><select id="tkS"><option>agent</option><option>team</option><option>admin</option></select>
-        <select id="tkT"><option value="1">1 day</option><option value="7" selected>7 days</option><option value="30">30 days</option></select><button class="btn primary" id="tkC">Create token</button></div>
-      <div id="tkNew"></div><div id="tkList" style="margin-top:10px"></div></div>
-    <div class="grid g2"><div class="card"><h2>Agents seen by the backends</h2><div id="agList"></div></div><div class="card"><h2>Who opened sessions</h2><div id="agActors"></div></div></div>
-    <div class="card"><h2>Latest device tool calls</h2><div id="agCalls"></div></div>`;
-  (async () => {
-    try {
-      const r = await fetch("/mcp", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({jsonrpc: "2.0", id: 1, method: "tools/list"})});
-      const j = await r.json(); const tools = j.result?.tools || [];
-      // the backends' device tools say so in their description; Graftdeck's own device_power is a Graftdeck tool
-      const isDev = t => String(t.description || "").startsWith("[device]");
-      const own = tools.filter(t => !isDev(t)), dev = tools.filter(isDev);
-      $("#agTools").innerHTML = `<div class="hint">${tools.length} tools: ${own.length} Graftdeck tools, ${dev.length} device tools.</div><table>${own.map(t => `<tr><td class="mono" style="white-space:nowrap">${esc(t.name)}</td><td class="muted">${esc(t.description)}</td></tr>`).join("")}</table>
-        <details style="margin-top:8px"><summary>${dev.length} device tools</summary><div class="row" style="margin-top:8px">${dev.map(t => `<span class="chip" title="${esc(t.description)}">${esc(t.name)}</span>`).join(" ")}</div></details>`;
-    } catch (e) { $("#agTools").textContent = e.message; }
-  })();
-  const tokens = async () => {
-    const l = await api("/api/agent-tokens");
-    $("#tkList").innerHTML = l.length ? `<table><tr><th>Label</th><th>Scope</th><th>Created</th><th>Expires</th><th>Last used</th><th></th></tr>${l.map(t => {
-      const active = !t.revoked && (!t.expires || new Date(t.expires) > new Date());
-      return `<tr><td><b>${esc(t.label)}</b></td><td><span class="chip">${esc(t.scope)}</span></td><td class="small">${dt(t.created)}</td><td class="small">${t.expires ? dt(t.expires) : "never"}</td><td class="small muted">${t.last_used ? ago(t.last_used) : "never"}</td>
-        <td>${active ? `<button class="btn danger" data-rv="${esc(t.id)}">Revoke</button>` : pill(t.revoked ? "revoked" : "expired")}</td></tr>`; }).join("")}</table>` : `<div class="hint">No agent token yet.</div>`;
-    document.querySelectorAll("[data-rv]").forEach(b => b.onclick = async () => { if (!confirm("Revoke this token? The agent loses access at once.")) return; try { await api(`/api/agent-tokens/${b.dataset.rv}/revoke`, {method: "POST"}); tokens(); } catch (e) { toast(e.message, "bad"); } });
-  };
-  tokens();
-  $("#tkC").onclick = async () => {
-    try {
-      const r = await api("/api/agent-tokens", {method: "POST", body: {label: $("#tkL").value.trim(), scope: $("#tkS").value, ttl_days: +$("#tkT").value}});
-      $("#tkNew").innerHTML = `<div class="card" style="margin-top:10px;background:var(--card2)"><b>Token for ${esc(r.record.label)}</b> <span class="hint">shown once: copy it now</span>
-        <pre style="margin-top:8px">${esc(r.token)}</pre><pre style="margin-top:8px">claude mcp add --transport http graftdeck ${esc(panel)}/mcp --header "Authorization: Bearer ${esc(r.token)}"</pre></div>`;
-      $("#tkL").value = ""; tokens();
-    } catch (e) { toast(e.message, "bad"); }
-  };
-  every(R(), async () => {
-    const a = await api("/api/agents");
-    $("#agList").innerHTML = (a.agents || []).length ? `<table><tr><th>Caller</th><th>Backend</th><th>Calls</th><th>Failed</th><th>Top tools</th><th>Last</th></tr>${a.agents.map(x => `<tr><td>${esc(x.who)}</td><td>${esc(x.backend)}</td><td>${x.calls}</td><td>${x.failed ? `<span style="color:var(--bad)">${x.failed}</span>` : 0}</td><td class="small">${Object.entries(x.tools).sort((p, q) => q[1] - p[1]).slice(0, 4).map(([k, v]) => esc(k) + " ×" + v).join(", ")}</td><td class="muted small">${ago(x.last)}</td></tr>`).join("")}</table>`
-      : `<div class="empty">No MCP calls recorded yet.${(a.errors || []).length ? "<br>" + esc(a.errors.join("; ")) : ""}</div>`;
-    $("#agActors").innerHTML = `<table><tr><th>Actor</th><th>Sessions</th><th>Live</th></tr>${Object.entries(a.actors || {}).map(([k, v]) => `<tr><td>${esc(k)}</td><td>${v.sessions || 0}</td><td>${v.live || 0}</td></tr>`).join("")}</table>`;
-    $("#agCalls").innerHTML = (a.calls || []).length ? `<table><tr><th>Time</th><th>Tool</th><th>Device</th><th>Session</th><th>Caller</th><th>Result</th><th>Took</th></tr>${a.calls.slice(0, 80).map(c => `<tr><td class="mono small">${tm(c.ts)}</td><td class="mono">${esc(c.tool)}</td><td class="mono small">${esc(c.device)}</td><td class="mono small">${c.session_id ? `<a href="#/sessions/${esc(c.session_id)}/timeline">${esc(c.session_id)}</a>` : ""}</td><td>${esc(c.who)}</td><td>${c.ok === false ? '<span class="pill bad">failed</span>' : '<span class="pill ok">ok</span>'}</td><td class="mono small">${dur(c.duration_ms)}</td></tr>`).join("")}</table>` : `<div class="empty">none</div>`;
   });
 }
 

@@ -207,7 +207,7 @@ func TestServeLiveLinkAndRevoke(t *testing.T) {
 	f := &fakeServe{}
 	x, _ := newServeBackend(t, f)
 	ctx := context.Background()
-	l, err := x.LiveLink(ctx, Device{ID: "s1"}, "graftdeck-S1", time.Hour)
+	l, err := x.LiveLink(ctx, Device{ID: "s1"}, "graftdeck-S1", time.Hour, true)
 	if err != nil {
 		t.Fatal(err)
 	}

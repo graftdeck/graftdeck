@@ -8,26 +8,30 @@
 <link rel="stylesheet" href="app.css">
 </head>
 <body>
-<div class="app">
+<div id="auth" class="auth" hidden></div>
+<div class="app" hidden>
   <aside>
-    <div class="brand"><div class="logo" id="logo">a</div><div><b id="brandName">graftdeck</b><small id="brandVer">control panel</small></div></div>
-    <nav id="nav"></nav>
+    <div class="brand"><div class="logo" id="logo">G</div><div><b id="brandName">Graftdeck</b><small id="brandVer">control panel</small></div></div>
+    <div id="orgSel" class="orgsel"></div>
+    <nav id="nav" aria-label="main"></nav>
     <div class="side-foot" id="sideFoot"></div>
   </aside>
   <main>
     <div class="top">
-      <div><h1 id="title">Overview</h1><div class="sub" id="subtitle"></div></div>
+      <div><h1 id="title">Home</h1><div class="sub" id="subtitle"></div></div>
       <div class="sp"></div>
-      <span class="pill bad" id="conn" style="display:none"></span>
-      <div class="meter" id="mCPU" title="CPU of the machine graftdeck runs on"></div>
-      <div class="meter" id="mMEM" title="memory of the machine graftdeck runs on"></div>
-      <div class="meter" id="mDISK" title="free disk where graftdeck keeps its state"></div>
-      <button class="btn ghost" id="themeBtn" title="light / dark">◐</button>
+      <span class="pill bad" id="conn" style="display:none" role="status"></span>
+      <div class="meter" id="mCPU" title="CPU of the machine Graftdeck runs on" hidden></div>
+      <div class="meter" id="mMEM" title="memory of the machine Graftdeck runs on" hidden></div>
+      <div class="meter" id="mDISK" title="free disk where Graftdeck keeps its state" hidden></div>
+      <button class="btn ghost userbtn" id="userBtn" title="your account"></button>
+      <button class="btn ghost" id="signOut" title="sign out" aria-label="sign out"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 4h4v16h-4M10 8l-4 4 4 4M6 12h10"/></svg></button>
+      <button class="btn ghost" id="themeBtn" title="light / dark" aria-label="light or dark theme">◐</button>
     </div>
     <div class="content" id="page"></div>
   </main>
 </div>
-<div class="toast" id="toast"></div>
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
 <script src="app.js"></script>
 </body>
 </html>

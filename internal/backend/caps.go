@@ -58,8 +58,10 @@ type LiveViewer interface {
 	DeviceUI() string
 	// EnsureDeviceUI starts the device UI when it does not answer.
 	EnsureDeviceUI(ctx context.Context) error
-	LiveLink(ctx context.Context, d Device, label string, ttl time.Duration) (LiveLink, error)
-	// RevokeLinks ends the links made for a device with this label (a closed session's links stop working).
+	// LiveLink makes a link; control=false makes a watch-only link.
+	LiveLink(ctx context.Context, d Device, label string, ttl time.Duration, control bool) (LiveLink, error)
+	// RevokeLinks ends the links made for a device with this label or a label starting with label+"-" (a closed
+	// session's links, every viewer's, stop working).
 	RevokeLinks(ctx context.Context, d Device, label string) error
 }
 
