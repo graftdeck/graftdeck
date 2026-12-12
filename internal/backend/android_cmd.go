@@ -50,7 +50,24 @@ func (a *Android) cvdStart(group, model string) string {
 	if display := a.cfg.Models[model]; display != "" {
 		args = append(args, "--display0="+display)
 	}
-	return "exec " + a.groupCommand(group, "start", args...)
+	// The device's processes stay in the cgroup of whatever starts them: under Graftdeck's own service a restart of
+	// the service killed the device (win-desk, 12 Dec 2026: crosvm gone, cvd fleet "Unreachable"). With a user
+	// systemd, the start runs in a scope of its own instead, as x86sim's devices do.
+	line := `scope=; `
+	if a.cfg.SystemdScope == "auto" {
+		line += `if command -v systemd-run >/dev/null 2>&1 && systemctl --user show-environment >/dev/null 2>&1; then ` +
+			`scope="systemd-run --user --scope --quiet --collect --unit=graftdeck-android-` + group + `"; fi; `
+	}
+	switch a.cfg.CrosvmSandbox {
+	case "off":
+		args = append(args, "--enable_sandbox=false")
+	case "auto":
+		// crosvm's minijail cannot bind-mount /usr/lib in WSL2 ("cannot mount '/usr/lib' as '/var/empty/usr/lib' with
+		// flags 0x1001: Invalid argument", then VIRTUAL_DEVICE_BOOT_FAILED; win-desk, 12 Dec 2026); elsewhere it stays on
+		line += `case "$(uname -r)" in *[Mm]icrosoft*|*WSL*) set -- --enable_sandbox=false;; *) set --;; esac; `
+		return line + `exec $scope ` + a.groupCommand(group, "start", args...) + ` "$@"`
+	}
+	return line + `exec $scope ` + a.groupCommand(group, "start", args...)
 }
 
 func (a *Android) fleetCommand() string         { return "exec " + a.cvdArgs("fleet") }

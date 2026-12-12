@@ -12,7 +12,8 @@ func TestAndroidConfigDefaultsAndOverrides(t *testing.T) {
 	}
 	a := c.Backend.Android
 	if a.Build != DefaultAndroidBuild || a.ADBPortBase != 6520 || a.MaxInstances != 2 || a.CVD[0] != "/usr/bin/cvd" ||
-		a.SDKDir != "/opt/sdk" || a.DefaultModel != "Tablet" || a.LiveScreenURL != "https://relay.example/android" || a.Models["Tablet"] == "" {
+		a.SDKDir != "/opt/sdk" || a.DefaultModel != "Tablet" || a.LiveScreenURL != "https://relay.example/android" || a.Models["Tablet"] == "" ||
+		a.LiveBitRate != 4000000 || a.CrosvmSandbox != "auto" || a.SystemdScope != "auto" || !a.KeepAwake {
 		t.Fatalf("Android defaults and overrides: %+v", a)
 	}
 }
@@ -26,6 +27,7 @@ func TestAndroidConfigRejectsInvalidValues(t *testing.T) {
 		"cpus": `"cpus":0`, "memory_mb": `"memory_mb":128`, "adb_host": `"adb_host":"host/path"`,
 		"adb_port_base": `"adb_port_base":65535`, "live_screen_url": `"live_screen_url":"https://user:password@relay.example"`,
 		"default_model": `"default_model":"none"`, "max_frame_bytes": `"max_frame_bytes":-1`,
+		"live_bit_rate": `"live_bit_rate":5000`, "crosvm_sandbox": `"crosvm_sandbox":"maybe"`, "systemd_scope": `"systemd_scope":"always"`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := Parse([]byte(`{"backend":{"kind":"android","android":{` + field + `}}}`))

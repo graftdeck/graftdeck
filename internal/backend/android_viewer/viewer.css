@@ -2,8 +2,10 @@
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
 body { margin: 0; height: 100dvh; display: grid; grid-template-rows: minmax(0, 1fr) auto; }
-main { display: grid; place-items: center; overflow: hidden; }
-img { display: block; width: auto; height: auto; max-width: 100%; max-height: 100%; touch-action: none; user-select: none; }
+main { position: relative; overflow: hidden; }
+/* absolute with margin auto: a canvas in a grid cell ignored max-height and overflowed (Chrome, 12 Dec 2026) */
+img, canvas { position: absolute; inset: 0; margin: auto; display: block; width: auto; height: auto; max-width: 100%; max-height: 100%; touch-action: none; user-select: none; }
 form { display: flex; justify-content: center; flex-wrap: wrap; gap: .4rem; padding: .5rem; }
 button, input { font: inherit; padding: .3rem .6rem; border: 1px solid #60616a; border-radius: 5px; }
 input { width: min(12rem, 45vw); }
+#status { margin: 0; padding-top: 30dvh; text-align: center; }

@@ -1,24 +1,42 @@
 "use strict";
 
 const screen = document.querySelector("#screen");
+const video = document.querySelector("#video");
 const status = document.querySelector("#status");
 const form = document.querySelector("form");
 const text = document.querySelector("#text");
 const query = new URLSearchParams(location.search);
 query.delete("theme");
 const endpoint = name => name + "?" + query;
-let frameURL, driving = false, start, pending = Promise.resolve();
+let frameURL, driving = false, start, pending = Promise.resolve(), surface = screen, announced = false;
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
+// The first picture on img (screenshots) or canvas (video) shows it, hides the other, and tells the panel once.
+function showing(el) {
+  surface = el;
+  screen.hidden = el !== screen;
+  video.hidden = el !== video;
+  form.hidden = !driving;
+  status.hidden = true;
+  if (!announced) {
+    announced = true;
+    const parentOrigin = document.referrer ? new URL(document.referrer).origin : "*";
+    if (parent !== window) parent.postMessage("graftdeck-live", parentOrigin);
+  }
+}
+
+function expired() {
+  screen.hidden = video.hidden = form.hidden = true;
+  status.hidden = false;
+  status.textContent = "This screen link expired or was revoked.";
+}
+
+// Screenshots: about one frame every two seconds on a Cuttlefish without a GPU, so only without WebCodecs.
 async function refresh() {
   let next;
   try {
     const r = await fetch(endpoint("screen"), {signal: AbortSignal.timeout(12000)});
-    if (r.status === 404) {
-      screen.hidden = form.hidden = true;
-      status.hidden = false;
-      status.textContent = "This screen link expired or was revoked.";
-      return;
-    }
+    if (r.status === 404) return expired();
     if (!r.ok) throw new Error("Waiting for the Android screen…");
     driving = r.headers.get("X-Graftdeck-Control") === "1";
     next = URL.createObjectURL(await r.blob());
@@ -26,13 +44,7 @@ async function refresh() {
     probe.src = next;
     await probe.decode();
     screen.src = next;
-    screen.hidden = false;
-    form.hidden = !driving;
-    if (!frameURL) {
-      status.hidden = true;
-      const parentOrigin = document.referrer ? new URL(document.referrer).origin : "*";
-      if (parent !== window) parent.postMessage("graftdeck-live", parentOrigin);
-    }
+    showing(screen);
     if (frameURL) URL.revokeObjectURL(frameURL);
     frameURL = next;
   } catch (err) {
@@ -40,6 +52,107 @@ async function refresh() {
     if (!frameURL) status.textContent = err.message;
   }
   setTimeout(refresh, document.hidden ? 1000 : 350);
+}
+
+// Live video: the device's own H.264 encoder through "stream" (a 4-byte big-endian length, then one Annex B picture
+// with its parameter sets), decoded with WebCodecs onto the canvas.
+function nalTypes(unit) {
+  const types = [];
+  for (let i = 0; i + 3 < unit.length; i++) {
+    if (unit[i] === 0 && unit[i + 1] === 0 && unit[i + 2] === 1) types.push([unit[i + 3] & 0x1f, i + 3]);
+  }
+  return types;
+}
+
+function codecOf(unit) {
+  // the SPS (type 7): profile, constraints and level name the decoder
+  const sps = nalTypes(unit).find(([type]) => type === 7);
+  if (!sps || sps[1] + 3 >= unit.length) return "";
+  return "avc1." + [1, 2, 3].map(k => unit[sps[1] + k].toString(16).padStart(2, "0")).join("");
+}
+
+async function stream() {
+  const abort = new AbortController();
+  const firstPicture = setTimeout(() => abort.abort(), 20000);
+  let decoder, shown = false, failed;
+  try {
+    const r = await fetch(endpoint("stream"), {signal: abort.signal});
+    if (r.status === 404) return "expired";
+    if (!r.ok || !r.body) throw new Error("no stream");
+    driving = r.headers.get("X-Graftdeck-Control") === "1";
+    const [w, h] = (r.headers.get("X-Graftdeck-Screen") || "").split("x").map(Number);
+    const ctx = video.getContext("2d");
+    decoder = new VideoDecoder({
+      output: frame => {
+        if (video.width !== frame.displayWidth || video.height !== frame.displayHeight) {
+          video.width = frame.displayWidth;
+          video.height = frame.displayHeight;
+        }
+        ctx.drawImage(frame, 0, 0);
+        frame.close();
+        if (!shown) {
+          shown = true;
+          clearTimeout(firstPicture);
+          video.dataset.w = w || video.width;
+          video.dataset.h = h || video.height;
+          showing(video);
+        }
+      },
+      error: err => { failed = err; abort.abort(); },
+    });
+    const reader = r.body.getReader();
+    let buf = new Uint8Array(0), started = false;
+    for (;;) {
+      const {value, done} = await reader.read();
+      if (done) break;
+      const joined = new Uint8Array(buf.length + value.length);
+      joined.set(buf);
+      joined.set(value, buf.length);
+      buf = joined;
+      while (buf.length >= 4) {
+        const n = ((buf[0] << 24) | (buf[1] << 16) | (buf[2] << 8) | buf[3]) >>> 0;
+        if (n === 0 || n > 64 << 20) throw new Error("the stream is broken");
+        if (buf.length < 4 + n) break;
+        const unit = buf.slice(4, 4 + n);
+        buf = buf.slice(4 + n);
+        const key = nalTypes(unit).some(([type]) => type === 5);
+        if (!started) {
+          if (!key) continue;
+          const config = {codec: codecOf(unit), optimizeForLatency: true};
+          if (config.codec === "" || !(await VideoDecoder.isConfigSupported(config)).supported) throw new Error("this browser cannot decode the stream");
+          decoder.configure(config);
+          started = true;
+        }
+        decoder.decode(new EncodedVideoChunk({type: key ? "key" : "delta", timestamp: Math.round(performance.now() * 1000), data: unit}));
+      }
+    }
+  } catch (err) {
+    throw failed || err;
+  } finally {
+    clearTimeout(firstPicture);
+    abort.abort();
+    if (decoder && decoder.state !== "closed") decoder.close();
+  }
+  if (!shown) throw new Error("the stream ended before a picture");
+  return "ended";
+}
+
+// Video while it works (a stream ends after three minutes and the next one opens); screenshots without WebCodecs or
+// after three failed streams in a row.
+async function live() {
+  if ("VideoDecoder" in window && "EncodedVideoChunk" in window) {
+    for (let failures = 0; failures < 3;) {
+      try {
+        if (await stream() === "expired") return expired();
+        failures = 0;
+      } catch (err) {
+        failures++;
+        if (!announced) status.textContent = "Waiting for the Android screen…";
+        await sleep(1000);
+      }
+    }
+  }
+  refresh();
 }
 
 function send(event) {
@@ -60,25 +173,29 @@ function send(event) {
   pending = pending.then(dispatch);
 }
 
+// Device pixels: the canvas carries the device's own size (the video may be scaled), the img its natural size.
 function point(e) {
-  const p = screen.getBoundingClientRect();
+  const p = surface.getBoundingClientRect();
+  const [w, h] = surface === video ? [Number(video.dataset.w), Number(video.dataset.h)] : [screen.naturalWidth, screen.naturalHeight];
   const coord = (x, size, pixels) => Math.min(pixels - 1, Math.max(0, Math.floor(x * pixels / size)));
-  return [coord(e.clientX - p.left, p.width, screen.naturalWidth), coord(e.clientY - p.top, p.height, screen.naturalHeight)];
+  return [coord(e.clientX - p.left, p.width, w), coord(e.clientY - p.top, p.height, h)];
 }
-screen.addEventListener("pointerdown", e => {
-  if (!driving || !e.isPrimary || e.button !== 0 || !screen.naturalWidth) return;
-  start = {id: e.pointerId, point: point(e), time: performance.now()};
-  screen.setPointerCapture(e.pointerId);
-});
-screen.addEventListener("pointerup", e => {
-  if (!start || e.pointerId !== start.id) return;
-  const [x1, y1] = start.point, [x2, y2] = point(e);
-  const duration = Math.max(1, Math.min(5000, Math.round(performance.now() - start.time)));
-  start = undefined;
-  if (Math.hypot(x2 - x1, y2 - y1) <= 8 && duration < 500) send({type: "tap", x: x1, y: y1});
-  else send({type: "swipe", x1, y1, x2, y2, duration_ms: duration});
-});
-screen.addEventListener("pointercancel", e => { if (start?.id === e.pointerId) start = undefined; });
+for (const el of [screen, video]) {
+  el.addEventListener("pointerdown", e => {
+    if (!driving || el !== surface || !e.isPrimary || e.button !== 0 || !el.getBoundingClientRect().width) return;
+    start = {id: e.pointerId, point: point(e), time: performance.now()};
+    el.setPointerCapture(e.pointerId);
+  });
+  el.addEventListener("pointerup", e => {
+    if (!start || e.pointerId !== start.id) return;
+    const [x1, y1] = start.point, [x2, y2] = point(e);
+    const duration = Math.max(1, Math.min(5000, Math.round(performance.now() - start.time)));
+    start = undefined;
+    if (Math.hypot(x2 - x1, y2 - y1) <= 8 && duration < 500) send({type: "tap", x: x1, y: y1});
+    else send({type: "swipe", x1, y1, x2, y2, duration_ms: duration});
+  });
+  el.addEventListener("pointercancel", e => { if (start?.id === e.pointerId) start = undefined; });
+}
 form.querySelectorAll("[data-key]").forEach(b => b.addEventListener("click", () => send({type: "key", key: b.dataset.key})));
 form.addEventListener("submit", e => {
   e.preventDefault();
@@ -92,4 +209,4 @@ window.addEventListener("keydown", e => {
   else return;
   e.preventDefault();
 });
-refresh();
+live();

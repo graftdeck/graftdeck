@@ -43,6 +43,8 @@ shell)
     "'pm' 'list' 'packages' '-3'") echo 'package:com.example.graftdeck';;
     "'pm' 'list' 'packages' '-s'") echo 'package:android';;
     "'pidof' '-s' 'com.example.graftdeck'") echo 321;;
+    "'sh' '-c' "*) printf '%s\n' "$2" >> "$root/awake";;
+    "'wm' 'size'") printf 'Physical size: 720x1348\n';;
     "'input' "*) sh -c "set -- $2; printf '%s\n' \"\$*\"" >> "$root/input";;
     *) exit 23;;
     esac;;
@@ -51,8 +53,16 @@ install)
     if [ -e "$root/fail-install" ]; then echo 'Failure [INSTALL_FAILED_INVALID_APK]'; else echo Success; fi;;
 uninstall) [ "$2" = com.example.graftdeck ]; echo Success;;
 exec-out)
-    [ "$2 $3" = 'screencap -p' ]
-    cat "$root/frame.png";;
+    case "$2" in
+    screenrecord)
+        [ "$3 $4 $6 $#" = '--output-format=h264 --time-limit=180 - 6' ]
+        case "$5" in --bit-rate=[1-9]*) ;; *) exit 25;; esac
+        cat "$root/stream.h264"
+        if [ -e "$root/stream-hold" ]; then exec sleep 60; fi;;
+    *)
+        [ "$2 $3" = 'screencap -p' ]
+        cat "$root/frame.png";;
+    esac;;
 logcat)
     [ "$2 $3 $4" = '-v threadtime --pid=321' ]
     [ "$5" = -t ] || [ "$5" = -T ]

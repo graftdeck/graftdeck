@@ -99,6 +99,10 @@
       "adb_port_base": 6520,
       "live_screen_url": "",
       "max_frame_bytes": 16777216,
+      "live_bit_rate": 4000000,
+      "crosvm_sandbox": "auto",
+      "systemd_scope": "auto",
+      "keep_awake": true,
       "models": {"Phone": "", "Tablet": "width=1600,height=1000,dpi=240"},
       "default_model": "Phone"
     },

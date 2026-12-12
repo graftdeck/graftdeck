@@ -30,7 +30,11 @@ type Android struct {
 	ADBPortBase   int               `json:"adb_port_base"`
 	LiveScreenURL string            `json:"live_screen_url"`
 	MaxFrameBytes int               `json:"max_frame_bytes"`
-	Models        map[string]string `json:"models"` // model name → Cuttlefish --display0, or "" for image defaults
+	LiveBitRate   int               `json:"live_bit_rate"`  // the live screen's H.264 bits per second (screenrecord)
+	CrosvmSandbox string            `json:"crosvm_sandbox"` // auto (off in WSL, where it cannot start), on or off
+	SystemdScope  string            `json:"systemd_scope"`  // auto: devices start in a user systemd scope of their own (they outlive a restart of Graftdeck), or off
+	KeepAwake     bool              `json:"keep_awake"`     // after boot: no lock screen, the screen always on
+	Models        map[string]string `json:"models"`         // model name → Cuttlefish --display0, or "" for image defaults
 	DefaultModel  string            `json:"default_model"`
 }
 
@@ -40,7 +44,7 @@ func defaultAndroid() Android {
 		ImageDir: "~/.local/share/graftdeck/android", Build: DefaultAndroidBuild,
 		Workspace: "~/.local/state/graftdeck/android", MaxInstances: 2, InstanceBase: 1,
 		BootTimeout: "10m", FetchTimeout: "2h", CPUs: 2, MemoryMB: 4096,
-		ADBHost: "localhost", ADBPortBase: DefaultAndroidADBPort, MaxFrameBytes: 16 << 20,
+		ADBHost: "localhost", ADBPortBase: DefaultAndroidADBPort, MaxFrameBytes: 16 << 20, LiveBitRate: 4000000, CrosvmSandbox: "auto", SystemdScope: "auto", KeepAwake: true,
 		Models: map[string]string{"Phone": "", "Tablet": "width=1600,height=1000,dpi=240"}, DefaultModel: "Phone",
 	}
 }
@@ -90,6 +94,17 @@ func (a Android) validate() []string {
 	}
 	if a.MaxFrameBytes < 1 || a.MaxFrameBytes > 64<<20 {
 		add("max_frame_bytes", "must be between 1 and 67108864")
+	}
+	if a.LiveBitRate < 100000 || a.LiveBitRate > 100000000 {
+		add("live_bit_rate", "must be between 100000 and 100000000")
+	}
+	switch a.CrosvmSandbox {
+	case "auto", "on", "off":
+	default:
+		add("crosvm_sandbox", "must be auto, on or off")
+	}
+	if a.SystemdScope != "auto" && a.SystemdScope != "off" {
+		add("systemd_scope", "must be auto or off")
 	}
 	if _, ok := a.Models[a.DefaultModel]; a.DefaultModel == "" || !ok {
 		add("default_model", "must name a model from models")

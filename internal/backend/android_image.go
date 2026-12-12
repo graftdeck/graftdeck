@@ -40,7 +40,10 @@ func (a *Android) checks(ctx context.Context) ([]Check, bool) {
 	probe("adb", a.adbArgs("version"), "adb version command failed", "sudo apt install adb")
 	probe("/dev/kvm", `[ -c /dev/kvm ] && ( : <> /dev/kvm ) && printf 'read/write access\n'`,
 		"/dev/kvm is missing or cannot be opened read/write",
-		`sudo modprobe kvm_intel && sudo usermod -aG kvm,cvdnetwork,render "$(id -un)"`)
+		// a running service keeps the groups it started with: seen on win-desk (12 Dec 2026) until its user manager
+		// was restarted
+		`sudo modprobe kvm_amd || sudo modprobe kvm_intel; sudo usermod -aG kvm,cvdnetwork,render "$(id -un)" && `+
+			`sudo systemctl restart "user@$(id -u)" (or restart WSL with wsl --shutdown) so the service gets the groups`)
 	probe("Android image", a.imageProbe(), "could not use the configured Cuttlefish image in "+a.cfg.ImageDir, "graftdeck android-image fetch")
 	pctx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()

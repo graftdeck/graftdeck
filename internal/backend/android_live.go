@@ -7,6 +7,7 @@ import (
 	"embed"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"mime"
 	"net/http"
@@ -174,6 +175,34 @@ func (a *Android) LiveRelay(ancestors []string) http.Handler {
 		w.Header().Set("Content-Type", "image/png")
 		_, _ = frame.WriteTo(w)
 	}))
+	streams := make(chan struct{}, 2*a.cfg.MaxInstances)
+	mux.HandleFunc("GET "+androidRelayPath+"stream", a.withLiveGrantFor(false, (androidStreamSeconds+30)*time.Second, func(w http.ResponseWriter, r *http.Request, d Device, g androidLiveGrant) {
+		select {
+		case streams <- struct{}{}:
+			defer func() { <-streams }()
+		default:
+			http.Error(w, "screens are busy", http.StatusTooManyRequests)
+			return
+		}
+		sizeCtx, done := context.WithTimeout(r.Context(), androidLiveAnswer)
+		width, height, err := a.screenSize(sizeCtx, d)
+		done()
+		if err != nil {
+			http.Error(w, "Android screen unavailable", http.StatusBadGateway)
+			return
+		}
+		h := w.Header()
+		h.Set("Content-Type", "application/octet-stream")
+		h.Set("X-Graftdeck-Screen", fmt.Sprintf("%dx%d", width, height))
+		if g.Control {
+			h.Set("X-Graftdeck-Control", "1")
+		}
+		rc := http.NewResponseController(w)
+		w.WriteHeader(http.StatusOK)
+		_ = rc.Flush()
+		// after the header an error can only end the stream; the viewer opens the next one
+		_ = a.screenStream(r.Context(), d, w, func() { _ = rc.Flush() })
+	}))
 	mux.HandleFunc("POST "+androidRelayPath+"input", a.withLiveGrant(true, func(w http.ResponseWriter, r *http.Request, d Device, _ androidLiveGrant) {
 		typ, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
 		if typ != "application/json" {
@@ -203,7 +232,7 @@ func (a *Android) LiveRelay(ancestors []string) http.Handler {
 	})
 }
 
-func (a *Android) withLiveGrant(control bool, next func(http.ResponseWriter, *http.Request, Device, androidLiveGrant)) http.HandlerFunc {
+func (a *Android) withLiveGrantFor(control bool, limit time.Duration, next func(http.ResponseWriter, *http.Request, Device, androidLiveGrant)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
 		d := Device{ID: q.Get("d")}
@@ -221,10 +250,36 @@ func (a *Android) withLiveGrant(control bool, next func(http.ResponseWriter, *ht
 			http.Error(w, "watch-only link", http.StatusForbidden)
 			return
 		}
-		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+		ctx, cancel := context.WithTimeout(r.Context(), limit)
 		defer cancel()
+		if limit > androidLiveAnswer {
+			// a long answer (the live stream) ends soon after its link is revoked or runs out
+			go func() {
+				tick := time.NewTicker(2 * time.Second)
+				defer tick.Stop()
+				for {
+					select {
+					case <-ctx.Done():
+						return
+					case <-tick.C:
+						g, err := readAndroidGrant(filepath.Join(a.linksDir(d.ID), token))
+						if err != nil || !time.Now().Before(g.Expires) || (control && !g.Control) {
+							cancel()
+							return
+						}
+					}
+				}
+			}()
+		}
 		next(w, r.WithContext(ctx), d, g)
 	}
+}
+
+// androidLiveAnswer bounds one live-screen answer (a frame, an input); the stream has its own, longer bound.
+const androidLiveAnswer = 10 * time.Second
+
+func (a *Android) withLiveGrant(control bool, next func(http.ResponseWriter, *http.Request, Device, androidLiveGrant)) http.HandlerFunc {
+	return a.withLiveGrantFor(control, androidLiveAnswer, next)
 }
 
 var _ SessionLiveRelay = (*Android)(nil)

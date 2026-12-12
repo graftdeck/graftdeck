@@ -418,3 +418,81 @@ func TestAndroidConcurrentCreatesReserveDifferentSlots(t *testing.T) {
 		t.Fatalf("both groups used the same slot: %s %s", one, two)
 	}
 }
+
+// crosvm's sandbox cannot start in WSL2, so "auto" turns it off there and only there; "on" and "off" are kept as set.
+func TestAndroidCrosvmSandboxFollowsTheHost(t *testing.T) {
+	for _, c := range []struct {
+		mode, kernel string
+		off          bool
+	}{
+		{"auto", "6.18.58.1-microsoft-standard-WSL2", true},
+		{"auto", "6.8.0-49-generic", false},
+		{"off", "6.8.0-49-generic", true},
+		{"on", "6.18.58.1-microsoft-standard-WSL2", false},
+	} {
+		a, root := androidFixture(t)
+		a.cfg.CrosvmSandbox = c.mode
+		bin := filepath.Join(root, "bin")
+		writeAndroidFile(t, filepath.Join(bin, "uname"), []byte("#!/bin/sh\necho "+c.kernel+"\n"), 0o700)
+		t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+		startFakeAndroid(t, a, "s-"+c.mode+c.kernel, "")
+		calls, _ := os.ReadFile(filepath.Join(root, "calls"))
+		var start string
+		for _, line := range strings.Split(string(calls), "\n") {
+			if strings.Contains(line, " start ") {
+				start = line
+			}
+		}
+		if start == "" || strings.Contains(start, "--enable_sandbox=false") != c.off {
+			t.Errorf("%s on %s: start call %q, want sandbox off=%v", c.mode, c.kernel, start, c.off)
+		}
+	}
+}
+
+// With a user systemd the device starts in a scope of its own, so it outlives a restart of Graftdeck's service;
+// without one, or with systemd_scope off, cvd runs directly.
+func TestAndroidStartsDevicesInTheirOwnScope(t *testing.T) {
+	for _, c := range []struct {
+		mode    string
+		manager bool
+		scoped  bool
+	}{
+		{"auto", true, true},
+		{"auto", false, false},
+		{"off", true, false},
+	} {
+		a, root := androidFixture(t)
+		a.cfg.SystemdScope = c.mode
+		bin := filepath.Join(root, "bin")
+		scoped := filepath.Join(root, "scoped")
+		run := "#!/bin/sh\nprintf '%s\\n' \"$*\" >> " + shellQuote(scoped) + "\n" +
+			"while [ $# -gt 0 ]; do case $1 in --*) shift;; *) break;; esac; done\nexec \"$@\"\n"
+		writeAndroidFile(t, filepath.Join(bin, "systemd-run"), []byte(run), 0o700)
+		status := "1"
+		if c.manager {
+			status = "0"
+		}
+		writeAndroidFile(t, filepath.Join(bin, "systemctl"), []byte("#!/bin/sh\nexit "+status+"\n"), 0o700)
+		t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+		d := startFakeAndroid(t, a, "scope-"+c.mode, "")
+		b, _ := os.ReadFile(scoped)
+		want := "--user --scope --quiet --collect --unit=graftdeck-android-" + d.ID + " "
+		if got := strings.HasPrefix(string(b), want) && strings.Contains(string(b), " start "); got != c.scoped {
+			t.Errorf("%s (manager %v): systemd-run calls %q, want scoped=%v", c.mode, c.manager, b, c.scoped)
+		}
+	}
+}
+
+// After boot a device is made usable from the panel (no lock screen, screen kept on), unless keep_awake is off.
+func TestAndroidBootKeepsTheDeviceAwake(t *testing.T) {
+	for _, on := range []bool{true, false} {
+		a, root := androidFixture(t)
+		a.cfg.KeepAwake = on
+		startFakeAndroid(t, a, fmt.Sprint("awake-", on), "")
+		b, _ := os.ReadFile(filepath.Join(root, "awake"))
+		got := strings.Contains(string(b), "locksettings set-disabled true") && strings.Contains(string(b), "svc power stayon true")
+		if got != on {
+			t.Errorf("keep_awake=%v: guest commands %q", on, b)
+		}
+	}
+}
