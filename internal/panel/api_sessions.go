@@ -98,7 +98,7 @@ func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
 	title := fmt.Sprintf("Open %s on %s", req.Device, nameOr(req.Backend, s.Manager.Default))
 	sess, built, err := s.Manager.PrepareSource(who, req.Backend, backend.Target{Device: req.Device, Runtime: req.Runtime}, func(reserve func() error) (string, *projects.Unpacked, error) {
 		return s.Uploads.ResolveForSession(r.Context(), s.CheckoutsDir, who.Org, req.Source, s.projectPath, reserve)
-	})
+	}, req.Source) // the source (not the fresh checkout path) keys the reusable build workspace
 	if err != nil {
 		var admission session.AdmissionError
 		var limit store.LimitError

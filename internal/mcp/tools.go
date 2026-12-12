@@ -216,7 +216,7 @@ func Register(s *Server, d Deps) {
 			}
 			sess, built, err := m.PrepareSource(who(c), Str(a, "backend"), backend.Target{Device: dev}, func(reserve func() error) (string, *projects.Unpacked, error) {
 				return d.Uploads.ResolveForSession(ctx, d.CheckoutsDir, c.sessionOrg(c.P.Org), src, serverPath, reserve)
-			})
+			}, src) // the source (not the fresh checkout path) keys the reusable build workspace
 			if err != nil {
 				return nil, err
 			}
@@ -320,7 +320,8 @@ func Register(s *Server, d Deps) {
 			if err != nil {
 				return nil, fmt.Errorf("%v\n--- end of the build log ---\n%s", err, log.String())
 			}
-			return []Content{JSON(map[string]any{"running": res.BundleID, "app": res.App, "build_ms": res.Duration.Milliseconds()})}, nil
+			return []Content{JSON(map[string]any{"running": res.BundleID, "app": res.App, "build_ms": res.Duration.Milliseconds(),
+				"incremental": res.Incremental, "install_skipped": res.InstallSkipped})}, nil
 		}})
 
 	s.Add(Tool{Name: "session_screenshot", Description: "The session's screen as a PNG (also saved in the session's screenshots). For finding and acting on elements, device_snapshot is cheaper when the backend has it.",

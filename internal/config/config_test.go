@@ -237,3 +237,27 @@ func TestAndroidPolicyLimits(t *testing.T) {
 		}
 	}
 }
+
+func TestProjectWorkspaceRetention(t *testing.T) {
+	example, err := os.ReadFile("../../config/graftdeck.example.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Parse(example)
+	if err != nil || cfg.Session.ProjectKeep != Default().Session.ProjectKeep {
+		t.Fatalf("example project_keep %q: %v", cfg.Session.ProjectKeep, err)
+	}
+	for _, value := range []string{"0", "-1h", "tomorrow", "48h"} {
+		t.Run(value, func(t *testing.T) {
+			t.Setenv("GRAFTDECK_SESSION_PROJECT_KEEP", value)
+			cfg, err := Parse(nil)
+			if value == "48h" {
+				if err != nil || cfg.Session.ProjectKeep != value {
+					t.Fatalf("project_keep = %q: %v", cfg.Session.ProjectKeep, err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), "session.project_keep") {
+				t.Fatalf("invalid project_keep = %q: %v", value, err)
+			}
+		})
+	}
+}

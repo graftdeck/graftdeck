@@ -84,6 +84,13 @@ func TestAndroidMCPUploaderSessionAndInput(t *testing.T) {
 	if isErr || !strings.Contains(txt, "com.example.graftdeck") {
 		t.Fatalf("session_run: %s", txt)
 	}
+	if !strings.Contains(txt, `"incremental": `) || !strings.Contains(txt, `"install_skipped": false`) {
+		t.Fatalf("session_run does not say whether the build was incremental or the install skipped: %s", txt)
+	}
+	// the same unchanged app on the same device is not installed again, and the agent is told so
+	if txt, isErr = toolText(t, tool(agent, "session_run", args)); isErr || !strings.Contains(txt, `"install_skipped": true`) {
+		t.Fatalf("second session_run: %s", txt)
+	}
 	for _, name := range []string{"session_apps", "session_app_log", "session_live_link"} {
 		callArgs := map[string]any{"session": id, "bundle_id": "com.example.graftdeck"}
 		txt, isErr = toolText(t, tool(agent, name, callArgs))

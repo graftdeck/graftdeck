@@ -60,6 +60,7 @@
     "cpus": "4",
     "memory": "12g",
     "idle_timeout": "2h",
+    "project_keep": "168h",
     "max_lifetime": "12h",
     "build_tail_bytes": 6000,
     "max_concurrent": 2,

@@ -67,7 +67,7 @@ install Android. Over SSH, where it cannot ask, it leaves Android out and says h
 auto` installs it whenever KVM is there; `-Android no` never does. Installing it runs `install-android.sh` as root in
 the distro (Cuttlefish from Google's apt repository, adb, the `kvm`, `cvdnetwork` and `render` groups), restarts the
 Linux user's service manager so the service gets those groups, enables the android engine and downloads the phone
-image (about 3 GB) through the panel.
+image (about 3 GB) through the panel. It also fetches and checks the configured scrcpy server independently of the image.
 
 The installer fetches the newest stable iOS runtime (about 8 GB) by default. `-IOS BUILD` selects a specific iOS build, and `-IOS none` skips the download. Follow an ongoing download in **Xcode & iOS**. Once Setup, the runtime and the Apple components are ready, choose **New simulator** in the panel.
 
@@ -93,6 +93,8 @@ Use `-NoPackages` if you manage the Linux dependencies yourself. `-Packages` rep
 | `-X86Sim`, `-X86SimFrom`, `-X86SimUrl`, `-X86SimRepo`, `-X86SimVersion`, `-X86SimDir` | `GRAFTDECK_X86SIM`, `GRAFTDECK_X86SIM_FROM`, `GRAFTDECK_X86SIM_URL`, `GRAFTDECK_X86SIM_REPO`, `GRAFTDECK_X86SIM_VERSION`, `GRAFTDECK_X86SIM_DIR` |
 | `-Xcode`, `-IOS`, `-IOSWaitSeconds`, `-XcodeTimeoutSeconds` | `GRAFTDECK_XCODE`, `GRAFTDECK_IOS`, `GRAFTDECK_IOS_WAIT_SECONDS`, `GRAFTDECK_XCODE_TIMEOUT_SECONDS` |
 | `-Android` | `GRAFTDECK_ANDROID` (`ask`, `auto`, `yes` or `no`) |
+| `-Pools`, `-PoolReserveMiB`, `-PoolIOSMiB`, `-PoolAndroidMiB` | `GRAFTDECK_POOLS`, `GRAFTDECK_POOL_RESERVE_MIB`, `GRAFTDECK_POOL_IOS_MIB`, `GRAFTDECK_POOL_ANDROID_MIB` |
+| `-ReadyTimeoutSeconds`, `-ReadyPollSeconds`, `-ReadyProbeSeconds`, `-ReadyStallSeconds` | `GRAFTDECK_READY_TIMEOUT_SECONDS`, `GRAFTDECK_READY_POLL_SECONDS`, `GRAFTDECK_READY_PROBE_SECONDS`, `GRAFTDECK_READY_STALL_SECONDS` |
 | `-PanelPort`, `-DevicePort`, `-ServePort` | `GRAFTDECK_PANEL_PORT`, `GRAFTDECK_DEVICE_PORT`, `GRAFTDECK_SERVE_PORT` |
 | `-Packages`, `-LibimobiledeviceBase`, `-NoPackages` | `GRAFTDECK_X86SIM_PACKAGES`, `GRAFTDECK_LIBIMOBILEDEVICE_BASE`, `GRAFTDECK_NO_PACKAGES` |
 | `-NoKeepRunning`, `-NoAutostart`, `-NoBrowser`, `-DryRun`, `-Uninstall` | `GRAFTDECK_NO_KEEP_RUNNING`, `GRAFTDECK_NO_AUTOSTART`, `GRAFTDECK_NO_BROWSER`, `GRAFTDECK_DRY_RUN`, `GRAFTDECK_UNINSTALL` |
@@ -121,11 +123,41 @@ Other `install.sh` options:
 - `--listen ADDR`: panel listen address (default `127.0.0.1:7390`).
 - `--device-listen ADDR`: live-screen relay listen address (default `127.0.0.1:7391`).
 - `--x86sim-serve-port PORT`: loopback port for x86sim serve (default `7380`). `--update-ports` applies the listen settings to an existing x86sim configuration and saves the previous file as `.bak`.
-- `--android` (or `GRAFTDECK_ANDROID=1`): enable the android engine, in a kept configuration too. It checks for `cvd`, `adb` and access to `/dev/kvm`, and prints the root command when one is missing: `sudo bash install-android.sh "$USER"` (from `scripts/` or the release), then log in again (on WSL, `wsl --shutdown`) so your session and service get the new groups. Fetch the image in **Engines › android** or with `graftdeck android-image fetch`.
+- `--android` (or `GRAFTDECK_ANDROID=1`): enable the Android engine and verify its scrcpy server. When `cvd`, `adb`, and `/dev/kvm` access are ready and the installer starts the service, it also fetches any missing image. If a prerequisite is missing, run `sudo bash install-android.sh "$USER"` (from `scripts/` or the release), log in again (on WSL, run `wsl --shutdown`), and rerun the installer.
+- `--pools auto|off|ios=N,android=M` (or `GRAFTDECK_POOLS`): choose the ready-device pool sizes.
+- `--pool-reserve-mib`, `--pool-ios-mib`, `--pool-android-mib`: override the memory budget used for auto sizing. They have the same environment variables as the Windows equivalents above.
+- `--ready-timeout-seconds` (or `GRAFTDECK_READY_TIMEOUT_SECONDS`): wait up to this many seconds for AOT and pools. Use `0` to skip the wait.
 - `--no-service`: skip installing the user service.
 - `--dry-run`: print every step without making changes.
 
 If you use `--home` with a path other than `~/.graftdeck`, the maintenance commands the installer prints include `GRAFTDECK_HOME` and `GRAFTDECK_CONFIG`. Use those commands as printed.
+
+### Ready devices at the end of installation
+
+On x86-64 Linux and Windows, automatic sizing reads `MemTotal` from `/proc/meminfo` on the engine host, inside WSL on
+Windows. The default budget reserves 6 GiB for the host and builds and allows 3.5 GiB per iPhone and 3 GiB per Android
+spare. With both engines enabled, the installer tries two iPhones and one Android device, then one of each, then one
+iPhone. If even that exceeds the budget, both pools stay off. With one engine enabled, it can keep up to two
+iPhones or one Android spare, as memory permits. Two iPhones let a second session use a ready phone while the first
+undergoes an erase, which took 1.5–1.8 minutes on the Windows test host.
+Set `GRAFTDECK_POOL_MEMINFO_PATH` in the Linux environment if the engine host exposes `MemTotal` in a different file.
+
+Plain reruns preserve saved pool sizes. Pass `--pools auto` (Windows `-Pools auto`) to recalculate them,
+`off` to disable both, or quote a value such as `'ios=2,android=1'` to set them explicitly. After installation, edit
+`backend.x86sim.pool.size` and `backend.android.pool.size` in Settings and restart Graftdeck. Cuttlefish's pool also
+checks available memory in use, and its size must fit within `backend.android.max_instances`.
+
+After the service starts, the installer waits for x86sim to report all AOT chunks current and for the configured
+pools to report free, ready devices. It starts pre-translation if needed. At completion it prints the number of
+iPhones and Android devices waiting. The default deadline is 25 minutes. If preparation stalls or reaches the
+deadline, installation still succeeds and the installer lists what is pending. Follow it under **Engines** in the
+panel. On Linux, finish x86sim Setup and install your Apple runtime and Xcode components as described below. On
+Windows, `-IOS none` skips the AOT check and automatic iOS sizing.
+
+Run `bash install.sh --wait-ready` on the Linux engine host to repeat the check against the running service. The waiter
+uses the local setup key and needs a loopback or wildcard panel listen address. Its poll, individual probe and stall
+intervals default to 5, 15 and 600 seconds. Change them with `GRAFTDECK_READY_POLL_SECONDS`,
+`GRAFTDECK_READY_PROBE_SECONDS` and `GRAFTDECK_READY_STALL_SECONDS`. Linux installers use Python 3 for these setup steps.
 
 ## 3. Reach the panel from other machines
 
@@ -295,6 +327,11 @@ erased before it can be handed to a different organization.
 
 The android engine runs AOSP's Cuttlefish virtual device with KVM on the same host.
 
+x86sim and Android source builds reuse a project directory scoped to the organization. The engine shell needs
+`python3` for incremental sync. A concurrent session gets its own copy. Housekeeping expires idle project copies
+after seven days by default. The session timeline shows workspace reuse and records when a rerun skips installation
+because the app on that session's device has the same fingerprint.
+
 1. **System parts, once, as root:** `sudo bash scripts/install-android.sh "$USER"` (the Windows installer does this
    itself). It adds Google's apt repository for Cuttlefish with its key trusted for that repository only, installs
    `cuttlefish-base`, `cuttlefish-user` and `adb`, and adds you to `kvm`, `cvdnetwork` and `render`. Log in again
@@ -304,7 +341,8 @@ The android engine runs AOSP's Cuttlefish virtual device with KVM on the same ho
    fingerprints in `GRAFTDECK_CUTTLEFISH_KEY_FPR`.
 2. **Enable the engine:** `install.sh --android`, or add `"android"` to `backend.enabled` in the panel's Settings.
 3. **Fetch the image** (from Google's ci.android.com; when it downloads, Google states that using the Android Virtual
-   Device means agreeing to the [Google Terms of Service](https://policies.google.com/terms)): **Engines › android › Android image › Fetch or update**, or `graftdeck android-image fetch` (about 3 GB; the
+   Device means agreeing to the [Google Terms of Service](https://policies.google.com/terms)). If you enabled Android
+   manually, use **Engines › android › Android image › Fetch or update**, or `graftdeck android-image fetch` (about 3 GB; the
    build is `backend.android.build`, an AOSP phone by default).
 4. **Run an app:** **New simulator**, engine `android`, model Phone or Tablet, upload an `.apk`.
 

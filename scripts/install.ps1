@@ -20,6 +20,14 @@ param(
   [string]$Xcode = "",
   [string]$IOS = "latest",
   [string]$Android = "ask",
+  [string]$Pools = "",
+  [int]$PoolReserveMiB = 6144,
+  [int]$PoolIOSMiB = 3584,
+  [int]$PoolAndroidMiB = 3072,
+  [int]$ReadyTimeoutSeconds = 1500,
+  [int]$ReadyPollSeconds = 5,
+  [int]$ReadyProbeSeconds = 15,
+  [int]$ReadyStallSeconds = 600,
   [int]$PanelPort = 0,
   [int]$DevicePort = 0,
   [int]$ServePort = 0,
@@ -41,6 +49,9 @@ $envNames = @{
   X86SimFrom='X86SIM_FROM'; X86SimUrl='X86SIM_URL'; X86SimRepo='X86SIM_REPO'; X86SimVersion='X86SIM_VERSION'
   X86SimDir='X86SIM_DIR'; LinuxUser='LINUX_USER'; UbuntuImageBase='UBUNTU_IMAGE_BASE'
   LibimobiledeviceBase='LIBIMOBILEDEVICE_BASE'; Xcode='XCODE'; IOS='IOS'; Android='ANDROID'; PanelPort='PANEL_PORT'
+  Pools='POOLS'; PoolReserveMiB='POOL_RESERVE_MIB'; PoolIOSMiB='POOL_IOS_MIB'; PoolAndroidMiB='POOL_ANDROID_MIB'
+  ReadyTimeoutSeconds='READY_TIMEOUT_SECONDS'; ReadyPollSeconds='READY_POLL_SECONDS'
+  ReadyProbeSeconds='READY_PROBE_SECONDS'; ReadyStallSeconds='READY_STALL_SECONDS'
   DevicePort='DEVICE_PORT'; ServePort='SERVE_PORT'; IOSWaitSeconds='IOS_WAIT_SECONDS'; XcodeTimeoutSeconds='XCODE_TIMEOUT_SECONDS'
   NoKeepRunning='NO_KEEP_RUNNING'; NoBrowser='NO_BROWSER'; NoPackages='NO_PACKAGES'; NoAutostart='NO_AUTOSTART'
   Packages='X86SIM_PACKAGES'; DryRun='DRY_RUN'; Uninstall='UNINSTALL'
@@ -60,6 +71,7 @@ foreach ($name in $envNames.Keys) {
   }
   $settings[$name] = $value
 }
+$settings.PoolsSpecified = $PSBoundParameters.ContainsKey('Pools')
 $settings.DistroSpecified = $PSBoundParameters.ContainsKey('Distro') -or [bool]$env:GRAFTDECK_DISTRO
 
 # Use a script block with explicit settings so its body can also be saved and run at the next Windows sign-in.
@@ -159,6 +171,15 @@ if ($Repo -and $Repo -notmatch '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$') { throw 'Use
 if ($Version -notmatch '^[A-Za-z0-9][A-Za-z0-9._+-]*$') { throw 'Use -Version latest or a release tag.' }
 if ($X86Sim -notin @('auto', 'yes', 'no')) { throw 'Use -X86Sim auto, yes or no.' }
 if ($Android -notin @('ask', 'auto', 'yes', 'no')) { throw 'Use -Android ask, auto, yes or no.' }
+if (($Pools -or $PoolsSpecified) -and $Pools -cnotmatch '\A(?:auto|off|ios=(?:0|[1-9][0-9]{0,8}),android=(?:0|[1-9][0-9]?))\z') {
+  throw 'Use -Pools auto, off or "ios=N,android=M".'
+}
+foreach ($value in @($PoolReserveMiB, $ReadyTimeoutSeconds)) {
+  if ($value -lt 0 -or $value -gt 999999999) { throw 'Use nonnegative pool reserve MiB and readiness timeout seconds.' }
+}
+foreach ($value in @($PoolIOSMiB, $PoolAndroidMiB, $ReadyPollSeconds, $ReadyProbeSeconds, $ReadyStallSeconds)) {
+  if ($value -lt 1 -or $value -gt 999999999) { throw 'Use positive per-device memory in MiB and readiness intervals in seconds.' }
+}
 if ($IOS -notin @('latest', 'none') -and $IOS -cnotmatch '^[0-9]{2}[A-Z][0-9A-Za-z]{2,10}$') { throw 'Use -IOS latest, none or an iOS build such as 24B8117.' }
 foreach ($port in @($PanelPort, $DevicePort, $ServePort)) {
   if ($port -ne 0 -and ($port -lt 1024 -or $port -gt 65535)) { throw 'Use a port from 1024 to 65535, or 0 for automatic selection.' }
@@ -196,6 +217,8 @@ if ($DryRun) {
   Step 5 'Xcode'; Say "Archive: $Xcode"
   Step 6 'iOS and Android'; Say "Runtime: $IOS. Android image: when Android is installed."
   Step 7 'x86sim Setup'; Say 'Check Setup and mark it done when ready.'
+  $poolMode = if ($Pools) { $Pools } else { 'auto' }
+  Say "Device pools: $poolMode (engine-host MemTotal in auto mode). Readiness timeout: ${ReadyTimeoutSeconds}s."
   Step 8 'Windows sign-in'; Say 'Add a Startup entry unless skipped and print the panel address.'
   return
 }
@@ -511,7 +534,14 @@ try {
     (Preferred-Port $DevicePort $existing.panel.device_listen 7391),
     (Preferred-Port $ServePort $existing.backend.x86sim.serve.listen 7380)
   )
-  $argsSh = @('--home', $graftHome, '--backend', 'x86sim', '--x86sim', $X86Sim, '--no-check')
+  $engineHost = @('--home', $graftHome, '--prefix', "$linuxHome/.local/bin", '--x86sim', $X86Sim)
+  if ($IOS -eq 'none') { $engineHost += '--skip-ios-ready' }
+  $readyArgs = @('--ready-timeout-seconds', "$ReadyTimeoutSeconds")
+  $readyEnv = @("GRAFTDECK_READY_POLL_SECONDS=$ReadyPollSeconds", "GRAFTDECK_READY_PROBE_SECONDS=$ReadyProbeSeconds",
+    "GRAFTDECK_READY_STALL_SECONDS=$ReadyStallSeconds")
+  $argsSh = $engineHost + $readyArgs + @('--backend', 'x86sim', '--no-check',
+    '--pool-reserve-mib', "$PoolReserveMiB", '--pool-ios-mib', "$PoolIOSMiB", '--pool-android-mib', "$PoolAndroidMiB")
+  if ($Pools) { $argsSh += @('--pools', $Pools) }
   if ($From) { $argsSh += @('--from', (WinToWsl $From)) }
   if ($Url) { $argsSh += @('--url', $Url) }
   if ($Repo) { $argsSh += @('--repo', $Repo, '--version', $Version) }
@@ -520,7 +550,6 @@ try {
   if ($X86SimRepo) { $argsSh += @('--x86sim-repo', $X86SimRepo) }
   if ($X86SimVersion) { $argsSh += @('--x86sim-version', $X86SimVersion) }
   if ($X86SimDir) { $argsSh += @('--x86sim-dir', $X86SimDir) }
-  $argsSh += @('--prefix', "$linuxHome/.local/bin")
 
   $oldService = UserWsl @('systemctl', '--user', 'show', '-p', 'LoadState', '--value', 'graftdeck.service')
   if ($oldService.Code -eq 0 -and $oldService.Out -eq 'loaded') {
@@ -583,7 +612,7 @@ try {
     if ($existing -and ($existing.panel.listen -ne $listen -or $existing.panel.device_listen -ne $deviceListen -or
         $existing.backend.x86sim.serve.listen -ne $serveListen -or $existing.backend.x86sim.serve.url -ne $serveUrl)) { $argsSh += '--update-ports' }
     Say "Panel $listen, live screens $deviceListen, x86sim $serveListen."
-    Require (UserWsl (@('timeout', '--kill-after=15s', '1800s', 'env', "GRAFTDECK_X86SIM_PACKAGES=$Packages", 'bash', $installer) + $argsSh) -Live) 'Installing Graftdeck in WSL' | Out-Null
+    Require (UserWsl (@('timeout', '--kill-after=15s', '1800s', 'env', 'GRAFTDECK_ANDROID=0', "GRAFTDECK_X86SIM_PACKAGES=$Packages", 'bash', $installer) + $argsSh) -Live) 'Installing Graftdeck in WSL' | Out-Null
   } catch {
     if ($oldService.Code -eq 0 -and $oldService.Out -eq 'loaded') {
       $r = UserWsl @('timeout', '30s', 'systemctl', '--user', 'start', 'graftdeck.service')
@@ -803,6 +832,10 @@ try {
     } else { Write-Warning "x86sim Setup check still needs attention. $($check.Out)" }
     if (-not $setupReady) { Say "Open $serveUrl/ for x86sim Setup details." }
   }
+
+  # Run the same readiness checks as Linux after runtime and Xcode setup. The WSL command uses the service's user.
+  $wait = UserWsl (@('env', 'GRAFTDECK_ANDROID=0') + $readyEnv + @('bash', $installer, '--wait-ready') + $engineHost + $readyArgs) -Live
+  if ($wait.Code -ne 0) { Write-Warning 'Could not check readiness. Follow progress in the panel under Engines.' }
 
   Step 8 'Set up Windows sign-in and open the panel'
   if (-not $NoAutostart) {

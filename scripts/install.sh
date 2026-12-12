@@ -6,7 +6,10 @@
 #                   [--backend auto|x86sim|xnulinux|none] [--x86sim auto|yes|no] [--x86sim-dir DIR]
 #                   [--x86sim-from FILE | --x86sim-url BASE | --x86sim-repo OWNER/NAME [--x86sim-version latest|vX.Y.Z]]
 #                   [--listen ADDR] [--device-listen ADDR] [--x86sim-serve-port PORT] [--update-ports]
-#                   [--android] [--no-service] [--no-browser] [--no-check] [--dry-run]
+#                   [--android] [--pools auto|off|ios=N,android=M] [--ready-timeout-seconds SECONDS]
+#                   [--pool-reserve-mib MIB] [--pool-ios-mib MIB] [--pool-android-mib MIB]
+#                   [--no-service] [--no-browser] [--no-check] [--dry-run]
+#   bash install.sh --wait-ready [--prefix DIR] [--home DIR] [--ready-timeout-seconds SECONDS]
 #
 # What it does, in order (every step is printed; --dry-run only prints):
 #   1. picks the graftdeck binary for this OS/CPU: a local file (--from), BASE/graftdeck-<os>-<arch> with its .sha256
@@ -25,7 +28,8 @@
 #      android engine (Cuttlefish), in a kept configuration too, and checks what it needs: cvd, adb and /dev/kvm,
 #      which scripts/install-android.sh installs as root (the exact command is printed when something is missing). --update-ports also updates the three listen settings
 #      and x86sim's serve URL in an existing x86sim configuration, saving the old file as .bak.
-#   5. installs a user service (systemd --user on Linux, a LaunchAgent on macOS) running `graftdeck serve`
+#   5. installs or restarts the user service and waits for pre-translation and enabled device pools (25 minutes by default).
+#      --pools and GRAFTDECK_POOLS choose the pool sizes; --wait-ready repeats the wait for an existing installation.
 #   6. runs `graftdeck doctor`, prints the panel's address and, on a first install, opens the setup page in this
 #      machine's browser with the setup code filled in (Windows' browser under WSL; not in an SSH session, without
 #      a display, or with --no-browser): only the owner's email, password and team are left to type.
@@ -55,6 +59,13 @@ X86SIM_VERSION="${GRAFTDECK_X86SIM_VERSION:-$X86SIM_TESTED}" X86SIM_DIR="${GRAFT
 X86SIM_PACKAGES="${GRAFTDECK_X86SIM_PACKAGES:-binutils git unzip gnupg2 build-essential libcurl4-openssl-dev libedit2 libpython3-dev libsqlite3-0 libxml2-dev libncurses-dev libz3-dev pkg-config tzdata zlib1g-dev libncurses6 libssl-dev liblzma-dev zip poppler-utils libheif-examples python3-venv python3-pip libbz2-dev libsqlite3-dev libusb-1.0-0-dev uuid-dev ffmpeg}"
 BACKEND=auto LISTEN="127.0.0.1:7390" DEVICE_LISTEN="127.0.0.1:7391" X86SIM_SERVE_PORT=7380
 SERVICE=1 DRY=0 BROWSER=1 CHECK=1 UPDATE_PORTS=0 ANDROID="${GRAFTDECK_ANDROID:-0}"
+POOLS=${GRAFTDECK_POOLS:-} WAIT_ONLY=0 SKIP_IOS_READY=0
+# WSL measurements: 3.4 GiB per iPhone, about 3 GiB per Android spare. An iPhone takes 1.5–1.8 min to erase and return.
+POOL_RESERVE_MIB=${GRAFTDECK_POOL_RESERVE_MIB:-6144} POOL_IOS_MIB=${GRAFTDECK_POOL_IOS_MIB:-3584}
+POOL_ANDROID_MIB=${GRAFTDECK_POOL_ANDROID_MIB:-3072}
+READY_TIMEOUT=${GRAFTDECK_READY_TIMEOUT_SECONDS:-1500}
+READY_POLL=${GRAFTDECK_READY_POLL_SECONDS:-5} READY_PROBE=${GRAFTDECK_READY_PROBE_SECONDS:-15}
+READY_STALL=${GRAFTDECK_READY_STALL_SECONDS:-600}
 while [ $# -gt 0 ]; do
   case "$1" in
     --from) FROM=$2; shift ;;
@@ -75,6 +86,18 @@ while [ $# -gt 0 ]; do
     --x86sim-serve-port) X86SIM_SERVE_PORT=$2; shift ;;
     --update-ports) UPDATE_PORTS=1 ;;
     --android) ANDROID=1 ;;
+    --pools|--pool-reserve-mib|--pool-ios-mib|--pool-android-mib|--ready-timeout-seconds)
+      [ $# -ge 2 ] || { echo "$1 requires a value" >&2; exit 2; }
+      case "$1" in
+        --pools) [ -n "$2" ] || { echo "--pools requires a value" >&2; exit 2; }; POOLS=$2 ;;
+        --pool-reserve-mib) POOL_RESERVE_MIB=$2 ;;
+        --pool-ios-mib) POOL_IOS_MIB=$2 ;;
+        --pool-android-mib) POOL_ANDROID_MIB=$2 ;;
+        --ready-timeout-seconds) READY_TIMEOUT=$2 ;;
+      esac
+      shift ;;
+    --wait-ready) WAIT_ONLY=1 ;;
+    --skip-ios-ready) SKIP_IOS_READY=1 ;; # The Windows installer supports -IOS none.
     --no-service) SERVICE=0 ;;
     --no-browser) BROWSER=0 ;;
     --no-check) CHECK=0 ;;
@@ -94,6 +117,276 @@ json_str() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'; }
 sd_env() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g; s/%/%%/g'; }   # inside "..." of a systemd Environment=
 sd_exec() { sd_env "$1" | sed 's/\$/$$/g'; }                               # inside "..." of ExecStart= (no $VAR expansion)
 xml_str() { printf '%s' "$1" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g'; }
+
+[[ $POOLS == '' || $POOLS == auto || $POOLS == off || $POOLS =~ ^ios=(0|[1-9][0-9]{0,8}),android=(0|[1-9][0-9]?)$ ]] ||
+  die "--pools requires auto, off or ios=N,android=M"
+for n in "$POOL_RESERVE_MIB" "$READY_TIMEOUT"; do
+  [[ $n =~ ^(0|[1-9][0-9]{0,8})$ ]] || die "the pool reserve and readiness timeout must be nonnegative integers"
+done
+for n in "$POOL_IOS_MIB" "$POOL_ANDROID_MIB" "$READY_POLL" "$READY_PROBE" "$READY_STALL"; do
+  [[ $n =~ ^[1-9][0-9]{0,8}$ ]] || die "per-device memory in MiB and readiness intervals in seconds must be positive integers"
+done
+case "$ANDROID" in 1|yes) ANDROID=1 ;; 0|no) ANDROID=0 ;; *) die "GRAFTDECK_ANDROID must be 1 (yes) or 0 (no)" ;; esac
+
+BIN="$PREFIX/graftdeck" CFG="$HOME_DIR/graftdeck.json"
+graftdeck() { GRAFTDECK_HOME="$HOME_DIR" GRAFTDECK_CONFIG="$CFG" "$BIN" "$@"; }
+
+# Keep the Windows and Linux readiness decisions on the engine host, under the same Linux user as the service.
+install_devices() {
+  GRAFTDECK_HOME="$HOME_DIR" GRAFTDECK_CONFIG="$CFG" python3 - "$BIN" "$1" "$READY_TIMEOUT" \
+    "$READY_POLL" "$READY_PROBE" "$READY_STALL" "$SKIP_IOS_READY" <<'PY'
+import hashlib
+import ipaddress
+import json
+import os
+from pathlib import Path
+import re
+from selectors import DefaultSelector, EVENT_READ
+import signal
+import stat
+import subprocess
+import sys
+from tempfile import NamedTemporaryFile
+import time
+
+binary, mode, seconds, poll, probe, stall, skip_ios = sys.argv[1:]
+seconds, poll, probe, stall = map(int, (seconds, poll, probe, stall))
+deadline = time.monotonic() + (seconds if mode == "wait" else probe)
+
+def capture(argv, limit, stdin=None):
+    until = min(deadline, time.monotonic() + probe)
+    if until <= time.monotonic():
+        return None
+    # Bound output even if the engine floods stdout or a child holds the pipe open after the command exits.
+    try:
+        with subprocess.Popen(argv, stdin=subprocess.PIPE if stdin else subprocess.DEVNULL,
+                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True) as proc:
+            try:
+                if stdin:
+                    proc.stdin.write(stdin)
+                    proc.stdin.close()
+                data = bytearray()
+                with DefaultSelector() as selector:
+                    selector.register(proc.stdout, EVENT_READ)
+                    while len(data) <= limit:
+                        remaining = until - time.monotonic()
+                        if remaining <= 0 or not selector.select(remaining):
+                            return None
+                        chunk = os.read(proc.stdout.fileno(), min(65536, limit + 1 - len(data)))
+                        if not chunk:
+                            return bytes(data) if proc.wait(timeout=max(0, until - time.monotonic())) == 0 else None
+                        data.extend(chunk)
+                return None
+            except subprocess.TimeoutExpired:
+                return None
+            finally:
+                # The group can still have children even when its leader has exited.
+                try:
+                    if proc.returncode is None:
+                        os.killpg(proc.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+    except OSError:
+        return None
+
+def decode(data):
+    try:
+        obj = json.loads(data or b'')
+        return obj if isinstance(obj, dict) else {}
+    except (ValueError, RecursionError):
+        return {}
+
+def duration(value):
+    # Effective config durations were validated by Graftdeck, which uses Go duration units.
+    units = {'h': 3600, 'm': 60, 's': 1, 'ms': .001, 'us': .000001, 'µs': .000001,
+             'μs': .000001, 'ns': .000000001}
+    return sum(float(n) * units[unit] for n, unit in re.findall(r'(\d*\.?\d+)([a-zµμ]+)', value))
+
+if mode == "wait" and not seconds:
+    print("Readiness wait skipped. Follow device preparation in the panel.", flush=True)
+    sys.exit(0)
+
+# Graftdeck's own CLI supplies validated defaults, expanded paths and environment overrides.
+config_limit = 1 << 20
+cfg = decode(capture([binary, 'config'], config_limit))
+if not cfg.get('backend'):
+    sys.exit("Could not read the effective Graftdeck configuration.")
+backend = cfg['backend']
+enabled = backend['enabled']
+android = backend['android']
+ios = backend['x86sim']
+scrcpy = android['scrcpy']
+
+def scrcpy_file():
+    path = Path(scrcpy['server'].replace('{version}', scrcpy['version'])).expanduser()
+    return Path(cfg['paths']['home']) / 'android' / path
+
+def verified(path):
+    try:
+        with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as server:
+            if not stat.S_ISREG(os.fstat(server.fileno()).st_mode):
+                return False
+            data = server.read(scrcpy['server_max_bytes'] + 1)
+        return (0 < len(data) <= scrcpy['server_max_bytes']
+                and hashlib.sha256(data).hexdigest() == scrcpy['sha256'].lower())
+    except OSError:
+        return False
+
+if mode == 'scrcpy':
+    if 'android' not in enabled:
+        sys.exit(0)
+    if scrcpy['enabled'] == 'off':
+        print("scrcpy server disabled in Graftdeck settings.")
+        sys.exit(0)
+    path = scrcpy_file()
+    if not verified(path):
+        # Fetch this independently of the image so existing Android devices can stay running.
+        timeout = duration(scrcpy['download_timeout'])
+        deadline = time.monotonic() + timeout
+        probe = timeout
+        limit = scrcpy['server_max_bytes']
+        url = scrcpy['url'].replace('{version}', scrcpy['version'])
+        data = capture(['curl', '-q', '-fsSL', '--globoff', '--proto', '=https', '--proto-redir', '=https',
+                        '--max-time', str(timeout), '--max-filesize', str(limit), '--', url], limit)
+        if not data or hashlib.sha256(data).hexdigest() != scrcpy['sha256'].lower():
+            sys.exit("scrcpy server download failed or did not match the configured SHA-256.")
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with NamedTemporaryFile(dir=path.parent, delete=False) as staged:
+            try:
+                staged.write(data)
+                staged.close()
+                os.replace(staged.name, path)
+            finally:
+                Path(staged.name).unlink(missing_ok=True)
+    print("scrcpy server verified.")
+    sys.exit(0)
+
+listen = cfg['panel']['listen']
+host, port = listen.rsplit(':', 1)
+host = {'': '127.0.0.1', 'localhost': '127.0.0.1', '0.0.0.0': '127.0.0.1', '[::]': '[::1]'}.get(host, host)
+try:
+    loopback = ipaddress.ip_address(host.strip('[]')).is_loopback
+except ValueError:
+    loopback = False
+if not loopback or not re.fullmatch(r'[0-9]{1,5}', port):
+    sys.exit("Readiness needs a loopback or wildcard panel listener for the local setup key.")
+url = f'http://{host}:{port}'
+
+def panel(path, method='GET'):
+    try:
+        with os.fdopen(os.open(cfg['panel']['token_file'], os.O_RDONLY | os.O_NONBLOCK), 'rb') as f:
+            if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+                return {}
+            token = f.read(257).strip()
+    except OSError:
+        return {}
+    if not re.fullmatch(rb'[!-~]{1,256}', token):
+        return {}
+    left = min(probe, deadline - time.monotonic())
+    if left <= 0:
+        return {}
+    # No proxy, redirects or inherited curl settings. Keep the setup key out of arguments and messages.
+    return decode(capture(['curl', '-q', '--noproxy', '*', '-fs', '--globoff', '--proto', '=http', '--max-time', str(left),
+                           '--max-filesize', str(config_limit), '-H', '@-', '-H', f'Origin: {url}',
+                           '-X', method, url + path], config_limit, b'Authorization: Bearer ' + token + b'\n'))
+
+def overview(engine):
+    return panel('/api/engines/' + engine + '/overview')
+
+def pause(until):
+    time.sleep(max(0, min(poll, until - time.monotonic())))
+
+if mode == 'image':
+    # Let the service fetch as the engine user; the panel keeps the job visible if the installer stops waiting.
+    deadline = time.monotonic() + duration(android['fetch_timeout'])
+    progress = time.monotonic() + stall
+    job_id, last = '', None
+    while time.monotonic() < min(deadline, progress):
+        if not job_id:
+            health = overview('android').get('health', {})
+            image = health.get('facts', {}).get('Android image', '') if isinstance(health.get('facts'), dict) else ''
+            if isinstance(image, str) and image.startswith('/'):
+                print("Android image already installed.")
+                sys.exit(0)
+            if image and not health.get('checking'):
+                job = panel('/api/engines/android/image/fetch', 'POST')
+                candidate = job.get('id')
+                if not isinstance(candidate, str) or not re.fullmatch(r'j[0-9]{1,20}-[0-9]{1,20}', candidate):
+                    sys.exit("Could not start the Android image download. Check Engines › android in the panel.")
+                job_id = candidate
+                print("Downloading the Android image. Follow it in Engines › android.", flush=True)
+        else:
+            job = panel('/api/jobs/' + job_id)
+            if job.get('state') == 'done':
+                print("Android image ready.")
+                sys.exit(0)
+            if job.get('state') == 'failed':
+                sys.exit("Android image download failed. Check Engines › android in the panel.")
+            lines = job.get('log')
+            if isinstance(lines, list) and lines and lines[-1] != last:
+                last = lines[-1]
+                progress = time.monotonic() + stall
+        pause(min(deadline, progress))
+    sys.exit("Android image preparation is still pending. Check Engines › android in the panel.")
+
+want_ios = (ios['pool']['size'] or cfg['session']['warm_pool']) if 'x86sim' in enabled else 0
+want_android = android['pool']['size'] if 'android' in enabled else 0
+check_aot = 'x86sim' in enabled and skip_ios == '0'
+aot_route = '/api/engines/x86sim/pretranslation'
+start_requested = False
+last = None
+progress = time.monotonic() + stall
+pending = "waiting for engine status"
+print(f"Waiting up to {seconds}s for device readiness.", flush=True)
+while time.monotonic() < min(deadline, progress):
+    parts = []
+    if check_aot:
+        counts = capture(ios['command'] + ['aot', 'status'], ios['pool']['output_bytes'])
+        chunks = re.search(rb'\b([0-9]{1,9}) chunks: ([0-9]{1,9}) up to date, ([0-9]{1,9}) stale, ([0-9]{1,9}) missing\b', counts or b'')
+        complete = False
+        if chunks:
+            total, current, stale, missing = map(int, chunks.groups())
+            complete = total > 0 and total == current and stale == missing == 0
+        if not complete:
+            state = panel(aot_route)
+            hub_total = state.get('total')
+            has_runtime = (chunks and total > 0) or (type(hub_total) is int and hub_total > 0)
+            if not start_requested and has_runtime and state.get('state') == 'idle' and state.get('actions') == ['start']:
+                # Graftdeck starts x86sim's own "aot update" and checks again for an active run before launching it.
+                start_requested = bool(panel(aot_route + '/start', 'POST'))
+            detail = f'{current}/{total} chunks, {stale} stale, {missing} missing' if chunks else 'waiting for runtime or chunk counts'
+            if state.get('state') in ('running', 'paused'):
+                detail += ' (' + state['state'] + ')'
+            done, planned = state.get('chunks_done'), state.get('chunks_total')
+            if state.get('state') == 'running' and type(done) is int and type(planned) is int and 0 <= done <= planned <= 999999999 and planned:
+                detail += f', current run {done}/{planned}'
+            parts.append('iOS pre-translation ' + detail)
+    ready = []
+    for engine, name, target in [('x86sim', 'iPhone', want_ios), ('android', 'Android device', want_android)]:
+        pool = overview(engine).get('pool') if target else None
+        pool = pool if isinstance(pool, dict) else {}
+        count, size = pool.get('ready'), pool.get('size')
+        if type(count) is not int or not 0 <= count <= 999999999 or type(size) is not int or size != target:
+            count = 0
+        if count < target:
+            parts.append(f'{name} pool {count}/{target} ready')
+        ready.append(count)
+    if 'android' in enabled and scrcpy['enabled'] != 'off' and not verified(scrcpy_file()):
+        parts.append('verified scrcpy server pending')
+    if not parts:
+        print(f"Ready: {ready[0]} iPhone(s) and {ready[1]} Android device(s) waiting.", flush=True)
+        sys.exit(0)
+    pending = ', '.join(parts)
+    if pending != last:
+        print("Preparing: " + pending, flush=True)
+        last = pending
+        progress = time.monotonic() + stall
+    pause(min(deadline, progress))
+
+reason = "timed out" if time.monotonic() >= deadline else "made no progress"
+print(f"Readiness wait {reason}. Still preparing: {pending}. Follow progress in the panel under Engines.", flush=True)
+PY
+}
 
 # Downloads: HTTPS, or plain HTTP to this machine only (a local mirror); redirects only to HTTPS.
 url_ok() {
@@ -128,6 +421,12 @@ case "$ARCH" in x86_64|amd64) ARCH=amd64 ;; aarch64|arm64) ARCH=arm64 ;; *) die 
 case "$OS" in linux|darwin) ;; *) die "unsupported OS $OS (Windows: use scripts/install.ps1)" ;; esac
 WSL=0; grep -qi microsoft /proc/version 2>/dev/null && WSL=1
 say "platform: $OS/$ARCH$([ $WSL = 1 ] && echo ' (WSL2)')"
+if [ "$X86SIM" = no ]; then SKIP_IOS_READY=1; fi
+if [ "$WAIT_ONLY" = 1 ]; then
+  [ "$OS/$ARCH" = linux/amd64 ] || die "--wait-ready runs on the x86-64 Linux engine host"
+  run install_devices wait || warn "Could not check readiness. Follow progress in the panel under Engines."
+  exit 0
+fi
 
 # which backend this host can run (x86sim: x86-64 Linux; xnulinux: arm64 Linux with pointer authentication)
 detect_backend() {
@@ -160,7 +459,6 @@ xnulinux_checks() {
 [ "$BACKEND" = xnulinux ] && xnulinux_checks
 
 # 2. binary
-BIN="$PREFIX/graftdeck"
 TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT
 UPDATE_URL=$URL
 if [ -z "$FROM" ] && [ -z "$URL" ] && [ -n "$REPO" ]; then
@@ -275,37 +573,11 @@ install_x86sim() {
 install_x86sim
 
 # 4. configuration (the panel's Settings page edits it afterwards)
-CFG="$HOME_DIR/graftdeck.json"
+KEPT=0
 if [ -f "$CFG" ]; then
+  KEPT=1
   if [ "$UPDATE_PORTS" = 1 ]; then
     say "setting the listen addresses in $CFG"
-    run python3 - "$CFG" "$LISTEN" "$DEVICE_LISTEN" "$X86SIM_LISTEN" <<'PY'
-import json
-import os
-from pathlib import Path
-import shutil
-import sys
-from tempfile import NamedTemporaryFile
-
-path = Path(sys.argv[1]).resolve()
-text = path.read_text(encoding="utf-8")
-# Graftdeck's config parser allows full-line // comments.
-cfg = json.loads("\n".join(line for line in text.splitlines() if not line.lstrip().startswith("//")))
-panel = cfg.setdefault("panel", {})
-serve = cfg.setdefault("backend", {}).setdefault("x86sim", {}).setdefault("serve", {})
-panel.update(listen=sys.argv[2], device_listen=sys.argv[3])
-serve.update(listen=sys.argv[4], url="http://" + sys.argv[4])
-with NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as f:
-    staged = Path(f.name)
-    try:
-        json.dump(cfg, f, indent=2, ensure_ascii=False)
-        f.write("\n")
-        f.close()
-        shutil.copy2(path, str(path) + ".bak")
-        os.replace(staged, path)
-    finally:
-        staged.unlink(missing_ok=True)
-PY
   else
     say "keeping the existing configuration $CFG"
   fi
@@ -350,32 +622,10 @@ fi
 START="${ENVP}$(printf '%q' "$BIN") serve"
 
 # 4b. the android engine (Cuttlefish): enabled in the configuration, its system parts checked
-case "$ANDROID" in 1|yes) ANDROID=1 ;; 0|no) ANDROID=0 ;; *) die "GRAFTDECK_ANDROID must be 1 (yes) or 0 (no)" ;; esac
+ANDROID_LOCAL=0
 if [ "$ANDROID" = 1 ]; then
   [ "$OS/$ARCH" = linux/amd64 ] || die "--android: Cuttlefish's phone runs on x86-64 Linux (this is $OS/$ARCH)"
   say "enabling the android engine in $CFG"
-  run python3 - "$CFG" <<'PY'
-import json, os, shutil, sys
-from pathlib import Path
-from tempfile import NamedTemporaryFile
-path = Path(sys.argv[1]).resolve()
-lines = path.read_text(encoding="utf-8").splitlines()
-head = [l for l in lines if l.lstrip().startswith("//")]
-cfg = json.loads("\n".join(l for l in lines if not l.lstrip().startswith("//")))
-backend = cfg.setdefault("backend", {})
-enabled = backend.get("enabled") or [backend.get("kind", "x86sim")]
-if "android" not in enabled:
-    backend["enabled"] = enabled + ["android"]
-    with NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as f:
-        staged = Path(f.name)
-        try:
-            f.write("".join(l + "\n" for l in head) + json.dumps(cfg, indent=2, ensure_ascii=False) + "\n")
-            f.close()
-            os.chmod(staged, 0o600)
-            os.replace(staged, path)
-        finally:
-            staged.unlink(missing_ok=True)
-PY
   missing=""
   for t in cvd adb; do command -v "$t" >/dev/null 2>&1 || missing="$missing $t"; done
   { [ -r /dev/kvm ] && [ -w /dev/kvm ]; } || missing="$missing /dev/kvm-access"
@@ -387,12 +637,139 @@ PY
     fi
     warn "android engine: missing$missing; as root, then log in again (WSL: wsl --shutdown): sudo bash $helper $(id -un)"
   else
-    say "android engine: cvd, adb and /dev/kvm are ready; fetch its image in the panel (Engines) or with: graftdeck android-image fetch"
+    ANDROID_LOCAL=1
+    say "android engine: cvd, adb and /dev/kvm are ready"
     say "the image comes from Google (ci.android.com); Google says that using this Android Virtual Device means agreeing to the Google Terms of Service (https://policies.google.com/terms)"
   fi
 fi
 
+if [ "$OS/$ARCH" = linux/amd64 ] || [ -n "$POOLS" ] || [ "$UPDATE_PORTS" = 1 ]; then
+  size_ios=0 size_android=0
+  if [ "$OS/$ARCH" = linux/amd64 ]; then
+    size_android=1
+    if [ "$SKIP_IOS_READY" = 0 ] && { [ "$BACKEND" = x86sim ] || [ "$KEPT" = 1 ]; }; then size_ios=1; fi
+  fi
+  if [ "$DRY" = 1 ]; then
+    say "[dry-run] pools: ${POOLS:-auto}; size from engine-host MemTotal in auto mode. Readiness timeout: ${READY_TIMEOUT}s"
+  elif [ "$ANDROID" = 1 ] || [ "$size_ios" = 1 ] || [ "$KEPT" = 1 ] || [ -n "$POOLS" ] || [ "$UPDATE_PORTS" = 1 ]; then
+    GRAFTDECK_HOME="$HOME_DIR" python3 - "$CFG" "$BIN" "$ANDROID" "$size_ios" "$size_android" "$POOLS" \
+      "$POOL_RESERVE_MIB" "$POOL_IOS_MIB" "$POOL_ANDROID_MIB" "$KEPT" "$UPDATE_PORTS" \
+      "$LISTEN" "$DEVICE_LISTEN" "$X86SIM_LISTEN" <<'PY'
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+from tempfile import NamedTemporaryFile
+
+file, binary, android, local_ios, local_android, mode, reserve, ios_mib, android_mib, kept, ports, listen, device, serve = sys.argv[1:]
+path = Path(file).resolve()
+lines = path.read_text(encoding='utf-8').splitlines()
+comments = [line for line in lines if line.lstrip().startswith('//')]
+cfg = json.loads('\n'.join(line for line in lines if not line.lstrip().startswith('//')))
+before = json.dumps(cfg, sort_keys=True)
+backend = cfg.setdefault('backend', {})
+if kept == '1' and ports == '1':
+    cfg.setdefault('panel', {}).update(listen=listen, device_listen=device)
+    backend.setdefault('x86sim', {}).setdefault('serve', {}).update(listen=serve, url='http://' + serve)
+enabled = backend.get('enabled') or [backend.get('kind', 'x86sim')]
+if android == '1' and 'android' not in enabled:
+    enabled = backend['enabled'] = enabled + ['android']
+ios_on = local_ios == '1' and 'x86sim' in enabled
+android_on = local_android == '1' and 'android' in enabled
+session = cfg.get('session', {})
+
+def configured(engine):
+    return backend.get(engine, {}).get('pool', {}).get('size')
+
+memory = 0
+if mode == 'off':
+    ios, android = 0, 0
+elif mode.startswith('ios='):
+    ios, android = (int(part.split('=')[1]) for part in mode.split(','))
+    if (ios and 'x86sim' not in enabled) or (android and 'android' not in enabled):
+        sys.exit("Enable the engine before setting a positive pool size.")
+else:
+    if ios_on or android_on:
+        try:
+            with open(os.environ.get('GRAFTDECK_POOL_MEMINFO_PATH', '/proc/meminfo'), encoding='ascii') as f:
+                for line in f:
+                    parts = line.split()
+                    if len(parts) == 3 and parts[0] == 'MemTotal:' and parts[2] == 'kB':
+                        memory = int(parts[1]) // 1024
+                        break
+        except (OSError, ValueError):
+            pass
+    budget = memory - int(reserve)
+    ios_cost, android_cost = int(ios_mib), int(android_mib)
+    # Honour saved sizes on an ordinary reinstall and budget for them before adding a new pool.
+    saved_ios = (configured('x86sim') or session.get('warm_pool', 0)) if ios_on and not mode else None
+    if not mode and ios_on and saved_ios == 0 and configured('x86sim') is None:
+        saved_ios = None
+    saved_android = configured('android') if android_on and not mode else None
+    if saved_ios is not None:
+        budget -= saved_ios * ios_cost
+    if saved_android is not None:
+        budget -= saved_android * android_cost
+    choose_ios = ios_on and saved_ios is None
+    choose_android = android_on and saved_android is None
+    if choose_ios and choose_android:
+        choices = [(2, 1), (1, 1), (1, 0)]
+    elif choose_ios:
+        choices = [(2, 0), (1, 0)]
+    elif choose_android:
+        choices = [(0, 1)]
+    else:
+        choices = []
+    ios, android = next(((n, m) for n, m in choices if n * ios_cost + m * android_cost <= budget), (0, 0))
+    if saved_ios is not None:
+        ios = saved_ios
+    if saved_android is not None:
+        android = saved_android
+
+# The legacy fallback would turn an explicitly disabled iOS pool back on.
+if mode and session.get('warm_pool', 0):
+    session['warm_pool'] = 0
+for engine, size, local in [('x86sim', ios, ios_on), ('android', android, android_on)]:
+    if mode == 'off' or mode.startswith('ios=') or local:
+        if engine == 'x86sim' and not mode and configured(engine) is None and session.get('warm_pool', 0):
+            continue
+        backend.setdefault(engine, {}).setdefault('pool', {})['size'] = size
+
+update_ports = kept == '1' and ports == '1'
+if update_ports or before != json.dumps(cfg, sort_keys=True):
+    with NamedTemporaryFile(mode='w', encoding='utf-8', dir=path.parent, delete=False) as f:
+        staged = Path(f.name)
+        try:
+            if not update_ports:
+                f.write(''.join(line + '\n' for line in comments))
+            json.dump(cfg, f, indent=2, ensure_ascii=False)
+            f.write('\n')
+            f.close()
+            # In particular, Android's requested pool may not exceed the configured instance limit.
+            check = subprocess.run([binary, '-config', str(staged), 'config'], stdout=subprocess.DEVNULL, timeout=30)
+            if check.returncode:
+                sys.exit("Graftdeck rejected the installer configuration.")
+            if kept == '1':
+                shutil.copy2(path, str(path) + '.bak')
+            os.replace(staged, path)
+        finally:
+            staged.unlink(missing_ok=True)
+
+if ios_on or android_on or mode:
+    source = f'auto, MemTotal {memory} MiB' if mode in ('', 'auto') else mode
+    print(f"Device pools ({source}): {ios} iPhone(s), {android} Android device(s).")
+    print("Change backend.x86sim.pool.size and backend.android.pool.size in the panel's Settings, then restart Graftdeck.")
+PY
+  fi
+fi
+if [ "$ANDROID" = 1 ] || { [ "$OS/$ARCH" = linux/amd64 ] && [ "$KEPT" = 1 ]; }; then
+  run install_devices scrcpy || warn "scrcpy is still pending. Retry with graftdeck android-image fetch or in the panel."
+fi
+
 # 5. service
+SERVICE_STARTED=0
 if [ "$SERVICE" = 1 ] && [ "$OS" = darwin ]; then
   case "$HOME_DIR" in "$HOME/Documents"*|"$HOME/Desktop"*|"$HOME/Downloads"*)
     warn "$HOME_DIR is in a folder macOS protects: the service waits on a permission dialog the first time (and after each new graftdeck build) until someone answers it. A home such as ~/.graftdeck avoids it" ;;
@@ -423,7 +800,9 @@ EOF
     fi
     if command -v systemctl >/dev/null && systemctl --user show-environment >/dev/null 2>&1; then
       run systemctl --user daemon-reload
-      run systemctl --user enable --now graftdeck.service
+      run systemctl --user enable graftdeck.service
+      run systemctl --user restart graftdeck.service
+      SERVICE_STARTED=1
       loginctl show-user "$USER" 2>/dev/null | grep -q 'Linger=yes' || warn "to keep graftdeck running after you log out: sudo loginctl enable-linger $USER"
     else
       warn "no systemd user manager here$([ $WSL = 1 ] && echo ' (WSL: set [boot] systemd=true in /etc/wsl.conf and restart WSL)'); start graftdeck with: $START"
@@ -453,10 +832,18 @@ fi
 
 # 6. check and tell
 if [ "$DRY" = 0 ] && [ "$CHECK" = 1 ]; then
+  if [ "$SERVICE_STARTED" = 1 ] && [ "$OS/$ARCH" = linux/amd64 ]; then
+    if [ "$ANDROID_LOCAL" = 1 ]; then
+      install_devices image || warn "Check the Android image in the panel under Engines."
+    fi
+    if [ "$BACKEND" = x86sim ] || [ "$ANDROID" = 1 ] || [ "$KEPT" = 1 ]; then
+      install_devices wait || warn "Could not check readiness. Follow progress in the panel under Engines."
+    fi
+  fi
   say "graftdeck doctor"
-  GRAFTDECK_HOME="$HOME_DIR" GRAFTDECK_CONFIG="$CFG" "$BIN" doctor || warn "doctor found problems (above); the panel's Backends and Xcode pages show the same checks"
+  graftdeck doctor || warn "doctor found problems (above); the panel's Backends and Xcode pages show the same checks"
   # the address the service really uses (a kept configuration may differ from this run's --listen)
-  EFF=$(GRAFTDECK_HOME="$HOME_DIR" GRAFTDECK_CONFIG="$CFG" "$BIN" config 2>/dev/null || true)
+  EFF=$(graftdeck config 2>/dev/null || true)
   ADDR=$(python3 -c 'import json, sys; print(json.load(sys.stdin)["panel"]["listen"])' <<<"$EFF" 2>/dev/null || true)
   [ -n "$ADDR" ] && LISTEN=$ADDR
   X86SIM_ADDR=$(python3 -c 'import json, sys; print(json.load(sys.stdin)["backend"]["x86sim"]["serve"]["listen"])' <<<"$EFF" 2>/dev/null || true)

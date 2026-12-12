@@ -65,7 +65,8 @@ func newManager(cfg config.Config) (*session.Manager, error) {
 		return nil, err
 	}
 	m := &session.Manager{Store: st, Backends: map[string]backend.Backend{}, Default: cfg.Backend.Kind,
-		Versions: map[string]string{"graftdeck": version, "x86sim": cfg.Versions.X86Sim.Version}, LinkTTL: config.Dur(cfg.Backend.X86Sim.Serve.LinkTTL)}
+		Versions: map[string]string{"graftdeck": version, "x86sim": cfg.Versions.X86Sim.Version}, LinkTTL: config.Dur(cfg.Backend.X86Sim.Serve.LinkTTL),
+		ProjectKeep: config.Dur(cfg.Session.ProjectKeep)}
 	t := cfg.Session.Timeouts
 	m.Timeouts = session.Timeouts{Sync: config.Dur(t.Sync), Build: config.Dur(t.Build), Install: config.Dur(t.Install),
 		Launch: config.Dur(t.Launch), Screenshot: config.Dur(t.Screenshot), AppAction: config.Dur(t.AppAction), Release: config.Dur(t.Release)}

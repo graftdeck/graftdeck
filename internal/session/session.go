@@ -18,6 +18,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -36,6 +37,7 @@ type Timeouts struct {
 }
 
 type Manager struct {
+	ProjectKeep   time.Duration
 	MaxConcurrent int
 	ControlTTL    time.Duration
 	InspectBytes  int64
@@ -174,7 +176,7 @@ func (m *Manager) Prepare(actor store.Actor, backendName string, t backend.Targe
 }
 
 // PrepareSource reserves the slot before a clone and records the app before boot.
-func (m *Manager) PrepareSource(actor store.Actor, name string, t backend.Target, resolve func(reserve func() error) (string, *projects.Unpacked, error)) (*store.Session, *projects.Unpacked, error) {
+func (m *Manager) PrepareSource(actor store.Actor, name string, t backend.Target, resolve func(reserve func() error) (string, *projects.Unpacked, error), source ...projects.Source) (*store.Session, *projects.Unpacked, error) {
 	b, err := m.Backend(name)
 	if err != nil {
 		return nil, nil, err
@@ -204,12 +206,22 @@ func (m *Manager) PrepareSource(actor store.Actor, name string, t backend.Target
 	if err == nil && sess == nil {
 		sess, err = m.Prepare(actor, name, t, project)
 	}
-	if err == nil && app != nil {
+	sourceKey := ""
+	if len(source) != 0 {
+		sourceKey = projectSourceKey(source[0])
+	}
+	if err == nil && (app != nil || sourceKey != "" || sess.Project != project) {
 		_, err = m.Store.Update(sess.ID, func(x *store.Session) error {
 			if x.State != store.Preparing {
 				return errors.New("session closed during preparation")
 			}
 			x.Project = project
+			if sourceKey != "" {
+				x.Stats[statProjectSource] = sourceKey
+			}
+			if app == nil {
+				return nil
+			}
 			if app.Kind == "app" {
 				x.Stats[StatPrebuiltApp], x.Stats[StatPrebuiltBundle] = app.App, app.BundleID
 			}
@@ -308,7 +320,12 @@ func (m *Manager) Start(ctx context.Context, actor store.Actor, id string) (*sto
 	}
 	l.Info("device booted", "event", "device.booted", "device", d.ID, logx.Since(start))
 	if s.Project != "" {
-		if err := m.sync(ctx, b, s, l); err != nil {
+		workspace, err := m.takeProject(s, b, l)
+		if err != nil {
+			return s, m.fail(s, l, "sync", err)
+		}
+		defer workspace.finish(l)
+		if err := m.sync(ctx, b, s, l, &workspace); err != nil {
 			return s, m.fail(s, l, "sync", err)
 		}
 	}
@@ -325,13 +342,24 @@ func (m *Manager) Start(ctx context.Context, actor store.Actor, id string) (*sto
 	})
 }
 
-func (m *Manager) sync(ctx context.Context, b backend.Backend, s *store.Session, l *slog.Logger) error {
+func (m *Manager) sync(ctx context.Context, b backend.Backend, s *store.Session, l *slog.Logger, workspace *projectWorkspace) error {
 	start := time.Now()
 	sctx, cancel := step(ctx, m.Timeouts.Sync)
 	defer cancel()
-	dir, err := b.Sync(sctx, s.ID, s.Project)
+	var dir string
+	var err error
+	if wb, ok := b.(projectWorkspaces); ok && s.Stats[StatPrebuiltApp] == nil {
+		dir, workspace.existing, err = wb.SyncProject(sctx, s.ID, workspace.key, s.Project)
+	} else {
+		dir, err = b.Sync(sctx, s.ID, s.Project)
+	}
 	if err != nil {
 		return stepErr(sctx, "sync", m.Timeouts.Sync, err)
+	}
+	if !workspace.existing && workspace.saved.Build != "" {
+		if err := workspace.saveBuild(""); err != nil {
+			return err
+		}
 	}
 	s.Endpoints["workspace"] = dir
 	l.Info("project synced", "event", "project.synced", "remote", dir, logx.Since(start))
@@ -358,6 +386,12 @@ func (m *Manager) begin(id, name string, actor store.Actor) (*op, error) {
 	}
 	unlock, err := m.Store.Begin(id, name)
 	if err != nil {
+		return nil, err
+	}
+	// App actions may have updated the installed fingerprint before we got the lock.
+	s, err = m.live(id)
+	if err != nil {
+		unlock()
 		return nil, err
 	}
 	l, closeLog := m.logger(s, actor)
@@ -461,17 +495,24 @@ func nameOr(s, or string) string {
 	return s
 }
 
-func (m *Manager) Run(ctx context.Context, actor store.Actor, id, scheme string, out io.Writer) (backend.BuildResult, error) {
+// RunResult reports the workspace state at build time and whether this run invoked an install.
+type RunResult struct {
+	backend.BuildResult
+	Incremental    bool `json:"incremental"`
+	InstallSkipped bool `json:"install_skipped"`
+}
+
+func (m *Manager) Run(ctx context.Context, actor store.Actor, id, scheme string, out io.Writer) (RunResult, error) {
 	o, err := m.begin(id, "run", actor)
 	if err != nil {
-		return backend.BuildResult{}, err
+		return RunResult{}, err
 	}
 	defer o.done()
 	s, l := o.s, o.l
 	ctx = backend.WithLeaseSession(ctx, id)
 	if rel, _ := s.Stats[StatPrebuiltApp].(string); rel != "" { // a device build on an engine that cannot install one
 		if scheme != "" {
-			return backend.BuildResult{}, errors.New("prebuilt apps have no build scheme; leave scheme empty")
+			return RunResult{}, errors.New("prebuilt apps have no build scheme; leave scheme empty")
 		}
 		platform, _ := s.Stats[StatAppPlatform].(string)
 		if platform == "" && s.Project != "" {
@@ -481,7 +522,7 @@ func (m *Manager) Run(ctx context.Context, actor store.Actor, id, scheme string,
 		}
 		if err := m.appCompatibility(o.b, path.Base(rel), platform); err != nil {
 			l.Error("app not installed", "event", "app.install", "ok", false, "err", err.Error(), "reason", "device_build")
-			return backend.BuildResult{}, err
+			return RunResult{}, err
 		}
 	}
 	if scheme == "" {
@@ -494,25 +535,31 @@ func (m *Manager) Run(ctx context.Context, actor store.Actor, id, scheme string,
 		}
 	}
 	logName := fmt.Sprintf("build-%s.log", time.Now().UTC().Format("150405"))
-	logFile, _ := os.Create(filepath.Join(m.Store.Dir(id), "logs", logName))
+	logFile, err := os.Create(filepath.Join(m.Store.Dir(id), "logs", logName))
+	if err != nil {
+		return RunResult{}, err
+	}
 	defer logFile.Close()
 	w := io.Writer(logFile)
 	if out != nil {
 		w = io.MultiWriter(logFile, out)
 	}
-	// Every run copies the project again, so an edit made since the last run is what gets built. The copy keeps the
-	// files' times, so the build tool still rebuilds only what changed. A file deleted locally stays in the copy.
+	workspace, err := m.takeProject(s, o.b, l)
+	if err != nil {
+		return RunResult{}, err
+	}
+	defer workspace.finish(l)
 	if s.Project != "" {
-		if err := m.sync(ctx, o.b, s, l); err != nil {
+		if err := m.sync(ctx, o.b, s, l, &workspace); err != nil {
 			l.Error("sync failed", "event", "project.synced", "ok", false, "err", err.Error())
-			return backend.BuildResult{}, err
+			return RunResult{}, err
 		}
 	}
-	var res backend.BuildResult
+	var res RunResult
 	if rel, _ := s.Stats[StatPrebuiltApp].(string); rel != "" {
 		// an app built elsewhere (an uploaded .app or .ipa): installed as it is
 		bundle, _ := s.Stats[StatPrebuiltBundle].(string)
-		res = backend.BuildResult{App: path.Join(s.Endpoints["workspace"], rel), BundleID: bundle}
+		res.BuildResult = backend.BuildResult{App: path.Join(s.Endpoints["workspace"], rel), BundleID: bundle}
 		fmt.Fprintf(w, "prebuilt app %s (%s): no build\n", rel, bundle)
 		if _, known := s.Stats[StatAppPlatform]; !known {
 			if ai, err := projects.ProjectAppInfo(s.Project, filepath.FromSlash(rel), m.InspectBytes); err == nil && ai.Platform != "" {
@@ -522,30 +569,58 @@ func (m *Manager) Run(ctx context.Context, actor store.Actor, id, scheme string,
 		}
 		l.Info("prebuilt app: no build", "event", "build.end", "ok", true, "prebuilt", true, "app", res.App, "bundle_id", bundle, "log", logName)
 	} else {
-		l.Info("build started", "event", "build.start", "scheme", scheme, "log", logName)
+		buildKey := workspaceDigest(s.Endpoints["workspace"], scheme, s.Xcode)
+		previous := workspace.saved.Build
+		if workspace.record == "" {
+			previous, _ = s.Stats[statWorkspaceBuild].(string)
+		}
+		res.Incremental = workspace.existing && previous == buildKey
+		l.Info("build started", "event", "build.start", "scheme", scheme, "log", logName, "incremental", res.Incremental)
 		bctx, cancel := step(ctx, m.Timeouts.Build)
-		res, err = o.b.Build(bctx, id, o.d, s.Endpoints["workspace"], scheme, w)
+		res.BuildResult, err = o.b.Build(bctx, id, o.d, s.Endpoints["workspace"], scheme, w)
 		err = stepErr(bctx, "build", m.Timeouts.Build, err)
 		cancel()
 		if err != nil {
-			l.Error("build failed", "event", "build.end", "ok", false, "duration_ms", res.Duration.Milliseconds(), "log", logName, "err", err.Error())
+			l.Error("build failed", "event", "build.end", "ok", false, "duration_ms", res.Duration.Milliseconds(), "log", logName, "incremental", res.Incremental, "err", err.Error())
 			m.touch(id, func(x *store.Session) { x.Stats["builds_failed"] = toInt(x.Stats["builds_failed"]) + 1 })
 			return res, err
 		}
-		l.Info("build done", "event", "build.end", "ok", true, "duration_ms", res.Duration.Milliseconds(), "app", res.App, "bundle_id", res.BundleID, "log", logName)
+		if workspace.record != "" {
+			if err := workspace.saveBuild(buildKey); err != nil {
+				l.Warn("could not record a completed workspace build", "event", "project.workspace_build", "err", err.Error())
+			}
+		} else {
+			m.touch(id, func(x *store.Session) { x.Stats[statWorkspaceBuild] = buildKey })
+		}
+		message := "build done"
+		if _, ok := o.b.(projectWorkspaces); ok {
+			message = "build done (cold workspace)"
+		}
+		if res.Incremental {
+			message = "build done (incremental workspace)"
+		}
+		l.Info(message, "event", "build.end", "ok", true, "duration_ms", res.Duration.Milliseconds(), "app", res.App, "bundle_id", res.BundleID, "log", logName, "incremental", res.Incremental)
 	}
 	// The same app as the last install (the build changed nothing): relaunch it without installing again.
 	fp := ""
 	if f, ok := o.b.(backend.Fingerprinter); ok {
 		start := time.Now()
-		if v, err := f.AppFingerprint(ctx, res.App); err == nil {
+		fctx, cancel := step(ctx, m.Timeouts.Install)
+		v, err := f.AppFingerprint(fctx, res.App)
+		cancel()
+		if err == nil {
 			fp = v
 		} else {
 			l.Warn("app fingerprint failed: installing", "event", "app.fingerprint", "err", err.Error(), logx.Since(start))
 		}
 	}
-	installedFP, _ := s.Stats["installed_fp"].(string)
+	installedKey := workspaceDigest(o.d.ID, res.BundleID, fp)
+	installed, _ := s.Stats[statInstalledApp].(string)
 	install := func() error {
+		// A partial install can change the device even when the engine reports failure.
+		if err := m.rememberInstall(s, ""); err != nil {
+			return err
+		}
 		start := time.Now()
 		ictx, cancel := step(ctx, m.Timeouts.Install)
 		err := stepErr(ictx, "install", m.Timeouts.Install, o.b.Install(ictx, o.d, res.App))
@@ -554,11 +629,15 @@ func (m *Manager) Run(ctx context.Context, actor store.Actor, id, scheme string,
 			err = fmt.Errorf("x86sim was pre-translating (it does so by itself after a simulator stops) and the install waited for it until the deadline; run again once it is done (Engines › x86sim › pre-translation): %w", err)
 		}
 		if err != nil {
-			l.Error("install failed", "event", "app.install", "ok", false, "bundle_id", res.BundleID, logx.Since(start), "err", err.Error())
+			l.Error("install failed", "event", "app.install", "ok", false, "skipped", false, "bundle_id", res.BundleID, logx.Since(start), "err", err.Error())
 			return err
 		}
-		l.Info("app installed", "event", "app.install", "ok", true, "bundle_id", res.BundleID, logx.Since(start))
-		m.touch(id, func(x *store.Session) { x.Stats["installed_fp"] = fp })
+		l.Info("app installed", "event", "app.install", "ok", true, "skipped", false, "bundle_id", res.BundleID, logx.Since(start))
+		if fp != "" {
+			if err := m.rememberInstall(s, installedKey); err != nil {
+				return err
+			}
+		}
 		return nil
 	}
 	launch := func() error {
@@ -566,15 +645,17 @@ func (m *Manager) Run(ctx context.Context, actor store.Actor, id, scheme string,
 		defer cancel()
 		return stepErr(lctx, "launch", m.Timeouts.Launch, o.b.Launch(lctx, o.d, res.BundleID))
 	}
-	skipped := fp != "" && fp == installedFP && s.Stats["app"] == res.BundleID
-	if skipped {
-		l.Info("app unchanged: install skipped", "event", "app.install", "ok", true, "skipped", true, "bundle_id", res.BundleID)
+	res.InstallSkipped = fp != "" && installed == installedKey
+	if res.InstallSkipped {
+		l.Info("install skipped: unchanged", "event", "app.install", "ok", true, "skipped", true, "bundle_id", res.BundleID)
+		m.terminateBeforeRelaunch(ctx, o, res.BundleID)
 	} else if err := install(); err != nil {
 		return res, err
 	}
 	start := time.Now()
 	err = launch()
-	if err != nil && skipped && ctx.Err() == nil {
+	if err != nil && res.InstallSkipped && ctx.Err() == nil {
+		res.InstallSkipped = false
 		// the app may have been removed outside Graftdeck (a device tool, the device's own UI): install it and retry once
 		l.Warn("launch without install failed: installing", "event", "app.launch", "ok", false, "bundle_id", res.BundleID, "err", err.Error(), logx.Since(start))
 		if ierr := install(); ierr != nil {
@@ -594,6 +675,8 @@ func (m *Manager) Run(ctx context.Context, actor store.Actor, id, scheme string,
 	record := func(x *store.Session) {
 		x.Stats["builds"] = toInt(x.Stats["builds"]) + 1
 		x.Stats["last_build_ms"] = res.Duration.Milliseconds()
+		x.Stats["last_build_incremental"] = res.Incremental
+		x.Stats["last_install_skipped"] = res.InstallSkipped
 		x.Stats["app"] = res.BundleID
 		x.Endpoints["workspace"] = s.Endpoints["workspace"]
 		delete(x.Stats, StatCrash)
@@ -615,6 +698,21 @@ func (m *Manager) Run(ctx context.Context, actor store.Actor, id, scheme string,
 	l.Info("app running", "event", "app.launch", "ok", true, "bundle_id", res.BundleID, took)
 	m.touch(id, record)
 	return res, nil
+}
+
+func (m *Manager) terminateBeforeRelaunch(ctx context.Context, o *op, bundleID string) {
+	// x86sim can terminate the old process as part of launch, saving a CLI call.
+	if x, ok := o.b.(*backend.X86Sim); ok && slices.Contains(x.LaunchArgs, "--terminate-running-process") {
+		return
+	}
+	if am, ok := o.b.(backend.AppManager); ok {
+		tctx, cancel := step(ctx, m.Timeouts.AppAction)
+		defer cancel()
+		if err := am.Terminate(tctx, o.d, bundleID); err != nil {
+			// Terminating a stopped app can fail. Launch will tell us whether it is still installed.
+			o.l.Warn("could not terminate before relaunch", "event", "app.terminate", "bundle_id", bundleID, "err", err.Error())
+		}
+	}
 }
 
 // missingLibrary: the loader could not find a framework or a symbol the app links.
@@ -724,7 +822,7 @@ func (m *Manager) AppAction(ctx context.Context, actor store.Actor, id, action, 
 		} else {
 			err = am.Uninstall(actx, o.d, bundleID)
 			if err == nil {
-				m.touch(id, func(x *store.Session) { delete(x.Stats, "installed_fp") }) // the next run installs again
+				m.touch(id, func(x *store.Session) { delete(x.Stats, statInstalledApp) }) // the next run installs again
 			}
 		}
 	default:
@@ -1033,7 +1131,7 @@ func (m *Manager) Reap(ctx context.Context, maxAge time.Duration) (int, error) {
 		}
 		n++
 	}
-	return n, errors.Join(failures...)
+	return n, errors.Join(append(failures, m.pruneProjectWorkspaces(ctx))...)
 }
 
 // CheckDevices compares live sessions with what their backends report: a ready session whose device stopped becomes
@@ -1121,6 +1219,7 @@ func (m *Manager) setDeviceState(s *store.Session, to store.State, event, why st
 		}
 		x.State, x.Reason = to, ""
 		if to == store.Lost {
+			delete(x.Stats, statInstalledApp)
 			x.Reason = why
 		}
 		return nil

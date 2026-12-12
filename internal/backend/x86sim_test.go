@@ -2,6 +2,10 @@ package backend
 
 import (
 	"context"
+	"crypto/md5"
+	"encoding/binary"
+	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -342,5 +346,167 @@ func TestX86SimNewDevicesGetTheirFidelity(t *testing.T) {
 		if got != tc.want {
 			t.Errorf("%s with gpus %q (fails %v): fidelity call %q, want %q", tc.setting, tc.gpus, tc.gpuFails, got, tc.want)
 		}
+	}
+}
+
+func TestProjectSyncUpdatesOnlyChangedSource(t *testing.T) {
+	for _, name := range []string{"x86sim", "android"} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			workspace := filepath.Join(root, "workspace with ' quotes")
+			var b interface {
+				SyncProject(context.Context, string, string, string) (string, bool, error)
+				RemoveProjectWorkspace(context.Context, string) error
+			}
+			if name == "x86sim" {
+				b = NewX86Sim(nil, []string{"sh", "-c"}, workspace, time.Minute)
+			} else {
+				a, _ := androidFixture(t)
+				a.cfg.Workspace = workspace
+				b = a
+			}
+			src := filepath.Join(root, "-project with ' quotes")
+			write := func(dir, file, body string) {
+				t.Helper()
+				writeAndroidFile(t, filepath.Join(dir, file), []byte(body), 0600)
+			}
+			stat := func(dir, file string) os.FileInfo {
+				t.Helper()
+				info, err := os.Stat(filepath.Join(dir, file))
+				if err != nil {
+					t.Fatal(err)
+				}
+				return info
+			}
+			write(src, "same", "keep")
+			write(src, "changed", "old data")
+			write(src, "removed/file", "delete")
+			write(src, "dir-to-file/file", "delete")
+			write(src, ".git/config", "excluded")
+			if err := os.Symlink("same", filepath.Join(src, "link")); err != nil {
+				t.Fatal(err)
+			}
+			key := strings.Repeat("a", 64)
+			start := time.Now()
+			dir, existing, err := b.SyncProject(t.Context(), "first", key, src)
+			cold := time.Since(start)
+			if err != nil || existing {
+				t.Fatalf("cold sync = %s, %t, %v", dir, existing, err)
+			}
+			before := stat(dir, "same")
+			now := time.Now().Add(time.Hour)
+			if err := os.Chtimes(filepath.Join(src, "same"), now, now); err != nil {
+				t.Fatal(err)
+			}
+			write(dir, ".gradle/cache", "generated")
+			write(src, "changed", "new data")
+			if err := os.RemoveAll(filepath.Join(src, "removed")); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.RemoveAll(filepath.Join(src, "dir-to-file")); err != nil {
+				t.Fatal(err)
+			}
+			write(src, "dir-to-file", "replacement")
+			write(src, "added", "added")
+			if err := os.Remove(filepath.Join(src, "link")); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink("changed", filepath.Join(src, "link")); err != nil {
+				t.Fatal(err)
+			}
+
+			start = time.Now()
+			warm, existing, err := b.SyncProject(t.Context(), "second", key, src)
+			t.Logf("fake engine shell sync cold %s, warm edited %s", cold, time.Since(start))
+			if err != nil || !existing || warm != dir {
+				t.Fatalf("warm sync = %s, %t, %v (first %s)", warm, existing, err, dir)
+			}
+			after := stat(warm, "same")
+			if !before.ModTime().Equal(after.ModTime()) || !os.SameFile(before, after) {
+				t.Fatal("unchanged file was rewritten")
+			}
+			for file, want := range map[string]string{"changed": "new data", "added": "added", "dir-to-file": "replacement", "link": "new data", ".gradle/cache": "generated"} {
+				got, err := os.ReadFile(filepath.Join(warm, file))
+				if err != nil || string(got) != want {
+					t.Fatalf("read %s = %q, %v, want %q", file, got, err, want)
+				}
+			}
+			for _, absent := range []string{"removed", ".git"} {
+				if _, err := os.Lstat(filepath.Join(warm, absent)); !os.IsNotExist(err) {
+					t.Fatalf("%s was not removed or excluded: %v", absent, err)
+				}
+			}
+			fallback, existing, err := b.SyncProject(t.Context(), "second", "", src)
+			if err != nil || existing || fallback == dir {
+				t.Fatalf("isolated session sync = %s, %t, %v", fallback, existing, err)
+			}
+			if err := b.RemoveProjectWorkspace(t.Context(), key); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Stat(warm); !os.IsNotExist(err) {
+				t.Fatalf("pruned workspace still exists: %v", err)
+			}
+			stat(fallback, "same")
+		})
+	}
+}
+
+func TestX86SimUsesAndPrunesOnlyItsProjectsDerivedData(t *testing.T) {
+	home, workspace := t.TempDir(), t.TempDir()
+	x := NewX86Sim(nil, []string{"env", "HOME=" + home, "sh", "-c"}, workspace, time.Minute)
+	x.ShellBin = filepath.Join(workspace, "engine")
+	writeAndroidFile(t, x.ShellBin, []byte("#!/bin/sh\nprintf 'product: %s\\n' \"$PRODUCT\"\n"), 0700)
+	src := t.TempDir()
+	writeAndroidFile(t, filepath.Join(src, "Hello.xcodeproj/project.pbxproj"), nil, 0600)
+	key := strings.Repeat("b", 64)
+	dir, _, err := x.SyncProject(t.Context(), "first", key, src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The fake engine writes products in the layout used by the released x86sim.
+	project := filepath.Join(dir, "Hello.xcodeproj")
+	sum := md5.Sum([]byte(project))
+	base26 := func(v uint64) string {
+		const alphabet = "abcdefghijklmnopqrstuvwxyz"
+		var out [14]byte
+		for i := len(out) - 1; i >= 0; i-- {
+			out[i] = alphabet[v%26]
+			v /= 26
+		}
+		return string(out[:])
+	}
+	hash := base26(binary.BigEndian.Uint64(sum[:8])) + base26(binary.BigEndian.Uint64(sum[8:]))
+	dd := filepath.Join(home, "Library/Developer/Xcode/DerivedData")
+	mine := filepath.Join(dd, "Hello-"+hash)
+	other := filepath.Join(dd, "Hello-"+strings.Repeat("y", 28))
+	plist := []byte("<plist><dict><key>CFBundleIdentifier</key><string>dev.Hello</string></dict></plist>")
+	for _, cache := range []string{mine, other} {
+		app := filepath.Join(cache, "Build/Products/Debug-iphonesimulator/Hello.app")
+		writeAndroidFile(t, filepath.Join(app, "Info.plist"), plist, 0600)
+		if cache == mine {
+			old := time.Now().Add(-time.Hour)
+			if err := os.Chtimes(app, old, old); err != nil {
+				t.Fatal(err)
+			}
+		}
+		t.Setenv("PRODUCT", app)
+		res, err := x.Build(t.Context(), "second", Device{}, dir, "", io.Discard)
+		if cache == mine && (err != nil || res.App != app) {
+			t.Fatalf("own cached artifact = %+v, %v", res, err)
+		}
+		if cache == other && (err == nil || res.App != "" || !strings.Contains(err.Error(), "another project")) {
+			t.Fatalf("other project's fresh artifact = %+v, %v", res, err)
+		}
+	}
+	if err := x.RemoveProjectWorkspace(t.Context(), key); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{dir, mine} {
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Errorf("pruned project directory %s remains: %v", path, err)
+		}
+	}
+	if _, err := os.Stat(other); err != nil {
+		t.Fatal(fmt.Errorf("prune removed someone else's cache: %w", err))
 	}
 }

@@ -545,3 +545,26 @@ func TestAndroidScrcpyServerIsFetchedWhileDevicesRun(t *testing.T) {
 		t.Fatalf("fetch with a running device: %v, progress %q", err, progress.String())
 	}
 }
+
+func TestAndroidAppFingerprintTracksAPKBytes(t *testing.T) {
+	a, root := androidFixture(t)
+	apk := filepath.Join(root, "an APK with ' quotes.apk")
+	writeAndroidFile(t, apk, []byte("first"), 0600)
+	first, err := a.AppFingerprint(t.Context(), apk)
+	if err != nil || first == "" {
+		t.Fatalf("first fingerprint = %q, %v", first, err)
+	}
+	if again, err := a.AppFingerprint(t.Context(), apk); err != nil || again != first {
+		t.Fatalf("unchanged fingerprint = %q, %v, want %q", again, err, first)
+	}
+	writeAndroidFile(t, apk, []byte("other"), 0600)
+	if changed, err := a.AppFingerprint(t.Context(), apk); err != nil || changed == "" || changed == first {
+		t.Fatalf("changed fingerprint = %q, %v", changed, err)
+	}
+	if err := os.Remove(apk); err != nil {
+		t.Fatal(err)
+	}
+	if digest, err := a.AppFingerprint(t.Context(), apk); err == nil || digest != "" {
+		t.Fatalf("missing APK fingerprint = %q, %v", digest, err)
+	}
+}

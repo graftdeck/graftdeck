@@ -448,7 +448,10 @@ func (f *fpBackend) Launch(ctx context.Context, d backend.Device, b string) erro
 	return nil
 }
 func (f *fpBackend) ListApps(context.Context, backend.Device) ([]backend.App, error) { return nil, nil }
-func (f *fpBackend) Terminate(context.Context, backend.Device, string) error         { return nil }
+func (f *fpBackend) Terminate(context.Context, backend.Device, string) error {
+	f.add("terminate")
+	return nil
+}
 func (f *fpBackend) Uninstall(context.Context, backend.Device, string) error {
 	f.add("uninstall")
 	return nil
@@ -459,7 +462,8 @@ func runCalls(t *testing.T, m *Manager, fb *fpBackend, id string) string {
 	fb.mu.Lock()
 	fb.calls = nil
 	fb.mu.Unlock()
-	if _, err := m.Run(context.Background(), agent, id, "", io.Discard); err != nil {
+	res, err := m.Run(t.Context(), agent, id, "", io.Discard)
+	if err != nil {
 		t.Fatal(err)
 	}
 	var out []string
@@ -467,6 +471,9 @@ func runCalls(t *testing.T, m *Manager, fb *fpBackend, id string) string {
 		if !strings.HasPrefix(c, "build:") && c != "sync" {
 			out = append(out, c)
 		}
+	}
+	if res.InstallSkipped == strings.Contains(strings.Join(out, ","), "install") {
+		t.Fatalf("install_skipped=%t: %v", res.InstallSkipped, out)
 	}
 	return strings.Join(out, ",")
 }
@@ -480,8 +487,8 @@ func TestRunSkipsInstallOfAnUnchangedApp(t *testing.T) {
 	if got := runCalls(t, m, fb, s.ID); got != "install,launch" {
 		t.Fatalf("first run: %s", got)
 	}
-	if got := runCalls(t, m, fb, s.ID); got != "launch" {
-		t.Fatalf("unchanged app: %s, want launch only", got)
+	if got := runCalls(t, m, fb, s.ID); got != "terminate,launch" {
+		t.Fatalf("unchanged app: %s, want terminate and launch", got)
 	}
 	skipped := false
 	for _, e := range events(t, m, s.ID) {
@@ -494,10 +501,31 @@ func TestRunSkipsInstallOfAnUnchangedApp(t *testing.T) {
 	if got := runCalls(t, m, fb, s.ID); got != "install,launch" {
 		t.Fatalf("changed app: %s", got)
 	}
+	fb.fp, fb.installErr = "C", errors.New("installation interrupted")
+	if _, err := m.Run(t.Context(), agent, s.ID, "", io.Discard); !errors.Is(err, fb.installErr) {
+		t.Fatalf("partial install: %v", err)
+	}
+	fb.fp, fb.installErr = "B", nil
+	if got := runCalls(t, m, fb, s.ID); got != "install,launch" {
+		t.Fatalf("old fingerprint after an interrupted install: %s", got)
+	}
 	// removed outside Graftdeck: the launch fails, Graftdeck installs and launches again
 	fb.launchFail = 1
-	if got := runCalls(t, m, fb, s.ID); got != "launch,install,launch" {
+	if got := runCalls(t, m, fb, s.ID); got != "terminate,launch,install,launch" {
 		t.Fatalf("app gone: %s", got)
+	}
+	other := up(t, m)
+	if got := runCalls(t, m, fb, other.ID); got != "install,launch" {
+		t.Fatalf("new session with same build: %s", got)
+	}
+	if _, err := m.Store.Update(s.ID, func(x *store.Session) error {
+		x.Endpoints["device"] = "replacement"
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got := runCalls(t, m, fb, s.ID); got != "install,launch" {
+		t.Fatalf("replacement device with same build: %s", got)
 	}
 	// removed through Graftdeck: the next run installs
 	if err := m.AppAction(context.Background(), agent, s.ID, "uninstall", "lab.x"); err != nil {
@@ -578,5 +606,35 @@ func TestInstallWaitingForPreTranslationSaysSo(t *testing.T) {
 	_, err = m.Run(context.Background(), store.Actor{Kind: "human", Name: "t"}, s.ID, "", nil)
 	if err == nil || !strings.Contains(err.Error(), "pre-translating") || !strings.Contains(err.Error(), "waiting for the AOT cache") {
 		t.Fatalf("error %v", err)
+	}
+}
+
+func TestX86SimRelaunchTerminatesInOneCLIInvocationWhenConfigured(t *testing.T) {
+	for _, terminateOnLaunch := range []bool{true, false} {
+		t.Run(fmt.Sprint(terminateOnLaunch), func(t *testing.T) {
+			dir := t.TempDir()
+			trace := filepath.Join(dir, "trace")
+			x := backend.NewX86Sim([]string{"sh", "-c", `printf '%s\n' "$*" >> "$0"`, trace}, nil, dir, time.Minute)
+			if terminateOnLaunch {
+				x.LaunchArgs = []string{"--terminate-running-process"}
+			}
+			m := newTestManager(t, x)
+			d := backend.Device{ID: "sim"}
+			m.terminateBeforeRelaunch(t.Context(), &op{b: x, d: d}, "lab.x")
+			if err := x.Launch(t.Context(), d, "lab.x"); err != nil {
+				t.Fatal(err)
+			}
+			data, err := os.ReadFile(trace)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := "--phone sim terminate lab.x\n--phone sim launch lab.x\n"
+			if terminateOnLaunch {
+				want = "--phone sim launch --terminate-running-process lab.x\n"
+			}
+			if string(data) != want {
+				t.Fatalf("simulator calls %q, want %q", data, want)
+			}
+		})
 	}
 }

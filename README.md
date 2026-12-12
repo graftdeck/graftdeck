@@ -118,7 +118,8 @@ Installer options:
   runtime, Android (`ask`, `yes`, `auto` or `no`) and distro. Use `-Uninstall` to remove the distro and its sign-in entry.
 - **Android on Linux:** `--android` enables the engine; its system parts need root once:
   `sudo bash scripts/install-android.sh "$USER"` (Cuttlefish from Google's apt repository, adb, the `kvm`,
-  `cvdnetwork` and `render` groups), then log in again and fetch the image in **Engines › android** (Fetch or update).
+  `cvdnetwork` and `render` groups), then log in again and rerun the installer to fetch the image and verify scrcpy.
+- The installer sizes ready-device pools from Linux or WSL memory and waits up to 25 minutes for them and iOS pre-translation. [Pool options](docs/INSTALL.md#ready-devices-at-the-end-of-installation)
 
 The Linux installer checks downloaded binaries and x86sim AppImages against the release checksums. x86sim is installed as `DIR/x86sim.AppImage`, linked as
 `PREFIX/x86sim`, and written to the configuration (`backend.x86sim.command` and `shell_bin`). x86sim updates itself

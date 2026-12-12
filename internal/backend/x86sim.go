@@ -3,6 +3,7 @@ package backend
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -10,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -443,18 +445,23 @@ func (x *X86Sim) Sync(ctx context.Context, sessionID, localDir string) (string, 
 		return "", err
 	}
 	dst := filepath.Join(ws, sessionID)
-	tar := projectTar(ctx, filepath.Dir(localDir), base, x.SyncGit)
+	return filepath.Join(dst, base), x.copyProject(ctx, localDir, "mkdir -p "+shellQuote(dst)+" && tar -C "+shellQuote(dst)+" -xf -", io.Discard)
+}
+
+func (x *X86Sim) copyProject(ctx context.Context, localDir, command string, out io.Writer) error {
+	base := filepath.Base(localDir)
+	tar := projectTar(ctx, filepath.Dir(localDir), "./"+base, x.SyncGit)
 	var tarErr bytes.Buffer
 	tar.Stderr = &tarErr
 	tar.Env = append(os.Environ(), "COPYFILE_DISABLE=1") // macOS tar: no AppleDouble ._ files or xattr headers
 	r, err := tar.StdoutPipe()
 	if err != nil {
-		return "", err
+		return err
 	}
 	if err := tar.Start(); err != nil {
-		return "", err
+		return err
 	}
-	_, code, err := x.sh(ctx, "mkdir -p "+shellQuote(dst)+" && tar -C "+shellQuote(dst)+" -xf -", r, io.Discard)
+	_, code, err := x.sh(ctx, command, r, out)
 	r.Close()
 	if werr := tar.Wait(); werr != nil && err == nil {
 		err = fmt.Errorf("tar %s: %w: %s", localDir, werr, strings.TrimSpace(tailStr(tarErr.String(), 400)))
@@ -462,7 +469,274 @@ func (x *X86Sim) Sync(ctx context.Context, sessionID, localDir string) (string, 
 	if err == nil && code != 0 {
 		err = fmt.Errorf("untar in workspace exited %d", code)
 	}
-	return dst + "/" + base, err
+	return err
+}
+
+// Project workspaces are siblings of per-session folders. Both backends feed the
+// same tar stream through the engine shell, so a remote host need not mount the source.
+const projectWorkspaceDir = ".projects"
+
+var projectWorkspaceKey = regexp.MustCompile(`^[a-f0-9]{64}$`)
+
+type projectSyncResult struct {
+	Dir      string `json:"dir"`
+	Existing bool   `json:"existing"`
+}
+
+func readProjectSync(out string) (string, bool, error) {
+	var r projectSyncResult
+	if err := json.Unmarshal([]byte(out), &r); err != nil || !filepath.IsAbs(r.Dir) || strings.ContainsAny(r.Dir, "\x00\r\n") {
+		return "", false, errors.New("invalid project sync result from engine")
+	}
+	return r.Dir, r.Existing, nil
+}
+
+// The manifest tracks source paths so deletion does not remove a tool's own
+// generated files (for example .gradle or .build). Comparing file bytes lets a
+// fresh checkout keep the engine's mtimes, even when Git gave it new mtimes.
+const mirrorProject = `import json, os, pathlib, shutil, stat, sys, tarfile, tempfile
+
+slot, base = sys.argv[1:]
+slot = pathlib.Path(slot)
+project = slot / base
+manifest = slot / ".manifest"
+dirty = slot / ".syncing"
+reserved = {manifest.name, dirty.name, ".derived-data"}
+
+def mode(p):
+    try:
+        return p.lstat().st_mode
+    except FileNotFoundError:
+        return 0
+
+def remove(p):
+    m = mode(p)
+    if stat.S_ISDIR(m):
+        shutil.rmtree(p)
+    elif m:
+        p.unlink()
+
+def directory(p):
+    if not stat.S_ISDIR(mode(p)):
+        remove(p)
+        p.mkdir(mode=0o700)
+
+def regular(archive, entry, dst):
+    m = mode(dst)
+    perm = entry.mode & 0o777
+    with archive.extractfile(entry) as incoming:
+        if stat.S_ISREG(m) and dst.stat().st_size == entry.size:
+            with dst.open("rb") as old:
+                prefix = 0
+                while True:
+                    chunk = incoming.read(shutil.COPY_BUFSIZE)
+                    if not chunk:
+                        if stat.S_IMODE(m) != perm:
+                            dst.chmod(perm)
+                            os.utime(dst, None)
+                        return
+                    if old.read(len(chunk)) != chunk:
+                        old.seek(0)
+                        replace_file(incoming, dst, perm, old, prefix, chunk)
+                        return
+                    prefix += len(chunk)
+        replace_file(incoming, dst, perm)
+        if not existing and not m:
+            os.utime(dst, (entry.mtime, entry.mtime))
+
+def replace_file(incoming, dst, perm, old=None, prefix=0, chunk=b""):
+    with tempfile.NamedTemporaryFile(dir=dst.parent, delete=False) as tmp:
+        name = tmp.name
+        try:
+            while prefix:
+                data = old.read(min(prefix, shutil.COPY_BUFSIZE))
+                if not data:
+                    raise OSError("project file changed during sync")
+                tmp.write(data)
+                prefix -= len(data)
+            tmp.write(chunk)
+            shutil.copyfileobj(incoming, tmp)
+            tmp.close()
+            os.chmod(name, perm)
+            if stat.S_ISDIR(mode(dst)):
+                remove(dst)
+            os.replace(name, dst)
+        finally:
+            if os.path.exists(name):
+                os.unlink(name)
+
+def relative(name):
+    p = pathlib.PurePosixPath(name)
+    if not p.parts or p.parts[0] != base or ".." in p.parts:
+        raise ValueError("archive path escapes the project")
+    return p.parts[1:]
+
+if base in reserved:
+    raise ValueError("project folder has a reserved name")
+previous = {}
+if stat.S_ISREG(mode(manifest)):
+    with manifest.open() as f:
+        previous = json.load(f)
+old_base = previous.get("base")
+if old_base and old_base != base:
+    if old_base in reserved or old_base in {".", ".."} or "/" in old_base:
+        raise ValueError("invalid previous project directory")
+    remove(slot / old_base)
+existing = old_base == base and not mode(dirty) and stat.S_ISDIR(mode(project))
+old = {tuple(p) for p in previous["paths"]} if existing else set()
+if not existing:
+    remove(project)
+    remove(manifest)
+remove(dirty)
+dirty.touch(exist_ok=False)
+directory(project)
+seen = {()}
+with tarfile.open(fileobj=sys.stdin.buffer, mode="r|") as archive:
+    for entry in archive:
+        parts = relative(entry.name)
+        dst = project.joinpath(*parts)
+        if parts and parts[:-1] not in seen:
+            raise ValueError("archive entry has no parent directory")
+        if parts and not stat.S_ISDIR(mode(dst.parent)):
+            raise ValueError("archive entry has a non-directory parent")
+        if entry.isdir():
+            directory(dst)
+        elif not parts:
+            raise ValueError("archive root is not a directory")
+        elif entry.issym():
+            if not stat.S_ISLNK(mode(dst)) or os.readlink(dst) != entry.linkname:
+                remove(dst)
+                dst.symlink_to(entry.linkname)
+        elif entry.islnk():
+            link = relative(entry.linkname)
+            src = project.joinpath(*link)
+            if link not in seen or not stat.S_ISREG(mode(src)) or src.resolve() != src:
+                raise ValueError("invalid project hard link")
+            if not stat.S_ISREG(mode(dst)) or not os.path.samefile(src, dst):
+                remove(dst)
+                os.link(src, dst)
+        elif entry.isfile():
+            regular(archive, entry, dst)
+        else:
+            raise ValueError("unsupported project archive entry")
+        seen.add(parts)
+    # Drain tar's padding so the producer can finish even for small projects.
+    while sys.stdin.buffer.read(shutil.COPY_BUFSIZE):
+        pass
+
+for parts in sorted(old - seen, key=len):
+    if parts[:-1] in seen:
+        parent = project.joinpath(*parts[:-1])
+        if stat.S_ISDIR(mode(parent)):
+            remove(project.joinpath(*parts))
+with tempfile.NamedTemporaryFile(dir=slot, mode="w", delete=False) as f:
+    json.dump({"base": base, "paths": sorted(seen)}, f)
+os.replace(f.name, manifest)
+dirty.unlink()
+print(json.dumps({"dir": str(project), "existing": existing}))
+`
+
+func projectMirrorCommand(dst, base string, stable bool) string {
+	cmd := "umask 077; dst=" + dst + "\n"
+	if stable {
+		cmd += `parent=${dst%/*}; mkdir -p "$parent" && ` + privateProjectDirectory("parent") + " || exit 1\n"
+	}
+	return cmd + `mkdir -p "$dst" && ` + privateProjectDirectory("dst") + ` &&
+cd "$dst" && exec python3 -c ` + shellQuote(mirrorProject) + ` "$(pwd -P)" ` + shellQuote(base)
+}
+
+func privateProjectDirectory(variable string) string {
+	return `[ -n "$(find "$` + variable + `" -prune -type d -user "$(id -u)" ! -perm -020 ! -perm -002 -print)" ]`
+}
+
+func (x *X86Sim) SyncProject(ctx context.Context, sessionID, key, localDir string) (string, bool, error) {
+	ws, err := x.workspaceDir(ctx)
+	if err != nil {
+		return "", false, err
+	}
+	localDir, err = filepath.EvalSymlinks(localDir)
+	if err != nil {
+		return "", false, err
+	}
+	dst := filepath.Join(ws, sessionID)
+	if key != "" {
+		if !projectWorkspaceKey.MatchString(key) {
+			return "", false, errors.New("invalid project workspace key")
+		}
+		dst = filepath.Join(ws, projectWorkspaceDir, key)
+	}
+	out := &logx.Tail{Limit: x.BuildTailBytes}
+	err = x.copyProject(ctx, localDir, projectMirrorCommand(shellQuote(dst), filepath.Base(localDir), key != ""), out)
+	if err != nil {
+		return "", false, fmt.Errorf("%w: %s", err, strings.TrimSpace(out.String()))
+	}
+	return readProjectSync(out.String())
+}
+
+// x86sim 0.12.9 and 0.13.0 name DerivedData after the absolute container
+// path (dev/project.rs). Derive the name before accepting a cached product or deleting it.
+const projectDerivedData = `import hashlib, os, pathlib, sys
+
+def derived_name(container):
+    name = pathlib.Path(container).stem
+    digest = hashlib.md5(os.fsencode(container)).digest()
+    for offset in (0, 8):
+        n = int.from_bytes(digest[offset:offset+8], "big")
+        digits = ""
+        for _ in range(14):
+            n, d = divmod(n, 26)
+            digits = chr(97 + d) + digits
+        name += ("-" if offset == 0 else "") + digits
+    return name
+
+def within(root, p):
+    return os.path.commonpath([root, p]) == root
+
+def receipt(slot, name):
+    return os.path.join(slot, ".derived-data", name)
+`
+
+const removeX86Project = projectDerivedData + `
+import shutil, stat
+slot, dd = map(os.path.abspath, sys.argv[1:3])
+if os.path.islink(os.path.dirname(slot)):
+    sys.exit("invalid project workspace parent")
+if not os.path.lexists(slot):
+    sys.exit(0)
+if not stat.S_ISDIR(os.lstat(slot).st_mode):
+    sys.exit("invalid project workspace directory")
+slot = os.path.realpath(slot)
+receipts = os.path.join(slot, ".derived-data")
+if os.path.isdir(receipts) and not os.path.islink(receipts):
+    for name in os.listdir(receipts):
+        p = receipt(slot, name)
+        if not stat.S_ISREG(os.lstat(p).st_mode):
+            continue
+        with open(p) as f:
+            container = f.read()
+        if (os.path.isabs(container) and within(slot, os.path.normpath(container)) and
+                container == os.path.normpath(container) and derived_name(container) == name):
+            d = os.path.join(dd, name)
+            if os.path.isdir(d) and not os.path.islink(d):
+                shutil.rmtree(d)
+shutil.rmtree(slot)
+`
+
+func (x *X86Sim) RemoveProjectWorkspace(ctx context.Context, key string) error {
+	if !projectWorkspaceKey.MatchString(key) {
+		return errors.New("invalid project workspace key")
+	}
+	ws, err := x.workspaceDir(ctx)
+	if err != nil {
+		return err
+	}
+	dst := filepath.Join(ws, projectWorkspaceDir, key)
+	cmd := "python3 -c " + shellQuote(removeX86Project) + " " + shellQuote(dst) + ` "$HOME"/Library/Developer/Xcode/DerivedData`
+	_, code, err := x.sh(ctx, cmd, nil, io.Discard)
+	if err == nil && code != 0 {
+		err = fmt.Errorf("remove project workspace exited %d", code)
+	}
+	return err
 }
 
 // DefaultBuildScheme lets dev build select the scheme for the project it detects.
@@ -485,7 +759,7 @@ func (x *X86Sim) Build(ctx context.Context, sessionID string, _ Device, remoteDi
 		// The Xcode builder prints the scheme and destination it uses. Other project builders may ignore XCODE_SCHEME.
 		scan.schemeLine = []byte("== build " + scheme + " (generic/platform=")
 	}
-	cmd := fmt.Sprintf("%s%s dev build %s > %s 2>&1 < /dev/null; rc=$?; cat %s; exit $rc", env, shellQuote(x.shellBin()), shellQuote(remoteDir), shellQuote(logf), shellQuote(logf))
+	cmd := fmt.Sprintf("mkdir -p %s || exit; %s%s dev build %s > %s 2>&1 < /dev/null; rc=$?; cat %s; exit $rc", shellQuote(dir), env, shellQuote(x.shellBin()), shellQuote(remoteDir), shellQuote(logf), shellQuote(logf))
 	tail := logx.Tail{Limit: x.BuildTailBytes}
 	_, code, err := x.sh(ctx, cmd, nil, io.MultiWriter(w, &tail, &scan))
 	res := BuildResult{Duration: time.Since(start), LogPath: logf}
@@ -503,34 +777,58 @@ func (x *X86Sim) Build(ctx context.Context, sessionID string, _ Device, remoteDi
 		return res, errors.New("x86sim dev build printed no product path")
 	}
 	app = filepath.Clean(app)
-	// The product is this build's: inside the session's workspace, or in the engine user's DerivedData, where x86sim's
-	// builds put it (~/Library/Developer/Xcode/DerivedData/<project>-<hash>/Build/Products/..., seen 11 Dec 2026).
-	// DerivedData is shared by every session of the engine, so a product there must also have been written by this
-	// build (not older than its start), and the build's last "product:" line is the one taken (x86sim prints its own
-	// after the project's output).
-	if rel, err := filepath.Rel(dir, app); err != nil || rel == "." || !filepath.IsLocal(rel) {
-		if !strings.Contains(app, "/Library/Developer/Xcode/DerivedData/") || !strings.Contains(app, "/Build/Products/") {
-			return res, fmt.Errorf("product %q is outside session workspace %q and the engine's DerivedData", app, dir)
-		}
-	}
-	// Resolve links on the engine before opening the plist.
-	const readPlist = `import os,plistlib,sys
-ws,dd,plist=map(os.path.realpath,sys.argv[1:4])
-since=float(sys.argv[4])
-inside=lambda root: os.path.commonpath([root,plist])==root
-if not inside(ws):
-    if not inside(dd): sys.exit("Info.plist outside session workspace and DerivedData")
-    if os.path.getmtime(os.path.dirname(plist)) < since: sys.exit("the product in DerivedData was not written by this build")
-with open(plist,"rb") as f: print(plistlib.load(f)["CFBundleIdentifier"])`
+	// The project owns its DerivedData, even when the builder reuses an app
+	// without touching it. A session using the legacy Sync path keeps the old fresh-product rule.
+	const readPlist = projectDerivedData + `
+import plistlib, tempfile
+ws, root, dd, plist = map(os.path.realpath, sys.argv[1:5])
+slot = os.path.realpath(os.path.dirname(sys.argv[2]))
+managed = os.path.isfile(os.path.join(slot, ".manifest")) or os.path.basename(os.path.dirname(slot)) == ".projects"
+if managed and root != os.path.join(slot, os.path.basename(sys.argv[2])):
+    sys.exit("project directory changed after sync")
+if os.path.dirname(plist) != os.path.realpath(os.path.dirname(sys.argv[4])):
+    sys.exit("Info.plist outside the app bundle")
+if not within(root if managed else ws, plist):
+    if not within(dd, plist): sys.exit("Info.plist outside the project and DerivedData")
+    name, *parts = os.path.relpath(plist, dd).split(os.sep)
+    if parts[:2] != ["Build", "Products"]: sys.exit("Info.plist outside DerivedData build products")
+    if managed:
+        container = root if name == derived_name(root) else None
+        for parent, dirs, _ in os.walk(root):
+            if container:
+                break
+            for child in dirs:
+                if child.endswith((".xcodeproj", ".xcworkspace")):
+                    candidate = os.path.join(parent, child)
+                    if derived_name(candidate) == name and os.path.realpath(candidate) == candidate:
+                        container = candidate
+                        break
+        if not container: sys.exit("DerivedData product belongs to another project")
+        if os.path.basename(os.path.dirname(slot)) == ".projects":
+            receipts = os.path.dirname(receipt(slot, name))
+            os.makedirs(receipts, exist_ok=True)
+            if os.path.islink(receipts): sys.exit("invalid DerivedData receipt directory")
+            with tempfile.NamedTemporaryFile(dir=receipts, mode="w", delete=False) as f:
+                f.write(container)
+            os.replace(f.name, receipt(slot, name))
+    elif os.path.getmtime(os.path.dirname(plist)) < float(sys.argv[5]):
+        sys.exit("the product in DerivedData was not written by this build")
+with open(plist, "rb") as f:
+    print(plistlib.load(f)["CFBundleIdentifier"])`
 	since := strconv.FormatInt(start.Add(-5*time.Second).Unix(), 10)
-	out, code, err := x.sh(ctx, "/usr/bin/python3 -c "+shellQuote(readPlist)+" "+shellQuote(dir)+` "$HOME"/Library/Developer/Xcode/DerivedData `+shellQuote(filepath.Join(app, "Info.plist"))+" "+since, nil, nil)
+	out := &logx.Tail{Limit: x.BuildTailBytes}
+	_, code, err = x.sh(ctx, "python3 -c "+shellQuote(readPlist)+" "+shellQuote(dir)+" "+shellQuote(remoteDir)+` "$HOME"/Library/Developer/Xcode/DerivedData `+shellQuote(filepath.Join(app, "Info.plist"))+" "+since, nil, out)
 	if err != nil {
 		return res, err
 	}
 	if code != 0 {
-		return res, fmt.Errorf("reading product Info.plist: %s", tailStr(strings.TrimSpace(out), 600))
+		return res, fmt.Errorf("reading product Info.plist: %s", tailStr(strings.TrimSpace(out.String()), 600))
 	}
-	res.App, res.BundleID = app, strings.TrimSpace(out)
+	bundle := strings.TrimSpace(out.String())
+	if err := validBundleID(bundle); err != nil {
+		return res, errors.New("invalid bundle identifier in build product")
+	}
+	res.App, res.BundleID = app, bundle
 	return res, nil
 }
 

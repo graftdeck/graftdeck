@@ -18,6 +18,9 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
+
+	"graftdeck/internal/config"
 )
 
 const appImage = "#!/bin/sh\necho x86sim test build\n"
@@ -258,6 +261,346 @@ func TestInstallerCanDeferReadinessChecks(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(in.bin, "graftdeck")); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func fakeEngineHost(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	fakeCommand(t, dir, "uname", `case "$1" in -s) echo Linux ;; -m) echo x86_64 ;; *) exit 1 ;; esac`)
+	fakeCommand(t, dir, "x86sim", "exit 0")
+	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+	return dir
+}
+
+func fakeCommand(t *testing.T, dir, name, code string) {
+	t.Helper()
+	must(t, os.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\n"+code+"\n"), 0o700))
+}
+
+func TestInstallerPoolSizing(t *testing.T) {
+	fakeEngineHost(t)
+	meminfo := filepath.Join(t.TempDir(), "meminfo")
+	t.Setenv("GRAFTDECK_POOL_MEMINFO_PATH", meminfo)
+	t.Setenv("GRAFTDECK_POOLS", "")
+	for _, tc := range []struct {
+		name       string
+		mem        int
+		android    bool
+		ios, spare int
+	}{
+		{"low memory", 8192, true, 0, 0},
+		{"below iPhone threshold with both engines", 9216, true, 0, 0},
+		{"single iPhone threshold", 9728, true, 1, 0},
+		{"one each threshold", 12800, true, 1, 1},
+		{"two iPhones and Android threshold", 16384, true, 2, 1},
+		{"test PC under WSL", 16281, true, 1, 1},
+		{"iOS only", 13312, false, 2, 0},
+		{"missing MemTotal", 0, true, 0, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := "MemAvailable: 999999999 kB\n"
+			if tc.mem != 0 {
+				s += fmt.Sprintf("MemTotal: %d kB\n", tc.mem*1024)
+			}
+			must(t, os.WriteFile(meminfo, []byte(s), 0o600))
+			kept := ""
+			if tc.android {
+				kept = `{"backend":{"kind":"x86sim","enabled":["x86sim","android"]}}`
+			}
+			in := runInstallWithConfig(t, kept, "--no-check")
+			assertPoolSizes(t, in, tc.ios, tc.spare)
+			if !strings.Contains(in.out, fmt.Sprintf("MemTotal %d MiB", tc.mem)) {
+				t.Fatalf("no explanation of memory choice:\n%s", in.out)
+			}
+		})
+	}
+}
+
+func assertPoolSizes(t *testing.T, in install, ios, android int) {
+	t.Helper()
+	if in.err != nil {
+		t.Fatalf("install: %v\n%s", in.err, in.out)
+	}
+	raw, err := os.ReadFile(in.cfg)
+	must(t, err)
+	cfg, err := config.Parse(raw)
+	must(t, err)
+	pool, _ := cfg.ResolvedX86SimPool()
+	if pool.Size != ios || cfg.Backend.Android.Pool.Size != android {
+		t.Fatalf("want pools %d/%d, got %d/%d\n%s", ios, android, pool.Size, cfg.Backend.Android.Pool.Size, in.out)
+	}
+}
+
+func TestInstallerPoolFlags(t *testing.T) {
+	fakeEngineHost(t)
+	meminfo := filepath.Join(t.TempDir(), "meminfo")
+	must(t, os.WriteFile(meminfo, []byte("MemTotal: 10485760 kB\n"), 0o600))
+	t.Setenv("GRAFTDECK_POOL_MEMINFO_PATH", meminfo)
+	const kept = `{"backend":{"kind":"x86sim","enabled":["x86sim","android"],"android":{"max_instances":3}},"session":{"warm_pool":1}}`
+	t.Setenv("GRAFTDECK_POOLS", "ios=3,android=2")
+	assertPoolSizes(t, runInstallWithConfig(t, kept, "--no-check"), 3, 2)
+	assertPoolSizes(t, runInstallWithConfig(t, kept, "--no-check", "--pools", "off"), 0, 0)
+	assertPoolSizes(t, runInstallWithConfig(t, kept, "--no-check", "--pools", "auto",
+		"--pool-reserve-mib", "4096", "--pool-ios-mib", "2048", "--pool-android-mib", "2048"), 2, 1)
+	t.Setenv("GRAFTDECK_POOLS", "")
+	assertPoolSizes(t, runInstallWithConfig(t, kept, "--no-check"), 1, 0)
+	off := `{"backend":{"kind":"x86sim","enabled":["x86sim","android"],"x86sim":{"pool":{"size":0}},"android":{"pool":{"size":0}}}}`
+	assertPoolSizes(t, runInstallWithConfig(t, off, "--no-check"), 0, 0)
+	for _, args := range [][]string{
+		{"--pools"}, {"--pools", ""}, {"--pools", "ios=-1,android=1"}, {"--pools", "ios=2,android=1; false"},
+		{"--pools", "android=1,ios=2"}, {"--ready-timeout-seconds", "-1"}, {"--pool-ios-mib", "0"},
+		{"--pool-android-mib", "1.5"}, {"--pool-reserve-mib", "not-a-number"},
+	} {
+		if in := runInstall(t, args...); in.err == nil {
+			t.Errorf("accepted %v:\n%s", args, in.out)
+		}
+	}
+}
+
+func TestWindowsInstallerPoolFlags(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("the PowerShell installer's dry run uses Windows paths and registry")
+	}
+	powershell, err := exec.LookPath("powershell.exe")
+	if err != nil {
+		t.Skip("Windows PowerShell not installed")
+	}
+	dir := t.TempDir()
+	binary, xip := filepath.Join(dir, "graftdeck"), filepath.Join(dir, "Xcode.xip")
+	must(t, os.WriteFile(binary, nil, 0o600))
+	must(t, os.WriteFile(xip, nil, 0o600))
+	t.Setenv("GRAFTDECK_POOLS", "ios=2,android=1")
+	t.Setenv("GRAFTDECK_READY_TIMEOUT_SECONDS", "60")
+	for _, tc := range []struct {
+		args []string
+		want string
+		fail bool
+	}{
+		{nil, "Device pools: ios=2,android=1", false},
+		{[]string{"-Pools", "off", "-ReadyTimeoutSeconds", "0"}, "Device pools: off (engine-host MemTotal in auto mode). Readiness timeout: 0s.", false},
+		{[]string{"-Pools", "invalid"}, "Use -Pools", true},
+	} {
+		args := []string{"-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "install.ps1", "-DryRun", "-From", binary, "-Xcode", xip}
+		cmd := exec.CommandContext(t.Context(), powershell, append(args, tc.args...)...)
+		out, err := cmd.CombinedOutput()
+		if (err != nil) != tc.fail || !strings.Contains(string(out), tc.want) {
+			t.Errorf("flags %v: %v\n%s", tc.args, err, out)
+		}
+	}
+}
+
+func fakeDeviceConfig(t *testing.T) (string, config.Config) {
+	t.Helper()
+	dir := fakeEngineHost(t)
+	fakeCommand(t, dir, "graftdeck", `cat "$EFFECTIVE_CONFIG"`)
+	t.Setenv("EFFECTIVE_CONFIG", filepath.Join(dir, "effective.json"))
+	t.Setenv("GRAFTDECK_READY_POLL_SECONDS", "1")
+	t.Setenv("GRAFTDECK_READY_PROBE_SECONDS", "2")
+	t.Setenv("GRAFTDECK_READY_STALL_SECONDS", "10")
+	cfg := config.Default()
+	cfg.Paths.Home = dir
+	cfg.Panel.TokenFile = filepath.Join(dir, "panel.token")
+	cfg.Panel.Listen = "127.0.0.1:7390"
+	cfg.Backend.X86Sim.Command = []string{filepath.Join(dir, "x86sim")}
+	cfg.Backend.Enabled = []string{"x86sim", "android"}
+	must(t, os.WriteFile(cfg.Panel.TokenFile, []byte("local-test-key\n"), 0o600))
+	return dir, cfg
+}
+
+func writeEffectiveConfig(t *testing.T, cfg config.Config) {
+	t.Helper()
+	data, err := json.Marshal(cfg)
+	must(t, err)
+	must(t, os.WriteFile(os.Getenv("EFFECTIVE_CONFIG"), data, 0o600))
+}
+
+func waitForDevices(t *testing.T, dir string, flags ...string) string {
+	t.Helper()
+	base := []string{"install.sh", "--wait-ready", "--prefix", dir, "--home", dir}
+	cmd := exec.CommandContext(t.Context(), "bash", append(base, flags...)...)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("wait: %v\n%s", err, out)
+	}
+	if strings.Contains(string(out), "local-test-key") {
+		t.Fatalf("setup key in output:\n%s", out)
+	}
+	return string(out)
+}
+
+func TestInstallerWaitsForAOTAndBothPools(t *testing.T) {
+	dir, cfg := fakeDeviceConfig(t)
+	cfg.Backend.X86Sim.Pool.Size = 2
+	cfg.Backend.Android.Pool.Size = 1
+	cfg.Backend.Android.Scrcpy.Enabled = "off"
+	writeEffectiveConfig(t, cfg)
+	t.Setenv("AOT_REQUESTS", filepath.Join(dir, "aot-start"))
+	t.Setenv("ANDROID_POLLS", filepath.Join(dir, "android-polls"))
+	fakeCommand(t, dir, "x86sim", `
+[ "$*" = 'aot status' ] || exit 1
+if [ -s "$AOT_REQUESTS" ]; then
+  echo 'scope hot; 1427 chunks: 1427 up to date, 0 stale, 0 missing'
+else
+  echo 'scope hot; 1427 chunks: 1400 up to date, 20 stale, 7 missing'
+fi`)
+	fakeCommand(t, dir, "curl", `
+[ "$(cat)" = 'Authorization: Bearer local-test-key' ] || exit 2
+case "$*" in
+  *POST*pretranslation/start) echo start >> "$AOT_REQUESTS"; echo '{"state":"running"}' ;;
+  *GET*pretranslation) echo '{"state":"idle","actions":["start"]}' ;;
+  *GET*x86sim/overview) echo '{"pool":{"size":2,"ready":2}}' ;;
+  *GET*android/overview)
+    if [ -s "$ANDROID_POLLS" ]; then echo '{"pool":{"size":1,"ready":1}}'
+    else echo '{"pool":{"size":1,"ready":0,"leased":1}}'; fi
+    echo poll >> "$ANDROID_POLLS" ;;
+  *) exit 3 ;;
+esac`)
+	out := waitForDevices(t, dir, "--ready-timeout-seconds", "5")
+	for _, want := range []string{"1400/1427 chunks, 20 stale, 7 missing", "Android device pool 0/1 ready",
+		"Ready: 2 iPhone(s) and 1 Android device(s) waiting."} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q:\n%s", want, out)
+		}
+	}
+	requests, err := os.ReadFile(os.Getenv("AOT_REQUESTS"))
+	must(t, err)
+	if string(requests) != "start\n" {
+		t.Fatalf("AOT starts: %q", requests)
+	}
+}
+
+func TestInstallerReadinessTimeoutIsNonfatal(t *testing.T) {
+	dir, cfg := fakeDeviceConfig(t)
+	cfg.Backend.X86Sim.Pool.Size = 1
+	cfg.Backend.Android.Pool.Size = 1
+	cfg.Backend.Android.Scrcpy.Enabled = "off"
+	writeEffectiveConfig(t, cfg)
+	fakeCommand(t, dir, "x86sim", "echo '0 chunks: 0 up to date, 0 stale, 0 missing'")
+	t.Setenv("AOT_REQUESTS", filepath.Join(dir, "aot-start"))
+	fakeCommand(t, dir, "curl", `cat >/dev/null
+case "$*" in
+  *POST*) echo unexpected >> "$AOT_REQUESTS"; exit 1 ;;
+  *pretranslation) echo '{"state":"running","actions":["stop"]}' ;;
+  *x86sim/overview) echo '{"pool":{"size":1,"ready":1}}' ;;
+  *android/overview) echo '{"pool":{"size":1,"ready":"1"}}' ;;
+esac`)
+	out := waitForDevices(t, dir, "--ready-timeout-seconds", "2")
+	for _, want := range []string{"timed out", "iOS pre-translation", "Android device pool 0/1 ready", "in the panel"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "Ready:") {
+		t.Fatalf("reported ready: %s", out)
+	}
+	if _, err := os.Stat(os.Getenv("AOT_REQUESTS")); !os.IsNotExist(err) {
+		t.Fatalf("started AOT while a run was active: %v", err)
+	}
+}
+
+func TestInstallerReadinessBoundsAHungProbe(t *testing.T) {
+	dir, cfg := fakeDeviceConfig(t)
+	writeEffectiveConfig(t, cfg)
+	fakeCommand(t, dir, "x86sim", "sleep 30")
+	t.Setenv("GRAFTDECK_READY_TIMEOUT_SECONDS", "1")
+	before := time.Now()
+	out := waitForDevices(t, dir)
+	if time.Since(before) > 5*time.Second || !strings.Contains(out, "timed out") {
+		t.Fatalf("hung probe exceeded its wait budget or lacked timeout: %s", out)
+	}
+	if out := waitForDevices(t, dir, "--ready-timeout-seconds", "0"); !strings.Contains(out, "wait skipped") {
+		t.Fatalf("timeout flag did not override the environment: %s", out)
+	}
+}
+
+func TestInstallerVerifiesScrcpyForAnInstalledImage(t *testing.T) {
+	dir, cfg := fakeDeviceConfig(t)
+	const artifact = "test scrcpy server"
+	cfg.Backend.Android.Scrcpy.SHA256 = sum(artifact)
+	cfg.Backend.Android.Scrcpy.Server = "custom/scrcpy-{version}"
+	writeEffectiveConfig(t, cfg)
+	server := filepath.Join(dir, "android", "custom", "scrcpy-"+cfg.Backend.Android.Scrcpy.Version)
+	t.Setenv("SCRCPY_CONTENT", artifact)
+	fakeCommand(t, dir, "curl", `case "$*" in *--proto\ =https*--proto-redir\ =https*scrcpy-server*) printf '%s' "$SCRCPY_CONTENT" ;; *) exit 1 ;; esac`)
+	for _, tc := range []struct {
+		body, old string
+		ok        bool
+	}{
+		{"tampered", "old corrupt file", false},
+		{artifact, "old corrupt file", true},
+		{"tampered", artifact, true},
+	} {
+		t.Setenv("SCRCPY_CONTENT", tc.body)
+		must(t, os.MkdirAll(filepath.Dir(server), 0o700))
+		must(t, os.WriteFile(server, []byte(tc.old), 0o600))
+		source := filepath.Join(dir, "graftdeck")
+		cmd := exec.CommandContext(t.Context(), "bash", "install.sh", "--from", source, "--backend", "none",
+			"--android", "--no-service", "--no-check", "--prefix", filepath.Join(dir, "bin"), "--home", dir)
+		cmd.Env = append(os.Environ(), "HOME="+dir)
+		out, err := cmd.CombinedOutput()
+		if err != nil || strings.Contains(string(out), "scrcpy server verified") != tc.ok {
+			t.Fatalf("verified=%v: %v\n%s", tc.ok, err, out)
+		}
+		want := tc.old
+		if tc.ok {
+			want = artifact
+		}
+		got, err := os.ReadFile(server)
+		must(t, err)
+		if string(got) != want {
+			t.Errorf("scrcpy file %q, want %q", got, want)
+		}
+	}
+}
+
+func TestInstallerFetchesAndroidImageAndWaitsAfterRestart(t *testing.T) {
+	dir, cfg := fakeDeviceConfig(t)
+	cfg.Backend.Android.Pool.Size = 1
+	cfg.Backend.Android.Scrcpy.SHA256 = sum("verified server")
+	writeEffectiveConfig(t, cfg)
+	meminfo := filepath.Join(dir, "meminfo")
+	must(t, os.WriteFile(meminfo, []byte("MemTotal: 16777216 kB\n"), 0o600))
+	t.Setenv("GRAFTDECK_POOL_MEMINFO_PATH", meminfo)
+	t.Setenv("DEVICE_ACTIONS", filepath.Join(dir, "actions"))
+	// Fake access to the device node so the native install can run without real KVM on the test host.
+	bashEnv := filepath.Join(dir, "bash-env")
+	must(t, os.WriteFile(bashEnv, []byte(`function [ {
+  case "$*" in "-r /dev/kvm ]"|"-w /dev/kvm ]") return 0 ;; esac
+  builtin [ "$@"
+}
+`), 0o600))
+	t.Setenv("BASH_ENV", bashEnv)
+	for _, name := range []string{"cvd", "adb", "loginctl"} {
+		fakeCommand(t, dir, name, "exit 0")
+	}
+	fakeCommand(t, dir, "systemctl", `
+if [ "$*" = '--user restart graftdeck.service' ]; then echo restart >> "$DEVICE_ACTIONS"; fi
+exit 0`)
+	fakeCommand(t, dir, "curl", `
+case "$*" in
+  *scrcpy-server*) echo scrcpy >> "$DEVICE_ACTIONS"; printf 'verified server' ;;
+  *POST*image/fetch) echo fetch >> "$DEVICE_ACTIONS"; echo '{"id":"j12-34"}' ;;
+  *GET*jobs/j12-34) echo image-ready >> "$DEVICE_ACTIONS"; echo '{"state":"done"}' ;;
+  *GET*android/overview)
+    if [ "$(tail -1 "$DEVICE_ACTIONS")" = image-ready ]; then
+      echo pool >> "$DEVICE_ACTIONS"
+      echo '{"pool":{"size":1,"ready":1}}'
+    else echo '{"health":{"facts":{"Android image":"missing"}}}'; fi ;;
+  */healthz) exit 0 ;;
+  *) exit 1 ;;
+esac`)
+	cmd := exec.CommandContext(t.Context(), "bash", "install.sh", "--from", filepath.Join(dir, "graftdeck"), "--x86sim", "no",
+		"--android", "--prefix", filepath.Join(dir, "bin"), "--home", dir, "--no-browser", "--ready-timeout-seconds", "5")
+	cmd.Env = append(os.Environ(), "HOME="+dir)
+	out, err := cmd.CombinedOutput()
+	if err != nil || !strings.Contains(string(out), "Ready: 0 iPhone(s) and 1 Android device(s) waiting.") {
+		t.Fatalf("installation: %v\n%s", err, out)
+	}
+	events, err := os.ReadFile(os.Getenv("DEVICE_ACTIONS"))
+	must(t, err)
+	if string(events) != "scrcpy\nrestart\nfetch\nimage-ready\npool\n" {
+		t.Fatalf("installation order: %q", events)
 	}
 }
 

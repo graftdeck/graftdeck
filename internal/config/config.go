@@ -177,6 +177,7 @@ type Config struct {
 	} `json:"versions"`
 
 	Session struct {
+		ProjectKeep    string `json:"project_keep"`   // idle lifetime of a reusable project workspace
 		SyncGit        bool   `json:"sync_git"`       // also send .git to the build machine (trusted sources only)
 		DefaultXcode   string `json:"default_xcode"`  // e.g. "27.2"; empty = newest ready
 		DefaultDevice  string `json:"default_device"` // e.g. "iPhone 17 Pro"
@@ -373,6 +374,8 @@ const (
 const DefaultMCPEventBytes = 64 << 20
 
 // Default returns the built-in defaults; a config file only needs the keys it changes.
+const DefaultProjectKeep = "168h"
+
 func Default() Config {
 	var c Config
 	c.Name = "Graftdeck"
@@ -399,6 +402,7 @@ func Default() Config {
 	c.Session.CPUs = "4"
 	c.Session.Memory = "12g"
 	c.Session.IdleTimeout = "2h"
+	c.Session.ProjectKeep = DefaultProjectKeep
 	c.Session.MaxLifetime = "12h"
 	c.Session.MaxConcurrent = 2
 	c.Session.BuildTailBytes = DefaultBuildTailBytes
@@ -679,6 +683,9 @@ func (c Config) Validate() error {
 	}
 	if c.Session.MaxConcurrent < 1 {
 		errs = append(errs, "session.max_concurrent must be ≥ 1")
+	}
+	if d, err := time.ParseDuration(c.Session.ProjectKeep); err != nil || d <= 0 {
+		errs = append(errs, "session.project_keep must be a positive duration")
 	}
 	for name, d := range map[string]string{"session.idle_timeout": c.Session.IdleTimeout, "session.device_check": c.Session.DeviceCheck,
 		"session.launch_check": c.Session.LaunchCheck, "panel.pretranslation_stall": c.Panel.PretranslationStall, "panel.hosted_timeout": c.Panel.HostedTimeout, "backend.x86sim.boot_off_grace": c.Backend.X86Sim.BootOffGrace,

@@ -369,6 +369,18 @@ func (a *Android) Devices(ctx context.Context) ([]DeviceState, error) {
 }
 
 func (a *Android) Sync(ctx context.Context, sessionID, localDir string) (string, error) {
+	group, err := a.projectGroup(sessionID)
+	if err != nil {
+		return "", err
+	}
+	dir, err := a.copyProject(ctx, localDir, a.syncCommand(group))
+	if err == nil && !path.IsAbs(dir) {
+		err = errors.New("Android workspace did not resolve to an absolute path")
+	}
+	return path.Join(dir, filepath.Base(localDir)), err
+}
+
+func (a *Android) projectGroup(sessionID string) (string, error) {
 	group := a.group(sessionID)
 	spares, err := a.readSpareRecords()
 	if err != nil {
@@ -377,6 +389,45 @@ func (a *Android) Sync(ctx context.Context, sessionID, localDir string) (string,
 	if leased := spares.leasedDevice(group); leased != "" {
 		group = leased
 	}
+	return group, nil
+}
+
+func (a *Android) SyncProject(ctx context.Context, sessionID, key, localDir string) (string, bool, error) {
+	localDir, err := filepath.EvalSymlinks(localDir)
+	if err != nil {
+		return "", false, err
+	}
+	var slot string
+	if key == "" {
+		group, err := a.projectGroup(sessionID)
+		if err != nil {
+			return "", false, err
+		}
+		slot = group
+	} else {
+		if !projectWorkspaceKey.MatchString(key) {
+			return "", false, errors.New("invalid project workspace key")
+		}
+		slot = path.Join(projectWorkspaceDir, key)
+	}
+	out, err := a.copyProject(ctx, localDir, projectMirrorCommand(a.workspacePath(slot), filepath.Base(localDir), key != ""))
+	if err != nil {
+		return "", false, err
+	}
+	return readProjectSync(out)
+}
+
+func (a *Android) RemoveProjectWorkspace(ctx context.Context, key string) error {
+	if !projectWorkspaceKey.MatchString(key) {
+		return errors.New("invalid project workspace key")
+	}
+	cmd := "parent=" + a.workspacePath(projectWorkspaceDir) + "\n" +
+		`[ ! -e "$parent" ] || { ` + privateProjectDirectory("parent") + ` && rm -rf -- "$parent"/` + shellQuote(key) + `; }`
+	_, err := a.output(ctx, "remove project workspace", cmd)
+	return err
+}
+
+func (a *Android) copyProject(ctx context.Context, localDir, command string) (string, error) {
 	base := filepath.Base(localDir)
 	tar := projectTar(ctx, filepath.Dir(localDir), "./"+base, a.syncGit)
 	tar.Env = append(os.Environ(), "COPYFILE_DISABLE=1")
@@ -391,16 +442,12 @@ func (a *Android) Sync(ctx context.Context, sessionID, localDir string) (string,
 		return "", err
 	}
 	var out bytes.Buffer
-	err = a.runCommand(ctx, "sync Android project", a.syncCommand(group), r, &out, 4096)
+	err = a.runCommand(ctx, "sync Android project", command, r, &out, androidCommandBytes)
 	r.Close()
 	if tarErrCode := tar.Wait(); tarErrCode != nil {
 		err = errors.Join(err, fmt.Errorf("tar project: %w: %s", tarErrCode, strings.TrimSpace(tarErr.String())))
 	}
-	dir := strings.TrimSpace(out.String())
-	if err == nil && !path.IsAbs(dir) {
-		err = errors.New("Android workspace did not resolve to an absolute path")
-	}
-	return path.Join(dir, base), err
+	return strings.TrimSpace(out.String()), err
 }
 
 func (a *Android) Build(ctx context.Context, _ string, _ Device, dir, _ string, w io.Writer) (res BuildResult, err error) {
@@ -444,6 +491,20 @@ func (a *Android) Build(ctx context.Context, _ string, _ Device, dir, _ string, 
 	info, err := projects.ParseAPKManifest(b)
 	res.BundleID = info.BundleID
 	return res, err
+}
+
+// AppFingerprint uses the built or uploaded APK bytes; the local server may not
+// be able to open the file when the Android build runs through a remote shell.
+func (a *Android) AppFingerprint(ctx context.Context, apk string) (string, error) {
+	out, err := a.capture(ctx, "fingerprint APK", "if command -v sha256sum >/dev/null; then exec sha256sum; else exec shasum -a 256; fi < "+shellQuote(apk), androidCommandBytes)
+	if err != nil {
+		return "", err
+	}
+	digest, _, _ := strings.Cut(string(out), " ")
+	if !projectWorkspaceKey.MatchString(digest) {
+		return "", errors.New("invalid APK fingerprint from engine")
+	}
+	return digest, nil
 }
 
 func (a *Android) Exec(context.Context, string, io.Writer) (int, error) {
