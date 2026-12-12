@@ -480,10 +480,10 @@ func (a *Android) withLiveGrantFor(control bool, limit time.Duration, next func(
 		if _, ok := checkAndroidLiveGrant(w, r, path, control); !ok {
 			return
 		}
-		if limit == 0 {
+		if limit == 0 || control {
 			// Also detect grant files removed by another process.
 			go func() {
-				tick := time.NewTicker(2 * time.Second)
+				tick := time.NewTicker(config.Dur(a.cfg.LiveGrantRecheck))
 				defer tick.Stop()
 				for {
 					select {

@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"graftdeck/internal/backend"
+	"graftdeck/internal/config"
 	"graftdeck/internal/projects"
 	"graftdeck/internal/session"
 	"graftdeck/internal/store"
@@ -416,9 +417,55 @@ func (s *Server) appAction(w http.ResponseWriter, r *http.Request) {
 
 // sseLines turns written bytes into one SSE message per line, flushed at once.
 type sseLines struct {
-	mu  sync.Mutex
-	w   http.ResponseWriter
-	buf bytes.Buffer
+	mu          sync.Mutex
+	w           http.ResponseWriter
+	buf         bytes.Buffer
+	controller  *http.ResponseController
+	timeout     time.Duration
+	deadlines   sync.Mutex
+	interrupted bool
+}
+
+// Interrupt must be able to run while Write holds mu. Serialize only
+// deadline changes so a new write cannot undo a concurrent cancellation.
+func (x *sseLines) Interrupt() {
+	x.deadlines.Lock()
+	defer x.deadlines.Unlock()
+	x.interrupted = true
+	_ = x.controller.SetWriteDeadline(time.Now())
+}
+
+func (x *sseLines) deadline(until time.Time) error {
+	x.deadlines.Lock()
+	defer x.deadlines.Unlock()
+	if x.interrupted {
+		return context.Canceled
+	}
+	err := x.controller.SetWriteDeadline(until)
+	if errors.Is(err, http.ErrNotSupported) {
+		return nil
+	}
+	return err
+}
+
+func (x *sseLines) send(data []byte) error {
+	if err := x.deadline(time.Now().Add(x.timeout)); err != nil {
+		return err
+	}
+	if _, err := x.w.Write(data); err != nil {
+		return err
+	}
+	return nil
+}
+
+func (x *sseLines) flush() error {
+	if err := x.deadline(time.Now().Add(x.timeout)); err != nil {
+		return err
+	}
+	if err := x.controller.Flush(); err != nil {
+		return err
+	}
+	return x.deadline(time.Time{})
 }
 
 func (x *sseLines) Write(p []byte) (int, error) {
@@ -432,14 +479,11 @@ func (x *sseLines) Write(p []byte) (int, error) {
 		}
 		line := strings.TrimRight(string(x.buf.Next(i+1)), "\r\n")
 		b, _ := json.Marshal(line)
-		if _, err := x.w.Write([]byte("data: " + string(b) + "\n\n")); err != nil {
+		if err := x.send([]byte("data: " + string(b) + "\n\n")); err != nil {
 			return 0, err
 		}
 	}
-	if f, ok := x.w.(http.Flusher); ok {
-		f.Flush()
-	}
-	return len(p), nil
+	return len(p), x.flush()
 }
 
 // appLog streams the app's log as server-sent events, one JSON string per line; "event: end" closes it.
@@ -455,16 +499,34 @@ func (s *Server) appLog(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sse(w)
-	out := &sseLines{w: w}
+	timeout := s.StreamRecheck
+	if timeout <= 0 {
+		timeout = config.Dur(config.DefaultStreamRecheck)
+	}
+	// statusWriter's Flush method hides the underlying connection error.
+	base := w
+	if wrapped, ok := w.(*statusWriter); ok {
+		base = wrapped.Unwrap()
+	}
+	out := &sseLines{w: w, controller: http.NewResponseController(base), timeout: timeout}
 	ctx, cancel := s.streamContext(r)
 	defer cancel()
+	done := make(chan struct{})
+	stop := context.AfterFunc(ctx, func() { out.Interrupt(); close(done) })
+	defer func() {
+		if !stop() {
+			<-done
+		}
+	}()
 	err := s.Manager.AppLog(ctx, r.PathValue("id"), bundle, lines, q.Get("follow") == "1", out)
 	msg := "end"
 	if err != nil {
 		msg = err.Error()
 	}
 	b, _ := json.Marshal(msg)
-	fmt.Fprintf(w, "event: end\ndata: %s\n\n", b)
+	if err := out.send(fmt.Appendf(nil, "event: end\ndata: %s\n\n", b)); err == nil {
+		_ = out.flush()
+	}
 }
 
 func (s *Server) record(w http.ResponseWriter, r *http.Request) {

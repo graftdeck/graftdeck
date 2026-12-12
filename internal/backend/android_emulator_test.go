@@ -1,12 +1,17 @@
 package backend
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"graftdeck/internal/config"
 )
@@ -170,8 +175,9 @@ func TestAndroidEmulatorChecksAreManual(t *testing.T) {
 		if healthErr == nil || !strings.Contains(healthErr.Error(), sdk+" --licenses") {
 			t.Fatalf("doctor health = %v", healthErr)
 		}
-		if err := a.FetchImage(t.Context(), io.Discard); err == nil || !strings.Contains(err.Error(), "--install 'emulator' 'platform-tools'") {
-			t.Fatalf("FetchImage = %v", err)
+		var out strings.Builder
+		if err := a.FetchImage(t.Context(), &out); err != nil || !strings.Contains(out.String(), "--install 'emulator' 'platform-tools'") || !strings.Contains(out.String(), "scrcpy server disabled") {
+			t.Fatalf("FetchImage = %v, %s", err, out.String())
 		}
 		if a.ImageBuild() != "" {
 			t.Fatal("Emulator advertises an image fetch in the panel")
@@ -186,6 +192,7 @@ func TestAndroidEmulatorChecksAreManual(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(v.sdkPath(), "platforms"), 0o700); err != nil {
 		t.Fatal(err)
 	}
+	a.SetSingleOrganization(func() string { return "only" })
 	a.cfg.SDKDir = v.sdkPath()
 	if err := a.CheckBuildSource(t.Context()); err != nil {
 		t.Fatal(err)
@@ -258,6 +265,7 @@ set -eu
 printf '%s\n' "systemctl $*" >> "$FAKE_ANDROID_ROOT/calls"
 case "$2" in
     show-environment) exit 0;;
+    list-units) if test -f "$FAKE_ANDROID_ROOT/emu-5554"; then echo active; fi;;
     kill)
         test "$1" = --user
         test "$3" = --signal=KILL
@@ -381,7 +389,237 @@ func TestAndroidEmulatorRefusesRedirectedRegistration(t *testing.T) {
 	if strings.Contains(calls, "emulator -avd") {
 		t.Fatalf("emulator was launched with a redirected registration: %s", calls)
 	}
-	if err := a.Release(t.Context(), d); err != nil {
+	if err := a.Release(t.Context(), d); err == nil {
+		t.Fatal("release removed a redirected registration")
+	}
+}
+
+func TestAndroidEmulatorSourcePolicy(t *testing.T) {
+	a, root := androidEmulatorFixture(t)
+	a.cfg.SDKDir = a.cfg.Emulator.SDKRoot
+	if err := os.MkdirAll(filepath.Join(a.cfg.SDKDir, "platforms"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	writeAndroidFile(t, filepath.Join(root, "gradlew"), []byte("#!/bin/sh\ntouch ran\n"), 0700)
+	_, err := a.Build(t.Context(), "", Device{}, root, "", io.Discard)
+	if _, stat := os.Stat(filepath.Join(root, "ran")); !errors.Is(stat, os.ErrNotExist) || err == nil || !strings.Contains(err.Error(), "source_builds") {
+		t.Fatalf("Gradle without proof of a single organization: %v, marker: %v", err, stat)
+	}
+	org := "one"
+	a.SetSingleOrganization(func() string { return org })
+	for _, tc := range []struct {
+		mode, sole string
+		allowed    bool
+	}{{"single-team", "one", true}, {"single-team", "", false}, {"off", "one", false}, {"on", "", true}} {
+		a.cfg.SourceBuilds, org = tc.mode, tc.sole
+		if err := a.CheckBuildSource(t.Context()); (err == nil) != tc.allowed {
+			t.Errorf("%+v: %v", tc, err)
+		}
+	}
+}
+
+func TestAndroidEmulatorPackageAPI(t *testing.T) {
+	for _, pkg := range []string{"android-35", "android-35-ext14"} {
+		a, _ := androidEmulatorFixture(t)
+		src := emulatorTestImageDir(a)
+		a.cfg.Emulator.SystemImage = strings.Replace(a.cfg.Emulator.SystemImage, "android-36", pkg, 1)
+		dst := emulatorTestImageDir(a)
+		if err := os.MkdirAll(filepath.Dir(dst), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(src, dst); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := (emulatorVM{a}).systemImage(t.Context()); err == nil || !strings.Contains(err.Error(), "API") {
+			t.Errorf("%s accepted API 36: %v", pkg, err)
+		}
+	}
+}
+
+func TestAndroidEmulatorKVMAdvice(t *testing.T) {
+	a, _ := androidEmulatorFixture(t)
+	a.cfg.Shell = []string{"false", "-c"}
+	checks, _ := a.checks(t.Context())
+	for _, c := range checks {
+		if c.Name == "/dev/kvm" {
+			if strings.Contains(c.Fix, "systemctl restart") || !strings.Contains(c.Fix, "drain") || !strings.Contains(c.Fix, "services") || !strings.Contains(c.Fix, "usermod") {
+				t.Errorf("unsafe KVM instructions: %s", c.Fix)
+			}
+			return
+		}
+	}
+	t.Fatal("missing KVM check")
+}
+
+func TestAndroidEmulatorReplacementCleanup(t *testing.T) {
+	for _, suffix := range []string{".ini", ".avd", "partial", "missing record", "foreign id"} {
+		t.Run(suffix, func(t *testing.T) {
+			a, _ := androidEmulatorFixture(t)
+			v := emulatorVM{a}
+			home, err := v.home()
+			if err != nil {
+				t.Fatal(err)
+			}
+			group := a.group("replacement")
+			ini, avd := filepath.Join(home, group+".ini"), emulatorAVD(home, group)
+			control := emulatorControl(home, group)
+			if suffix == "partial" {
+				writeAndroidFile(t, filepath.Join(control, "reservation.tmp"), nil, 0600)
+				writeAndroidFile(t, ini, []byte("foreign"), 0600)
+				writeAndroidFile(t, filepath.Join(avd, "data"), []byte("foreign"), 0600)
+			} else {
+				if _, err := a.Create(t.Context(), "replacement", Target{}); err != nil {
+					t.Fatal(err)
+				}
+				if suffix == "foreign id" {
+					writeAndroidFile(t, filepath.Join(avd, "config.ini"), []byte("AvdId=restored\n"), 0600)
+				} else if suffix == "missing record" {
+					if err := os.Remove(filepath.Join(control, "reservation.json")); err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					original := filepath.Join(home, group+suffix)
+					if err := os.Rename(original, original+".saved"); err != nil {
+						t.Fatal(err)
+					}
+					if suffix == ".avd" {
+						writeAndroidFile(t, filepath.Join(avd, "data"), []byte("foreign"), 0600)
+					} else {
+						writeAndroidFile(t, ini, []byte(emulatorTestRead(t, ini+".saved")), 0600)
+					}
+				}
+			}
+			if err := a.Release(t.Context(), Device{ID: group}); err == nil {
+				t.Error("ambiguous cleanup succeeded")
+			}
+			for _, p := range []string{ini, avd, control} {
+				if _, err := os.Stat(p); err != nil {
+					t.Errorf("lost %s: %v", p, err)
+				}
+			}
+		})
+	}
+}
+
+func TestAndroidEmulatorScopeWithoutLauncher(t *testing.T) {
+	for _, reply := range []string{"echo active", "exit 1", "echo unknown"} {
+		a, root := androidEmulatorFixture(t)
+		d, err := a.Create(t.Context(), "orphan", Target{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		bin := filepath.Join(root, "bin")
+		t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+		writeAndroidFile(t, filepath.Join(bin, "systemctl"), []byte("#!/bin/sh\n"+reply+"\n"), 0700)
+		home, _ := (emulatorVM{a}).home()
+		control := emulatorControl(home, d.ID)
+		if reply == "echo active" {
+			writeAndroidFile(t, filepath.Join(control, "scoped"), nil, 0600)
+		} else {
+			record, err := readReservation(control)
+			if err != nil {
+				t.Fatal(err)
+			}
+			record.Scope = emulatorScope(d.ID)
+			if err := record.save(control); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := (emulatorVM{a}).waitStopped(t.Context(), control); err == nil {
+			t.Errorf("reported stopped without systemd confirmation for %s", reply)
+		}
+		reopened := NewAndroid(a.cfg, a.state, true, 0)
+		devices, err := reopened.Devices(t.Context())
+		if err != nil || len(devices) != 1 || devices[0].State != "Unconfirmed" {
+			t.Fatalf("unconfirmed scope: %+v %v", devices, err)
+		}
+		if err := reopened.Release(t.Context(), d); err == nil {
+			t.Errorf("release with unconfirmed scope (%s) succeeded", reply)
+		}
+		if _, err := os.Stat(emulatorAVD(home, d.ID)); err != nil {
+			t.Error(err)
+		}
+	}
+}
+
+// Run explicitly on a Linux host with a user manager. Restart only this
+// test's transient service. The fake SDK's long-running process deliberately
+// closes the inherited lock, leaving the real scope as the only evidence.
+func TestAndroidEmulatorLinuxServiceRestart(t *testing.T) {
+	if runtime.GOOS != "linux" || os.Getenv("GRAFTDECK_TEST_SYSTEMD") != "1" {
+		t.Skip("requires an opt-in Linux user systemd manager")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
+	defer cancel()
+	if root := os.Getenv("GRAFTDECK_TEST_LAUNCHER"); root != "" {
+		if _, err := os.Stat(filepath.Join(root, "emu-5554")); err == nil {
+			return
+		}
+		var cfg config.AndroidSettings
+		if err := json.Unmarshal([]byte(emulatorTestRead(t, filepath.Join(root, "settings"))), &cfg); err != nil {
+			t.Fatal(err)
+		}
+		a := NewAndroid(cfg, filepath.Join(root, "state"), true, 0)
+		if err := a.Boot(ctx, Device{ID: a.group("systemd")}); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	a, root := androidEmulatorFixture(t)
+	a.cfg.SystemdScope = "auto"
+	a.cfg.Emulator.ProbeTimeout = "5s"
+	a.cfg.Emulator.BootTimeout = "15s"
+	v := emulatorVM{a}
+	bin := v.emulatorPath()
+	script := strings.Replace(emulatorTestRead(t, bin), "set -eu", "set -eu\nexec 3>&-", 1)
+	writeAndroidFile(t, bin, []byte(script), 0700)
+	data, err := json.Marshal(a.cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeAndroidFile(t, filepath.Join(root, "settings"), data, 0600)
+	d, err := a.Create(ctx, "systemd", Target{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	service := "graftdeck-test-" + d.ID + ".service"
+	scope := emulatorScope(d.ID)
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := func(name string, args ...string) {
+		t.Helper()
+		if out, err := exec.CommandContext(ctx, name, args...).CombinedOutput(); err != nil {
+			t.Fatalf("%s %v: %s (%v)", name, args, out, err)
+		}
+	}
+	defer func() {
+		cleanup, stop := context.WithTimeout(context.Background(), 10*time.Second)
+		defer stop()
+		_ = exec.CommandContext(cleanup, "systemctl", "--user", "stop", service, scope).Run()
+	}()
+	run("systemd-run", "--user", "--unit="+service, "--property=Type=oneshot", "--property=RemainAfterExit=yes", "--setenv=GRAFTDECK_TEST_SYSTEMD=1", "--setenv=GRAFTDECK_TEST_LAUNCHER="+root, "--setenv=FAKE_ANDROID_ROOT="+root, exe, "-test.run=^TestAndroidEmulatorLinuxServiceRestart$", "-test.timeout=25s")
+	run("systemctl", "--user", "is-active", "--quiet", scope)
+	run("systemctl", "--user", "restart", service)
+	run("systemctl", "--user", "is-active", "--quiet", scope)
+	home, err := v.home()
+	if err != nil {
+		t.Fatal(err)
+	}
+	control := emulatorControl(home, d.ID)
+	if busy, err := emulatorRunning(control); err != nil || busy {
+		t.Fatalf("launcher lock survived restart: %t %v", busy, err)
+	}
+	reopened := NewAndroid(a.cfg, a.state, true, 0)
+	if err := reopened.Release(ctx, d); err == nil {
+		t.Fatal("release removed a live scope")
+	}
+	if _, err := os.Stat(emulatorAVD(home, d.ID)); err != nil {
+		t.Fatal(err)
+	}
+	run("systemctl", "--user", "stop", scope)
+	if err := reopened.Release(ctx, d); err != nil {
 		t.Fatal(err)
 	}
 }

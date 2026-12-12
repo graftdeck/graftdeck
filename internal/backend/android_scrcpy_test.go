@@ -455,3 +455,38 @@ func TestAndroidScrcpyRevocationInterruptsBlockedControlWrite(t *testing.T) {
 		t.Fatal("current write did not finish")
 	}
 }
+
+func TestAndroidScrcpyPointerCleanupCongestion(t *testing.T) {
+	a, _ := androidFixture(t)
+	a.cfg.Scrcpy.ControlTimeout = "20ms"
+	_, start := newFakeScrcpy(t)
+	s, release, err := a.acquireScrcpy(t.Context(), Device{ID: a.group("congestion")}, start)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	s.gate <- struct{}{}
+	s.pointers[scrcpyPointerKey{owner: "gone"}] = scrcpyPointer{size: s.videoSize()}
+	s.releasePointers("gone")
+	<-s.gate
+	if s.ctx.Err() == nil {
+		t.Fatal("session survived failed pointer cleanup")
+	}
+}
+
+func TestAndroidScrcpyReconstructedBudget(t *testing.T) {
+	cfg := joined(sps, make([]byte, 80), pps)
+	key := scrcpyTestMedia(scrcpyKeyFlag, idr)
+	wire := joined(scrcpyTestMedia(scrcpyConfigFlag, cfg), key, key, key)
+	budget := &scrcpyVideoBudget{rate: 1, burst: len(wire)}
+	v := &scrcpyVideo{size: scrcpySize{720, 1348}}
+	s := &androidScrcpySession{}
+	err := s.readVideo(bytes.NewReader(wire), v, 1024, budget, false)
+	if !errors.Is(err, errScrcpyVideoBudget) {
+		t.Errorf("repeated cached configuration escaped output budget: %v", err)
+	}
+	v = &scrcpyVideo{size: scrcpySize{720, 1348}}
+	if _, err := v.frame(scrcpyPacket{config: true, data: cfg}, 1024, &scrcpyVideoBudget{maxConfig: len(cfg) - 1}); err == nil {
+		t.Error("oversized codec configuration cached")
+	}
+}

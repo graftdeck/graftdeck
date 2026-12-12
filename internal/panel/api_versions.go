@@ -468,7 +468,11 @@ func (s *Server) fetchImage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	build := image.ImageBuild()
-	jb := s.jobs.start("image.fetch", "", "Fetch Android image "+build, image.ImageFetchTimeout(), func(ctx context.Context, jb *job) (any, error) {
+	title := "Fetch Android image " + build
+	if build == "" && b.Name() == "android" {
+		title = "Verify or fetch the scrcpy server (manual SDK setup)"
+	}
+	jb := s.jobs.start("image.fetch", "", title, image.ImageFetchTimeout(), func(ctx context.Context, jb *job) (any, error) {
 		err := image.FetchImage(ctx, s.jobs.output(jb))
 		slow.forget("health/" + b.Name())
 		slow.forget("toolchain/" + b.Name())

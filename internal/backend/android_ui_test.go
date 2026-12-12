@@ -247,3 +247,22 @@ func TestAndroidTapAcceptsTheIOSTargetForm(t *testing.T) {
 		}
 	}
 }
+
+func TestAndroidTapExclusiveForms(t *testing.T) {
+	a, _ := androidUIFixture(t)
+	d := startFakeAndroid(t, a, "tap-forms", "")
+	for _, args := range []map[string]any{{"ref": "e1", "target": "e1"}, {"target": 5, "x": 1, "y": 2}, {"target": nil, "x": 1, "y": 2}} {
+		ref := strings.Fields(androidSnapshotText(t, a, d))[0]
+		if _, ok := args["ref"]; ok {
+			args["ref"] = ref
+		}
+		if _, err := a.CallDeviceTool(t.Context(), d, "tap", args); err == nil {
+			t.Errorf("accepted conflicting or invalid tap %v", args)
+		}
+	}
+	ref := strings.Fields(androidSnapshotText(t, a, d))[0]
+	args := map[string]any{"target": ref}
+	if _, err := a.CallDeviceTool(t.Context(), d, "tap", args); err != nil || len(args) != 1 || args["target"] != ref {
+		t.Errorf("target tap mutated: %v, %v", args, err)
+	}
+}

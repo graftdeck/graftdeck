@@ -1,6 +1,7 @@
 package backend
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -21,8 +22,119 @@ import (
 type emulatorVM struct{ a *Android }
 
 type emulatorReservation struct {
-	Instance string `json:"instance"`
-	Port     int    `json:"port"`
+	Instance     string         `json:"instance"`
+	Port         int            `json:"port"`
+	Group        string         `json:"group"`
+	API          string         `json:"api"`
+	Control      emulatorFileID `json:"control"`
+	AVD          emulatorFileID `json:"avd"`
+	Registration emulatorFileID `json:"registration"`
+	Scope        string         `json:"scope,omitempty"`
+}
+
+// Record the actual files, including the canonical registry location. A
+// restored directory with the expected name is not proof of ownership.
+type emulatorFileID struct {
+	Path string `json:"path"`
+	Dev  uint64 `json:"dev"`
+	Ino  uint64 `json:"ino"`
+}
+
+func emulatorID(path string, dir bool) (emulatorFileID, error) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return emulatorFileID{}, err
+	}
+	if (dir && !info.IsDir()) || (!dir && !info.Mode().IsRegular()) {
+		return emulatorFileID{}, fmt.Errorf("unexpected Emulator file type at %s", path)
+	}
+	stat := info.Sys().(*syscall.Stat_t)
+	return emulatorFileID{path, uint64(stat.Dev), uint64(stat.Ino)}, nil
+}
+
+func (id emulatorFileID) matches(path string, dir bool) bool {
+	current, err := emulatorID(path, dir)
+	return err == nil && id == current
+}
+
+func (r emulatorReservation) save(control string) error {
+	data, err := json.Marshal(r)
+	if err != nil {
+		return err
+	}
+	tmp := filepath.Join(control, "reservation.tmp")
+	if err := writeEmulatorFile(tmp, data); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, filepath.Join(control, "reservation.json")); err != nil {
+		return err
+	}
+	dir, err := os.Open(control)
+	if err != nil {
+		return err
+	}
+	return errors.Join(dir.Sync(), dir.Close())
+}
+
+func readReservation(control string) (emulatorReservation, error) {
+	var r emulatorReservation
+	path := filepath.Join(control, "reservation.json")
+	info, err := os.Lstat(path)
+	if err != nil {
+		return r, err
+	}
+	if !info.Mode().IsRegular() || info.Size() > androidCommandBytes {
+		return r, errors.New("invalid Android Emulator reservation file")
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return r, err
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, androidCommandBytes+1))
+	if err != nil || len(data) > androidCommandBytes || json.Unmarshal(data, &r) != nil || !emulatorInstanceName.MatchString(r.Instance) || !emulatorPortValid(r.Port) {
+		return r, fmt.Errorf("invalid Android Emulator reservation for %s", filepath.Base(control))
+	}
+	return r, nil
+}
+
+func (r emulatorReservation) registration() []byte {
+	return fmt.Appendf(nil, "avd.ini.encoding=UTF-8\npath=%s\ntarget=android-%s\n", r.AVD.Path, r.API)
+}
+
+func (r emulatorReservation) verify(ctx context.Context, home, group string) error {
+	control, avd, ini := emulatorControl(home, group), emulatorAVD(home, group), filepath.Join(home, group+".ini")
+	refused := fmt.Errorf("cannot verify Android Emulator ownership for %s; reconcile the reservation and private AVD before retrying", group)
+	if r.Group != group || !emulatorAPINumber.MatchString(r.API) || r.Scope != "" && r.Scope != emulatorScope(group) ||
+		!r.Control.matches(control, true) || !r.AVD.matches(avd, true) || !r.Registration.matches(ini, false) {
+		return refused
+	}
+	// The Emulator can update hardware settings. Its device ID must stay put.
+	cfg := filepath.Join(avd, "config.ini")
+	if _, err := emulatorID(cfg, false); err != nil {
+		return refused
+	}
+	props, err := readEmulatorProperties(ctx, cfg)
+	if err != nil || props["AvdId"] != group {
+		return refused
+	}
+	// The hard link pins the registration inode even if the registry is
+	// replaced. It also distinguishes a newly created AVD at a reused inode.
+	anchor, err := emulatorID(filepath.Join(avd, ".graftdeck-registration"), false)
+	if err != nil || anchor.Dev != r.Registration.Dev || anchor.Ino != r.Registration.Ino {
+		return refused
+	}
+	file, err := os.Open(ini)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	want := r.registration()
+	data, err := io.ReadAll(io.LimitReader(file, int64(len(want)+1)))
+	if err != nil || !bytes.Equal(data, want) {
+		return refused
+	}
+	return nil
 }
 
 var emulatorInstanceName = regexp.MustCompile(`^m[0-9a-f]{10}n[1-9][0-9]{0,4}$`)
@@ -91,7 +203,7 @@ func emulatorPrivateDir(dir string) error {
 	return nil
 }
 
-func (v emulatorVM) create(ctx context.Context, group, model string, slot int) error {
+func (v emulatorVM) create(ctx context.Context, group, model string, slot int) (result error) {
 	img, err := v.systemImage(ctx)
 	if err != nil {
 		return err
@@ -121,19 +233,44 @@ func (v emulatorVM) create(ctx context.Context, group, model string, slot int) e
 	if err := os.Mkdir(control, 0o700); err != nil {
 		return err
 	}
-	record := emulatorReservation{androidModelID(model) + "n" + strconv.Itoa(slot), v.a.cfg.Emulator.ConsolePort(slot)}
-	data, err := json.Marshal(record)
-	if err != nil {
+	record := emulatorReservation{Group: group, Instance: androidModelID(model) + "n" + strconv.Itoa(slot), Port: v.a.cfg.Emulator.ConsolePort(slot), API: img.api}
+	// Until publication only this call knows which exclusive creates succeeded.
+	// Roll back individual entries in reverse order, never an unlisted tree.
+	var created []emulatorFileID
+	track := func(path string, dir bool) (emulatorFileID, error) {
+		id, err := emulatorID(path, dir)
+		if err == nil {
+			created = append(created, id)
+		}
+		return id, err
+	}
+	defer func() {
+		if result == nil {
+			return
+		}
+		// A directory sync can fail after the complete record became visible.
+		if _, err := os.Lstat(filepath.Join(control, "reservation.json")); !errors.Is(err, os.ErrNotExist) {
+			return
+		}
+		for i := len(created) - 1; i >= 0; i-- {
+			id := created[i]
+			if !id.matches(id.Path, id.Path == avd || id.Path == control) {
+				result = errors.Join(result, errors.New("partial AVD changed during creation; reconcile manually"))
+				return
+			}
+			if err := os.Remove(id.Path); err != nil {
+				result = errors.Join(result, err)
+				return
+			}
+		}
+	}()
+	if record.Control, err = track(control, true); err != nil {
 		return err
 	}
-	if err := writeEmulatorFile(filepath.Join(control, "reservation.tmp"), data); err != nil {
+	if err := os.Mkdir(avd, 0700); err != nil {
 		return err
 	}
-	// Publish the complete record together so concurrent fleet readers never see a partial reservation.
-	if err := os.Rename(filepath.Join(control, "reservation.tmp"), filepath.Join(control, "reservation.json")); err != nil {
-		return err
-	}
-	if err := os.Mkdir(avd, 0o700); err != nil {
+	if record.AVD, err = track(avd, true); err != nil {
 		return err
 	}
 	p := v.a.cfg.Emulator.Profiles[model]
@@ -169,7 +306,26 @@ hw.gpu.mode=%[14]s
 	if err := writeEmulatorFile(filepath.Join(avd, "config.ini"), []byte(settings)); err != nil {
 		return err
 	}
-	return writeEmulatorFile(ini, fmt.Appendf(nil, "avd.ini.encoding=UTF-8\npath=%s\ntarget=android-%s\n", avd, img.api))
+	if _, err := track(filepath.Join(avd, "config.ini"), false); err != nil {
+		return err
+	}
+	anchor := filepath.Join(avd, ".graftdeck-registration")
+	if err := writeEmulatorFile(anchor, record.registration()); err != nil {
+		return err
+	}
+	if _, err := track(anchor, false); err != nil {
+		return err
+	}
+	if err := os.Link(anchor, ini); err != nil {
+		return err
+	}
+	if record.Registration, err = track(ini, false); err != nil {
+		return err
+	}
+	if err := record.verify(ctx, home, group); err != nil {
+		return err
+	}
+	return record.save(control)
 }
 
 func writeEmulatorFile(path string, data []byte) error {
@@ -207,6 +363,30 @@ func emulatorRunning(control string) (bool, error) {
 	return running, err
 }
 
+// A scope can survive both the launcher and all copies of its lock.
+// Only a successful, empty query proves that systemd has collected it.
+func (v emulatorVM) scopeGone(ctx context.Context, control string, r emulatorReservation) error {
+	if r.Scope == "" {
+		// Older launchers recorded the scope separately.
+		if _, err := os.Lstat(filepath.Join(control, "scoped")); errors.Is(err, os.ErrNotExist) {
+			return nil
+		} else if err != nil {
+			return err
+		}
+	}
+	probe, cancel := context.WithTimeout(ctx, v.a.probeTimeout())
+	defer cancel()
+	scope := emulatorScope(filepath.Base(control))
+	out, err := v.a.output(probe, "check Android Emulator scope", "exec "+androidWords("systemctl", "--user", "list-units", "--all", "--no-legend", "--plain", "--no-pager", "--full", scope))
+	if err != nil {
+		return fmt.Errorf("cannot confirm Android Emulator scope %s is gone: %w", scope, err)
+	}
+	if out != "" {
+		return fmt.Errorf("Android Emulator scope %s still present; keeping reservation", scope)
+	}
+	return nil
+}
+
 func (v emulatorVM) list(ctx context.Context) ([]androidVMGroup, error) {
 	home, err := v.home()
 	if err != nil {
@@ -228,18 +408,12 @@ func (v emulatorVM) list(ctx context.Context) ([]androidVMGroup, error) {
 			continue
 		}
 		control := emulatorControl(home, group)
-		file, err := os.Open(filepath.Join(control, "reservation.json"))
+		record, err := readReservation(control)
 		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
 		if err != nil {
 			return nil, err
-		}
-		data, err := io.ReadAll(io.LimitReader(file, androidCommandBytes))
-		file.Close()
-		var record emulatorReservation
-		if err != nil || json.Unmarshal(data, &record) != nil || !emulatorInstanceName.MatchString(record.Instance) || !emulatorPortValid(record.Port) {
-			return nil, fmt.Errorf("invalid Android Emulator reservation for %s", group)
 		}
 		running, err := emulatorRunning(control)
 		if errors.Is(err, os.ErrNotExist) {
@@ -252,6 +426,10 @@ func (v emulatorVM) list(ctx context.Context) ([]androidVMGroup, error) {
 		if running {
 			state = "Running"
 			activePorts[record.Port] = true
+		} else if err := v.scopeGone(ctx, control, record); err != nil {
+			// Keep the slot reserved without offering a running spare or
+			// blocking cleanup of other devices when the scope is uncertain.
+			state = "Unconfirmed"
 		}
 		groups = append(groups, androidVMGroup{Name: group, Instances: []androidVMInstance{{Name: record.Instance, Port: record.Port, Status: state}}})
 	}
@@ -294,6 +472,16 @@ func (v emulatorVM) start(ctx context.Context, group, _ string, inst androidVMIn
 		return err
 	}
 	control := emulatorControl(home, group)
+	record, err := readReservation(control)
+	if err != nil {
+		return err
+	}
+	if err := record.verify(ctx, home, group); err != nil {
+		return err
+	}
+	if record.Instance != inst.Name || record.Port != inst.Port {
+		return errors.New("Android Emulator reservation changed before launch")
+	}
 	lock, running, err := emulatorLifeLock(control)
 	if err != nil || running {
 		return err
@@ -310,19 +498,23 @@ func (v emulatorVM) start(ctx context.Context, group, _ string, inst androidVMIn
 	args := []string{v.emulatorPath(), "-avd", group, "-no-window", "-no-audio", "-no-boot-anim",
 		"-no-snapshot", "-wipe-data", "-gpu", v.a.cfg.Emulator.GPU, "-port", strconv.Itoa(inst.Port)}
 	args = append(args, v.a.cfg.Emulator.ExtraArgs...)
-	marker := filepath.Join(control, "scoped")
-	if err := os.Remove(marker); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err := v.scopeGone(ctx, control, record); err != nil {
 		return err
 	}
+	scope := ""
 	if v.a.cfg.SystemdScope == "auto" {
 		probe, cancel := context.WithTimeout(ctx, v.a.probeTimeout())
 		_, err := v.a.output(probe, "check user systemd", "command -v systemd-run >/dev/null && systemctl --user show-environment >/dev/null")
 		cancel()
 		if err == nil {
 			args = append([]string{"systemd-run", "--user", "--scope", "--quiet", "--collect", "--unit=" + emulatorScope(group), "--"}, args...)
-			if err := os.WriteFile(marker, nil, 0o600); err != nil {
-				return err
-			}
+			scope = emulatorScope(group)
+		}
+	}
+	if record.Scope != scope {
+		record.Scope = scope
+		if err := record.save(control); err != nil {
+			return err
 		}
 	}
 	if err := ctx.Err(); err != nil {
@@ -372,12 +564,22 @@ func (v emulatorVM) stop(ctx context.Context, group string, inst androidVMInstan
 		return err
 	}
 	control := emulatorControl(home, group)
-	running, err := emulatorRunning(control)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err != nil || !running {
+	record, err := readReservation(control)
+	if err != nil {
 		return err
+	}
+	if err := record.verify(ctx, home, group); err != nil {
+		return err
+	}
+	if record.Instance != inst.Name || record.Port != inst.Port {
+		return errors.New("Android Emulator reservation changed before stop")
+	}
+	running, err := emulatorRunning(control)
+	if err != nil {
+		return err
+	}
+	if !running {
+		return v.scopeGone(ctx, control, record)
 	}
 	serial, err := v.serial(inst)
 	if err != nil {
@@ -393,7 +595,10 @@ func (v emulatorVM) stop(ctx context.Context, group string, inst androidVMInstan
 	if waitErr == nil {
 		return nil
 	}
-	if _, err := os.Stat(filepath.Join(control, "scoped")); err != nil {
+	if !errors.Is(waitErr, errEmulatorLauncherBusy) || ctx.Err() != nil {
+		return errors.Join(killErr, waitErr)
+	}
+	if record.Scope == "" {
 		return errors.Join(errors.New("Android Emulator is still running without a reachable user systemd scope"), killErr, waitErr)
 	}
 	probe, cancel = context.WithTimeout(ctx, v.a.probeTimeout())
@@ -406,46 +611,80 @@ func (v emulatorVM) stop(ctx context.Context, group string, inst androidVMInstan
 	return nil
 }
 
+var errEmulatorLauncherBusy = errors.New("Android Emulator launcher still holds the running lock")
+
 func (v emulatorVM) waitStopped(ctx context.Context, control string) error {
-	ctx, cancel := context.WithTimeout(ctx, config.Dur(v.a.cfg.Emulator.StopGrace))
+	record, err := readReservation(control)
+	if err != nil {
+		return err
+	}
+	wait, cancel := context.WithTimeout(ctx, config.Dur(v.a.cfg.Emulator.StopGrace))
 	defer cancel()
 	for {
 		running, err := emulatorRunning(control)
-		if err != nil || !running {
+		if err != nil {
 			return err
 		}
-		select {
-		case <-ctx.Done():
-			running, err := emulatorRunning(control)
-			if err != nil || !running {
-				return err
+		if !running {
+			// Allow systemd to collect the transient unit after the launcher exits.
+			err = v.scopeGone(wait, control, record)
+			if err == nil {
+				return nil
 			}
-			return fmt.Errorf("waiting for Android Emulator to stop: %w", ctx.Err())
+		}
+		select {
+		case <-wait.Done():
+			if !running {
+				return fmt.Errorf("scope disappearance unconfirmed: %w", err)
+			}
+			return errors.Join(errEmulatorLauncherBusy, wait.Err())
 		case <-time.After(v.a.bootPoll()):
 		}
 	}
 }
 
-func (v emulatorVM) remove(_ context.Context, group string, _ bool) error {
+func (v emulatorVM) remove(ctx context.Context, group string, listed bool) error {
 	home, err := v.home()
 	if err != nil {
 		return err
 	}
 	control := emulatorControl(home, group)
-	running, err := emulatorRunning(control)
-	if errors.Is(err, os.ErrNotExist) {
+	if !listed {
+		for _, p := range []string{control, emulatorAVD(home, group), filepath.Join(home, group+".ini")} {
+			if _, err := os.Lstat(p); !errors.Is(err, os.ErrNotExist) {
+				return fmt.Errorf("unlisted Android Emulator files for %s; reconcile manually", group)
+			}
+		}
 		return nil
 	}
+	record, err := readReservation(control)
+	if err != nil {
+		return err
+	}
+	if err := record.verify(ctx, home, group); err != nil {
+		return err
+	}
+	lock, running, err := emulatorLifeLock(control)
 	if err != nil {
 		return err
 	}
 	if running {
 		return errors.New("refusing to remove a running Android Emulator AVD")
 	}
-	if err := os.Remove(filepath.Join(home, group+".ini")); err != nil && !errors.Is(err, os.ErrNotExist) {
+	defer lock.Close()
+	if err := v.scopeGone(ctx, control, record); err != nil {
 		return err
 	}
-	if err := os.RemoveAll(emulatorAVD(home, group)); err != nil {
+	if err := record.verify(ctx, home, group); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := os.Remove(record.Registration.Path); err != nil {
+		return err
+	}
+	if err := os.RemoveAll(record.AVD.Path); err != nil {
 		return err
 	}
 	return os.RemoveAll(control)
@@ -459,6 +698,13 @@ func (v emulatorVM) bootFailure(group string) error {
 	control := emulatorControl(home, group)
 	running, err := emulatorRunning(control)
 	if err != nil || running {
+		return err
+	}
+	r, err := readReservation(control)
+	if err != nil {
+		return err
+	}
+	if err := v.scopeGone(context.Background(), control, r); err != nil {
 		return err
 	}
 	return fmt.Errorf("Android Emulator exited before completing boot; see %s", filepath.Join(control, "startup.log"))

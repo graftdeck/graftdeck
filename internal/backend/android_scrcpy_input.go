@@ -11,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	"graftdeck/internal/config"
+	"graftdeck/internal/logx"
 )
 
 var scrcpySwipeID atomic.Uint64
@@ -126,6 +127,9 @@ func (a *Android) rotateAndroidADB(ctx context.Context, t string, check func() b
 		if mode != "free" {
 			return errors.New("Android rotation state unavailable")
 		}
+		if err := checkAndroidInput(ctx, check); err != nil {
+			return err
+		}
 		value, err = a.output(ctx, "Android user rotation", a.guest(t, "settings", "get", "system", "user_rotation"))
 		if err != nil {
 			return err
@@ -149,15 +153,19 @@ func (a *Android) pasteAndroidADB(ctx context.Context, t, value string, check fu
 		}
 	}
 	// Android's input command interprets %s as a space and uses a key map.
-	// Split literal %s and send the script over stdin so long text fits.
-	var script strings.Builder
+	// Validate the whole paste before sending anything. Queueing the entire
+	// script on the guest would let later steps run after the grant was removed.
+	var steps []string
 	for i := 0; i < len(value); {
+		if len(steps) >= a.cfg.MaxPasteSteps {
+			return errors.New("Android paste exceeds the ADB step limit")
+		}
 		if value[i] == '\n' || value[i] == '\t' {
 			key := "KEYCODE_ENTER"
 			if value[i] == '\t' {
 				key = "KEYCODE_TAB"
 			}
-			script.WriteString(androidWords("input", "keyevent", key) + " || exit\n")
+			steps = append(steps, androidWords("input", "keyevent", key))
 			i++
 			continue
 		}
@@ -168,15 +176,17 @@ func (a *Android) pasteAndroidADB(ctx context.Context, t, value string, check fu
 		if next := strings.Index(value[i:end], "%s"); next >= 0 {
 			end = i + next + 1
 		}
-		script.WriteString(androidWords("input", "text", strings.ReplaceAll(value[i:end], " ", "%s")) + " || exit\n")
+		steps = append(steps, androidWords("input", "text", strings.ReplaceAll(value[i:end], " ", "%s")))
 		i = end
 	}
 	line := a.scrcpyADB(t, "shell", "-T", "sh")
-	if err := checkAndroidInput(ctx, check); err != nil {
-		return err
-	}
-	if err := a.runCommand(ctx, "Android paste using adb", line, strings.NewReader(script.String()), nil, 0); err != nil {
-		return errors.New("Android paste using adb failed")
+	for _, step := range steps {
+		if err := checkAndroidInput(ctx, check); err != nil {
+			return err
+		}
+		if err := a.runCommand(ctx, "Android paste using adb", line, strings.NewReader(step+"\n"), nil, 0); err != nil {
+			return errors.New("Android paste using adb failed")
+		}
 	}
 	return nil
 }
@@ -297,7 +307,7 @@ func (s *androidScrcpySession) touch(ctx context.Context, key scrcpyPointerKey, 
 func (s *androidScrcpySession) releasePointers(owner string) {
 	ctx, cancel := context.WithTimeout(s.ctx, config.Dur(s.cfg.ControlTimeout))
 	defer cancel()
-	_ = s.withControl(ctx, func() error {
+	err := s.withControl(ctx, func() error {
 		size := s.videoSize()
 		for key, p := range s.pointers {
 			if key.owner != owner {
@@ -311,6 +321,11 @@ func (s *androidScrcpySession) releasePointers(owner string) {
 		}
 		return nil
 	})
+	if err != nil {
+		// Remaining viewers cannot safely share a gesture with an unknown pointer state.
+		s.cancel()
+		logx.For("android").Warn("ended scrcpy after pointer cleanup failed", "event", "android.scrcpy.pointer_cleanup", "err", err.Error())
+	}
 }
 
 func (s *androidScrcpySession) swipe(ctx context.Context, e androidInput, check func() bool) error {

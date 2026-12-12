@@ -133,13 +133,14 @@ func (a *Android) CallDeviceTool(ctx context.Context, d Device, name string, arg
 	e.Type = name
 	// Agents tap an element as on iOS, {target: "@e3"} (x86sim's form, what Graftdeck's device_tap passes on): the
 	// first real agent run failed here with "needs integer pixel coordinates" (Codex CLI, 12 Dec 2026).
-	if target, ok := args["target"].(string); name == "tap" && ok {
-		if _, hasRef := args["ref"]; !hasRef {
-			args["ref"] = target
+	ref, hasRef := args["ref"]
+	if target, present := args["target"]; name == "tap" && present {
+		if _, ok := target.(string); !ok || hasRef {
+			return nil, errAndroidTapArguments
 		}
-		delete(args, "target")
+		ref, hasRef = target, true
 	}
-	if ref, exists := args["ref"]; name == "tap" && exists {
+	if name == "tap" && hasRef {
 		if _, hasX := args["x"]; hasX {
 			return nil, errAndroidTapArguments
 		}

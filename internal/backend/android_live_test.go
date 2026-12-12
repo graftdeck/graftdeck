@@ -393,3 +393,35 @@ exec /bin/sh "$script" "$root" "$@"
 		t.Fatalf("fake adb received a revoked write: %v", err)
 	}
 }
+
+func TestAndroidLiveInputRemovedGrantFile(t *testing.T) {
+	a, root := androidFixture(t)
+	d := startFakeAndroid(t, a, "removed", "")
+	path := androidLiveTestPath(t, a, d, "removed", "input", true)
+	wrapper := filepath.Join(root, "adb-wrapper")
+	writeAndroidFile(t, wrapper, []byte("#!/bin/sh\ncase \"$*\" in *\"'input' 'tap'\"*) touch \"$1/entered\"; exec sleep 10;; esac\nroot=$1; script=$2; shift 2; exec sh \"$script\" \"$root\" \"$@\"\n"), 0700)
+	a.cfg.ADB = []string{"sh", wrapper, root, a.cfg.ADB[1]}
+	a.cfg.Scrcpy.Enabled = "off"
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	done := make(chan int, 1)
+	go func() {
+		w := httptest.NewRecorder()
+		a.LiveRelay(nil).ServeHTTP(w, androidLiveInputRequest(ctx, path, strings.NewReader(androidLiveTestTap)))
+		done <- w.Code
+	}()
+	waitAndroid(t, "input entered adb", func() bool { _, err := os.Stat(filepath.Join(root, "entered")); return err == nil })
+	if err := os.Remove(filepath.Join(a.linksDir(d.ID), path.Query().Get("t"))); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case code := <-done:
+		if code != http.StatusNotFound {
+			t.Errorf("revoked input status %d", code)
+		}
+	case <-time.After(3 * time.Second):
+		cancel()
+		<-done
+		t.Fatal("removing grant did not cancel adb")
+	}
+}

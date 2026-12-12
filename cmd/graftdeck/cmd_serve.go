@@ -41,14 +41,12 @@ func cmdServe(cfg config.Config, _ []string) error {
 	if err != nil {
 		return err
 	}
+	single := singleOrganization(ids)
 	if x, ok := m.Backends["x86sim"].(*backend.X86Sim); ok {
-		x.SetPoolSingleOrganization(func() string {
-			orgs := ids.Orgs()
-			if len(orgs) == 1 {
-				return orgs[0].ID
-			}
-			return ""
-		})
+		x.SetPoolSingleOrganization(single)
+	}
+	if a, ok := m.Backends["android"].(*backend.Android); ok {
+		a.SetSingleOrganization(single)
 	}
 	l := logx.For("serve")
 	cfgFile := config.Path(configFlag)
@@ -187,6 +185,9 @@ func cmdMCP(cfg config.Config, args []string) error {
 	if err != nil {
 		return err
 	}
+	if a, ok := m.Backends["android"].(*backend.Android); ok {
+		a.SetSingleOrganization(singleOrganization(ids))
+	}
 	org := ids.FirstOrg()
 	if o := os.Getenv("GRAFTDECK_ORG"); o != "" {
 		org = o
@@ -204,6 +205,16 @@ func cmdMCP(cfg config.Config, args []string) error {
 	admission := &panel.Server{Identity: ids, Manager: m}
 	m.Admit = func(a store.Actor) error { return admission.AdmitSession(a.Org) }
 	return ms.ServeStdio(context.Background(), os.Stdin, os.Stdout, p, ids.LegacyOrg(), ids.LegacyOrg)
+}
+
+func singleOrganization(ids *identity.Store) func() string {
+	return func() string {
+		orgs := ids.Orgs()
+		if len(orgs) == 1 {
+			return orgs[0].ID
+		}
+		return ""
+	}
 }
 
 // openIdentity opens the accounts file in the Graftdeck home.

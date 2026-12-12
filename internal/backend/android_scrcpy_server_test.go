@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -191,7 +192,45 @@ exec sh "$root/original-adb" "$root" "$@"
 	if err != nil || string(b) != "text two%swords%s%\ntext s\nkeyevent KEYCODE_ENTER\ntext '$(exit%s88)'\n" {
 		t.Fatalf("fallback paste = %q, %v", b, err)
 	}
+	a.cfg.MaxPasteSteps = 2
+	if err := a.input(t.Context(), d, androidInput{Type: "paste", Text: "a\nb"}); err == nil {
+		t.Fatal("accepted oversized fallback")
+	}
+	if after := emulatorTestRead(t, filepath.Join(root, "paste")); after != string(b) {
+		t.Fatal("partial paste before limit check")
+	}
+	a.cfg.MaxPasteSteps = 4
+	checks := 0
+	err = a.pasteAndroidADB(t.Context(), "1", "a\nb", func() bool { checks++; return checks == 1 })
+	if !errors.Is(err, errAndroidInputGrant) || emulatorTestRead(t, filepath.Join(root, "paste")) != string(b)+"text a\n" {
+		t.Fatalf("paste continued after revocation: %v", err)
+	}
 	if err := a.input(t.Context(), d, androidInput{Type: "paste", Text: "🚀"}); err == nil {
 		t.Fatal("fallback accepted text it could not type")
+	}
+}
+
+func TestAndroidEmulatorFetchResult(t *testing.T) {
+	a, _ := androidEmulatorFixture(t)
+	data := []byte("verified fixture")
+	a.cfg.Scrcpy.Enabled = "auto"
+	a.cfg.Scrcpy.SHA256 = fmt.Sprintf("%x", sha256.Sum256(data))
+	original := http.DefaultTransport
+	defer func() { http.DefaultTransport = original }()
+	http.DefaultTransport = scrcpyRoundTrip(func(*http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(bytes.NewReader(data))}, nil
+	})
+	var progress bytes.Buffer
+	err := a.FetchImage(t.Context(), &progress)
+	if _, verify := a.verifiedScrcpyServer(); verify != nil {
+		t.Fatal(verify)
+	}
+	if err != nil || !strings.Contains(progress.String(), "scrcpy server verified") || !strings.Contains(progress.String(), "sdkmanager") {
+		t.Fatalf("verified download: %q, %v", progress.String(), err)
+	}
+	progress.Reset()
+	a.cfg.Scrcpy.SHA256 = strings.Repeat("0", 64)
+	if err := a.FetchImage(t.Context(), &progress); !errors.Is(err, errScrcpyDigest) || !strings.Contains(progress.String(), "sdkmanager") || strings.Contains(progress.String(), "server verified") {
+		t.Fatalf("corrupt download: %q, %v", progress.String(), err)
 	}
 }

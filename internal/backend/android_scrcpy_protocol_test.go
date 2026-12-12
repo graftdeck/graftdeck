@@ -86,14 +86,14 @@ func TestAndroidScrcpyFramesUseLatestConfigAfterRotation(t *testing.T) {
 	v := &scrcpyVideo{}
 	frame := func(p scrcpyPacket, limit int) []byte {
 		t.Helper()
-		unit, err := v.frame(p, limit)
+		unit, err := v.frame(p, limit, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
 		return unit
 	}
 	const limit = 256
-	if _, err := v.frame(scrcpyPacket{data: idr, key: true}, limit); err == nil {
+	if _, err := v.frame(scrcpyPacket{data: idr, key: true}, limit, nil); err == nil {
 		t.Fatal("accepted a picture before video metadata")
 	}
 	frame(scrcpyPacket{size: scrcpySize{720, 1348}}, limit)
@@ -108,7 +108,7 @@ func TestAndroidScrcpyFramesUseLatestConfigAfterRotation(t *testing.T) {
 	newSPS := append(bytes.Clone(sps), 0xfe)
 	frame(scrcpyPacket{data: joined(newSPS, pps), config: true}, limit)
 	assertScrcpyFrame(t, frame(scrcpyPacket{data: idr, key: true}, limit), joined(newSPS, pps, idr))
-	if _, err := v.frame(scrcpyPacket{data: idr, key: true}, len(idr)); err == nil {
+	if _, err := v.frame(scrcpyPacket{data: idr, key: true}, len(idr), nil); err == nil {
 		t.Fatal("combined parameter sets and picture exceeded limit")
 	}
 }

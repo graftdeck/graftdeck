@@ -422,6 +422,17 @@ func (x *X86Sim) followPoolLog(ctx context.Context, line string, w io.Writer) (i
 		cmd.Stdout, cmd.Stderr = writer, writer
 	}
 	configurePoolLogCancel(cmd)
+	// Killing the command cannot interrupt a copy goroutine already in
+	// ResponseWriter.Write. Join the interrupt before the handler returns.
+	if stream, ok := w.(interface{ Interrupt() }); ok {
+		done := make(chan struct{})
+		stop := context.AfterFunc(ctx, func() { stream.Interrupt(); close(done) })
+		defer func() {
+			if !stop() {
+				<-done
+			}
+		}()
+	}
 	err := cmd.Run()
 	var exit *exec.ExitError
 	if errors.As(err, &exit) {
@@ -585,6 +596,14 @@ func (x *X86Sim) Toolchain(ctx context.Context) (ToolchainInfo, error) {
 		XcodeSource: "x86sim builds its SDK from an Xcode .xip you download: x86sim dev setup sdk --xip Xcode_<version>.xip"}
 	out, _ := x.sim(ctx, nil, "dev", "status")
 	ti.Checks = parseDevStatus(out)
+	if x.pool != nil {
+		if _, recorded := x.poolOwner(); recorded || x.pool.Size > 0 {
+			status, err := x.PoolStatus(ctx)
+			if err != nil || status.Note == poolAdoption {
+				ti.Checks = append(ti.Checks, Check{Name: "Pool ownership", Status: "check", Detail: poolAdoption, Fix: "Verify engine access and the template before changing the ownership record."})
+			}
+		}
+	}
 	for _, c := range ti.Checks {
 		// "Apple's xcresulttool (from Xcode.xip, in a phone) Xcode 27.2 (27B52): xcresulttool" names the Xcode the
 		// SDK came from

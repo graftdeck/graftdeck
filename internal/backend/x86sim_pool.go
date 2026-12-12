@@ -3,6 +3,7 @@ package backend
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -134,9 +136,16 @@ func (o *poolOutput) Write(p []byte) (int, error) {
 }
 
 func (x *X86Sim) poolCommand(ctx context.Context, limit time.Duration, args ...string) (string, int, error) {
+	return x.poolRun(ctx, limit, x.Command, args...)
+}
+
+func (x *X86Sim) poolRun(ctx context.Context, limit time.Duration, prefix []string, args ...string) (string, int, error) {
+	if len(prefix) == 0 {
+		return "", -1, errors.New("missing x86sim command")
+	}
 	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
-	argv := append(append([]string{}, x.Command...), args...)
+	argv := append(append([]string{}, prefix...), args...)
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	cmd.WaitDelay = min(x.pool.quick, limit)
 	out := poolOutput{limit: x.pool.OutputBytes}
@@ -251,8 +260,12 @@ func (x *X86Sim) PoolStatus(ctx context.Context) (PoolStatus, error) {
 		return PoolStatus{}, err
 	}
 	p := x.summarizePool(s)
-	if owner, ok := x.poolOwner(); ok && owner.matches(s) {
+	if owner, ok := x.poolOwner(); ok && x.matchesTemplate(ctx, owner, s) {
 		p.Runtime = owner.OS
+	} else if ok || s.Template != "" || len(s.Members) != 0 {
+		p.Ready = 0
+		p.Note = poolAdoption
+		return p, nil
 	}
 	if build := x.poolBuild(ctx, s); build != "" {
 		p.Runtime = build
@@ -304,8 +317,8 @@ func (x *X86Sim) tryPool(ctx context.Context, sessionID string, t Target) (Devic
 	if err != nil {
 		return miss(err.Error())
 	}
-	if !owner.matches(s) {
-		return miss("pool template does not match the ownership record")
+	if !x.matchesTemplate(ctx, owner, s) {
+		return miss(poolAdoption)
 	}
 	if s.WatchModel != "" || s.Model != "" && s.Model != t.Device {
 		return miss("different pool model")
@@ -344,12 +357,21 @@ func (x *X86Sim) tryPool(ctx context.Context, sessionID string, t Target) (Devic
 	}
 	defer unlock()
 	ctx = WithLeaseSession(ctx, sessionID)
-	_, expires, err := x.ownedPoolLease(ctx, phone)
+	member, expires, err := x.ownedPoolLease(ctx, phone)
 	if err != nil {
 		return miss("take could not confirm the new lease")
 	}
 	ctx, cancel := context.WithDeadline(ctx, expires.Add(-x.pool.quick))
 	defer cancel()
+	if member.Reset != reset {
+		// An empty organization can never authorize a weak reset. Keep the
+		// marker across expiry and process restarts until an erase succeeds.
+		markErr := x.markPoolWeak(phone, "")
+		revokeErr := x.revokePoolLinks(ctx, phone)
+		eraseErr := x.returnPoolLease(ctx, phone, "erase")
+		x.log.Warn("x86sim reported a different reset policy", "event", "pool.reset_mismatch", "device", phone, "marked", markErr == nil, "revoked", revokeErr == nil, "erase_requested", eraseErr == nil)
+		return miss("effective lease reset differs from request")
+	}
 	if err := x.revokePoolLinks(ctx, phone); err != nil {
 		// Keep the lease quarantined until its TTL. A later take must also clear
 		// stale links before handing the device to a session.
@@ -393,12 +415,64 @@ func (x *X86Sim) poolOwnershipPath() string {
 }
 
 type x86simPoolOwner struct {
+	Marker   string `json:"marker"`
+	Inode    uint64 `json:"inode"`
 	Template string `json:"template"`
 	OS       string `json:"os"`
 }
 
-func (o x86simPoolOwner) matches(s x86simPoolStatus) bool {
-	return o.Template != "" && o.Template == s.Template
+const poolAdoption = "Cannot verify x86sim template ownership. Drain the pool and explicitly re-adopt it as described in docs/INSTALL.md."
+
+var poolMarkerName = regexp.MustCompile("^[A-Z2-7]+$")
+
+// In x86sim 0.12.9 and 0.13.0 mksimdevice::udid hashes the path, so
+// recreating the same folder reproduces the UDID. Pair its inode with a
+// fresh marker so neither inode reuse nor copying an old tree is enough.
+func (x *X86Sim) templateInode(ctx context.Context, owner x86simPoolOwner, create bool) (uint64, error) {
+	if !poolMarkerName.MatchString(owner.Marker) {
+		return 0, errors.New(poolAdoption)
+	}
+	ctx, cancel := context.WithTimeout(ctx, x.pool.quick)
+	defer cancel()
+	out, code, err := x.poolCommand(ctx, x.pool.quick, "device", "path", owner.Template)
+	dir := strings.TrimSuffix(out, "\n")
+	if err != nil || code != 0 || !filepath.IsAbs(dir) || filepath.Clean(dir) != dir || strings.ContainsAny(dir, "\r\n\x00") || filepath.Base(dir) != "device-a64-"+owner.Template {
+		return 0, errors.New(poolAdoption)
+	}
+	marker := shellQuote(".graftdeck-" + owner.Marker)
+	line := "test ! -L " + shellQuote(dir) + " && cd " + shellQuote(dir) + " && "
+	if create {
+		line += "umask 077 && mkdir " + marker + " && "
+	}
+	line += "test -d " + marker + " && test ! -L " + marker + " && ls -di ."
+	out, code, err = x.poolRun(ctx, x.pool.quick, x.Shell, line)
+	fields := strings.Fields(out)
+	if err != nil || code != 0 || len(fields) != 2 || fields[1] != "." {
+		return 0, errors.New(poolAdoption)
+	}
+	inode, err := strconv.ParseUint(fields[0], 10, 64)
+	if err != nil || inode == 0 {
+		return 0, errors.New(poolAdoption)
+	}
+	return inode, nil
+}
+
+func (x *X86Sim) matchesTemplate(ctx context.Context, owner x86simPoolOwner, s x86simPoolStatus) bool {
+	if owner.Template == "" || owner.Template != s.Template || owner.Inode == 0 {
+		return false
+	}
+	inode, err := x.templateInode(ctx, owner, false)
+	return err == nil && inode == owner.Inode
+}
+
+func (x *X86Sim) recordTemplate(ctx context.Context, template string) error {
+	owner := x86simPoolOwner{Template: template, OS: x.pool.OS, Marker: rand.Text()}
+	inode, err := x.templateInode(ctx, owner, true)
+	if err != nil {
+		return err
+	}
+	owner.Inode = inode
+	return x.writePoolOwner(owner)
 }
 
 func (x *X86Sim) poolOwner() (x86simPoolOwner, bool) {
@@ -468,7 +542,7 @@ func (x *X86Sim) ownedPoolLease(ctx context.Context, phone string) (x86simPoolMe
 	if err != nil {
 		return x86simPoolMember{}, time.Time{}, err
 	}
-	if !owner.matches(s) {
+	if !x.matchesTemplate(ctx, owner, s) {
 		return x86simPoolMember{}, time.Time{}, ErrDeviceLeaseLost
 	}
 	for _, m := range s.Members {
@@ -690,9 +764,12 @@ func (x *X86Sim) refillPool(ctx context.Context) (state, output string, done boo
 	if err != nil {
 		return "status failed", err.Error(), false
 	}
-	owned := recorded && owner.matches(s)
+	owned := recorded && x.matchesTemplate(ctx, owner, s)
+	if recorded && !owned {
+		return "template ownership lost", poolAdoption, false
+	}
 	if !owned && (s.Template != "" || len(s.Members) != 0 || s.Model != "" || s.WatchModel != "") {
-		return "configured pool name is in use", "", false
+		return "configured pool name is in use", poolAdoption, false
 	}
 	p := x.summarizePool(s)
 	args := []string{"pool", "up", strconv.Itoa(x.pool.Size), "--pool", x.pool.Name, "--model", x.pool.Model}
@@ -724,12 +801,6 @@ func (x *X86Sim) refillPool(ctx context.Context) (state, output string, done boo
 			return "existing pool runtime differs from configuration", "", false
 		}
 	}
-	if recorded && !owned {
-		// A missing template invalidates its old ownership record before a new up.
-		if err := os.Remove(x.poolOwnershipPath()); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return "forgetting removed pool failed", err.Error(), false
-		}
-	}
 	out, code, err := x.poolCommand(ctx, limit, args...)
 	if err != nil {
 		return args[1] + " failed", err.Error() + " " + tailStr(strings.TrimSpace(out), x.BuildTailBytes), false
@@ -748,7 +819,7 @@ func (x *X86Sim) refillPool(ctx context.Context) (state, output string, done boo
 		if s.Template == "" {
 			return "checking started pool failed", "x86sim did not report a template", false
 		}
-		if err := x.writePoolOwner(x86simPoolOwner{Template: s.Template, OS: x.pool.OS}); err != nil {
+		if err := x.recordTemplate(ctx, s.Template); err != nil {
 			return "recording pool ownership failed", err.Error(), false
 		}
 	}

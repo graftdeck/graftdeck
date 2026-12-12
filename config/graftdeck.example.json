@@ -84,6 +84,10 @@
     ],
     "android": {
       "engine": "cuttlefish",
+      "source_builds": "single-team",
+      "live_grant_recheck": "250ms",
+      "max_paste_steps": 64,
+      "max_codec_config_bytes": 65536,
       "emulator": {
         "sdk_root": "",
         "system_image": "system-images;android-36;google_apis_playstore;x86_64",

@@ -27,16 +27,21 @@ type scrcpyPacket struct {
 var errScrcpyVideoBudget = errors.New("scrcpy video byte-rate budget exceeded")
 
 type scrcpyVideoBudget struct {
-	rate, burst int
-	bytes       float64
-	last        time.Time
+	rate, burst   int
+	maxConfig     int
+	input, output scrcpyAllowance
 }
 
-func (b *scrcpyVideoBudget) take(n int, now time.Time) bool {
+type scrcpyAllowance struct {
+	bytes float64
+	last  time.Time
+}
+
+func (limits *scrcpyVideoBudget) take(b *scrcpyAllowance, n int, now time.Time) bool {
 	if b.last.IsZero() {
-		b.bytes = float64(b.burst)
+		b.bytes = float64(limits.burst)
 	} else {
-		b.bytes = min(float64(b.burst), b.bytes+now.Sub(b.last).Seconds()*float64(b.rate))
+		b.bytes = min(float64(limits.burst), b.bytes+now.Sub(b.last).Seconds()*float64(limits.rate))
 	}
 	b.last = now
 	if b.bytes < float64(n) {
@@ -54,7 +59,7 @@ func readScrcpyPacket(r io.Reader, limit int, budget *scrcpyVideoBudget) (scrcpy
 	flags := binary.BigEndian.Uint64(head[:8])
 	n := binary.BigEndian.Uint32(head[8:])
 	if flags&scrcpySessionFlag != 0 {
-		if budget != nil && !budget.take(len(head), time.Now()) {
+		if budget != nil && !budget.take(&budget.input, len(head), time.Now()) {
 			return scrcpyPacket{}, errScrcpyVideoBudget
 		}
 		w := binary.BigEndian.Uint32(head[4:])
@@ -67,7 +72,7 @@ func readScrcpyPacket(r io.Reader, limit int, budget *scrcpyVideoBudget) (scrcpy
 		return scrcpyPacket{}, fmt.Errorf("scrcpy packet size %d is out of bounds", n)
 	}
 	// The header gives the cost before allocating or reading any media bytes.
-	if budget != nil && !budget.take(len(head)+int(n), time.Now()) {
+	if budget != nil && !budget.take(&budget.input, len(head)+int(n), time.Now()) {
 		return scrcpyPacket{}, errScrcpyVideoBudget
 	}
 	data := make([]byte, int(n))
@@ -83,24 +88,30 @@ type scrcpyVideo struct {
 	needsKey bool
 }
 
-func (v *scrcpyVideo) updateConfig(data []byte) {
+func (v *scrcpyVideo) updateConfig(data []byte, limit int) error {
 	for start, n := startCode(data, 0); start >= 0 && start+n < len(data); {
 		next, nextLen := startCode(data, start+n+1)
 		end := len(data)
 		if next >= 0 {
 			end = next
 		}
-		switch data[start+n] & 31 {
-		case 7:
-			v.sps = append(v.sps[:0], data[start:end]...)
-		case 8:
-			v.pps = append(v.pps[:0], data[start:end]...)
+		kind := data[start+n] & 31
+		if kind == 7 || kind == 8 {
+			dst, other := &v.sps, v.pps
+			if kind == 8 {
+				dst, other = &v.pps, v.sps
+			}
+			if end-start > limit-len(other) {
+				return errors.New("scrcpy codec configuration exceeds the cache limit")
+			}
+			*dst = append((*dst)[:0], data[start:end]...)
 		}
 		start, n = next, nextLen
 	}
+	return nil
 }
 
-func (v *scrcpyVideo) frame(p scrcpyPacket, limit int) ([]byte, error) {
+func (v *scrcpyVideo) frame(p scrcpyPacket, limit int, budget *scrcpyVideoBudget) ([]byte, error) {
 	if p.size.width != 0 {
 		*v = scrcpyVideo{size: p.size, needsKey: true}
 		return nil, nil
@@ -108,9 +119,12 @@ func (v *scrcpyVideo) frame(p scrcpyPacket, limit int) ([]byte, error) {
 	if v.size.width == 0 {
 		return nil, errors.New("scrcpy stream has no initial session header")
 	}
+	configLimit := limit
+	if budget != nil && budget.maxConfig > 0 {
+		configLimit = min(configLimit, budget.maxConfig)
+	}
 	if p.config {
-		v.updateConfig(p.data)
-		return nil, nil
+		return nil, v.updateConfig(p.data, configLimit)
 	}
 	if v.needsKey && !p.key {
 		return nil, nil
@@ -119,7 +133,9 @@ func (v *scrcpyVideo) frame(p scrcpyPacket, limit int) ([]byte, error) {
 	if p.key {
 		if len(v.sps) == 0 || len(v.pps) == 0 {
 			// Some encoders include the parameter sets directly in the key frame.
-			v.updateConfig(p.data)
+			if err := v.updateConfig(p.data, configLimit); err != nil {
+				return nil, err
+			}
 		}
 		if len(v.sps) == 0 || len(v.pps) == 0 {
 			return nil, nil
@@ -128,6 +144,11 @@ func (v *scrcpyVideo) frame(p scrcpyPacket, limit int) ([]byte, error) {
 	}
 	if n > limit {
 		return nil, errors.New("scrcpy access unit exceeds the frame limit")
+	}
+	// Each key frame copies the cached parameter sets again. Charge the
+	// complete viewer frame without reducing the incoming packet allowance.
+	if budget != nil && !budget.take(&budget.output, 4+n, time.Now()) {
+		return nil, errScrcpyVideoBudget
 	}
 	unit := make([]byte, 4, 4+n)
 	binary.BigEndian.PutUint32(unit, uint32(n))

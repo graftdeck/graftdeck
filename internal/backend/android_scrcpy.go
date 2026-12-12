@@ -79,7 +79,7 @@ func (a *Android) acquireScrcpy(ctx context.Context, d Device, start scrcpyStart
 		// Reconnects and device-side restarts share one allowance until release.
 		budget := m.budgets[key]
 		if budget == nil {
-			budget = &scrcpyVideoBudget{rate: cfg.VideoBytesPerSecond, burst: cfg.VideoBurstBytes}
+			budget = &scrcpyVideoBudget{rate: cfg.VideoBytesPerSecond, burst: cfg.VideoBurstBytes, maxConfig: a.cfg.MaxCodecConfigBytes}
 			m.budgets[key] = budget
 		}
 		go s.run(key, d, a.cfg.MaxFrameBytes, budget, start)
@@ -222,7 +222,7 @@ func (s *androidScrcpySession) readVideo(r io.Reader, video *scrcpyVideo, maxFra
 		if err != nil {
 			return err
 		}
-		unit, err := video.frame(p, maxFrame)
+		unit, err := video.frame(p, maxFrame, budget)
 		if err != nil {
 			return err
 		}

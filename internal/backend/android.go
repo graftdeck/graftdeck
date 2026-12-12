@@ -24,18 +24,19 @@ import (
 )
 
 type Android struct {
-	cfg          config.Android
-	state        string
-	groupPrefix  string
-	syncGit      bool
-	inspectBytes int64
-	addresses    sync.Map // group ID to ADB address
-	poolNote     atomic.Pointer[string]
-	uiMu         sync.Mutex
-	uiRefs       map[string]map[string]androidUITap
+	cfg                config.AndroidSettings
+	singleOrganization func() string
+	state              string
+	groupPrefix        string
+	syncGit            bool
+	inspectBytes       int64
+	addresses          sync.Map // group ID to ADB address
+	poolNote           atomic.Pointer[string]
+	uiMu               sync.Mutex
+	uiRefs             map[string]map[string]androidUITap
 }
 
-func NewAndroid(cfg config.Android, state string, syncGit bool, inspectBytes int64) *Android {
+func NewAndroid(cfg config.AndroidSettings, state string, syncGit bool, inspectBytes int64) *Android {
 	state, _ = filepath.Abs(state)
 	identity := state
 	if cfg.IsEmulator() {
@@ -44,6 +45,9 @@ func NewAndroid(cfg config.Android, state string, syncGit bool, inspectBytes int
 	sum := sha256.Sum256([]byte(identity))
 	return &Android{cfg: cfg, state: state, groupPrefix: fmt.Sprintf("gd%x", sum[:6]), syncGit: syncGit, inspectBytes: inspectBytes}
 }
+
+// SetSingleOrganization supplies a fresh identity check for each Gradle build.
+func (a *Android) SetSingleOrganization(single func() string) { a.singleOrganization = single }
 
 func (*Android) Name() string               { return "android" }
 func (a *Android) DefaultDevice() string    { return a.cfg.DefaultModel }

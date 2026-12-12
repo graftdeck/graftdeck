@@ -276,9 +276,13 @@ Python 3.12 that 26.04 no longer has (reported to x86sim).
 
 Set `backend.x86sim.pool.size` to the number of booted iPhones to keep ready (default 0) and restart Graftdeck. Keep
 `backend.x86sim.pool.name` reserved for this installation. Leave it empty to derive a name from `paths.home`.
-Graftdeck records the template after a successful pool startup and checks it before using or changing the pool.
-When upgrading from a version with the old ownership marker, close existing pooled sessions and drain the old pool
-before enabling the new one. If you keep the old name, delete the old pool with x86sim before Graftdeck recreates it.
+Graftdeck records a fresh marker and the template folder inode after startup. The engine command and shell must
+see the same folder. An older record, a missing marker or a replacement folder blocks leasing and maintenance.
+Check engine access first. To re-adopt, drain pooled sessions, stop Graftdeck and inspect `x86sim pool status --pool NAME --json`.
+Keep an unrelated pool intact and configure a new, unused name. To keep the name, first retire the old pool
+yourself after verifying ownership and preserving anything you need. Once the engine reports an empty pool,
+move `.x86sim-pool-NAME.owner` out of `paths.sessions` and restart Graftdeck to create a fresh pool.
+Graftdeck never adopts an existing populated pool automatically.
 
 A ready iPhone 17 Pro used about 3.4 GB of memory on the WSL2 test host. Its ext4 filesystem made full copies of the
 template because it had no reflink support. The default reset, `erase`, re-clones the template between sessions.
@@ -325,8 +329,11 @@ error. A server startup failure uses screenrecord and adb. Set `video_bit_rate` 
 `backend.android.live_streams_per_device` defaults to 3, leaving a fourth concurrent video slot available to the
 other device with the default two-instance configuration. `scrcpy.video_bytes_per_second` and
 `scrcpy.video_burst_bytes` both default to 16 MiB in their respective units. The burst accommodates key frames.
-An over-budget video feed ends and the viewer reconnects. Paste uses the device clipboard with scrcpy and types
-printable ASCII through adb in fallback mode.
+Incoming packets and reconstructed frames each have this allowance, shared across reconnects. An over-budget
+video feed ends and the viewer reconnects. `backend.android.max_codec_config_bytes` caps cached H.264 parameter
+sets at 64 KiB by default. Fallback paste sends up to `backend.android.max_paste_steps` ADB commands (64 by default)
+and checks access before each one. `backend.android.live_grant_recheck` controls how often streams and input
+notice revocations by another process (default 250 ms).
 
 Building an Android app from source needs an Android SDK on the engine host whose licences you accepted yourself
 (`sdkmanager --licenses`); set `backend.android.sdk_dir` to it. Graftdeck never accepts a licence.
@@ -371,16 +378,17 @@ merge these fields into `backend.android` in your configuration.
 
 - With an empty `sdk_root`, Graftdeck uses `ANDROID_SDK_ROOT`, then `ANDROID_HOME`, then
   `~/Android/Sdk`. Graftdeck writes its own AVDs under `<paths.home>/android/avd` by default.
-  An explicit `avd_home` must be a dedicated directory owned by the service account.
+  Use a dedicated directory owned by the service account on a filesystem that supports hard links.
+  Drain old Emulator sessions before upgrading. Graftdeck preserves older reservations and AVDs with
+  missing or mismatched ownership records for manual reconciliation.
   Give every entry in `backend.android.models` a matching Emulator profile.
 - Each slot uses console port `console_port_base + 2 × (slot - 1)` and the next port for ADB.
   Set `instance_base`, `max_instances`, and `console_port_base` so the range leaves room for other
   emulators on the host. With the defaults, the serials are `emulator-5554` and `emulator-5556`.
 - `emulator.boot_timeout` bounds Android boot. `boot_poll` and `probe_timeout` control ADB
   polling. `stop_grace` gives the console time to stop before Graftdeck kills a lingering scope.
-  With `systemd_scope: "auto"`, the scope belongs to the service account's user manager. If
-  that manager is unavailable and the console stops responding, the AVD stays reserved until
-  the Emulator process exits.
+  With `systemd_scope: "auto"`, the scope belongs to the service account's user manager. A scoped
+  AVD stays reserved until the manager confirms the scope is gone, even after a launcher failure.
   Startup diagnostics are capped by `log_max_bytes` in `<avd_home>/.graftdeck/<device-id>/startup.log`.
   `extra_args` supports `-verbose`, `-no-skin`, `-feature -Vulkan`, and `-netdelay` or
   `-netspeed` with a value. Graftdeck controls device storage and port flags.
@@ -401,8 +409,9 @@ and KVM checks with commands you can run yourself. For Gradle source builds, als
 platforms and build-tools your project specifies, then set `backend.android.sdk_dir`. APK uploads
 work with the Emulator packages above.
 
-For scrcpy, a server already verified by Graftdeck works with either engine. To install it on an
-Emulator-only host with the example scrcpy settings, download the
+On the Emulator engine, `graftdeck android-image fetch` verifies or downloads the scrcpy server and
+prints the separate manual SDK instructions. A failed server download returns an error even in `auto` mode.
+To install it manually with the example scrcpy settings, download the
 [scrcpy v5.0.1 device server](https://github.com/Genymobile/scrcpy/releases/download/v5.0.1/scrcpy-server-v5.0.1)
 and verify it before copying it to the default state path.
 
@@ -436,6 +445,10 @@ You can also upload a zipped `.app` bundle or an `.ipa` file on the same screen.
 Each engine is one trust boundary. Anyone who can run builds on an engine can reach every other team's work on it. This applies to both x86sim and xnulinux. The default SSH user for xnulinux is `root`. Give teams that must not see each other's work separate engines.
 
 On a native install, x86sim runs under the same OS account as Graftdeck by default. Anyone who can run a build can read Graftdeck's state, including its keys. For a team you do not fully trust, run the engine under its own OS account. Set both `backend.x86sim.command` and `backend.x86sim.shell` to run as that account and keep Graftdeck's state private to the service account.
+
+Android source projects run their own Gradle wrapper as the Android host account. With the local Emulator this is Graftdeck's account, which can read service keys and other teams' AVDs. Private directory permissions and Gradle SDK settings cannot isolate builds under the same account. Use separate installations and OS accounts for teams that do not trust each other.
+
+`backend.android.source_builds` applies to both Android engines. The default `single-team` permits Gradle only when Graftdeck can confirm exactly one organization at build time. Use `off` to disable it, or `on` only if you trust every contributor with the host account. Prebuilt APKs work in all three modes. Drain builds and clean the host before adding an untrusted team.
 
 Use a panel hostname on which browsers cannot reach the engine's raw port, or block browser access to that port entirely. Browsers send cookies to every port on the same host.
 

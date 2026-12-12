@@ -12,11 +12,17 @@ import (
 	"graftdeck/internal/logx"
 )
 
+const androidKVMRefresh = "\nPlan a session refresh after you drain active work. Restarting the user manager interrupts Graftdeck, running devices and other services under this account."
+
 const androidKVMProbe = `[ -c /dev/kvm ] && ( : <> /dev/kvm ) && printf 'read/write access\n'`
 
 const androidSDKInstructions = "install the Android SDK command-line tools and the project's SDK platform and build-tools, accept the SDK licences yourself with sdkmanager --licenses, then set backend.android.sdk_dir (on the Android host)"
 
 func (a *Android) CheckBuildSource(ctx context.Context) error {
+	allowed := a.cfg.SourceBuilds == "on" || (a.cfg.SourceBuilds == "single-team" && a.singleOrganization != nil && a.singleOrganization() != "")
+	if !allowed {
+		return ErrUnsupported{"android", "build from source", "backend.android.source_builds does not permit running Gradle here. Upload a prebuilt APK."}
+	}
 	if a.cfg.SDKDir == "" {
 		return ErrUnsupported{"android", "build from source", androidSDKInstructions}
 	}
@@ -53,8 +59,7 @@ func (a *Android) checks(ctx context.Context) ([]Check, bool) {
 		checks = v.sdkChecks(ctx)
 		probe("/dev/kvm", androidKVMProbe,
 			"/dev/kvm is missing or cannot be opened read/write. WSL2 needs nested virtualization and may need wsl --shutdown after configuration.",
-			`(sudo modprobe kvm_amd || sudo modprobe kvm_intel) && sudo usermod -aG kvm "$(id -un)" && `+
-				`sudo systemctl restart "user@$(id -u)"`)
+			`(sudo modprobe kvm_amd || sudo modprobe kvm_intel) && sudo usermod -aG kvm "$(id -un)"`+androidKVMRefresh)
 	} else {
 		a.cuttlefishChecks(probe)
 	}
@@ -63,9 +68,6 @@ func (a *Android) checks(ctx context.Context) ([]Check, bool) {
 		scrcpy.Status, scrcpy.Detail = "check", "Disabled in backend.android.scrcpy"
 	} else if _, err := a.verifiedScrcpyServer(); err != nil {
 		scrcpy.Status, scrcpy.Detail, scrcpy.Fix = "missing", err.Error(), androidScrcpyFetchFix
-		if a.cfg.IsEmulator() {
-			scrcpy.Fix = "install the verified scrcpy server using the instructions in docs/INSTALL.md"
-		}
 	}
 	checks = append(checks, scrcpy)
 	sdkCheck, timeout := "Android SDK", 4*time.Second
@@ -93,8 +95,7 @@ func (a *Android) cuttlefishChecks(probe func(name, line, missing, fix string)) 
 		"/dev/kvm is missing or cannot be opened read/write",
 		// a running service keeps the groups it started with: seen on a Windows 11 test PC (12 Dec 2026) until its user manager
 		// was restarted
-		`sudo modprobe kvm_amd || sudo modprobe kvm_intel; sudo usermod -aG kvm,cvdnetwork,render "$(id -un)" && `+
-			`sudo systemctl restart "user@$(id -u)" (or restart WSL with wsl --shutdown) so the service gets the groups`)
+		`sudo modprobe kvm_amd || sudo modprobe kvm_intel; sudo usermod -aG kvm,cvdnetwork,render "$(id -un)"`+androidKVMRefresh)
 	// cuttlefish-host-resources makes the tap devices every device needs; when another WSL distro's copy of it
 	// stopped, it took them away from all distros (one network for all), and cvd start failed with "Failed to
 	// validate tap interface: cvd-wtap-01" (a Windows 11 test PC, 12 Dec 2026)
@@ -151,7 +152,23 @@ func (a *Android) FetchImage(ctx context.Context, w io.Writer) error {
 	// The scrcpy server is a host file checked before every use; fetching it touches no running device. It comes first,
 	// so it also arrives while devices run (a ready spare always does: with the pool on, the image check below refused
 	// and the server was never fetched; a Windows 11 test PC, 12 Dec 2026) and on the Emulator engine.
-	if err := a.fetchScrcpyServer(ctx, w); err != nil {
+	fetchErr := a.fetchScrcpyServer(ctx, w)
+	if a.cfg.IsEmulator() {
+		if w != nil {
+			switch {
+			case a.cfg.Scrcpy.Enabled == "off":
+				fmt.Fprintln(w, "scrcpy server disabled")
+			case fetchErr == nil:
+				fmt.Fprintf(w, "scrcpy server verified (%s)\n", a.cfg.Scrcpy.Version)
+			default:
+				fmt.Fprintln(w, "scrcpy server unavailable")
+			}
+			v := emulatorVM{a}
+			fmt.Fprintf(w, "SDK packages require manual installation. Run %s, then %s\n", v.licensesFix(), v.installFix("emulator", "platform-tools", a.runtime()))
+		}
+		return fetchErr
+	}
+	if err := fetchErr; err != nil {
 		if a.cfg.Scrcpy.Enabled == "on" {
 			return err
 		}
@@ -159,11 +176,6 @@ func (a *Android) FetchImage(ctx context.Context, w io.Writer) error {
 		if w != nil {
 			_, _ = fmt.Fprintf(w, "scrcpy server unavailable (%v). Retry with %s.\n", err, androidScrcpyFetchFix)
 		}
-	}
-	if a.cfg.IsEmulator() {
-		v := emulatorVM{a}
-		return fmt.Errorf("install the Android Emulator SDK packages yourself: run %s, then %s",
-			v.licensesFix(), v.installFix("emulator", "platform-tools", a.runtime()))
 	}
 	unlock, err := a.lock(ctx, "engine", false)
 	if err != nil {

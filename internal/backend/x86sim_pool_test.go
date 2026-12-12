@@ -56,6 +56,7 @@ func fakeX86SimPool(t *testing.T) *poolFixture {
 cd "${0%/*}" || exit 88
 { printf '%s' "$1"; shift_args=("$@"); for arg in "${shift_args[@]:1}"; do printf '|%s' "$arg"; done; printf '\n'; } >> calls
 case "$1 $2" in
+  "device path") test "$3" = gdprobe-template && printf '%s/device-a64-gdprobe-template\n' "$PWD" ;;
   "pool status") cat status ;;
   "pool take")
     if test -f take_error; then cat take_error >&2; exit 1; fi
@@ -78,6 +79,9 @@ case "$1 $2" in
   *) exit 89 ;;
 esac
 `, 0o700)
+	if err := os.Mkdir(filepath.Join(dir, "device-a64-gdprobe-template"), 0700); err != nil {
+		t.Fatal(err)
+	}
 	x := NewX86Sim([]string{bin}, []string{"bash", "-c"}, dir, time.Minute)
 	c := config.Default()
 	c.Paths.Sessions = dir
@@ -109,7 +113,7 @@ func (f *poolFixture) write(t *testing.T, name, content string) {
 
 func (f *poolFixture) markOwned(t *testing.T) {
 	t.Helper()
-	if err := f.writePoolOwner(x86simPoolOwner{Template: "gdprobe-template", OS: f.pool.OS}); err != nil {
+	if err := f.recordTemplate(t.Context(), "gdprobe-template"); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -167,7 +171,9 @@ func TestX86SimPoolLifecycle(t *testing.T) {
 	if err := f.Release(ctx, Device{ID: "scold"}); err != nil {
 		t.Fatal(err)
 	}
-	calls := slices.DeleteFunc(f.calls(t), func(s string) bool { return strings.HasPrefix(s, "pool|status|") })
+	calls := slices.DeleteFunc(f.calls(t), func(s string) bool {
+		return strings.HasPrefix(s, "pool|status|") || s == "device|path|gdprobe-template"
+	})
 	want := []string{
 		"pool|up|1|--pool|gdprobe|--model|iPhone 17 Pro|--os|27.2",
 		"pool|take|--pool|gdprobe|--ttl|900|--reset|erase|--holder|graftdeck probe",
@@ -297,7 +303,7 @@ func TestX86SimPoolExpiredSessionCannotUseOrReleaseReusedPhone(t *testing.T) {
 		t.Fatalf("stale release should already be done: %v", err)
 	}
 	for _, call := range f.calls(t) {
-		if call != "pool|status|--pool|gdprobe|--json" {
+		if call != "pool|status|--pool|gdprobe|--json" && call != "device|path|gdprobe-template" {
 			t.Fatalf("stale session touched the reused phone: %q", call)
 		}
 	}
@@ -475,7 +481,7 @@ func TestX86SimPoolResetWithoutOrganizationCallback(t *testing.T) {
 	f.pool.Reset = "apps"
 	f.markOwned(t)
 	f.write(t, "status", freeProbePool)
-	f.write(t, "after_take", strings.Replace(leasedProbePool("probe"), `"reset":"erase"`, `"reset":"apps"`, 1))
+	f.write(t, "after_take", leasedProbePool("probe"))
 	ctx := WithLeaseSession(t.Context(), "probe")
 	d, ok := f.tryPool(ctx, "probe", Target{Device: f.pool.Model})
 	if !ok {
@@ -634,5 +640,123 @@ func TestX86SimPoolErasesPreviousWeakResetBeforeReuse(t *testing.T) {
 	f.write(t, "after_take", leasedProbePool("third"))
 	if _, ok := f.tryPool(t.Context(), "third", target); !ok {
 		t.Fatal("erased member did not rejoin the pool")
+	}
+}
+
+func TestX86SimPoolSameNameReplacement(t *testing.T) {
+	f := fakeX86SimPool(t)
+	ctx := t.Context()
+	if state, msg, _ := f.refillPool(ctx); state != "refill completed" {
+		t.Fatal(state, msg)
+	}
+	template := filepath.Join(f.dir, "device-a64-gdprobe-template")
+	owner, ok := f.poolOwner()
+	if !ok {
+		t.Fatal("missing pool ownership record")
+	}
+	if err := os.Rename(template, template+".old"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(template, 0700); err != nil {
+		t.Fatal(err)
+	}
+	// Even a copy of the marker in a restored directory is insufficient.
+	if err := os.Mkdir(filepath.Join(template, ".graftdeck-"+owner.Marker), 0700); err != nil {
+		t.Fatal(err)
+	}
+	f.write(t, "calls", "")
+	f.write(t, "after_take", leasedProbePool("probe"))
+	if status, err := f.PoolStatus(ctx); err != nil || status.Ready != 0 || !strings.Contains(status.Note, "adopt") {
+		t.Errorf("panel: %+v %v", status, err)
+	}
+	info, err := f.Toolchain(ctx)
+	if err != nil || !slices.ContainsFunc(info.Checks, func(c Check) bool { return c.Name == "Pool ownership" && strings.Contains(c.Detail, "adopt") }) {
+		t.Error("missing ownership check")
+	}
+	if _, ok := f.tryPool(ctx, "probe", Target{Device: f.pool.Model}); ok {
+		t.Error("replacement leased")
+	}
+	f.write(t, "status", freeProbePool)
+	for _, size := range []int{2, 0} {
+		f.pool.Size = size
+		if _, msg, _ := f.refillPool(ctx); !strings.Contains(msg, "adopt") {
+			t.Errorf("missing operator warning for size %d", size)
+		}
+	}
+	for _, call := range f.calls(t) {
+		if strings.HasPrefix(call, "pool|") && !strings.HasPrefix(call, "pool|status|") {
+			t.Errorf("mutated replacement: %s", call)
+		}
+	}
+}
+
+func TestX86SimPoolWrongEffectiveReset(t *testing.T) {
+	f := fakeX86SimPool(t)
+	f.markOwned(t)
+	f.write(t, "status", freeProbePool)
+	f.write(t, "after_take", strings.Replace(leasedProbePool("probe"), "erase", "apps", 1))
+	f.write(t, "release_error", "failed")
+	if _, ok := f.tryPool(t.Context(), "probe", Target{Device: f.pool.Model}); ok {
+		t.Error("accepted weaker reset")
+	}
+	if !slices.Contains(f.calls(t), "pool|release|gdprobe-1|--pool|gdprobe|--reset|erase") {
+		t.Error("no erase requested")
+	}
+	if err := os.Remove(filepath.Join(f.dir, "release_error")); err != nil {
+		t.Fatal(err)
+	}
+	f.write(t, "status", freeProbePool)
+	f.write(t, "after_take", leasedProbePool("retry"))
+	if _, ok := f.tryPool(t.Context(), "retry", Target{Device: f.pool.Model}); ok {
+		t.Error("reused after failed erase")
+	}
+	if got, err := os.ReadFile(filepath.Join(f.dir, "status")); err != nil || string(got) != resettingProbePool {
+		t.Error("did not retry erase")
+	}
+}
+
+type blockedPoolLog struct{ started, interrupted chan struct{} }
+
+func (w *blockedPoolLog) Interrupt() { close(w.interrupted) }
+func (w *blockedPoolLog) Write(p []byte) (int, error) {
+	close(w.started)
+	select {
+	case <-w.interrupted:
+		return 0, os.ErrDeadlineExceeded
+	case <-time.After(3 * time.Second):
+		return 0, errors.New("writer still blocked")
+	}
+}
+
+func TestX86SimPoolReleaseBlockedLog(t *testing.T) {
+	f := fakeX86SimPool(t)
+	f.ShellBin = f.Command[0]
+	f.markOwned(t)
+	f.write(t, "status", leasedProbePool("probe"))
+	ctx, cancel := context.WithTimeout(WithLeaseSession(t.Context(), "probe"), 5*time.Second)
+	defer cancel()
+	d := Device{ID: "gdprobe-1"}
+	w := &blockedPoolLog{make(chan struct{}), make(chan struct{})}
+	done := make(chan error, 1)
+	go func() { done <- f.AppLog(ctx, d, "com.example.app", 10, true, w) }()
+	select {
+	case <-w.started:
+	case err := <-done:
+		t.Fatalf("log ended early: %v", err)
+	case <-ctx.Done():
+		t.Fatal("log never started")
+	}
+	release, stop := context.WithTimeout(ctx, time.Second)
+	defer stop()
+	if err := f.Release(release, d); err != nil {
+		t.Errorf("release blocked: %v", err)
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Error(err)
+		}
+	case <-ctx.Done():
+		t.Fatal("log follower stuck")
 	}
 }

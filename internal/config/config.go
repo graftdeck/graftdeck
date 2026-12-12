@@ -83,7 +83,7 @@ func (c Config) validateX86SimPool() []string {
 		errs = append(errs, prefix+"size must be nonnegative")
 	}
 	if !X86SimPoolName(p.Name) {
-		errs = append(errs, prefix+"name must start with a letter or digit and use only letters, digits, hyphens or underscores")
+		errs = append(errs, prefix+"name must be 1–16 characters (a-z, 0-9 or hyphen) and start with a lowercase ASCII letter or digit")
 	}
 	if (p.Size > 0 && p.Model == "") || (p.Model != "" && (strings.TrimSpace(p.Model) != p.Model || strings.HasPrefix(p.Model, "-") || strings.ContainsAny(p.Model, "\x00\r\n"))) {
 		errs = append(errs, prefix+"model must be a device model or use session.default_device")
@@ -110,6 +110,34 @@ func (c Config) validateX86SimPool() []string {
 	}
 	if p.OutputBytes <= 0 {
 		errs = append(errs, prefix+"output_bytes must be positive")
+	}
+	return errs
+}
+
+// AndroidSettings adds installation policy to the two engines' shared settings.
+type AndroidSettings struct {
+	Android
+	SourceBuilds        string `json:"source_builds"`
+	LiveGrantRecheck    string `json:"live_grant_recheck"`
+	MaxPasteSteps       int    `json:"max_paste_steps"`
+	MaxCodecConfigBytes int    `json:"max_codec_config_bytes"`
+}
+
+func (a AndroidSettings) validate() []string {
+	errs := a.Android.validate()
+	switch a.SourceBuilds {
+	case "single-team", "on", "off":
+	default:
+		errs = append(errs, "backend.android.source_builds must be single-team, on or off")
+	}
+	if d, err := time.ParseDuration(a.LiveGrantRecheck); err != nil || d <= 0 {
+		errs = append(errs, "backend.android.live_grant_recheck must be a positive Go duration")
+	}
+	if a.MaxPasteSteps < 1 || a.MaxPasteSteps > 1024 {
+		errs = append(errs, "backend.android.max_paste_steps must be between 1 and 1024")
+	}
+	if a.MaxCodecConfigBytes < 1 || a.MaxCodecConfigBytes > 64<<20 {
+		errs = append(errs, "backend.android.max_codec_config_bytes must be between 1 and 67108864")
 	}
 	return errs
 }
@@ -182,8 +210,8 @@ type Config struct {
 	Backend struct {
 		Kind string `json:"kind"` // the default for new sessions: xnulinux | x86sim | android
 		// Enabled: every backend this installation runs (sessions pick one; the panel shows all). Default: [kind].
-		Enabled  []string `json:"enabled"`
-		Android  Android  `json:"android"`
+		Enabled  []string        `json:"enabled"`
+		Android  AndroidSettings `json:"android"`
 		XNULinux struct {
 			Host    string `json:"host"`     // hosted macOS address on the Linux host's xnu0 network
 			User    string `json:"user"`     // SSH user in the hosted macOS
@@ -386,7 +414,7 @@ func Default() Config {
 	c.Session.DeviceCheck = "15s"
 	c.Session.LaunchCheck = "5s"
 	c.Backend.Kind = "xnulinux"
-	c.Backend.Android = defaultAndroid()
+	c.Backend.Android = AndroidSettings{Android: defaultAndroid(), SourceBuilds: "single-team", LiveGrantRecheck: "250ms", MaxPasteSteps: 64, MaxCodecConfigBytes: 64 << 10}
 	c.Backend.XNULinux.Host = "192.168.77.37"
 	c.Backend.XNULinux.InputCleanup = DefaultInputCleanup
 	c.Backend.XNULinux.MaxFrameBytes = DefaultMaxFrameBytes
@@ -693,6 +721,12 @@ func applyEnv(v reflect.Value, prefix string) error {
 	for i := 0; i < t.NumField(); i++ {
 		f := t.Field(i)
 		key := strings.Split(f.Tag.Get("json"), ",")[0]
+		if f.Anonymous && key == "" && f.Type.Kind() == reflect.Struct {
+			if err := applyEnv(v.Field(i), prefix); err != nil {
+				return err
+			}
+			continue
+		}
 		if key == "" || key == "-" {
 			continue
 		}

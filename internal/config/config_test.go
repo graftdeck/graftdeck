@@ -202,3 +202,38 @@ func TestX86SimPoolNameFitsX86Sim(t *testing.T) {
 		}
 	}
 }
+
+func TestPoolNameDiagnostic(t *testing.T) {
+	for _, name := range []string{"BAD", "bad_name", "-bad", strings.Repeat("a", 17)} {
+		c := Default()
+		c.Backend.Enabled = []string{c.Backend.Kind}
+		c.Backend.X86Sim.Pool.Name = name
+		err := c.Validate()
+		if err == nil || !strings.Contains(err.Error(), "1–16") || !strings.Contains(err.Error(), "a-z") || !strings.Contains(err.Error(), "0-9") || !strings.Contains(err.Error(), "hyphen") || !strings.Contains(err.Error(), "start") || strings.Contains(err.Error(), "underscore") {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+func TestAndroidSourceBuildModes(t *testing.T) {
+	for _, mode := range []string{"single-team", "on", "off", "", "auto"} {
+		_, err := Parse(fmt.Appendf(nil, `{"backend":{"android":{"source_builds":%q}}}`, mode))
+		if (mode == "" || mode == "auto") != (err != nil) {
+			t.Errorf("%q: %v", mode, err)
+		}
+	}
+}
+
+func TestAndroidPolicyLimits(t *testing.T) {
+	t.Setenv("GRAFTDECK_BACKEND_ANDROID_MAX_INSTANCES", "3")
+	cfg, err := Parse(nil)
+	a := cfg.Backend.Android
+	if err != nil || a.MaxInstances != 3 || a.SourceBuilds != "single-team" || a.LiveGrantRecheck != "250ms" || a.MaxPasteSteps != 64 || a.MaxCodecConfigBytes != 65536 {
+		t.Fatalf("Android defaults: %v, %v", a, err)
+	}
+	for _, bad := range []string{`"live_grant_recheck":"0s"`, `"max_paste_steps":0`, `"max_paste_steps":1025`, `"max_codec_config_bytes":0`, `"max_codec_config_bytes":67108865`} {
+		if _, err := Parse([]byte(`{"backend":{"android":{` + bad + `}}}`)); err == nil {
+			t.Error("accepted " + bad)
+		}
+	}
+}

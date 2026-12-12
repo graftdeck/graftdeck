@@ -275,6 +275,7 @@ func TestAndroidGradleRequiresAcceptedSDK(t *testing.T) {
 	}
 	a, root := androidFixture(t)
 	ctx := t.Context()
+	a.SetSingleOrganization(func() string { return "only" })
 	src := filepath.Join(root, "trusted source")
 	apk, _ := filepath.Abs("../projects/testdata/android.apk")
 	wrapper := `#!/bin/sh

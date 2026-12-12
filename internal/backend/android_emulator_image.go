@@ -68,6 +68,7 @@ func (v emulatorVM) image(ctx context.Context) error {
 }
 
 var emulatorAPINumber = regexp.MustCompile(`^[1-9][0-9]{0,3}$`)
+var emulatorPackageAPI = regexp.MustCompile("^android-([0-9]+)(?:[-._]|$)")
 var emulatorTagLabel = regexp.MustCompile(`^[A-Za-z0-9_. -]{1,80}$`)
 
 func (v emulatorVM) systemImage(ctx context.Context) (emulatorImage, error) {
@@ -110,6 +111,9 @@ func (v emulatorVM) systemImage(ctx context.Context) (emulatorImage, error) {
 	}
 	if img.abi != parts[3] || !emulatorAPINumber.MatchString(img.api) {
 		return emulatorImage{}, errors.New("system image metadata has an invalid API or an ABI that disagrees with the SDK package")
+	}
+	if api := emulatorPackageAPI.FindStringSubmatch(parts[1]); api != nil && api[1] != img.api {
+		return emulatorImage{}, fmt.Errorf("system image metadata API %s disagrees with SDK package API %s", img.api, api[1])
 	}
 	if !emulatorTagLabel.MatchString(img.name) {
 		img.name = img.tag
