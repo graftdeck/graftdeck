@@ -201,7 +201,9 @@ func (x *X86Sim) Create(ctx context.Context, sessionID string, t Target) (Device
 	if t.Device == "" {
 		t.Device = x.DefaultDevice()
 	}
-	if d, ok := x.tryPool(ctx, sessionID, t); ok {
+	if t.NoPool {
+		x.log.Info("x86sim pool skipped: the session asked for a device of its own", "event", "pool.miss", "session_id", sessionID, "reason", "pool=false")
+	} else if d, ok := x.tryPool(ctx, sessionID, t); ok {
 		return d, nil
 	}
 	name := "s" + strings.ReplaceAll(sessionID, "-", "")

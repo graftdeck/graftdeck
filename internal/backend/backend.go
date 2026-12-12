@@ -21,6 +21,8 @@ type Target struct {
 	Xcode   string // e.g. "27.2"
 	Runtime string // simulator runtime, e.g. "iOS 27.2"; empty = newest
 	Device  string // device type, e.g. "iPhone 17 Pro"
+	// NoPool asks for a device of the session's own, never a pooled one (a state is saved from such a device).
+	NoPool bool
 }
 
 // Device is a simulator device leased to a session.

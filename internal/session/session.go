@@ -173,6 +173,9 @@ func (m *Manager) prepare(actor store.Actor, backendName string, t backend.Targe
 	if savedState != "" {
 		s.Stats[statSavedState] = savedState
 	}
+	if t.NoPool {
+		s.Stats[statNoPool] = true
+	}
 	if err := m.Store.Reserve(s, m.MaxConcurrent, m.Admit); err != nil {
 		return nil, AdmissionError{err}
 	}
@@ -288,7 +291,8 @@ func (m *Manager) Start(ctx context.Context, actor store.Actor, id string) (*sto
 	}); err != nil {
 		return s, err
 	}
-	t := backend.Target{Xcode: s.Xcode, Runtime: s.Runtime, Device: s.Device}
+	noPool, _ := s.Stats[statNoPool].(bool)
+	t := backend.Target{Xcode: s.Xcode, Runtime: s.Runtime, Device: s.Device, NoPool: noPool}
 	start := time.Now()
 	ctx = backend.WithLeaseSession(ctx, id)
 	var d backend.Device

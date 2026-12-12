@@ -217,6 +217,7 @@ func Register(s *Server, d Deps) {
 			"device":  P("string", "device model, e.g. \"iPhone 17 Pro\" (devices_models lists them); default: "+d.DefaultDevice),
 			"runtime": P("string", "runtime build or version (defaults to the saved state's runtime when using state)"),
 			"state":   P("string", "saved device state id from states_list (x86sim)"),
+			"pool":    P("boolean", "false: a device of the session's own instead of a ready one from the pool (needed to save a state from it; it boots cold); default true"),
 			"upload":  P("string", "an upload id from upload_start, once its file is sent: a project as .zip/.tar.gz, or a built .app (zipped), .ipa or .apk"),
 			"git":     P("string", "an https git repository to fetch (shallow)"),
 			"git_ref": P("string", "branch or tag of git"),
@@ -229,6 +230,9 @@ func Register(s *Server, d Deps) {
 			src := projects.Source{Project: Str(a, "project"), Upload: Str(a, "upload"), Git: Str(a, "git"), GitRef: Str(a, "git_ref")}
 			engine, id := Str(a, "backend"), Str(a, "state")
 			target := backend.Target{Device: Str(a, "device"), Runtime: Str(a, "runtime")}
+			if v, ok := a["pool"].(bool); ok && !v {
+				target.NoPool = true
+			}
 			resolve := func(reserve func() error) (string, *projects.Unpacked, error) {
 				return d.Uploads.ResolveForSession(ctx, d.CheckoutsDir, c.sessionOrg(c.P.Org), src, serverPath, reserve)
 			}

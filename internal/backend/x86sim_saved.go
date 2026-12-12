@@ -338,6 +338,12 @@ func (x *X86Sim) SaveState(ctx context.Context, d Device, org, title, savedBy st
 	if !savedPhone.MatchString(d.ID) {
 		return state, errors.New("invalid x86sim device name for save")
 	}
+	// x86sim saves a device only while it is off, and stopping a leased pool member makes x86sim's pool reset it: on
+	// the Windows test PC (12 Dec 2026) the member's folder was gone mid-save ("no device", exit 2 on restart) and the
+	// pool was left broken. A state is prepared on a device of its own.
+	if _, pooled := x.pooledPhone(d.ID); pooled {
+		return state, ErrSaveFromPool
+	}
 
 	unlock, err := x.lockSaved(ctx, cfg, false)
 	if err != nil {
@@ -558,3 +564,6 @@ func (x *X86Sim) PruneSavedStates(ctx context.Context, orgExists func(string) (b
 	}
 	return errors.Join(failures...)
 }
+
+// ErrSaveFromPool: the session's device came from the ready pool, which x86sim does not let Graftdeck stop.
+var ErrSaveFromPool = errors.New("this device came from the ready-device pool and cannot be stopped for a save: open a session with a device of its own (MCP session_open pool=false, or \"Prepare a state\" in New simulator) and save that")

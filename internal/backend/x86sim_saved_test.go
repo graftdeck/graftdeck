@@ -76,75 +76,23 @@ func savedCalls(t *testing.T, dir string) []string {
 	return strings.Split(strings.TrimSpace(string(b)), "\n")
 }
 
-func TestX86SimSavedCopyIsIndependentOfPoolRelease(t *testing.T) {
+func TestX86SimSaveRefusesAPooledDevice(t *testing.T) {
+	// x86sim saves only an off device, and a stopped pool member is reset by x86sim's pool: on the Windows test PC
+	// (12 Dec 2026) the member's folder disappeared mid-save and the pool was left broken. A pooled device is refused
+	// before anything is stopped.
 	f := fakeX86SimPool(t)
 	x := fakeSavedX86Sim(t, f.dir, f.cfg)
 	f.markOwned(t)
 	f.write(t, "status", leasedProbePool("source-session"))
 	ctx := WithLeaseSession(t.Context(), "source-session")
 	source := Device{ID: "gdprobe-1"}
-	const title = "Signed in $(touch oops)"
-	state, err := x.SaveState(ctx, source, "team-a", title, "Ada")
-	if err != nil || state.Model != "iPhone 17 Pro" || state.Runtime != "24B8117" || state.IOSVersion != "27.2" || state.SizeBytes != 1200<<20 || state.Title != title || state.SavedBy != "Ada" || state.SavedAt.IsZero() {
-		t.Fatalf("save got %+v, %v", state, err)
+	before, _ := os.ReadDir(f.dir)
+	if _, err := x.SaveState(ctx, source, "team-a", "Signed in", "Ada"); !errors.Is(err, ErrSaveFromPool) {
+		t.Fatalf("saving a pooled device: %v, want ErrSaveFromPool", err)
 	}
-	name := savedName("team-a", state.ID)
-	if len(name) != 24 || !savedNamePattern.MatchString(name) {
-		t.Fatalf("engine name %q", name)
-	}
-	if err := x.Release(ctx, source); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(filepath.Join(f.dir, "data-"+source.ID)); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("pool source still has its old data: %v", err)
-	}
-	if _, err := x.RestoreState(t.Context(), "team-b", state.ID, "other-session", Target{}); !errors.Is(err, ErrSavedStateNotFound) {
-		t.Fatalf("cross-org restore: %v", err)
-	}
-	if err := x.DeleteState(t.Context(), "team-b", state.ID); !errors.Is(err, ErrSavedStateNotFound) {
-		t.Fatalf("cross-org delete: %v", err)
-	}
-	if got, err := x.ListSavedStates("team-b"); err != nil || len(got) != 0 {
-		t.Fatalf("cross-org list: %+v, %v", got, err)
-	}
-	for _, target := range []Target{{Device: "iPhone 17"}, {Runtime: "24B91016s"}} {
-		if _, err := x.RestoreState(t.Context(), "team-a", state.ID, "mismatch-session", target); err == nil {
-			t.Fatalf("accepted mismatched target %+v", target)
-		}
-	}
-	if _, err := x.FindSavedState("team-a", "../"+state.ID, Target{}); !errors.Is(err, ErrSavedStateNotFound) {
-		t.Fatalf("accepted a path as an id: %v", err)
-	}
-	reloaded := fakeSavedX86Sim(t, f.dir, f.cfg)
-	got, err := reloaded.ListSavedStates("team-a")
-	if err != nil || len(got) != 1 || got[0].ID != state.ID {
-		t.Fatalf("reloaded catalog: %+v, %v", got, err)
-	}
-	device, err := reloaded.RestoreState(t.Context(), "team-a", state.ID, "restored-session", Target{Device: state.Model, Runtime: "27.2"})
-	if err != nil || device.ID == source.ID || reloaded.ReusesDeviceName(device.ID) {
-		t.Fatalf("restored %+v, %v", device, err)
-	}
-	if err := x.DeleteState(t.Context(), "team-a", state.ID); err != nil {
-		t.Fatal(err)
-	}
-	if data, err := os.ReadFile(filepath.Join(f.dir, "data-"+device.ID)); string(data) != "onboarding-done" || err != nil {
-		t.Fatalf("restored data: %q, %v", data, err)
-	}
-	calls := savedCalls(t, f.dir)
-	var relevant []string
-	for _, call := range calls {
-		if strings.HasPrefix(call, "saved|") || strings.HasPrefix(call, "--phone|") || strings.HasPrefix(call, "pool|release") {
-			relevant = append(relevant, call)
-		}
-	}
-	want := []string{
-		"saved|list|--sizes|--json", "--phone|gdprobe-1|pbcopy|", "--phone|gdprobe-1|stop",
-		"saved|save|gdprobe-1|" + name, "saved|list|--sizes|--json", "--phone|gdprobe-1|start|--wait|60",
-		"--phone|gdprobe-1|wait|home|60", "pool|release|gdprobe-1|--pool|gdprobe|--reset|erase",
-		"saved|restore|" + name + "|" + device.ID, "saved|delete|" + name,
-	}
-	if !slices.Equal(relevant, want) {
-		t.Fatalf("engine calls:\n%q\nwant:\n%q", relevant, want)
+	after, _ := os.ReadDir(f.dir)
+	if len(after) != len(before) {
+		t.Fatalf("a refused save changed the engine's files: %d entries before, %d after", len(before), len(after))
 	}
 }
 

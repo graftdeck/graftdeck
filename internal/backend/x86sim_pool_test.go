@@ -914,3 +914,20 @@ func TestPoolTakeWaitsOnlyForAResettingMember(t *testing.T) {
 		t.Errorf("take_wait 0 waited %v", got)
 	}
 }
+
+// A session that asks for a device of its own (pool=false, to save a state from it) creates one and leaves the ready
+// iPhone in the pool.
+func TestX86SimNoPoolTargetLeavesThePoolAlone(t *testing.T) {
+	f := fakeX86SimPool(t)
+	ctx := WithLeaseSession(t.Context(), "own-device")
+	if state, diagnostic, _ := f.refillPool(ctx); state != "refill completed" || diagnostic != "" {
+		t.Fatalf("up: %s %s", state, diagnostic)
+	}
+	own, err := f.Create(ctx, "own-device", Target{Device: "iPhone 17 Pro", Runtime: "27.2", NoPool: true})
+	if err != nil || own.ID == "gdprobe-1" || !strings.HasPrefix(own.ID, "s") {
+		t.Fatalf("pool=false create: %+v, %v", own, err)
+	}
+	if p, err := f.PoolStatus(ctx); err != nil || p.Ready != 1 || p.Leased != 0 {
+		t.Fatalf("pool=false touched the pool: %+v, %v", p, err)
+	}
+}

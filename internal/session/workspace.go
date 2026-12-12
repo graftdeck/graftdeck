@@ -245,3 +245,6 @@ func (m *Manager) rememberInstall(s *store.Session, key string) error {
 	})
 	return err
 }
+
+// statNoPool: the session asked for a device of its own (a state is saved from one); x86sim cannot stop a pooled one.
+const statNoPool = "no_pool"
