@@ -146,13 +146,25 @@ func (a *Android) ImageBuild() string {
 func (a *Android) ImageFetchTimeout() time.Duration { return config.Dur(a.cfg.FetchTimeout) }
 
 func (a *Android) FetchImage(ctx context.Context, w io.Writer) error {
+	ctx, cancel := context.WithTimeout(ctx, a.ImageFetchTimeout())
+	defer cancel()
+	// The scrcpy server is a host file checked before every use; fetching it touches no running device. It comes first,
+	// so it also arrives while devices run (a ready spare always does: with the pool on, the image check below refused
+	// and the server was never fetched; a Windows 11 test PC, 12 Dec 2026) and on the Emulator engine.
+	if err := a.fetchScrcpyServer(ctx, w); err != nil {
+		if a.cfg.Scrcpy.Enabled == "on" {
+			return err
+		}
+		logx.For("android").Warn("could not fetch scrcpy server", "event", "android.scrcpy.fetch", "err", err.Error())
+		if w != nil {
+			_, _ = fmt.Fprintf(w, "scrcpy server unavailable (%v). Retry with %s.\n", err, androidScrcpyFetchFix)
+		}
+	}
 	if a.cfg.IsEmulator() {
 		v := emulatorVM{a}
 		return fmt.Errorf("install the Android Emulator SDK packages yourself: run %s, then %s",
 			v.licensesFix(), v.installFix("emulator", "platform-tools", a.runtime()))
 	}
-	ctx, cancel := context.WithTimeout(ctx, a.ImageFetchTimeout())
-	defer cancel()
 	unlock, err := a.lock(ctx, "engine", false)
 	if err != nil {
 		return err
@@ -164,23 +176,11 @@ func (a *Android) FetchImage(ctx context.Context, w io.Writer) error {
 	}
 	for _, g := range groups {
 		if a.owns(g.Name) {
-			return errors.New("close all Android sessions before updating the image")
+			return errors.New("close all Android sessions before updating the image (with backend.android.pool.size above 0, set it to 0 and restart Graftdeck first: a ready spare is a running device)")
 		}
 	}
 	if w != nil {
 		_, _ = fmt.Fprintf(w, "Fetching Android image %s\n", a.cfg.Build)
 	}
-	if err := a.stream(ctx, "cvd fetch", a.fetchCommand(), w); err != nil {
-		return err
-	}
-	if err := a.fetchScrcpyServer(ctx, w); err != nil {
-		if a.cfg.Scrcpy.Enabled == "on" {
-			return err
-		}
-		logx.For("android").Warn("could not fetch scrcpy server", "event", "android.scrcpy.fetch", "err", err.Error())
-		if w != nil {
-			_, _ = fmt.Fprintf(w, "scrcpy server unavailable (%v). Retry with %s.\n", err, androidScrcpyFetchFix)
-		}
-	}
-	return nil
+	return a.stream(ctx, "cvd fetch", a.fetchCommand(), w)
 }

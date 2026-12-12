@@ -528,3 +528,19 @@ func TestAndroidHealthChecksTheTapDevices(t *testing.T) {
 		}
 	}
 }
+
+// The scrcpy server is fetched even while Android devices run: a ready spare always runs, and the image check that
+// refuses to update the image under running devices used to come first, so the server never arrived.
+func TestAndroidScrcpyServerIsFetchedWhileDevicesRun(t *testing.T) {
+	a, _ := androidFixture(t)
+	a.cfg.Scrcpy.Enabled = "auto"
+	a.cfg.Scrcpy.URL = "https://127.0.0.1:1/scrcpy-server-v{version}" // nothing answers: the attempt is what counts
+	a.cfg.Scrcpy.DownloadTimeout = "2s"
+	d := startFakeAndroid(t, a, "running", "Phone")
+	defer a.Release(context.Background(), d)
+	var progress bytes.Buffer
+	err := a.FetchImage(t.Context(), &progress)
+	if err == nil || !strings.Contains(err.Error(), "close all Android sessions") || !strings.Contains(progress.String(), "Fetching scrcpy server") {
+		t.Fatalf("fetch with a running device: %v, progress %q", err, progress.String())
+	}
+}
