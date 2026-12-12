@@ -16,7 +16,7 @@ See [Requirements](#requirements) for RAM and disk space. For arm64 Linux, see [
 
 ## 2. Install
 
-In the commands below, `OWNER/graftdeck` is a placeholder because the final release repository has not been decided yet.
+In the commands below, `graftdeck/graftdeck` is a placeholder because the final release repository has not been decided yet.
 
 ### Linux
 
@@ -25,7 +25,7 @@ From a release:
 1. Download the installer:
 
 ```bash
-curl -fsSLO https://github.com/OWNER/graftdeck/releases/latest/download/install.sh
+curl -fsSLO https://github.com/graftdeck/graftdeck/releases/latest/download/install.sh
 ```
 
 2. Run the installer:
@@ -37,7 +37,7 @@ bash install.sh
 To install a specific release, pass `--repo` and `--version`:
 
 ```bash
-bash install.sh --repo OWNER/graftdeck --version vX.Y.Z
+bash install.sh --repo graftdeck/graftdeck --version vX.Y.Z
 ```
 
 To install from a local git checkout or your own build instead:
@@ -50,10 +50,10 @@ You can also pass `--url BASE` to download `BASE/graftdeck-<os>-<arch>` and veri
 
 ### Windows
 
-On x86-64 Windows 11 or Windows 10 (2004 or later), run this in PowerShell. Replace `OWNER/graftdeck` with the release repository.
+On x86-64 Windows 11 or Windows 10 (2004 or later), run this in PowerShell. Replace `graftdeck/graftdeck` with the release repository.
 
 ```powershell
-irm https://github.com/OWNER/graftdeck/releases/latest/download/install.ps1 | iex
+irm https://github.com/graftdeck/graftdeck/releases/latest/download/install.ps1 | iex
 ```
 
 If WSL2 needs to be enabled, approve the Windows elevation prompt, restart Windows, and sign in again with the same account. Setup resumes at sign-in. If WSL2 is already enabled, a standard Windows user can install over SSH too. The installer imports Ubuntu 24.04 as a dedicated distro named `Graftdeck`. Pass `-Distro NAME` to install into a distro of your choice.
@@ -79,7 +79,7 @@ A Startup entry starts the distro (and Graftdeck in it) when this Windows accoun
 **Running from a file.** Keep `install.ps1`, `install.sh`, `build-libimobiledevice.sh` and `install-android.sh` together, or use `-Repo OWNER/NAME` to get the shell scripts from a release. Pass Windows paths in quotes.
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File '.\install.ps1' -Repo OWNER/graftdeck -Xcode 'C:\path with spaces\Xcode_27.2.xip'
+powershell -ExecutionPolicy Bypass -File '.\install.ps1' -Repo graftdeck/graftdeck -Xcode 'C:\path with spaces\Xcode_27.2.xip'
 powershell -ExecutionPolicy Bypass -File '.\scripts\install.ps1' -From '.\bin\graftdeck-linux-amd64'
 ```
 

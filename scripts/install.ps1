@@ -1,5 +1,5 @@
 # Graftdeck for Windows (x86-64): install in PowerShell, or run the release's one-line bootstrap.
-#   irm https://github.com/OWNER/graftdeck/releases/latest/download/install.ps1 | iex
+#   irm https://github.com/graftdeck/graftdeck/releases/latest/download/install.ps1 | iex
 #   .\install.ps1 -Xcode 'C:\Downloads\Xcode_27.2.xip' -IOS latest
 #   .\install.ps1 -Uninstall
 param(

@@ -144,7 +144,7 @@ jobs:
   ios:
     runs-on: ubuntu-latest
     steps:
-      - uses: OWNER/graftdeck/.github/actions/graftdeck-test@YOUR_GRAFTDECK_REF
+      - uses: graftdeck/graftdeck/.github/actions/graftdeck-test@YOUR_GRAFTDECK_REF
         with:
           panel-url: ${{ vars.GRAFTDECK_URL }}
           agent-token: ${{ secrets.GRAFTDECK_AGENT_TOKEN }}
