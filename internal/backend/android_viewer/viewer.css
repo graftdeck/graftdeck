@@ -1,11 +1,16 @@
-:root { color-scheme: dark; font: 14px system-ui, sans-serif; background: #15161a; }
+:root { color-scheme: light dark; font: 14px system-ui, sans-serif; background: Canvas; color: CanvasText; }
+:root[data-theme="light"] { color-scheme: light; }
+:root[data-theme="dark"] { color-scheme: dark; }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
 body { margin: 0; height: 100dvh; display: grid; grid-template-rows: minmax(0, 1fr) auto; }
 main { position: relative; overflow: hidden; }
-/* absolute with margin auto: a canvas in a grid cell ignored max-height and overflowed (Chrome, 12 Dec 2026) */
+/* Absolute centering keeps a tall canvas inside the grid cell. */
 img, canvas { position: absolute; inset: 0; margin: auto; display: block; width: auto; height: auto; max-width: 100%; max-height: 100%; touch-action: none; user-select: none; }
-form { display: flex; justify-content: center; flex-wrap: wrap; gap: .4rem; padding: .5rem; }
-button, input { font: inherit; padding: .3rem .6rem; border: 1px solid #60616a; border-radius: 5px; }
-input { width: min(12rem, 45vw); }
-#status { margin: 0; padding-top: 30dvh; text-align: center; }
+footer { padding: .5rem; }
+form, #toolbar { display: flex; justify-content: center; align-items: center; flex-wrap: wrap; gap: .35rem; }
+button, textarea { font: inherit; min-height: 32px; padding: .25rem .6rem; border: 1px solid color-mix(in srgb, CanvasText 25%, Canvas); border-radius: 8px; }
+:focus-visible { outline: 2px solid Highlight; outline-offset: 2px; }
+textarea { width: min(12rem, 45vw); resize: vertical; }
+#status { margin: 0 0 .3rem; text-align: center; font-variant-numeric: tabular-nums; }
+@media (pointer: coarse) { button, textarea { min-height: 38px; } }

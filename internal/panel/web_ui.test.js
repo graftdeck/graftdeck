@@ -139,32 +139,51 @@ test("Android-only onboarding links to the Cuttlefish image", async () => {
   assert.doesNotMatch(el.innerHTML, /Xcode|iOS/);
 });
 
-test("the Android viewer falls back to screenshots and goes back to video", async () => {
-  const el = () => ({hidden: true, dataset: {}, addEventListener() {}, setPointerCapture() {},
-    getBoundingClientRect: () => ({left: 0, top: 0, width: 100, height: 100}), querySelectorAll: () => []});
-  const screen = el(), video = Object.assign(el(), {width: 0, height: 0, getContext: () => ({drawImage() {}})});
-  const status = el(), form = el(), text = el();
-  const calls = [], later = [], frames = [];
-  let streamOK = false;
-  const unit = [0, 0, 0, 1, 0x67, 0x42, 0xc0, 0x29, 0, 0, 0, 1, 0x68, 0xce, 0, 0, 1, 0x65, 0x88];
-  const body = chunks => ({getReader: () => ({read: async () => chunks.length ? {value: chunks.shift(), done: false} : {done: true},
-    cancel: async () => {}})});
-  const ui = {
-    location: {search: "?d=dev&t=TOKEN"}, URLSearchParams, Uint8Array, Math, JSON, Promise, Error, Number, String,
-    console: {warn() {}},
-    document: {querySelector: q => ({"#screen": screen, "#video": video, "#status": status, form, "#text": text})[q],
-      referrer: "", hidden: false},
-    parent: null, window: null, addEventListener() {},
-    performance: {now: () => 1}, AbortController, AbortSignal,
-    URL: {createObjectURL: () => "blob:x", revokeObjectURL() {}},
+const androidUnit = new Uint8Array([0, 0, 0, 1, 0x67, 0x42, 0xc0, 0x29, 0, 0, 0, 1, 0x68, 0xce, 0, 0, 1, 0x65, 0x88]);
+
+function androidViewer(fetch, hasVideo = true) {
+  const el = () => {
+    const listeners = {};
+    return {hidden: true, dataset: {}, value: "", naturalWidth: 720, naturalHeight: 1348,
+      addEventListener: (name, fn) => listeners[name] = fn,
+      fire: (name, e = {}) => listeners[name](e), setPointerCapture() {},
+      getBoundingClientRect: () => ({left: 0, top: 0, width: 100, height: 100}),
+      querySelectorAll: () => []};
+  };
+  const keys = ["Back", "Home", "AppSwitch"].map(key => Object.assign(el(), {dataset: {key}}));
+  const elements = Object.fromEntries(["#screen", "#video", "#status", "#toolbar", "#screenshot", "#rotate", "#paste", "#text", "form"].map(q => [q, el()]));
+  elements.form.querySelectorAll = () => keys;
+  const {["#video"]: video} = elements;
+  Object.assign(video, {width: 0, height: 0, getContext: () => ({drawImage() {}}),
+    toBlob: (fn, mime) => fn({type: mime})});
+  const calls = [], later = [], samples = [], downloads = [], windows = {}, root = el();
+  let clock = 0;
+  const system = {
+    location: {search: "?d=dev&t=TOKEN&theme=dark"}, URLSearchParams, Uint8Array, Math, JSON, Promise, Error, Number, String,
+    console: {warn() {}}, crypto: {getRandomValues: a => a.fill(1)},
+    document: {querySelector: q => elements[q],
+      createElement: () => ({click() { downloads.push([this.href, this.download]); }}),
+      referrer: "", hidden: false, documentElement: root, body: {dataset: {startTimeoutMs: "10000"}}},
+    parent: null, window: null, addEventListener: (e, on) => { windows[e] = on; },
+    performance: {now: () => clock}, AbortController, AbortSignal,
+    URL: {createObjectURL: data => "blob:" + (data.type || "image"), revokeObjectURL() {}},
     Image: class { decode() { return Promise.resolve(); } },
-    // the 1 s retry runs at once; the 15 s retry and the screenshot loop's next frame wait for the test; the 20 s
-    // first-picture timeout never fires
+    setInterval: fn => samples.push(fn),
+    // The screenshot loop and video first-picture deadline stay pending.
     setTimeout: (fn, ms) => {
-      if (ms === 1000) setImmediate(fn); else if (ms === 15000) later.push(fn); else if (ms === 350) frames.push(fn);
+      if (ms === 1000) setImmediate(fn);
+      if (ms === 15000) later.push(fn);
+      if (ms === 0) fn();
       return 0;
     },
     clearTimeout() {},
+    fetch: (url, opts) => {
+      const [what, query] = url.split("?");
+      calls.push({what, query: new URLSearchParams(query), event: opts?.body && JSON.parse(opts.body)});
+      return fetch(what, opts);
+    },
+  };
+  if (hasVideo) Object.assign(system, {
     VideoDecoder: class {
       constructor(o) { this.o = o; this.state = "unconfigured"; }
       static async isConfigSupported() { return {supported: true}; }
@@ -173,34 +192,119 @@ test("the Android viewer falls back to screenshots and goes back to video", asyn
       close() { this.state = "closed"; }
     },
     EncodedVideoChunk: class { constructor(o) { Object.assign(this, o); } },
-    fetch: async url => {
-      const what = url.split("?")[0];
-      calls.push(what);
-      if (what === "screen") return {ok: true, status: 200, headers: {get: () => null}, blob: async () => ({})};
-      if (!streamOK) return {ok: true, status: 200, headers: {get: () => null}, body: body([])};
-      if (calls.filter(c => c === "stream").length > 5) return new Promise(() => {}); // stop after the good one
-      const framed = new Uint8Array(4 + unit.length);
-      framed.set([0, 0, 0, unit.length]);
-      framed.set(unit, 4);
-      return {ok: true, status: 200, headers: {get: h => h === "X-Graftdeck-Screen" ? "720x1348" : null}, body: body([framed])};
-    },
-  };
-  ui.window = ui;
-  ui.parent = ui;
-  vm.runInNewContext(fs.readFileSync(`${__dirname}/../backend/android_viewer/viewer.js`, "utf8"), ui);
+  });
+  system.window = system;
+  system.parent = system;
+  vm.runInNewContext(fs.readFileSync(`${__dirname}/../backend/android_viewer/viewer.js`, "utf8"), system);
+  return {calls, elements, later, keys, downloads, windows, root,
+    advance: ms => { clock += ms; }, sample: () => samples[0]()};
+}
+
+function androidViewerResponse(mode, body, control = true) {
+  return {ok: true, status: 200, headers: {get: h => ({
+    "X-Graftdeck-Screen": "720x1348", "X-Graftdeck-Transport": mode,
+    "X-Graftdeck-Control": control ? "1" : null,
+  })[h]}, blob: async () => ({type: "image/png"}), body};
+}
+
+function androidVideoBody(keepOpen = true) {
+  const framed = new Uint8Array(4 + androidUnit.length);
+  framed.set([0, 0, 0, androidUnit.length]);
+  framed.set(androidUnit, 4);
+  // Split both the length and frame over different reads.
+  const parts = [framed.slice(0, 2), framed.slice(2, 8), framed.slice(8)];
+  return {getReader: () => ({read: async () => {
+    if (parts.length) return {value: parts.shift(), done: false};
+    if (!keepOpen) return {done: true};
+    return new Promise(() => {});
+  }})};
+}
+
+test("the Android viewer fills in with screenshots and retries video", async () => {
+  let streamOK = false;
+  const {calls, elements, later} = androidViewer(async what => {
+    if (what === "screen") return androidViewerResponse("screenshots", null, false);
+    const empty = {getReader: () => ({read: async () => ({done: true})})};
+    return androidViewerResponse("scrcpy", streamOK ? androidVideoBody() : empty);
+  });
   for (let i = 0; i < 40; i++) await flush();
-  assert.deepEqual(calls.slice(0, 3), ["stream", "stream", "stream"]);
-  assert.ok(calls.includes("screen"), "screenshots fill in after three failed streams");
-  assert.equal(screen.hidden, false);
-  assert.equal(later.length >= 1, true, "the video is tried again later");
+  assert.deepEqual(calls.slice(0, 3).map(call => call.what), ["stream", "stream", "stream"]);
+  assert.ok(calls.some(call => call.what === "screen"));
+  assert.equal(elements["#screen"].hidden, false);
+  assert.equal(elements.form.hidden, true, "watch-only screenshots never show input controls");
+  assert.equal(elements["#toolbar"].hidden, false, "watch-only links can save the frame");
+  assert.equal(later.length, 1);
   streamOK = true;
-  const before = calls.length;
   later.shift()();
   for (let i = 0; i < 40; i++) await flush();
-  assert.equal(calls[before], "stream");
-  assert.equal(video.hidden, false, "the video took over");
-  assert.equal(screen.hidden, true);
-  assert.equal(video.dataset.w, 720);
+  assert.equal(elements["#video"].hidden, false);
+  assert.equal(elements["#screen"].hidden, true);
+  assert.equal(elements["#video"].dataset.w, 720);
+});
+
+const androidPointer = (x, y, pointerId = 7, isPrimary = true) =>
+  ({button: 0, pointerId, clientX: x, clientY: y, isPrimary});
+
+test("the scrcpy viewer orders touch events, coalesces moves and exposes the toolbar", async () => {
+  const {calls, elements, keys, advance, sample, downloads, windows, root} = androidViewer(async what => {
+    return androidViewerResponse("scrcpy", what === "stream" ? androidVideoBody() : null);
+  });
+  await flush();
+  const video = elements["#video"];
+  advance(1000);
+  sample();
+  assert.equal(elements["#status"].textContent, "scrcpy · 1 fps");
+  assert.equal(root.dataset.theme, "dark");
+  assert.equal(calls[0].query.has("theme"), false);
+  assert.equal(elements.form.hidden, false);
+  video.fire("pointerdown", androidPointer(10, 5));
+  await flush();
+  assert.equal(calls.at(-1).event.action, "down", "down goes out before the finger is lifted");
+  video.fire("pointermove", androidPointer(20, 10));
+  video.fire("pointermove", androidPointer(30, 20));
+  video.fire("pointerdown", androidPointer(15, 10, 8, false));
+  video.fire("pointercancel", androidPointer(15, 10, 8, false));
+  video.fire("pointerup", androidPointer(40, 30));
+  keys[0].fire("click");
+  keys[1].fire("click");
+  keys[2].fire("click");
+  elements["#rotate"].fire("click");
+  elements["#text"].value = "İstanbul\n" + "😀".repeat(500);
+  elements["#paste"].fire("click");
+  video.fire("lostpointercapture", androidPointer(40, 30));
+  elements["#screenshot"].fire("click");
+  windows.keydown({key: "Tab", target: video, preventDefault() { assert.fail("Tab must reach toolbar controls"); }});
+  await flush();
+  const sent = calls.filter(call => call.what === "input");
+  assert.ok(sent.every(call => call.query.get("v") === calls[0].query.get("v")));
+  assert.deepEqual(sent.slice(0, 5).map(({event: e}) => [e.action, e.pointer_id, e.x, e.y]), [
+    ["down", 7, 72, 67], ["move", 7, 216, 269], ["down", 8, 108, 134],
+    ["cancel", 8, 108, 134], ["up", 7, 288, 404],
+  ]);
+  assert.deepEqual(sent.slice(5, 9).map(({event: e}) => e.key || e.type), ["Back", "Home", "AppSwitch", "rotate"]);
+  assert.equal(sent[9].event.type, "paste");
+  assert.equal(sent[9].event.text, "İstanbul\n" + "😀".repeat(500));
+  assert.equal(elements["#text"].value, "");
+  assert.deepEqual(downloads, [["blob:image/png", "android-screen.png"]]);
+});
+
+test("the screenrecord viewer sends legacy tap and swipe gestures over adb", async () => {
+  const {calls, elements, advance} = androidViewer(async what =>
+    androidViewerResponse("screenrecord", what === "stream" ? androidVideoBody() : null));
+  await flush();
+  const video = elements["#video"];
+  video.fire("pointerdown", androidPointer(10, 10));
+  advance(80);
+  video.fire("pointerup", androidPointer(10, 10));
+  video.fire("pointerdown", androidPointer(20, 20));
+  advance(600);
+  video.fire("pointerup", androidPointer(60, 50));
+  await flush();
+  assert.equal(elements["#status"].textContent, "screenrecord · 0 fps");
+  assert.deepEqual(calls.filter(call => call.what === "input").map(call => call.event), [
+    {type: "tap", x: 72, y: 134, transport: "screenrecord"},
+    {type: "swipe", x1: 144, y1: 269, x2: 432, y2: 674, duration_ms: 600, transport: "screenrecord"},
+  ]);
 });
 
 test("iOS versions name their build once", () => {

@@ -1,11 +1,13 @@
 package backend
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/binary"
+	"fmt"
 	"io"
+	"net"
 	"net/http"
-	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -170,19 +172,8 @@ func TestAndroidLiveStreamSendsPicturesAndEndsOnRevoke(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv := httptest.NewServer(NewAndroid(a.cfg, a.state, false, 4096).LiveRelay(nil))
-	defer srv.Close()
-	get := func(path string) *http.Response {
-		u, _ := url.Parse(path)
-		u.Path += "stream"
-		r, err := http.Get(srv.URL + u.String())
-		if err != nil {
-			t.Fatal(err)
-		}
-		return r
-	}
-
-	r := get(link.Path)
+	relay := NewAndroid(a.cfg, a.state, false, 4096).LiveRelay(nil)
+	r, _ := androidStreamTestGet(t, relay, link.Path)
 	body, _ := io.ReadAll(r.Body)
 	r.Body.Close()
 	if r.StatusCode != 200 || r.Header.Get("X-Graftdeck-Screen") != "720x1348" || r.Header.Get("X-Graftdeck-Control") != "" {
@@ -198,12 +189,15 @@ func TestAndroidLiveStreamSendsPicturesAndEndsOnRevoke(t *testing.T) {
 	if !strings.Contains(string(calls), "exec-out screenrecord --output-format=h264 --time-limit=180 --bit-rate=4000000 -") {
 		t.Fatalf("screenrecord call missing from %q", calls)
 	}
-	if r := get(strings.Replace(link.Path, d.ID, other.ID, 1)); r.StatusCode != 404 {
+	if r, _ := androidStreamTestGet(t, relay, strings.Replace(link.Path, d.ID, other.ID, 1)); r.StatusCode != 404 {
 		t.Fatalf("a link for one device streamed another: %d", r.StatusCode)
 	}
 
 	writeAndroidFile(t, filepath.Join(root, "stream-hold"), nil, 0o600)
-	r = get(link.Path)
+	r, conn := androidStreamTestGet(t, relay, link.Path)
+	if err := conn.SetDeadline(time.Now().Add(8 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
 	defer r.Body.Close()
 	head := make([]byte, 4)
 	if _, err := io.ReadFull(r.Body, head); err != nil {
@@ -215,10 +209,31 @@ func TestAndroidLiveStreamSendsPicturesAndEndsOnRevoke(t *testing.T) {
 	ended := make(chan error, 1)
 	go func() { _, err := io.Copy(io.Discard, r.Body); ended <- err }()
 	select {
-	case <-ended:
+	case err := <-ended:
+		if err != nil {
+			t.Fatal(err)
+		}
 	case <-time.After(8 * time.Second):
 		t.Fatal("the stream went on after its link was revoked")
 	}
+}
+
+func androidStreamTestGet(t *testing.T, handler http.Handler, path string) (*http.Response, net.Conn) {
+	t.Helper()
+	u, err := url.Parse(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u.Path += "stream"
+	conn := androidLivePipeClient(t, handler)
+	if _, err := fmt.Fprintf(conn, "GET %s HTTP/1.1\r\nHost: relay\r\n\r\n", u); err != nil {
+		t.Fatal(err)
+	}
+	r, err := http.ReadResponse(bufio.NewReader(conn), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r, conn
 }
 
 // Every end of a live stream is logged with its pictures and reason, so a stream that ends without a picture can be
@@ -238,12 +253,7 @@ func TestAndroidLiveStreamEndIsLogged(t *testing.T) {
 	writeAndroidFile(t, filepath.Join(root, "stream.h264"), joined(sps, pps, idr, slice), 0o600)
 	link, err := a.LiveLink(t.Context(), d, "session-share", time.Hour, false)
 	must(err)
-	srv := httptest.NewServer(NewAndroid(a.cfg, a.state, false, 4096).LiveRelay(nil))
-	defer srv.Close()
-	u, _ := url.Parse(link.Path)
-	u.Path += "stream"
-	r, err := http.Get(srv.URL + u.String())
-	must(err)
+	r, _ := androidStreamTestGet(t, NewAndroid(a.cfg, a.state, false, 4096).LiveRelay(nil), link.Path)
 	_, _ = io.Copy(io.Discard, r.Body)
 	r.Body.Close()
 	var line string
@@ -258,7 +268,8 @@ func TestAndroidLiveStreamEndIsLogged(t *testing.T) {
 			break
 		}
 	}
-	if !strings.Contains(line, `"pictures":2`) || !strings.Contains(line, `"reason":"screenrecord ended"`) {
+	if !strings.Contains(line, `"pictures":2`) || !strings.Contains(line, `"end":"screenrecord ended"`) ||
+		!strings.Contains(line, `"transport":"screenrecord"`) || !strings.Contains(line, `"reason":"scrcpy server file is missing"`) {
 		t.Fatalf("stream end log = %q", line)
 	}
 }

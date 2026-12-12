@@ -20,14 +20,22 @@ type androidInput struct {
 	DurationMS int    `json:"duration_ms,omitempty"`
 	Key        string `json:"key,omitempty"`
 	Text       string `json:"text,omitempty"`
+	Action     string `json:"action,omitempty"`
+	PointerID  uint64 `json:"pointer_id,omitempty"`
+	Width      int    `json:"width,omitempty"`
+	Height     int    `json:"height,omitempty"`
+	Transport  string `json:"transport,omitempty"`
 }
 
-var androidKeys = map[string]string{
-	"Enter": "KEYCODE_ENTER", "Escape": "KEYCODE_BACK", "Back": "KEYCODE_BACK",
-	"Backspace": "KEYCODE_DEL", "Delete": "KEYCODE_FORWARD_DEL", "Tab": "KEYCODE_TAB", "Home": "KEYCODE_HOME",
-	"ArrowUp": "KEYCODE_DPAD_UP", "ArrowDown": "KEYCODE_DPAD_DOWN",
-	"ArrowLeft": "KEYCODE_DPAD_LEFT", "ArrowRight": "KEYCODE_DPAD_RIGHT",
-	"AppSwitch": "KEYCODE_APP_SWITCH", "VolumeUp": "KEYCODE_VOLUME_UP", "VolumeDown": "KEYCODE_VOLUME_DOWN",
+var androidKeys = map[string]struct {
+	adb  string
+	code uint32
+}{
+	"Enter": {"KEYCODE_ENTER", 66}, "Escape": {"KEYCODE_BACK", 4}, "Back": {"KEYCODE_BACK", 4},
+	"Backspace": {"KEYCODE_DEL", 67}, "Delete": {"KEYCODE_FORWARD_DEL", 112}, "Tab": {"KEYCODE_TAB", 61}, "Home": {"KEYCODE_HOME", 3},
+	"ArrowUp": {"KEYCODE_DPAD_UP", 19}, "ArrowDown": {"KEYCODE_DPAD_DOWN", 20},
+	"ArrowLeft": {"KEYCODE_DPAD_LEFT", 21}, "ArrowRight": {"KEYCODE_DPAD_RIGHT", 22},
+	"AppSwitch": {"KEYCODE_APP_SWITCH", 187}, "VolumeUp": {"KEYCODE_VOLUME_UP", 24}, "VolumeDown": {"KEYCODE_VOLUME_DOWN", 25},
 }
 
 func (e androidInput) args() ([]string, error) {
@@ -45,8 +53,8 @@ func (e androidInput) args() ([]string, error) {
 		args, err := androidPointArgs([]string{"swipe"}, e.X1, e.Y1, e.X2, e.Y2)
 		return append(args, strconv.Itoa(d)), err
 	case "key":
-		if key := androidKeys[e.Key]; key != "" {
-			return []string{"keyevent", key}, nil
+		if key, ok := androidKeys[e.Key]; ok {
+			return []string{"keyevent", key.adb}, nil
 		}
 		code, err := strconv.Atoi(e.Key)
 		if err == nil && code > 0 && code < 1000 {
@@ -79,16 +87,7 @@ func androidPointArgs(args []string, coords ...*int) ([]string, error) {
 }
 
 func (a *Android) input(ctx context.Context, d Device, event androidInput) error {
-	args, err := event.args()
-	if err != nil {
-		return err
-	}
-	t, err := a.transport(ctx, d)
-	if err != nil {
-		return err
-	}
-	_, err = a.output(ctx, "Android input", a.inputCommand(t, args))
-	return err
+	return a.dispatchAndroidInput(ctx, d, event, "", nil, a.startScrcpy)
 }
 
 func (*Android) DeviceTools(context.Context) ([]ToolDef, error) {

@@ -5,20 +5,55 @@ const video = document.querySelector("#video");
 const status = document.querySelector("#status");
 const form = document.querySelector("form");
 const text = document.querySelector("#text");
+const toolbar = document.querySelector("#toolbar");
+const screenshot = document.querySelector("#screenshot");
 const query = new URLSearchParams(location.search);
+const theme = query.get("theme");
+if (theme === "light" || theme === "dark") document.documentElement.dataset.theme = theme;
 query.delete("theme");
-const endpoint = name => name + "?" + query;
-let frameURL, driving = false, start, pending = Promise.resolve(), surface = screen, announced = false;
-let videoLive = false, screenshots = false;
+function endpoint(name, viewer = "") {
+  const params = new URLSearchParams(query);
+  if (viewer) params.set("v", viewer);
+  return name + "?" + params;
+}
+
+let frameURL, pending = Promise.resolve(), surface = screen, announced = false;
+let transport = "", viewer = "", driving = false, revoked = false, inputError = "";
+let videoLive = false, screenshots = false, restartVideo;
+const startupWait = Number(document.body.dataset.startTimeoutMs) || 0;
+const inputTimeout = Math.max(12000, startupWait + 12000);
+let samples = 0, fps = 0, sampledAt = performance.now();
+const pointers = new Map();
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
-// The first picture on img (screenshots) or canvas (video) shows it, hides the other, and tells the panel once.
-function showing(el) {
+function updateStatus() {
+  if (transport && !revoked) status.textContent = inputError || (transport + " · " + fps + " fps");
+}
+
+setInterval(() => {
+  const now = performance.now();
+  fps = Math.round(samples * 1000 / Math.max(1, now - sampledAt));
+  samples = 0;
+  sampledAt = now;
+  updateStatus();
+}, 1000);
+
+function showing(el, mode, canDrive, id = "") {
+  if (surface !== el || viewer !== id || transport !== mode || !canDrive) pointers.clear();
+  if (transport !== mode) {
+    samples = fps = 0;
+    sampledAt = performance.now();
+  }
   surface = el;
+  transport = mode;
+  driving = canDrive;
+  viewer = id;
   screen.hidden = el !== screen;
   video.hidden = el !== video;
+  toolbar.hidden = false;
   form.hidden = !driving;
-  status.hidden = true;
+  samples++;
+  updateStatus();
   if (!announced) {
     announced = true;
     const parentOrigin = document.referrer ? new URL(document.referrer).origin : "*";
@@ -27,27 +62,30 @@ function showing(el) {
 }
 
 function expired() {
-  screen.hidden = video.hidden = form.hidden = true;
-  status.hidden = false;
+  revoked = true;
+  driving = false;
+  pointers.clear();
+  screen.hidden = video.hidden = toolbar.hidden = form.hidden = true;
   status.textContent = "This screen link expired or was revoked.";
 }
 
 // Screenshots: about one frame every two seconds on a Cuttlefish without a GPU, so only without WebCodecs.
 async function refresh() {
-  if (videoLive) { screenshots = false; return; } // the video took over
+  if (revoked) return;
+  if (videoLive) { screenshots = false; return; }
   let next;
   try {
     const r = await fetch(endpoint("screen"), {signal: AbortSignal.timeout(12000)});
     if (r.status === 404) return expired();
     if (!r.ok) throw new Error("Waiting for the Android screen…");
-    driving = r.headers.get("X-Graftdeck-Control") === "1";
+    const canDrive = r.headers.get("X-Graftdeck-Control") === "1";
     next = URL.createObjectURL(await r.blob());
     const probe = new Image();
     probe.src = next;
     await probe.decode();
-    if (videoLive) { URL.revokeObjectURL(next); screenshots = false; return; }
+    if (videoLive || revoked) { URL.revokeObjectURL(next); screenshots = false; return; }
     screen.src = next;
-    showing(screen);
+    showing(screen, "screenshots", canDrive);
     if (frameURL) URL.revokeObjectURL(frameURL);
     frameURL = next;
   } catch (err) {
@@ -74,15 +112,26 @@ function codecOf(unit) {
   return "avc1." + [1, 2, 3].map(k => unit[sps[1] + k].toString(16).padStart(2, "0")).join("");
 }
 
+function viewerID() {
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)),
+    byte => byte.toString(16).padStart(2, "0")).join("");
+}
+
 async function stream() {
   const abort = new AbortController();
-  const firstPicture = setTimeout(() => abort.abort(), 20000);
-  let decoder, shown = false, failed;
+  const firstPicture = setTimeout(() => abort.abort(), Math.max(20000, startupWait + 12000));
+  let decoder, shown = false, failed, restarting = false;
+  restartVideo = () => {
+    restarting = true;
+    abort.abort();
+  };
   try {
-    const r = await fetch(endpoint("stream"), {signal: abort.signal});
+    const id = viewerID();
+    const r = await fetch(endpoint("stream", id), {signal: abort.signal});
     if (r.status === 404) return "expired";
     if (!r.ok || !r.body) throw new Error("no stream");
-    driving = r.headers.get("X-Graftdeck-Control") === "1";
+    const canDrive = r.headers.get("X-Graftdeck-Control") === "1";
+    const mode = r.headers.get("X-Graftdeck-Transport") || "screenrecord";
     const [w, h] = (r.headers.get("X-Graftdeck-Screen") || "").split("x").map(Number);
     const ctx = video.getContext("2d");
     decoder = new VideoDecoder({
@@ -93,46 +142,66 @@ async function stream() {
         }
         ctx.drawImage(frame, 0, 0);
         frame.close();
+        if (revoked) return;
+        // scrcpy publishes the actual encoded size, including after rotation.
+        // The legacy Android input command uses the device's pixel size.
+        const swapped = w && h && ((w > h) !== (video.width > video.height));
+        video.dataset.w = mode === "scrcpy" ? video.width : (swapped ? h : w) || video.width;
+        video.dataset.h = mode === "scrcpy" ? video.height : (swapped ? w : h) || video.height;
         if (!shown) {
           shown = true;
           videoLive = true;
           clearTimeout(firstPicture);
-          video.dataset.w = w || video.width;
-          video.dataset.h = h || video.height;
-          showing(video);
+          showing(video, mode, canDrive, id);
+        } else {
+          samples++;
         }
       },
       error: err => { failed = err; abort.abort(); },
     });
     const reader = r.body.getReader();
-    let buf = new Uint8Array(0), started = false;
+    const header = new Uint8Array(4);
+    let unit, offset = 0, started = false, stamp = 0;
     for (;;) {
       const {value, done} = await reader.read();
       if (done) break;
-      const joined = new Uint8Array(buf.length + value.length);
-      joined.set(buf);
-      joined.set(value, buf.length);
-      buf = joined;
-      while (buf.length >= 4) {
-        const n = ((buf[0] << 24) | (buf[1] << 16) | (buf[2] << 8) | buf[3]) >>> 0;
-        if (n === 0 || n > 64 << 20) throw new Error("the stream is broken");
-        if (buf.length < 4 + n) break;
-        const unit = buf.slice(4, 4 + n);
-        buf = buf.slice(4 + n);
+      for (let i = 0; i < value.length;) {
+        const target = unit || header;
+        const n = Math.min(target.length - offset, value.length - i);
+        target.set(value.subarray(i, i + n), offset);
+        offset += n;
+        i += n;
+        if (offset < target.length) continue;
+        offset = 0;
+        if (!unit) {
+          const size = new DataView(header.buffer).getUint32(0);
+          if (!size || size > 64 << 20) throw new Error("the stream is broken");
+          unit = new Uint8Array(size);
+          continue;
+        }
         const key = nalTypes(unit).some(([type]) => type === 5);
         if (!started) {
-          if (!key) continue;
+          if (!key) { unit = undefined; continue; }
           const config = {codec: codecOf(unit), optimizeForLatency: true};
           if (config.codec === "" || !(await VideoDecoder.isConfigSupported(config)).supported) throw new Error("this browser cannot decode the stream");
           decoder.configure(config);
           started = true;
         }
-        decoder.decode(new EncodedVideoChunk({type: key ? "key" : "delta", timestamp: Math.round(performance.now() * 1000), data: unit}));
+        stamp = Math.max(stamp + 1, Math.round(performance.now() * 1000));
+        decoder.decode(new EncodedVideoChunk({type: key ? "key" : "delta", timestamp: stamp, data: unit}));
+        unit = undefined;
       }
     }
   } catch (err) {
+    if (restarting) return "ended";
     throw failed || err;
   } finally {
+    restartVideo = undefined;
+    if (videoLive) {
+      driving = false;
+      form.hidden = true;
+      pointers.clear();
+    }
     videoLive = false;
     clearTimeout(firstPicture);
     abort.abort();
@@ -147,7 +216,7 @@ async function stream() {
 // device booted, its first streams can fail (seen 12 Dec 2026), and giving up for good left a 0.5 fps screen.
 async function live() {
   if (!("VideoDecoder" in window && "EncodedVideoChunk" in window)) return refresh();
-  for (let failures = 0; ;) {
+  for (let failures = 0; !revoked;) {
     try {
       if (await stream() === "expired") return expired();
       failures = 0;
@@ -161,57 +230,119 @@ async function live() {
   }
 }
 
-function send(event) {
-  if (!driving) return;
-  const dispatch = async () => {
-    try {
-      const r = await fetch(endpoint("input"), {
-        method: "POST", headers: {"Content-Type": "application/json"},
-        body: JSON.stringify(event), signal: AbortSignal.timeout(12000),
-      });
-      if (!r.ok) throw new Error(await r.text());
-      status.hidden = true;
-    } catch (err) {
-      status.textContent = err.message;
-      status.hidden = false;
-    }
-  };
-  pending = pending.then(dispatch);
+async function dispatch(event, mode, id) {
+  try {
+    const r = await fetch(endpoint("input", id), {
+      method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify(mode === "screenrecord" ? {...event, transport: mode} : event),
+      signal: AbortSignal.timeout(inputTimeout),
+    });
+    if (r.status === 404) return expired();
+    if (!r.ok) throw new Error((await r.text()).trim());
+    inputError = "";
+    updateStatus();
+    return true;
+  } catch (err) {
+    inputError = err.message;
+    updateStatus();
+    return false;
+  }
 }
 
-// Device pixels: the canvas carries the device's own size (the video may be scaled), the img its natural size.
+function send(event, mode = transport, id = viewer) {
+  if (!driving) return Promise.resolve(false);
+  pending = pending.then(() => !revoked && dispatch(event, mode, id));
+  return pending;
+}
+
 function point(e) {
   const p = surface.getBoundingClientRect();
   const [w, h] = surface === video ? [Number(video.dataset.w), Number(video.dataset.h)] : [screen.naturalWidth, screen.naturalHeight];
   const coord = (x, size, pixels) => Math.min(pixels - 1, Math.max(0, Math.floor(x * pixels / size)));
-  return [coord(e.clientX - p.left, p.width, w), coord(e.clientY - p.top, p.height, h)];
+  return {x: coord(e.clientX - p.left, p.width, w), y: coord(e.clientY - p.top, p.height, h), width: w, height: h};
 }
+
+function pointer(action, e, pos) {
+  return {type: "pointer", action, pointer_id: e.pointerId, ...pos};
+}
+
 for (const el of [screen, video]) {
   el.addEventListener("pointerdown", e => {
-    if (!driving || el !== surface || !e.isPrimary || e.button !== 0 || !el.getBoundingClientRect().width) return;
-    start = {id: e.pointerId, point: point(e), time: performance.now()};
+    if (!driving || el !== surface || (!e.isPrimary && transport !== "scrcpy") || e.button !== 0 ||
+        !el.getBoundingClientRect().width) return;
+    const pos = point(e);
+    const state = {pos, time: performance.now(), mode: transport, viewer};
+    pointers.set(e.pointerId, state);
     el.setPointerCapture(e.pointerId);
+    if (state.mode === "scrcpy") send(pointer("down", e, pos), state.mode, state.viewer);
   });
-  el.addEventListener("pointerup", e => {
-    if (!start || e.pointerId !== start.id) return;
-    const [x1, y1] = start.point, [x2, y2] = point(e);
-    const duration = Math.max(1, Math.min(5000, Math.round(performance.now() - start.time)));
-    start = undefined;
-    if (Math.hypot(x2 - x1, y2 - y1) <= 8 && duration < 500) send({type: "tap", x: x1, y: y1});
-    else send({type: "swipe", x1, y1, x2, y2, duration_ms: duration});
+  el.addEventListener("pointermove", e => {
+    const state = pointers.get(e.pointerId);
+    if (!state || state.mode !== "scrcpy" || el !== surface) return;
+    state.latest = pointer("move", e, point(e));
+    if (state.queued) return;
+    state.queued = true;
+    // While a request is in flight, retain only the newest queued move.
+    // Down and up stay ordered with respect to moves.
+    pending = pending.then(() => {
+      state.queued = false;
+      if (!revoked && driving && viewer === state.viewer) return dispatch(state.latest, state.mode, state.viewer);
+    });
   });
-  el.addEventListener("pointercancel", e => { if (start?.id === e.pointerId) start = undefined; });
+  const finish = (e, action) => {
+    const state = pointers.get(e.pointerId);
+    if (!state) return;
+    pointers.delete(e.pointerId);
+    if (state.mode === "scrcpy") {
+      send(pointer(action, e, action === "cancel" ? state.pos : point(e)), state.mode, state.viewer);
+    } else if (action === "up") {
+      const {x: x1, y: y1} = state.pos, {x: x2, y: y2} = point(e);
+      const duration = Math.max(1, Math.min(5000, Math.round(performance.now() - state.time)));
+      if (Math.hypot(x2 - x1, y2 - y1) <= 8 && duration < 500) send({type: "tap", x: x1, y: y1}, state.mode, state.viewer);
+      else send({type: "swipe", x1, y1, x2, y2, duration_ms: duration}, state.mode, state.viewer);
+    }
+  };
+  el.addEventListener("pointerup", e => finish(e, "up"));
+  el.addEventListener("pointercancel", e => finish(e, "cancel"));
+  el.addEventListener("lostpointercapture", e => finish(e, "cancel"));
 }
+
+function download(url) {
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = "android-screen.png";
+  a.click();
+}
+screenshot.addEventListener("click", () => {
+  if (surface === screen) {
+    if (frameURL) download(frameURL);
+    return;
+  }
+  video.toBlob(blob => {
+    if (!blob) return;
+    const url = URL.createObjectURL(blob);
+    download(url);
+    setTimeout(() => URL.revokeObjectURL(url), 0);
+  }, "image/png");
+});
+document.querySelector("#rotate").addEventListener("click", async () => {
+  if (await send({type: "rotate"}) && transport === "screenrecord") restartVideo?.();
+});
 form.querySelectorAll("[data-key]").forEach(b => b.addEventListener("click", () => send({type: "key", key: b.dataset.key})));
+async function sendText(type) {
+  const value = text.value;
+  if (value && await send({type, text: value}) && text.value === value) text.value = "";
+}
 form.addEventListener("submit", e => {
   e.preventDefault();
-  if (text.value) send({type: "type", text: text.value});
-  text.value = "";
+  sendText("type");
 });
+document.querySelector("#paste").addEventListener("click", () => sendText("paste"));
 window.addEventListener("keydown", e => {
-  if (!driving || e.target === text || e.target.matches?.("button") || e.metaKey || e.ctrlKey || e.altKey) return;
-  if (e.key.length === 1) send({type: "type", text: e.key});
-  else if (["Enter", "Escape", "Backspace", "Delete", "Tab", "Home", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(e.key)) send({type: "key", key: e.key});
+  if (!driving || e.isComposing || e.target === text || e.target.matches?.("button") || e.metaKey || e.ctrlKey || e.altKey) return;
+  if (e.key === "Tab") return; // Let the keyboard reach the toolbar.
+  if (Array.from(e.key).length === 1) send({type: "type", text: e.key});
+  else if (["Enter", "Escape", "Backspace", "Delete", "Home", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(e.key)) send({type: "key", key: e.key});
   else return;
   e.preventDefault();
 });

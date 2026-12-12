@@ -7,18 +7,25 @@
   <link rel="stylesheet" href="viewer.css">
   <script defer src="viewer.js"></script>
 </head>
-<body>
+<body data-start-timeout-ms="SCRCPY_START_TIMEOUT_MS">
   <main>
-    <p id="status" role="status">Opening Android screen…</p>
     <img id="screen" alt="Android screen" draggable="false" hidden>
     <canvas id="video" aria-label="Android screen" hidden></canvas>
   </main>
-  <form hidden>
-    <button type="button" data-key="Back">Back</button>
-    <button type="button" data-key="Home">Home</button>
-    <button type="button" data-key="AppSwitch">Overview</button>
-    <input id="text" aria-label="Text to type" maxlength="256" autocomplete="off">
-    <button type="submit">Type</button>
-  </form>
+  <footer>
+    <p id="status">Opening Android screen…</p>
+    <div id="toolbar" hidden>
+      <form hidden>
+        <button type="button" data-key="Back">Back</button>
+        <button type="button" data-key="Home">Home</button>
+        <button type="button" data-key="AppSwitch">Recents</button>
+        <button type="button" id="rotate">Rotate</button>
+        <textarea id="text" aria-label="Text to type or paste" rows="1" autocomplete="off"></textarea>
+        <button type="submit">Type</button>
+        <button type="button" id="paste">Paste</button>
+      </form>
+      <button type="button" id="screenshot">Screenshot</button>
+    </div>
+  </footer>
 </body>
 </html>

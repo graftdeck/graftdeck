@@ -303,6 +303,12 @@ every `pool.check_every` (30s by default) and fills when the host can still keep
 default) after allocating the device. Released devices are destroyed, and the pool boots fresh ones. Before
 updating the image, set the pool size to zero, restart to drain free spares, and close Android sessions.
 
+The Android image fetch also installs and verifies the Apache-2.0 [scrcpy device server](https://github.com/Genymobile/scrcpy/tree/v5.0.1), pinned to 5.0.1.
+The default file is `<paths.home>/android/scrcpy/scrcpy-server-v5.0.1`. In `backend.android.scrcpy`, `auto` uses a
+verified file when available, `off` selects screenrecord and adb, and `on` reports a failed server download as a fetch
+error. A server startup failure uses screenrecord and adb. Set `video_bit_rate` to `0` to inherit the live bit rate.
+Paste uses the device clipboard with scrcpy and types printable ASCII through adb in fallback mode.
+
 Building an Android app from source needs an Android SDK on the engine host whose licences you accepted yourself
 (`sdkmanager --licenses`); set `backend.android.sdk_dir` to it. Graftdeck never accepts a licence.
 

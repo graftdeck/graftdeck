@@ -348,6 +348,13 @@ func (a *Android) Release(ctx context.Context, d Device) error {
 	if !a.owns(d.ID) {
 		return errors.New("invalid Android session device ID")
 	}
+	// The live screen's scrcpy server holds an adb forward and sockets into this device: end it before the device
+	// goes, also when Release is called without the panel revoking the screen's grants first (the reaper, the CLI).
+	stopCtx, stopDone := context.WithTimeout(ctx, config.Dur(a.cfg.Scrcpy.StartTimeout))
+	if err := a.stopScrcpy(stopCtx, d); err != nil {
+		logx.For("android").Warn("could not stop the live screen before release", "event", "android.scrcpy.cleanup", "device", d.ID, "err", err.Error())
+	}
+	stopDone()
 	if err := a.releaseGroup(ctx, d); err != nil {
 		return err
 	}

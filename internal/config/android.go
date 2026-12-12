@@ -13,6 +13,7 @@ const DefaultAndroidADBPort = 6520
 const DefaultAndroidBuild = "aosp-android-latest-release/aosp_cf_x86_64_only_phone-userdebug"
 
 type Android struct {
+	Scrcpy        AndroidScrcpy     `json:"scrcpy"`
 	CVD           []string          `json:"cvd"`
 	ADB           []string          `json:"adb"`
 	Shell         []string          `json:"shell"`
@@ -60,7 +61,8 @@ func (a Android) PoolModel() string {
 
 func defaultAndroid() Android {
 	return Android{
-		CVD: []string{"cvd"}, ADB: []string{"adb"}, Shell: []string{"sh", "-c"},
+		Scrcpy: defaultAndroidScrcpy(),
+		CVD:    []string{"cvd"}, ADB: []string{"adb"}, Shell: []string{"sh", "-c"},
 		ImageDir: "~/.local/share/graftdeck/android", Build: DefaultAndroidBuild,
 		Workspace: "~/.local/state/graftdeck/android", MaxInstances: 2, InstanceBase: 1,
 		BootTimeout: "10m", FetchTimeout: "2h", CPUs: 2, MemoryMB: 4096,
@@ -173,5 +175,6 @@ func (a Android) validate() []string {
 			add("live_screen_url", "must be an HTTP(S) public relay base URL")
 		}
 	}
+	a.Scrcpy.validate(add)
 	return errs
 }

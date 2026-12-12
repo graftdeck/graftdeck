@@ -6,10 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"regexp"
 	"strconv"
 	"sync"
 	"time"
+
+	"graftdeck/internal/logx"
 )
 
 // The live screen as H.264 from the device's own encoder (screenrecord): adb screencap takes about 2 s a frame on a
@@ -25,6 +28,109 @@ const androidStreamSeconds = 180
 // decode them, while the same screenrecord output, read directly, decoded with no errors (ffmpeg: 8 errors vs 0;
 // a Windows 11 test PC, 12 Dec 2026).
 const androidStreamIdle = 150 * time.Millisecond
+
+func (a *Android) relayAndroidStream(ctx context.Context, w *androidLiveWriter, r *http.Request, d Device, path string, grant androidLiveGrant, start scrcpyStart) {
+	began := time.Now()
+	requestCtx := ctx
+	transport, reason := "scrcpy", "verified server"
+	var pictures int
+	var streamErr error
+	defer func() {
+		level := logx.For("android").Info
+		end := transport + " ended"
+		if requestCtx.Err() != nil {
+			end = context.Cause(requestCtx).Error()
+		} else if streamErr != nil {
+			level, end = logx.For("android").Warn, streamErr.Error()
+		}
+		level("live stream ended", "event", "android.stream", "device", d.ID, "transport", transport,
+			"reason", reason, "end", end, "pictures", pictures, "seconds", int(time.Since(began).Seconds()))
+	}()
+	s, release, err := a.acquireScrcpy(ctx, d, start)
+	if err == nil {
+		defer release()
+	} else {
+		transport, reason = "screenrecord", err.Error()
+	}
+	if _, ok := checkAndroidLiveGrant(w, r, path, false); !ok {
+		return
+	}
+	if ctx.Err() != nil {
+		return
+	}
+	w.Header().Set("X-Graftdeck-Transport", transport)
+	var size scrcpySize
+	var frames <-chan []byte
+	if s != nil {
+		owner := ""
+		if grant.Control {
+			owner = androidPointerOwner(r)
+		}
+		var unsubscribe func()
+		frames, unsubscribe, size = s.subscribe(ctx, owner)
+		defer func() {
+			unsubscribe()
+			if errors.Is(context.Cause(ctx), errAndroidStreamGrant) || !time.Now().Before(grant.Expires) {
+				s.cancel()
+			} else if owner != "" && grant.Control {
+				s.releasePointers(owner)
+			}
+		}()
+	} else {
+		sizeCtx, done := context.WithTimeout(ctx, androidLiveAnswer)
+		size.width, size.height, streamErr = a.screenSize(sizeCtx, d)
+		done()
+		if streamErr != nil {
+			http.Error(w, "Android screen unavailable", http.StatusBadGateway)
+			return
+		}
+		ctx, done = context.WithTimeout(ctx, (androidStreamSeconds+30)*time.Second)
+		defer done()
+	}
+	// Acquisition can take several seconds, and a video reset can wait on
+	// the control socket. Recheck before exposing any screen bytes.
+	if _, ok := checkAndroidLiveGrant(w, r, path, false); !ok {
+		return
+	}
+	h := w.Header()
+	h.Set("Content-Type", "application/octet-stream")
+	h.Set("X-Graftdeck-Screen", fmt.Sprintf("%dx%d", size.width, size.height))
+	if grant.Control {
+		h.Set("X-Graftdeck-Control", "1")
+	}
+	w.WriteHeader(http.StatusOK)
+	if streamErr = w.flush(); streamErr != nil {
+		return
+	}
+	if s == nil {
+		pictures, streamErr = a.screenStream(ctx, d, w, func() { _ = w.flush() })
+		return
+	}
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-s.done:
+			streamErr = s.endErr
+			return
+		case frame, ok := <-frames:
+			if !ok {
+				streamErr = errors.New("scrcpy viewer fell behind")
+				return
+			}
+			if ctx.Err() != nil || s.ctx.Err() != nil {
+				return
+			}
+			if _, streamErr = w.Write(frame); streamErr != nil {
+				return
+			}
+			pictures++
+			if streamErr = w.flush(); streamErr != nil {
+				return
+			}
+		}
+	}
+}
 
 func (a *Android) streamCommand(transport string) string {
 	return "exec " + a.adbArgs("-t", transport, "exec-out", "screenrecord", "--output-format=h264",

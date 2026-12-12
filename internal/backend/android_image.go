@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"graftdeck/internal/config"
+	"graftdeck/internal/logx"
 )
 
 const androidSDKInstructions = "install the Android SDK command-line tools and the project's SDK platform and build-tools, accept the SDK licences yourself with sdkmanager --licenses, then set backend.android.sdk_dir (on the Android host)"
@@ -52,6 +53,13 @@ func (a *Android) checks(ctx context.Context) ([]Check, bool) {
 	probe("Cuttlefish network", `ip -o link show type tun | grep -q 'cvd-' && printf 'tap devices ready\n'`,
 		"Cuttlefish's tap devices are missing", "sudo systemctl restart cuttlefish-host-resources")
 	probe("Android image", a.imageProbe(), "could not use the configured Cuttlefish image in "+a.cfg.ImageDir, "graftdeck android-image fetch")
+	scrcpy := Check{Name: "scrcpy server", Status: "ok", Detail: a.cfg.Scrcpy.Version}
+	if a.cfg.Scrcpy.Enabled == "off" {
+		scrcpy.Status, scrcpy.Detail = "check", "Disabled in backend.android.scrcpy"
+	} else if _, err := a.verifiedScrcpyServer(); err != nil {
+		scrcpy.Status, scrcpy.Detail, scrcpy.Fix = "missing", err.Error(), androidScrcpyFetchFix
+	}
+	checks = append(checks, scrcpy)
 	pctx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
 	sdkErr := a.CheckBuildSource(pctx)
@@ -69,7 +77,7 @@ func (a *Android) Health(ctx context.Context) (map[string]string, error) {
 	var problems []error
 	for _, c := range checks {
 		facts[c.Name] = c.Detail
-		if c.Status == "missing" {
+		if c.Status == "missing" && c.Name != "scrcpy server" {
 			problems = append(problems, fmt.Errorf("%s: %s; fix: %s", c.Name, c.Detail, c.Fix))
 		}
 	}
@@ -114,5 +122,17 @@ func (a *Android) FetchImage(ctx context.Context, w io.Writer) error {
 	if w != nil {
 		_, _ = fmt.Fprintf(w, "Fetching Android image %s\n", a.cfg.Build)
 	}
-	return a.stream(ctx, "cvd fetch", a.fetchCommand(), w)
+	if err := a.stream(ctx, "cvd fetch", a.fetchCommand(), w); err != nil {
+		return err
+	}
+	if err := a.fetchScrcpyServer(ctx, w); err != nil {
+		if a.cfg.Scrcpy.Enabled == "on" {
+			return err
+		}
+		logx.For("android").Warn("could not fetch scrcpy server", "event", "android.scrcpy.fetch", "err", err.Error())
+		if w != nil {
+			_, _ = fmt.Fprintf(w, "scrcpy server unavailable (%v). Retry with %s.\n", err, androidScrcpyFetchFix)
+		}
+	}
+	return nil
 }
