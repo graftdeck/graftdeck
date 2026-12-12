@@ -8,7 +8,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -109,6 +108,7 @@ func TestAndroidRunsInstrumentedTestsOnItsVerifiedTransport(t *testing.T) {
 	d := startFakeAndroid(t, a, "instrument", "Phone")
 	const testPkg = "com.example.grafttest"
 	const component = testPkg + "/androidx.test.runner.AndroidJUnitRunner"
+	const instrument = "'am' 'instrument' '-w' '-r' "
 	original := androidWords(a.cfg.ADB...)
 	wrapper := filepath.Join(root, "adb-instrument")
 	script := `#!/bin/sh
@@ -122,8 +122,8 @@ if [ "$1" = -t ]; then
             echo "instrumentation:unrelated/Runner (target=` + testPackage + `)"
             echo "instrumentation:` + component + ` (target=` + testPackage + `)"
             exit;;
-        ` + shellQuote(androidWords("am", "instrument", "-w", "-r", component)) + `)
-            printf '%s\n' instrument >> "$CALLS"
+        ` + shellQuote(instrument) + `*)
+            printf '%s\n' "$4" >> "$CALLS"
             cat "$RAW"
             exit;;
         esac;;
@@ -150,7 +150,9 @@ exec ` + original + ` "$@"
 		!strings.Contains(log.String(), "INSTRUMENTATION_CODE: -1") {
 		t.Fatalf("test: %v, %s, log %s", err, result.JUnit, log.String())
 	}
-	if data, _ := os.ReadFile(calls); string(data) != "app.apk\ntest.apk\ninstrument\n" {
+	const installs = "app.apk\ntest.apk\n"
+	const unfiltered = installs + instrument + "'" + component + "'\n"
+	if data, _ := os.ReadFile(calls); string(data) != unfiltered {
 		t.Fatalf("unexpected install/run order: %q", data)
 	}
 	req.Component = testPkg + "/Runner;echo"
@@ -182,7 +184,59 @@ case "$2" in assembleDebug|assembleAndroidTest) ;; *) exit 9;; esac
 		t.Fatal(err)
 	}
 	data, _ := os.ReadFile(calls)
-	if got := strings.Fields(string(data)); !reflect.DeepEqual(got, []string{"app.apk", "test.apk", "instrument", "assembleDebug", "assembleAndroidTest", "app.apk", "test.apk", "instrument"}) {
+	const builds = "assembleDebug\nassembleAndroidTest\n"
+	if string(data) != unfiltered+builds+unfiltered {
 		t.Fatalf("unexpected source run: %s", data)
+	}
+
+	for _, mode := range []struct {
+		name, app, bundle, builds string
+	}{
+		{name: "prebuilt", app: "app.apk", bundle: "test.apk"},
+		{name: "source", builds: builds},
+	} {
+		t.Run(mode.name, func(t *testing.T) {
+			for _, filter := range []struct{ name, target, extra string }{
+				{"class", "com.example.LoginTest", "'-e' 'class' 'com.example.LoginTest' "},
+				{"method", "com.example.LoginTest$Nested#répond", "'-e' 'class' 'com.example.LoginTest$Nested#répond' "},
+				{"package dot", "com.example.", "'-e' 'package' 'com.example' "},
+				{"package wildcard", "com.example.*", "'-e' 'package' 'com.example' "},
+			} {
+				t.Run(filter.name, func(t *testing.T) {
+					writeAndroidFile(t, calls, nil, 0600)
+					req := req
+					req.App, req.Bundle, req.Target = mode.app, mode.bundle, filter.target
+					ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+					defer cancel()
+					if _, err := a.Test(ctx, d, req, io.Discard); err != nil {
+						t.Fatal(err)
+					}
+					got, err := os.ReadFile(calls)
+					want := mode.builds + installs + instrument + filter.extra + "'" + component + "'\n"
+					if err != nil || string(got) != want {
+						t.Fatalf("calls = %q, want %q (read error: %v)", got, want, err)
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestAndroidRejectsInvalidTestOptions(t *testing.T) {
+	a := &Android{}
+	for _, target := range []string{
+		"com.example.Test;", "com.example.Test ", "com.example.Test\n", "com.example.Test\x00",
+		".Test", "com..Test", "com.1Test", "com.example.Test#", "com.example.Test##method",
+		"com.example.Test#another.method", "com.example.Test#1method", "com.example.Test#method.*",
+		".*", "com.example..*", "com.example*", "com.*.Test",
+	} {
+		if _, err := a.Test(t.Context(), Device{}, TestRequest{Target: target}, io.Discard); err == nil ||
+			!strings.Contains(err.Error(), "invalid Android test target") {
+			t.Errorf("target %q: want invalid target error, got %v", target, err)
+		}
+	}
+	if _, err := a.Test(t.Context(), Device{}, TestRequest{Scheme: "Debug", Target: "com.example.Test"}, io.Discard); err == nil ||
+		!strings.Contains(err.Error(), "Leave scheme empty") {
+		t.Errorf("want Android scheme error, got %v", err)
 	}
 }

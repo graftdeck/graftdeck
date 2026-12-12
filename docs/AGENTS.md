@@ -129,11 +129,12 @@ organization. Viewers can list states. Android saved states are not supported ye
 ## Run tests
 
 Open a session with your project or built app/test bundle. Wait for `ready`, then call
-`session_test {session, scheme, target}` for x86sim or `session_test {session, test_bundle: "test.apk"}`
-for a prebuilt Android upload. A completed call returns passed, failed and skipped counts, duration,
-and assertion messages with source locations when available. Treat a positive `failed` count as a test
-failure. A run that gave no verdict has `error` (starting with the test log's first error lines), `errors` and
-`log_url`. The panel's **Tests** tab shows the log and result. The JUnit report is available at
+`session_test {session, scheme, target}` for x86sim, `session_test {session, target}` for Android source,
+or `session_test {session, test_bundle: "test.apk", target}` for a prebuilt Android upload.
+A completed call returns passed, failed and skipped counts, duration, and assertion messages with source
+locations when available. Treat a positive `failed` count as a test failure. A run that gave no verdict has
+`error` (starting with the test log's first error lines), `errors` and `log_url`. The panel's **Tests** tab shows
+the log and result. The JUnit report is available at
 `GET /api/sessions/{session}/test/{id}/junit.xml` using the returned run `id` and the agent token.
 
 - **iOS source** uses a shared Xcode scheme or the Swift package in the project. Set `target` to narrow
@@ -143,6 +144,9 @@ failure. A run that gave no verdict has `error` (starting with the test log's fi
   `backend.android.source_builds` permits Gradle. **Prebuilt Android** uses a zip containing both
   APKs. Name the instrumentation APK in `test_bundle` and use `app` if the upload contains multiple apps.
   Graftdeck discovers the runner targeting the app, or accepts `component` to select one.
+  Leave `scheme` empty on Android. For either workflow, use `target` to run a test class such as
+  `com.example.LoginTest`, one method such as `com.example.LoginTest#signsIn`, or a package such as
+  `com.example.` or `com.example.*`. Omit `target` to run the whole suite.
 
 ### GitHub Actions
 

@@ -18,8 +18,12 @@ import (
 )
 
 func (a *Android) Test(ctx context.Context, d Device, req TestRequest, log io.Writer) (TestOutput, error) {
-	if req.Scheme != "" || req.Target != "" {
-		return TestOutput{}, errors.New("Android tests use the debug variant; leave scheme and target empty")
+	if req.Scheme != "" {
+		return TestOutput{}, errors.New("Android tests use the debug variant. Leave scheme empty")
+	}
+	filter, err := androidTestFilter(req.Target)
+	if err != nil {
+		return TestOutput{}, err
 	}
 	app, tests := req.App, req.Bundle
 	if app == "" {
@@ -103,7 +107,9 @@ func (a *Android) Test(ctx context.Context, d Device, req TestRequest, log io.Wr
 	fmt.Fprintf(log, "Running %s\n", runners[0])
 	var raw bytes.Buffer
 	start := time.Now()
-	err = a.runCommand(ctx, "run instrumentation", a.guest(transport, "am", "instrument", "-w", "-r", runners[0]), nil, io.MultiWriter(log, &raw), req.MaxBytes)
+	args := append([]string{"instrument", "-w", "-r"}, filter...)
+	command := a.guest(transport, "am", append(args, runners[0])...)
+	err = a.runCommand(ctx, "run instrumentation", command, nil, io.MultiWriter(log, &raw), req.MaxBytes)
 	suite, parseErr := parseInstrumentation(raw.String(), time.Since(start))
 	if suite.Tests == 0 {
 		return TestOutput{}, errors.Join(err, parseErr)
@@ -113,6 +119,28 @@ func (a *Android) Test(ctx context.Context, d Device, req TestRequest, log io.Wr
 		junit = append([]byte(xml.Header), junit...)
 	}
 	return TestOutput{JUnit: junit}, errors.Join(err, parseErr, xmlErr)
+}
+
+// Java identifiers can include Unicode letters, currency symbols, and connector punctuation.
+const javaTestIdentifier = `[\pL\p{Nl}\p{Sc}\p{Pc}][\pL\p{Nl}\p{Sc}\p{Pc}\p{Nd}\p{Mc}\p{Mn}]*`
+const javaTestName = javaTestIdentifier + `(?:\.` + javaTestIdentifier + `)*`
+
+var (
+	androidTestClass   = regexp.MustCompile(`^` + javaTestName + `(?:#` + javaTestIdentifier + `)?$`)
+	androidTestPackage = regexp.MustCompile(`^` + javaTestName + `$`)
+)
+
+func androidTestFilter(target string) ([]string, error) {
+	if target == "" {
+		return nil, nil
+	}
+	if pkg, ok := strings.CutSuffix(strings.TrimSuffix(target, "*"), "."); ok && androidTestPackage.MatchString(pkg) {
+		return []string{"-e", "package", pkg}, nil
+	}
+	if androidTestClass.MatchString(target) {
+		return []string{"-e", "class", target}, nil
+	}
+	return nil, fmt.Errorf("invalid Android test target %q. Use a test class, Class#method, or a package ending in . or .*", target)
 }
 
 func (a *Android) testAPKPackage(ctx context.Context, apk string, limit int64) (string, error) {
