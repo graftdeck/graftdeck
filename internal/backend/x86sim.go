@@ -791,13 +791,16 @@ def receipt(slot, name):
 // `dev env` fails, goes to `x86sim dev build`. The .app's path is the last line, after "product: ".
 const buildX86Project = projectDerivedData + `
 import json, subprocess
-binary, project = sys.argv[1:3]
+binary, project, platform = sys.argv[1:4]
+SIMULATORS = {"ios": "iOS Simulator", "tvos": "tvOS Simulator", "watchos": "watchOS Simulator", "xros": "visionOS Simulator"}
+if platform not in SIMULATORS:
+    sys.exit("unknown platform " + platform)
 project = os.path.realpath(project)
 
 def dev_build(note=""):
     if note:
         print("== " + note, flush=True)
-    os.execvp(binary, [binary, "dev", "build", project])
+    os.execvp(binary, [binary, "dev", "build", "--platform", platform, project])
 
 # x86sim's other project kinds (xtool, Flutter, Godot, Unity, JavaScript, Rust, Bazel, Tuist, XcodeGen, Carthage,
 # .NET): their builders prepare the project first
@@ -838,7 +841,7 @@ if not scheme:
         sys.exit("the project has no scheme")
 
 dd = os.path.join(os.path.expanduser("~"), "Library/Developer/Xcode/DerivedData", derived_name(container))
-dest = "generic/platform=iOS Simulator"
+dest = "generic/platform=" + SIMULATORS[platform]
 print("== build %s (%s, the scheme's build configuration)" % (scheme, dest), flush=True)
 # What a crashed build system leaves behind (12 Dec 2026: a crash at the open-file limit left a half-written module,
 # "is not a valid module file: file too small to contain precompiled file magic", and "Build again" failed on it; a
@@ -931,7 +934,7 @@ func (x *X86Sim) RemoveProjectWorkspace(ctx context.Context, key string) error {
 // DefaultBuildScheme lets dev build select the scheme for the project it detects.
 func (x *X86Sim) DefaultBuildScheme() string { return "" }
 
-func (x *X86Sim) Build(ctx context.Context, sessionID string, _ Device, remoteDir, scheme string, w io.Writer) (BuildResult, error) {
+func (x *X86Sim) Build(ctx context.Context, sessionID string, d Device, remoteDir, scheme string, w io.Writer) (BuildResult, error) {
 	start := time.Now()
 	ws, err := x.workspaceDir(ctx)
 	if err != nil {
@@ -952,7 +955,7 @@ func (x *X86Sim) Build(ctx context.Context, sessionID string, _ Device, remoteDi
 	_, code, err := x.sh(ctx, "mkdir -p "+shellQuote(dir)+" && : > "+logWord, nil, &tail)
 	if err == nil && code == 0 {
 		// A build service can inherit the log file without holding the caller's pipe open.
-		cmd := fmt.Sprintf("%sexec python3 -u -c %s %s %s >> %s 2>&1 < /dev/null", env, shellQuote(buildX86Project), shellQuote(x.shellBin()), shellQuote(remoteDir), logWord)
+		cmd := fmt.Sprintf("%sexec python3 -u -c %s %s %s %s >> %s 2>&1 < /dev/null", env, shellQuote(buildX86Project), shellQuote(x.shellBin()), shellQuote(remoteDir), devicePlatform(d), logWord)
 		var diagnostic string
 		diagnostic, code, err = x.runBuildWithLog(ctx, cmd, logf, io.MultiWriter(w, &tail, &scan))
 		io.WriteString(&tail, diagnostic)
@@ -1214,3 +1217,18 @@ func (x *X86Sim) shellBin() string {
 }
 
 func (x *X86Sim) waitDelay() time.Duration { return 10 * time.Second }
+
+// devicePlatform is the simulator platform of a device model, as x86sim names it: builds and tests go to that
+// platform's simulator (an Apple TV session runs a tvOS build, not the iOS one).
+func devicePlatform(d Device) string {
+	switch name := d.Name; {
+	case strings.HasPrefix(name, "Apple TV"):
+		return "tvos"
+	case strings.HasPrefix(name, "Apple Watch"):
+		return "watchos"
+	case strings.HasPrefix(name, "Apple Vision"):
+		return "xros"
+	default:
+		return "ios"
+	}
+}

@@ -400,7 +400,8 @@ func (m *Manager) begin(id, name string, actor store.Actor) (*op, error) {
 		return nil, err
 	}
 	l, closeLog := m.logger(s, actor)
-	return &op{s: s, b: b, d: backend.Device{ID: s.Endpoints["device"]}, l: l, done: func() { closeLog(); unlock() }}, nil
+	// the model and runtime say which simulator platform builds and tests are for (an Apple TV runs tvOS apps)
+	return &op{s: s, b: b, d: backend.Device{ID: s.Endpoints["device"], Name: s.Device, Runtime: s.Runtime}, l: l, done: func() { closeLog(); unlock() }}, nil
 }
 
 func (m *Manager) touch(id string, fn func(*store.Session)) {

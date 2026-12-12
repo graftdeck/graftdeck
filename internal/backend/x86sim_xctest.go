@@ -60,7 +60,7 @@ func (x *X86Sim) Test(ctx context.Context, d Device, req TestRequest, log io.Wri
 	cutoff := deadline.Add(-min(x.waitDelay(), time.Until(deadline)/10))
 	limit := strconv.FormatInt(req.MaxBytes, 10)
 	command := androidWords("python3", "-c", runX86Test, report, req.Workspace,
-		strconv.FormatInt(cutoff.UnixMilli(), 10), x.shellBin(), d.ID, req.Scheme, req.Target, app, bundle) + "\nexit $?"
+		strconv.FormatInt(cutoff.UnixMilli(), 10), x.shellBin(), d.ID, req.Scheme, req.Target, app, bundle, devicePlatform(d)) + "\nexit $?"
 	_, code, runErr := x.sh(control, command, nil, log)
 	if control.Err() != nil {
 		runErr = control.Err()
@@ -116,7 +116,7 @@ func (x *X86Sim) Test(ctx context.Context, d Device, req TestRequest, log io.Wri
 // for parallel testing, since a session owns just one simulator.
 const runX86Test = projectDerivedData + `
 import json, shutil, signal, subprocess, time
-out, project, deadline, binary, phone, scheme, target, app, bundle = sys.argv[1:]
+out, project, deadline, binary, phone, scheme, target, app, bundle, platform = sys.argv[1:]
 deadline = int(deadline) / 1000
 binary = shutil.which(binary)
 if not binary:
@@ -149,7 +149,8 @@ else:
     names = sorted(os.listdir("."))
     containers = [n for n in names if n.endswith(".xcworkspace") and os.path.isfile(os.path.join(n, "contents.xcworkspacedata"))]
     containers += [n for n in names if n.endswith(".xcodeproj") and os.path.isdir(n)]
-    args = [binary, "tool", "xcodebuild", "test", "-destination", "platform=iOS Simulator,name=" + phone,
+    simulator = {"ios": "iOS Simulator", "tvos": "tvOS Simulator", "watchos": "watchOS Simulator", "xros": "visionOS Simulator"}[platform]
+    args = [binary, "tool", "xcodebuild", "test", "-destination", "platform=" + simulator + ",name=" + phone,
             "-parallel-testing-enabled", "NO", "-resultBundlePath", os.path.join(out, "result.xcresult")]
     if containers:
         dd = os.path.join(os.path.expanduser("~"), "Library/Developer/Xcode/DerivedData", derived_name(os.path.join(project, containers[0])))

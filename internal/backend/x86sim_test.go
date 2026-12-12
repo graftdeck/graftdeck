@@ -799,3 +799,47 @@ func TestX86SimToolchainChecksBuildTools(t *testing.T) {
 		t.Fatalf("everything installed: %v", got)
 	}
 }
+
+// An Apple TV, Watch or Vision Pro session builds for its own simulator platform; every other model is iOS.
+func TestX86SimBuildsForTheDevicesPlatform(t *testing.T) {
+	for name, want := range map[string]string{"Apple TV 4K (3rd generation)": "tvos", "Apple Watch Series 12 (46mm)": "watchos",
+		"Apple Vision Pro": "xros", "iPad Pro 11-inch (M5)": "ios", "iPhone 17 Pro": "ios", "": "ios"} {
+		if got := devicePlatform(Device{Name: name}); got != want {
+			t.Errorf("devicePlatform(%q) = %q, want %q", name, got, want)
+		}
+	}
+	home, ws := t.TempDir(), t.TempDir()
+	calls := filepath.Join(t.TempDir(), "calls")
+	fake := filepath.Join(t.TempDir(), "x86sim")
+	script := `#!/bin/bash
+echo "$*" >> ` + shellQuote(calls) + `
+case "$1 $2" in
+"dev env") echo "export GD_DEV_ENV=1";;
+"dev build") [ "$3 $4" = "--platform tvos" ] || exit 9; echo "== build $XCODE_SCHEME (generic/platform=tvOS Simulator, Debug)"; echo "product: $APP";;
+"tool xcodebuild") [ "$8" = "generic/platform=tvOS Simulator" ] || { echo "destination $8"; exit 6; }; echo "product: $APP";;
+esac
+`
+	if err := os.WriteFile(fake, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	project := filepath.Join(ws, "s1", "src")
+	if err := os.MkdirAll(filepath.Join(project, "TV.xcodeproj"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	project, _ = filepath.EvalSymlinks(project)
+	app := filepath.Join(ws, "s1", "TV.app")
+	writeAndroidFile(t, filepath.Join(app, "Info.plist"), []byte("<plist><dict><key>CFBundleIdentifier</key><string>dev.tv</string></dict></plist>"), 0o600)
+	x := NewX86Sim(nil, []string{"env", "HOME=" + home, "APP=" + app, "bash", "-c"}, ws, time.Minute)
+	x.ShellBin = fake
+	tv := Device{ID: "d", Name: "Apple TV 4K (3rd generation)"}
+	for _, kind := range []string{"Xcode project", "XcodeGen project"} {
+		if kind == "XcodeGen project" {
+			writeAndroidFile(t, filepath.Join(project, "project.yml"), []byte("targets:\n"), 0o600)
+		}
+		var log strings.Builder
+		if res, err := x.Build(t.Context(), "s1", tv, project, "TV", &log); err != nil || res.BundleID != "dev.tv" {
+			got, _ := os.ReadFile(calls)
+			t.Fatalf("%s for an Apple TV: %+v, %v\n%s\n%s", kind, res, err, log.String(), got)
+		}
+	}
+}
