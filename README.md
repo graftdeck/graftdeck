@@ -17,6 +17,11 @@
 
 </div>
 
+> [!WARNING]
+> **Experimental.** Graftdeck is in early development. Expect rough edges and breaking changes between releases, and
+> do not rely on it for production work yet. It has been run end to end on a small number of hosts; bug reports and
+> feedback are very welcome.
+
 Graftdeck is a self-hosted layer over x86sim and Android Cuttlefish. Its browser panel and MCP server give teammates and agents a shared way to open devices, build and test apps, and control the same live screen.
 
 <img src="docs/screens/device-ios.png" alt="Graftdeck showing a live iPhone running the HelloWorld sample beside the session activity timeline" width="100%">
@@ -173,7 +178,8 @@ Bring your own Xcode and review the terms that apply to your host. The operator 
 
 ## Status and known limitations
 
-- **Pre-release.** Install from a checkout. End-to-end Windows validation covered one Windows 11 WSL2 host. On that host, Codex CLI opened sessions, read the screen as text, and tapped elements by reference on both platforms.
+- **Experimental, before 1.0.** Settings, the panel API and the MCP tools may change between releases; the
+  [changelog](CHANGELOG.md) says what changed. End-to-end Windows validation covered one Windows 11 WSL2 host. On that host, Codex CLI opened sessions, read the screen as text, and tapped elements by reference on both platforms.
 - **Android Emulator.** Automated tests use fake SDK tools. A run with a real SDK is pending.
 - **Engine switch and removal.** Covered by automated tests; a first run on a real host is pending.
 - **Device isolation testing.** Real-host verification that an already-open iOS stream loses access before the next session is pending.

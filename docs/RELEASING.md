@@ -11,7 +11,8 @@ Graftdeck uses [Semantic Versioning](https://semver.org): `vMAJOR.MINOR.PATCH`.
 - **MINOR** (`v0.10.0`): new features; existing settings, API, MCP tools and stored data keep working.
 - **MAJOR** (`v1.0.0`, later `v2.0.0`): breaking changes. Before 1.0 a MINOR may break; the notes say how to move on.
 - **Pre-release** (`v0.10.0-rc.1`): a release candidate for testing. GitHub marks it as a pre-release, `install.sh`
-  and `install.ps1` without `--version` skip it, and it needs no changelog section.
+  and `install.ps1` without `--version` skip it. Without a changelog section of its own, its notes are the
+  `## [Unreleased]` section it is a candidate for.
 
 What counts as breaking: a removed or renamed setting, API field, MCP tool or tool argument; a changed default that
 changes what existing installations do; stored data a downgrade or upgrade cannot read. Pull requests with such

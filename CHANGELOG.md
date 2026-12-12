@@ -24,4 +24,11 @@ request. [docs/RELEASING.md](docs/RELEASING.md) explains how this file is used.
 
 - MCP rejects invalid recording and power actions and config updates without text before changing the device or configuration.
 
+### Security
+
+- OAuth: a registered loopback callback matches a requested one only when they differ in the port.
+- OAuth client metadata is fetched from public addresses only; NAT64, 6to4, Teredo and other non-public IPv6 ranges
+  are refused as well.
+- Builds use Go 1.27.5 or newer (GO-2026-7052 in net/http's HTTP/2).
+
 [Unreleased]: https://github.com/graftdeck/graftdeck/commits/main

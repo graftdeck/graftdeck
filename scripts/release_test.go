@@ -75,8 +75,15 @@ func TestReleaseNotesComeFromTheVersionsChangelogSection(t *testing.T) {
 	if _, err := notes("v1.3.0"); err == nil {
 		t.Fatal("a stable version without a CHANGELOG section was released with empty notes")
 	}
-	if got, err := notes("v1.3.0-rc.1"); err != nil || got != "" {
-		t.Fatalf("a pre-release without a section: %q, %v", got, err)
+	if got, err := notes("v1.3.0-rc.1"); err != nil || got != "Release candidate. Changes since the last release, from CHANGELOG.md:\n\n- Not released yet.\n" {
+		t.Fatalf("a pre-release without a section takes the Unreleased notes: %q, %v", got, err)
+	}
+	empty := filepath.Join(t.TempDir(), "CHANGELOG.md")
+	if err := os.WriteFile(empty, []byte("# Changelog\n\n## [Unreleased]\n\n## [1.2.0] - 2027-01-10\n\n- Old.\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("bash", "release-notes.sh", "v1.3.0-rc.1", empty).Output(); err != nil || len(out) != 0 {
+		t.Fatalf("a pre-release with an empty Unreleased section: %q, %v", out, err)
 	}
 	if _, err := notes("1.2.0;rm"); err == nil {
 		t.Fatal("a version with shell characters was accepted")
