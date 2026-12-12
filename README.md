@@ -151,7 +151,7 @@ Bring your own Xcode and review the terms that apply to your host. The operator 
 - **Pre-release.** Install from a checkout. End-to-end Windows validation covered one Windows 11 WSL2 host. On that host, Codex CLI opened sessions, read the screen as text, and tapped elements by reference on both platforms.
 - **Android Emulator.** Automated tests use fake SDK tools. A run with a real SDK is pending.
 - **Device isolation testing.** Real-host verification that an already-open iOS stream loses access before the next session is pending.
-- **Saved device states.** Covered by automated tests; a run on a real host is in progress.
+- **Saved device states.** Verified on the WSL2 host (save 109 s with a 1.5 GB copy; a session from the state 146 s with the app installed). Opening from a state is a cold boot; one earlier save failed for a reason the logs did not yet capture.
 - **Experimental hosts.** xnulinux and x86sim on arm64 through FEX are experimental.
 - **Ubuntu 26.04.** The installation guide records a toolchain blocker for x86sim source builds. [Build prerequisites](docs/INSTALL.md#building-from-source-on-ubuntu-2404)
 
