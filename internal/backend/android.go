@@ -280,7 +280,7 @@ func (a *Android) Boot(ctx context.Context, d Device) error {
 }
 
 // androidAwake keeps a test device usable from the panel: no lock screen (a still device locked itself and a swipe
-// through the live screen did not open it; win-desk, 12 Dec 2026), the screen always on, and awake now.
+// through the live screen did not open it; a Windows 11 test PC, 12 Dec 2026), the screen always on, and awake now.
 const androidAwake = "locksettings set-disabled true; svc power stayon true; " +
 	"settings put system screen_off_timeout 2147483647; input keyevent KEYCODE_WAKEUP; wm dismiss-keyguard"
 
@@ -316,7 +316,7 @@ func (a *Android) Release(ctx context.Context, d Device) error {
 			// CVD stop requires an active instance.
 		default:
 			// an unreachable device (its launcher gone, e.g. killed with the service that started it) takes cvd stop
-			// longer than 25 s to give up on and clean up (win-desk, 12 Dec 2026), so it gets most of the budget
+			// longer than 25 s to give up on and clean up (a Windows 11 test PC, 12 Dec 2026), so it gets most of the budget
 			limit := 25 * time.Second
 			if strings.EqualFold(g.Instances[0].Status, "unreachable") {
 				limit = 90 * time.Second

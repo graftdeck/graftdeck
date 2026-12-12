@@ -42,7 +42,7 @@ func (a *Android) checks(ctx context.Context) ([]Check, bool) {
 	probe("adb", a.adbArgs("version"), "adb version command failed", helper)
 	probe("/dev/kvm", `[ -c /dev/kvm ] && ( : <> /dev/kvm ) && printf 'read/write access\n'`,
 		"/dev/kvm is missing or cannot be opened read/write",
-		// a running service keeps the groups it started with: seen on win-desk (12 Dec 2026) until its user manager
+		// a running service keeps the groups it started with: seen on a Windows 11 test PC (12 Dec 2026) until its user manager
 		// was restarted
 		`sudo modprobe kvm_amd || sudo modprobe kvm_intel; sudo usermod -aG kvm,cvdnetwork,render "$(id -un)" && `+
 			`sudo systemctl restart "user@$(id -u)" (or restart WSL with wsl --shutdown) so the service gets the groups`)

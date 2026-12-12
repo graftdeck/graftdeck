@@ -118,7 +118,7 @@ if ($Distro -match '^(CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9])(\.|$)') { throw "Choose
 $localData = Join-Path $env:LOCALAPPDATA 'graftdeck'
 $state = Join-Path $localData "install\$Distro"
 $target = Join-Path $localData "wsl\$Distro"
-# Over SSH Windows gives no shell folders (GetFolderPath('Startup') was empty on win-desk, 12 Dec 2026): use the
+# Over SSH Windows gives no shell folders (GetFolderPath('Startup') was empty on a Windows 11 test PC, 12 Dec 2026): use the
 # folder's fixed place under the roaming profile then.
 $startupDir = [Environment]::GetFolderPath('Startup')
 if (-not $startupDir) { $startupDir = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Startup' }
@@ -431,7 +431,7 @@ try {
       Say 'Installing Android (Cuttlefish and adb from Google''s apt repository).'
       $helper = StageScript 'install-android.sh'
       Require (Wsl @('timeout', '--kill-after=15s', '1800s', 'bash', $helper, $user) -Root -Live) 'Installing Android' | Out-Null
-      # a running user manager keeps the groups it started with, and the service gets them from it (seen on win-desk,
+      # a running user manager keeps the groups it started with, and the service gets them from it (seen on a Windows 11 test PC,
       # 12 Dec 2026: /dev/kvm denied to the service until user@UID restarted)
       $fresh = Wsl @('sh', '-c', 'pid=$(systemctl show -p MainPID --value user@$1.service) && kvm=$(getent group kvm | cut -d: -f3) && grep ^Groups: /proc/$pid/status | grep -qw $kvm', 'sh', $uid) -Root
       if ($fresh.Code -ne 0) {
@@ -515,7 +515,7 @@ try {
   try {
     $used = @{}
     # This install's own x86sim serve outlives the stopped service and keeps its port: that port stays this
-    # install's (a re-run on win-desk, 12 Dec 2026, moved it to the next port, which nothing then opened)
+    # install's (a re-run on a Windows 11 test PC, 12 Dec 2026, moved it to the next port, which nothing then opened)
     $ownServe = 0
     if ($existing -and "$($existing.backend.x86sim.serve.listen)" -match ':([0-9]+)$') { $ownServe = [int]$Matches[1] }
     $keep = @{}
@@ -621,7 +621,7 @@ try {
         $appleParts = $true
         $xcodeResult = 'Xcode simulator components and the source-build SDK are ready.'
         # Xcode projects build with Swift Build, project.yml projects need XcodeGen first: without them x86sim's build
-        # stops with "Swift Build is not installed" or "XcodeGen is not installed" (win-desk, 12 Dec 2026: 4 s and 109 s)
+        # stops with "Swift Build is not installed" or "XcodeGen is not installed" (a Windows 11 test PC, 12 Dec 2026: 4 s and 109 s)
         foreach ($tool in @('swiftbuild', 'xcodegen')) {
           Say "Setting up $tool for source builds."
           $r = UserWsl ($limit + $engine + @('dev', 'setup', $tool)) -Live -Log (Join-Path $state "xcode-$tool.log")
@@ -653,7 +653,7 @@ try {
   }
 
   Step 6 'Download an iOS runtime and the Android image'
-  # Follows a panel job until it ends, printing its newest log line. A busy WSL can drop one call (seen on win-desk
+  # Follows a panel job until it ends, printing its newest log line. A busy WSL can drop one call (seen on a Windows 11 test PC
   # while the iOS runtime unpacked, 12 Dec 2026: Wsl/Service/WSAETIMEDOUT); the job goes on in the panel, so only
   # several misses in a row end the wait.
   function Wait-PanelJob([string]$id, [string]$what, [string]$where, [string]$doneText) {

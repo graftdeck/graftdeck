@@ -184,7 +184,7 @@ fi
 say "installing $BIN"
 run mkdir -p "$PREFIX" "$HOME_DIR"
 # through a temporary name: install(1) removes the old file first, and a copy that then failed left no graftdeck
-# at all, so the next run could not read its own settings (win-desk, 12 Dec 2026)
+# at all, so the next run could not read its own settings (a Windows 11 test PC, 12 Dec 2026)
 run install -m 0755 "$SRC" "$BIN.part"
 run mv -f "$BIN.part" "$BIN"
 case ":$PATH:" in *":$PREFIX:"*) ;; *) warn "$PREFIX is not on PATH; add it to your shell profile" ;; esac

@@ -115,7 +115,7 @@ func (x *X86Sim) InstallXcode(ctx context.Context, xip string, w io.Writer) erro
 		return err
 	}
 	// Xcode projects build with Swift Build and project.yml projects need XcodeGen first; without them a source build
-	// stops with "Swift Build is not installed" / "XcodeGen is not installed" (win-desk, 12 Dec 2026)
+	// stops with "Swift Build is not installed" / "XcodeGen is not installed" (a Windows 11 test PC, 12 Dec 2026)
 	for _, tool := range xcodeBuildTools {
 		fmt.Fprintf(w, "setting up %s for source builds (x86sim dev setup %s)…\n", tool, tool)
 		if _, err := x.sim(ctx, w, "dev", "setup", tool); err != nil {

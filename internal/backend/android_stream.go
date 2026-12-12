@@ -13,7 +13,7 @@ import (
 )
 
 // The live screen as H.264 from the device's own encoder (screenrecord): adb screencap takes about 2 s a frame on a
-// Cuttlefish phone without a GPU (720x1348, measured on win-desk, 12 Dec 2026), screenrecord sends a frame for every
+// Cuttlefish phone without a GPU (720x1348, measured on a Windows 11 test PC under WSL2, 12 Dec 2026), screenrecord sends a frame for every
 // change. The viewer decodes it with the browser's WebCodecs and falls back to screenshots without them.
 
 // androidStreamSeconds is screenrecord's own longest recording; the viewer opens the next stream when one ends.

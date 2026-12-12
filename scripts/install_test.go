@@ -483,7 +483,7 @@ func TestInstallerNamesMissingPackages(t *testing.T) {
 }
 
 // A copy of the binary that fails keeps the installed one: install(1) removes its destination first, and an
-// interrupted run on win-desk (12 Dec 2026) left no graftdeck, so the next run could not read its own settings.
+// interrupted run on a Windows 11 test PC (12 Dec 2026) left no graftdeck, so the next run could not read its own settings.
 func TestInstallerKeepsTheOldBinaryWhenTheCopyFails(t *testing.T) {
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "bin")
