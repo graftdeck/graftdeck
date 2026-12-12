@@ -668,3 +668,35 @@ func TestFrameRenewalAndRetirement(t *testing.T) {
 		}
 	}
 }
+
+// The same account signed in on two browsers (a Windows and a macOS one) watches one device in both: a fresh screen
+// in one browser revokes only that browser's links, never the other's (they shared one label and kept reconnecting).
+func TestSameAccountInTwoBrowsersWatchesWithoutCuttingTheOtherOff(t *testing.T) {
+	f := fixture(t)
+	f.DeviceViewerPath = "/viewer"
+	f.DevicePublicURL = "https://relay.test/devices"
+	user, firstBrowser := f.member(t, identity.Viewer)
+	secondBrowser, err := f.Identity.StartSession(user.ID, f.org, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	v := &recordingViewer{liveFake: liveFake{link: "/?t=a%2Bb&phone=d"}}
+	f.Manager.Backends["fake"] = v
+	x, err := f.Manager.Up(t.Context(), store.Actor{Org: f.org}, "fake", backend.Target{}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := "/api/sessions/" + x.ID + "/live"
+	for _, cred := range []string{firstBrowser, secondBrowser} {
+		if w := f.call("POST", path, cred, ""); w.Code != 200 {
+			t.Fatal(w.Code, w.Body.String())
+		}
+	}
+	if len(v.issued) != 2 || len(v.revoked) != 2 {
+		t.Fatalf("issued %v revoked %v", v.issued, v.revoked)
+	}
+	// the second browser's fresh open revoked its own labels only, not the first browser's link
+	if strings.HasPrefix(v.issued[0], v.revoked[1]) || !strings.HasPrefix(v.issued[1], v.revoked[1]) {
+		t.Fatalf("the second browser revoked the first one's screen: issued %v revoked %v", v.issued, v.revoked)
+	}
+}

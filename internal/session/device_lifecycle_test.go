@@ -164,3 +164,41 @@ func TestPanelFrameRenewalRetiresOnlyThePreviousFrame(t *testing.T) {
 		t.Fatalf("closed session opened a frame: %v", err)
 	}
 }
+
+// The same account watching one device from two browsers keeps both screens: opening or renewing in one browser
+// revokes only that browser's links, and revoking the account (removed from the team) ends them all.
+func TestSameAccountInTwoBrowsersKeepsBothLiveScreens(t *testing.T) {
+	b := &viewerLinksBackend{active: make(map[string]viewerLink)}
+	m := newTestManager(t, b)
+	m.LinkTTL, m.ControlTTL = time.Hour, time.Minute
+	s := up(t, m)
+	actor := store.Actor{Name: "Okan"}
+	windows, mac := ViewerIn("user:u1", "cookie-windows"), ViewerIn("user:u1", "cookie-mac")
+	first, err := m.PanelFrame(t.Context(), actor, s.ID, windows, true, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := m.PanelFrame(t.Context(), actor, s.ID, mac, true, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := b.active[first.Path]; !ok {
+		t.Fatalf("opening the screen in a second browser revoked the first: %+v", b.active)
+	}
+	// reopening in the first browser replaces only its own link
+	again, err := m.PanelFrame(t.Context(), actor, s.ID, windows, true, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := b.active[second.Path]; !ok || len(b.active) != 2 || b.active[again.Path].Path == "" {
+		t.Fatalf("a fresh screen in one browser touched the other: %+v", b.active)
+	}
+	// another account and a bearer caller without a browser keep their own labels too
+	other, _ := m.PanelFrame(t.Context(), actor, s.ID, "user:u2", true, "")
+	if err := m.RevokeViewer(t.Context(), "user:u1", func(string) bool { return true }); err != nil {
+		t.Fatal(err)
+	}
+	if len(b.active) != 1 || b.active[other.Path].Path == "" {
+		t.Fatalf("revoking the account must end both of its browsers and nobody else's: %+v", b.active)
+	}
+}

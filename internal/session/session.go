@@ -968,10 +968,27 @@ func (m *Manager) liveLink(ctx context.Context, actor store.Actor, id, who, suff
 
 func linkLabel(id string) string { return "graftdeck-" + id }
 
-// viewerKey is a short, stable, non-reversible name for a viewer in a link label.
+// ViewerIn names one place a principal watches from, such as one browser sign-in. The same account in two
+// browsers then gets two sets of live-link labels, so opening the screen in one does not revoke the other's (they
+// shared one label and kept reconnecting each other; a Windows and a macOS browser, 12 Dec 2026).
+func ViewerIn(subject, place string) string {
+	if place == "" {
+		return subject
+	}
+	return subject + "\x00" + place
+}
+
+// viewerKey is a short, stable, non-reversible name for a viewer in a link label: the principal, then the place it
+// watches from. RevokeViewer passes the principal alone, and its key is a prefix of every place's.
 func viewerKey(who string) string {
-	h := sha256.Sum256([]byte(who))
-	return hex.EncodeToString(h[:4])
+	subject, place, _ := strings.Cut(who, "\x00")
+	h := sha256.Sum256([]byte(subject))
+	key := hex.EncodeToString(h[:4])
+	if place != "" {
+		p := sha256.Sum256([]byte(place))
+		key += "-" + hex.EncodeToString(p[:4])
+	}
+	return key
 }
 
 // RecordStart starts a screen recording; RecordStop saves it into the session's recordings folder.

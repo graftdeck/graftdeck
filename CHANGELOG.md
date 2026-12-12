@@ -31,6 +31,8 @@ with guidance. Graftdeck is experimental: settings, the panel API and the MCP to
 
 ### Fixed
 
+- **The same account can watch a device from two browsers.** Each browser sign-in gets its own live-screen links;
+  before, opening the screen in one browser revoked the other's and both kept reconnecting.
 - **MCP actions are checked before they act.** `session_record` and `device_power` accept only `start` and `stop`
   (a typo no longer stops a recording or a device), and `config_set` refuses a missing or empty text instead of
   emptying the configuration.

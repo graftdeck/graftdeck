@@ -396,13 +396,18 @@ func (s *Server) live(w http.ResponseWriter, r *http.Request) {
 	control := !share && p.CanSession(s.sessionOrg(x.Org), x.Owner, true)
 	query := r.URL.Query()
 	renew, retire := query.Get("renew"), query.Get("retire")
+	// one set of links per browser sign-in: the same account watching in two browsers does not cut the other off
+	viewer := p.Subject()
+	if c, err := r.Cookie(s.cookieFor(r)); err == nil && c.Value != "" {
+		viewer = session.ViewerIn(viewer, c.Value)
+	}
 	if renew != "" && renew != "a" && renew != "b" || retire != "" && retire != "a" && retire != "b" ||
 		share && (renew != "" || retire != "") || renew != "" && retire != "" {
 		badRequest(w, "invalid live frame request")
 		return
 	}
 	if retire != "" {
-		if err := s.Manager.RetireFrame(ctx, x.ID, p.Subject(), retire); err != nil {
+		if err := s.Manager.RetireFrame(ctx, x.ID, viewer, retire); err != nil {
 			fail(w, err)
 			return
 		}
@@ -411,9 +416,9 @@ func (s *Server) live(w http.ResponseWriter, r *http.Request) {
 	}
 	var l backend.LiveLink
 	if renew != "" {
-		l, err = s.Manager.PanelFrame(ctx, actor(r), x.ID, p.Subject(), control, renew)
+		l, err = s.Manager.PanelFrame(ctx, actor(r), x.ID, viewer, control, renew)
 	} else {
-		l, err = s.Manager.PanelLink(ctx, actor(r), x.ID, p.Subject(), control, share)
+		l, err = s.Manager.PanelLink(ctx, actor(r), x.ID, viewer, control, share)
 	}
 	if err != nil {
 		fail(w, err)
