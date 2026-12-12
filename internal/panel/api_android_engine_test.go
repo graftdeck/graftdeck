@@ -28,6 +28,8 @@ func TestAndroidPanelUploadOpenLiveAndFetch(t *testing.T) {
 	cvd, _ := filepath.Abs("../backend/testdata/android/cvd.sh")
 	adb, _ := filepath.Abs("../backend/testdata/android/adb.sh")
 	a.CVD, a.ADB = []string{"sh", cvd, root}, []string{"sh", adb, root}
+	// no network in a unit test: the image fetch now fetches the scrcpy server first (backend tests cover it)
+	a.Scrcpy.Enabled = "off"
 	f.Manager.Backends["android"] = backend.NewAndroid(a, filepath.Join(root, "local"), false, 4096)
 	f.DevicePublicURL = ""
 	f.h = f.Handler()
