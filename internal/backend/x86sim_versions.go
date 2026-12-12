@@ -111,8 +111,22 @@ func (x *X86Sim) InstallXcode(ctx context.Context, xip string, w io.Writer) erro
 	fmt.Fprintln(w, "building the SDK from it (x86sim dev setup sdk --xip)…")
 	_, err = x.sim(ctx, w, "dev", "setup", "sdk", "--xip", dst)
 	_, _, _ = x.sh(context.WithoutCancel(ctx), "rm -f "+shellQuote(dst), nil, io.Discard)
-	return err
+	if err != nil {
+		return err
+	}
+	// Xcode projects build with Swift Build and project.yml projects need XcodeGen first; without them a source build
+	// stops with "Swift Build is not installed" / "XcodeGen is not installed" (win-desk, 12 Dec 2026)
+	for _, tool := range xcodeBuildTools {
+		fmt.Fprintf(w, "setting up %s for source builds (x86sim dev setup %s)…\n", tool, tool)
+		if _, err := x.sim(ctx, w, "dev", "setup", tool); err != nil {
+			return fmt.Errorf("the SDK is ready but %s is not: %w", tool, err)
+		}
+	}
+	return nil
 }
+
+// xcodeBuildTools are the x86sim build tools set up with Xcode, in order.
+var xcodeBuildTools = []string{"swiftbuild", "xcodegen"}
 
 // AccountStatus is `x86sim account status`; it exits 1 when nobody is signed in, which is a state, not a failure.
 func (x *X86Sim) AccountStatus(ctx context.Context) (string, error) {
