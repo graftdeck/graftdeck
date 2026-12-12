@@ -19,9 +19,12 @@ import (
 // androidStreamSeconds is screenrecord's own longest recording; the viewer opens the next stream when one ends.
 const androidStreamSeconds = 180
 
-// androidStreamIdle is how long a picture may wait for more of itself: screenrecord writes each encoded picture at
-// once, so a quiet pipe means it is whole and can be shown before the next change on the screen.
-const androidStreamIdle = 15 * time.Millisecond
+// androidStreamIdle is how long the last picture may wait for more of itself before it is sent anyway (a picture is
+// sent at once when the next one begins; only the last of a burst waits). screenrecord writes each picture at once,
+// but under load its pieces arrive apart: at 15 ms, pictures right after a boot were cut and the browser could not
+// decode them, while the same screenrecord output, read directly, decoded with no errors (ffmpeg: 8 errors vs 0;
+// a Windows 11 test PC, 12 Dec 2026).
+const androidStreamIdle = 150 * time.Millisecond
 
 func (a *Android) streamCommand(transport string) string {
 	return "exec " + a.adbArgs("-t", transport, "exec-out", "screenrecord", "--output-format=h264",
