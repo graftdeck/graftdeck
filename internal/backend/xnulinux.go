@@ -251,8 +251,22 @@ func (x *XNULinux) Build(ctx context.Context, sessionID string, d Device, remote
 	return res, err
 }
 
+// Install boots the device again when it stopped after its boot. On 13 Dec 2026 the hosted macOS (8 GB) ran short of
+// memory during a build and ended SimLaunchHost.arm64 (JetsamEvent report, vm-compressor-space-shortage), which shut
+// the session's simulator down: the install failed with "Unable to lookup in current state: Shutdown" and the run
+// with it, although the device only needed starting again.
 func (x *XNULinux) Install(ctx context.Context, d Device, app string) error {
-	_, err := x.must(ctx, "xcrun simctl install "+shellQuote(d.ID)+" "+shellQuote(app))
+	install := "xcrun simctl install " + shellQuote(d.ID) + " " + shellQuote(app)
+	_, err := x.must(ctx, install)
+	if err == nil || !strings.Contains(err.Error(), "current state: Shutdown") {
+		return err
+	}
+	x.log.Warn("the device stopped after it booted; booting it again", "event", "xnulinux.device_restart", "device", d.ID,
+		"hint", "the hosted macOS ends simulator processes when it runs short of memory: see JetsamEvent reports in /Library/Logs/DiagnosticReports")
+	if berr := x.Boot(ctx, d); berr != nil {
+		return fmt.Errorf("the device stopped after it booted (the hosted macOS ends simulator processes when it runs short of memory; see its JetsamEvent reports), and booting it again failed: %w", berr)
+	}
+	_, err = x.must(ctx, install)
 	return err
 }
 

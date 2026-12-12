@@ -83,3 +83,63 @@ printf '27.2\nXcode 27.2\n{"runtimes":[{"name":"iOS 27.2","buildversion":"24B910
 		t.Fatalf("health: %v, %v", h, err)
 	}
 }
+
+// A device that stopped after its boot (the hosted macOS ended its simulator processes) is booted again and the app
+// installed; one that cannot be booted says why.
+func TestXNULinuxInstallBootsADeviceThatStopped(t *testing.T) {
+	for _, tc := range []struct {
+		name, bootExit string
+		wantErr        string
+	}{
+		{"boots again", "0", ""},
+		{"boot fails", "3", "booting it again failed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bin, state := t.TempDir(), t.TempDir()
+			calls := filepath.Join(state, "calls")
+			// the remote command runs here; simctl fails an install until the device is booted
+			ssh := `#!/bin/bash
+remote="${@: -1}"; echo "$remote" >> ` + calls + `
+case "$remote" in
+*"simctl install"*) [ -f ` + state + `/booted ] && exit 0
+  echo "An error was encountered processing the command (domain=com.apple.CoreSimulator.SimError, code=405):" >&2
+  echo "Unable to lookup in current state: Shutdown" >&2; exit 149;;
+*"simctl boot "*) [ ` + tc.bootExit + ` = 0 ] && touch ` + state + `/booted; exit ` + tc.bootExit + `;;
+esac
+`
+			if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte(ssh), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			x := NewXNULinux("hosted", "root", "", "", t.TempDir())
+			x.SSHBin = filepath.Join(bin, "ssh")
+			err := x.Install(t.Context(), Device{ID: "DEV-1"}, "/w/App.app")
+			got, _ := os.ReadFile(calls)
+			if tc.wantErr == "" {
+				if err != nil || strings.Count(string(got), "simctl install") != 2 || !strings.Contains(string(got), "simctl boot 'DEV-1'") {
+					t.Fatalf("install: %v\ncalls:\n%s", err, got)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) || !strings.Contains(err.Error(), "JetsamEvent") || strings.Count(string(got), "simctl install") != 1 {
+				t.Fatalf("install with a failing boot: %v\ncalls:\n%s", err, got)
+			}
+		})
+	}
+}
+
+// Other install failures are not retried.
+func TestXNULinuxInstallDoesNotRetryOtherFailures(t *testing.T) {
+	bin := t.TempDir()
+	calls := filepath.Join(t.TempDir(), "calls")
+	ssh := "#!/bin/bash\necho \"${@: -1}\" >> " + calls + "\necho 'The application bundle is missing its Info.plist' >&2; exit 1\n"
+	if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte(ssh), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	x := NewXNULinux("hosted", "root", "", "", t.TempDir())
+	x.SSHBin = filepath.Join(bin, "ssh")
+	err := x.Install(t.Context(), Device{ID: "DEV-1"}, "/w/App.app")
+	got, _ := os.ReadFile(calls)
+	if err == nil || !strings.Contains(err.Error(), "Info.plist") || strings.Count(string(got), "\n") != 1 {
+		t.Fatalf("install: %v\ncalls:\n%s", err, got)
+	}
+}
