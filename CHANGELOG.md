@@ -29,8 +29,30 @@ with guidance. Graftdeck is experimental: settings, the panel API and the MCP to
 - **One-command installers** for Windows (WSL2) and Linux that size the pools from memory.
 - **Google's Android Emulator** as an optional engine (tested with fake SDK tools only).
 
+### Changed
+
+- **Xcode projects build with their scheme's own build configuration**, as Xcode's Run does (for example
+  `Development`), instead of x86sim's fixed `Debug`, which apps with their own configuration names do not have. Tests
+  use the same build folder, so a test after a run does not compile everything again. XcodeGen, Tuist, Carthage and the
+  other project kinds still build with `x86sim dev build`.
+- **x86sim 0.13.2** is the default engine release (it also finds XCTest in the Darwin SDK it set up).
+
 ### Fixed
 
+- **Real apps build and test on x86sim** (found with an app using Firebase, RevenueCat and test plans on a Windows
+  PC): tests get Swift Build's environment (`'swift' not found on PATH`) and XCTest's platform files; a test plan's
+  StoreKit configuration is left out with a note instead of stopping the run; a hosted test bundle's dSYM no longer
+  breaks the app's signing; builds started by Graftdeck get the hard open-file limit instead of 1024, at which Xcode's
+  build service crashed.
+- **The installers** add the packages SVG and HEIC asset catalogs need (`librsvg2-bin`, `libheif-plugin-libde265`),
+  raise the service's open-file limit, set up XCTest's platform files after the Xcode step, and keep a log of every
+  run (a dropped SSH connection took all output with it). **Engines** shows whether SVG, HEIC and XCTest support are
+  there.
+- **Run again skips an unchanged install** for apps with resource bundles and localizations too: a rebuild re-signs and
+  rewrites files with other bytes (76 files in one app), which counted as a change.
+- **Devices** shows that an engine is still being prepared (after an install it pre-translates iOS for about ten
+  minutes), for every role; a viewer's page was simply empty.
+- **A failed step's Activity row names its first error** instead of a cut-off end of the log.
 - **The same account can watch a device from two browsers.** Each browser sign-in gets its own live-screen links;
   before, opening the screen in one browser revoked the other's and both kept reconnecting.
 - **MCP actions are checked before they act.** `session_record` and `device_power` accept only `start` and `stop`

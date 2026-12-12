@@ -687,7 +687,7 @@ macOS asks for permission when a background service (the LaunchAgent) opens file
 
 ## Licences
 
-Graftdeck is open source and ships nothing from Apple. Graftdeck's licence has not been decided yet.
+Graftdeck is open source under the [Apache License 2.0](../LICENSE) and ships nothing from Apple.
 
 x86sim is licensed under GPL-3.0-or-later, and xnulinux is a separate program that Graftdeck drives.
 
