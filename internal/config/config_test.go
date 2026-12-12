@@ -149,3 +149,18 @@ func TestX86SimPoolValidation(t *testing.T) {
 		}
 	}
 }
+
+// backend.x86sim.fidelity is auto by default (fast without a GPU) and only takes auto, fast or high.
+func TestX86SimFidelitySetting(t *testing.T) {
+	c := Default()
+	if c.Backend.X86Sim.Fidelity != "auto" {
+		t.Fatalf("default fidelity %q", c.Backend.X86Sim.Fidelity)
+	}
+	for v, ok := range map[string]bool{"auto": true, "fast": true, "high": true, "": false, "low": false} {
+		c.Backend.X86Sim.Fidelity = v
+		err := c.Validate()
+		if bad := err != nil && strings.Contains(err.Error(), "backend.x86sim.fidelity"); bad == ok {
+			t.Errorf("fidelity %q: %v", v, err)
+		}
+	}
+}

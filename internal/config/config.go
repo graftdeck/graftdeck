@@ -201,6 +201,11 @@ type Config struct {
 			// watchdog stops a boot that stalls): opening fails at once with that reason instead of waiting out
 			// boot_wait. "0" turns the check off.
 			BootOffGrace string `json:"boot_off_grace"`
+			// Fidelity of the devices Graftdeck creates: "fast" draws a 3x iPhone at 2x with Reduce Transparency and
+			// Reduce Motion, "high" at its native scale, "auto" picks fast when the engine renders on the CPU only (no
+			// GPU, e.g. WSL2). Measured on a Windows 11 PC under WSL2, 12 Dec 2026: iPhone 17 Pro paging its home
+			// screen at 8.9 frames/s at native scale against 19.9 at 2x (x86sim fps).
+			Fidelity string `json:"fidelity"`
 			// ShellBin: x86sim as the shell (above) finds it. Boot and Build run through the shell with their output in a
 			// file, so a process left running (under FEX: a FEXServer holding the caller's pipes, issue #21) cannot keep
 			// the call from returning.
@@ -382,6 +387,7 @@ func Default() Config {
 	c.Backend.X86Sim.Workspace = "~/.local/state/graftdeck/sessions"
 	c.Backend.X86Sim.BootWait = "30m"
 	c.Backend.X86Sim.BootOffGrace = "90s"
+	c.Backend.X86Sim.Fidelity = "auto"
 	c.Backend.X86Sim.MCPEventBytes = DefaultMCPEventBytes
 	c.Backend.X86Sim.Pool = X86SimPool{
 		Name: "graftdeck", Reset: "erase", Lease: "15m", RefillEvery: "2m",
@@ -565,6 +571,11 @@ func (c Config) Validate() error {
 	known := map[string]bool{"xnulinux": true, "x86sim": true, "android": true}
 	if !known[c.Backend.Kind] {
 		errs = append(errs, fmt.Sprintf("backend.kind %q: use xnulinux, x86sim or android", c.Backend.Kind))
+	}
+	switch c.Backend.X86Sim.Fidelity {
+	case "auto", "fast", "high":
+	default:
+		errs = append(errs, fmt.Sprintf("backend.x86sim.fidelity %q: use auto, fast or high", c.Backend.X86Sim.Fidelity))
 	}
 	kindOn := false
 	for _, b := range c.Backend.Enabled {

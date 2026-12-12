@@ -302,3 +302,45 @@ func TestX86SimAOTCheckFallsBackToAOTStatus(t *testing.T) {
 		}
 	}
 }
+
+// New devices get the fidelity that suits the engine: with auto, fast only when x86sim renders on the CPU alone (the
+// Windows 11 test PC's `x86sim gpu list`, 12 Dec 2026); a failed GPU check never lowers the picture.
+func TestX86SimNewDevicesGetTheirFidelity(t *testing.T) {
+	cpuOnly := "   #  type        name\n   0  cpu         llvmpipe  [auto]\n      cpu  (llvmpipe Mesa 25.2.8)\n"
+	withGPU := "   #  type        name\n   0  discrete    NVIDIA GeForce RTX 4070  [auto]\n   1  cpu         llvmpipe\n"
+	for _, tc := range []struct {
+		setting, gpus string
+		gpuFails      bool
+		want          string // the fidelity call, "" for none
+	}{
+		{"auto", cpuOnly, false, "--phone sF1 fidelity fast"},
+		{"auto", withGPU, false, ""},
+		{"auto", "", true, ""},
+		{"high", cpuOnly, false, "--phone sF1 fidelity high"},
+		{"fast", withGPU, false, "--phone sF1 fidelity fast"},
+	} {
+		dir := t.TempDir()
+		fake, calls := filepath.Join(dir, "x86sim"), filepath.Join(dir, "calls")
+		gpu := "printf '%s' \"$GPUS\""
+		if tc.gpuFails {
+			gpu = "exit 1"
+		}
+		os.WriteFile(fake, []byte("#!/bin/bash\necho \"$*\" >> "+calls+"\n[ \"$1 $2\" = \"gpu list\" ] && { "+gpu+"; }\nexit 0\n"), 0o755)
+		t.Setenv("GPUS", tc.gpus)
+		x := NewX86Sim([]string{fake}, []string{"bash", "-c"}, dir, time.Minute)
+		x.Fidelity = tc.setting
+		if _, err := x.Create(t.Context(), "F1", Target{Device: "iPhone 17 Pro"}); err != nil {
+			t.Fatal(err)
+		}
+		b, _ := os.ReadFile(calls)
+		got := ""
+		for _, l := range strings.Split(string(b), "\n") {
+			if strings.Contains(l, " fidelity ") {
+				got = l
+			}
+		}
+		if got != tc.want {
+			t.Errorf("%s with gpus %q (fails %v): fidelity call %q, want %q", tc.setting, tc.gpus, tc.gpuFails, got, tc.want)
+		}
+	}
+}

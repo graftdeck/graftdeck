@@ -167,6 +167,7 @@
       "workspace": "~/.local/state/graftdeck/sessions",
       "boot_wait": "30m",
       "boot_off_grace": "90s",
+      "fidelity": "auto",
       "shell_bin": "x86sim",
       "mcp_event_bytes": 67108864,
       "pool": {

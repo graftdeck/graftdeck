@@ -24,10 +24,14 @@ import (
 // (["nerdctl","exec","-u","lab","xsim","/home/lab/bin/x86sim"]); Shell runs plain commands the same way
 // (["bash","-c"] or ["nerdctl","exec","-u","lab","xsim","bash","-c"]). Workspace is where projects are synced.
 type X86Sim struct {
-	SyncGit           bool
-	Command           []string
-	Shell             []string
-	ShellBin          string // x86sim as Shell finds it (for commands that leave processes behind, see Boot)
+	SyncGit  bool
+	Command  []string
+	Shell    []string
+	ShellBin string // x86sim as Shell finds it (for commands that leave processes behind, see Boot)
+	// Fidelity of new devices: auto (fast without a GPU), fast or high (config backend.x86sim.fidelity).
+	Fidelity          string
+	cpuOnce           sync.Once
+	cpuOnly           bool
 	Workspace         string
 	workspaceMu       sync.Mutex
 	resolvedWorkspace string
@@ -207,7 +211,61 @@ func (x *X86Sim) Create(ctx context.Context, sessionID string, t Target) (Device
 		}
 		return Device{}, err
 	}
+	x.applyFidelity(ctx, name)
 	return Device{ID: name, Name: name, Runtime: t.Runtime, State: "off"}, nil
+}
+
+// applyFidelity sets the new device's fidelity before its first boot (x86sim applies the scale at the next boot).
+// Failing to set it costs frames, not the session: it is logged and the device boots as it is.
+func (x *X86Sim) applyFidelity(ctx context.Context, name string) {
+	want := x.wantFidelity(ctx)
+	if want == "" {
+		return
+	}
+	if _, err := x.sim(ctx, nil, "--phone", name, "fidelity", want); err != nil {
+		x.log.Warn("could not set the device's fidelity", "event", "device.fidelity", "device", name, "fidelity", want, "err", err.Error())
+		return
+	}
+	x.log.Info("device fidelity set", "event", "device.fidelity", "device", name, "fidelity", want)
+}
+
+// wantFidelity is the fidelity to set, or "" for x86sim's own default. auto is fast when every GPU `x86sim gpu list`
+// shows is the CPU (llvmpipe/lavapipe), asked once per process.
+func (x *X86Sim) wantFidelity(ctx context.Context) string {
+	switch x.Fidelity {
+	case "fast", "high":
+		return x.Fidelity
+	case "auto":
+		x.cpuOnce.Do(func() { x.cpuOnly = x.rendersOnCPUOnly(ctx) })
+		if x.cpuOnly {
+			return "fast"
+		}
+	}
+	return ""
+}
+
+// rendersOnCPUOnly reads `x86sim gpu list` (0.13.0: "#  type  name" then "0  cpu  llvmpipe  [auto]", one row per GPU).
+// No answer counts as "has a GPU", so a failed check never lowers the picture.
+func (x *X86Sim) rendersOnCPUOnly(ctx context.Context) bool {
+	out, err := x.sim(ctx, nil, "gpu", "list")
+	if err != nil {
+		return false
+	}
+	rows := 0
+	for _, l := range strings.Split(out, "\n") {
+		f := strings.Fields(l)
+		if len(f) < 2 || f[0] == "#" {
+			continue
+		}
+		if _, numErr := strconv.Atoi(f[0]); numErr != nil {
+			continue
+		}
+		rows++
+		if f[1] != "cpu" {
+			return false
+		}
+	}
+	return rows > 0
 }
 
 // Boot starts the phone and waits for its home screen. It runs through the shell with the output in a file, so the

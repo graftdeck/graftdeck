@@ -45,6 +45,7 @@ func newBackend(cfg config.Config, kind string) (backend.Backend, error) {
 		b.SyncGit = cfg.Session.SyncGit
 		b.BootOffGrace = config.Dur(x.BootOffGrace)
 		b.ShellBin = x.ShellBin
+		b.Fidelity = x.Fidelity
 		b.BuildTailBytes, b.MCPEventBytes = cfg.Session.BuildTailBytes, x.MCPEventBytes
 		b.LogFollow = 10 * time.Minute
 		b.DenyTools, b.LaunchArgs = x.DenyTools, x.LaunchArgs
