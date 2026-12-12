@@ -3,6 +3,7 @@ package backend
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -461,5 +462,38 @@ func TestAppFingerprintIgnoresInfoPlistByteForm(t *testing.T) {
 	write("MyApp", "binary 2")
 	if got := fp(); got == first {
 		t.Fatal("a changed binary kept the fingerprint")
+	}
+
+	// A rebuild with nothing changed (seen with WUW TV) rewrites compiled .strings files and signs everything again:
+	// the _CodeSignature files and the signature inside each binary differ, the code and the strings do not.
+	macho := func(code, signature string) string {
+		var b bytes.Buffer
+		head := []uint32{0xfeedfacf, 0x0100000c, 0, 2, 1, 16, 0, 0}
+		dataoff := uint32(32 + 16 + len(code))
+		for _, v := range append(head, 0x1d, 16, dataoff, uint32(len(signature))) {
+			binary.Write(&b, binary.LittleEndian, v)
+		}
+		return b.String() + code + signature
+	}
+	strings1 := `<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>a</key><string>A</string><key>b</key><string>B</string></dict></plist>`
+	strings2 := `<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>b</key><string>B</string><key>a</key><string>A</string></dict></plist>`
+	write("MyApp", macho("code 1", "signature 1"))
+	write("tr.lproj/Localizable.strings", strings1)
+	write("_CodeSignature/CodeResources", "seal 1")
+	signed := fp()
+	write("MyApp", macho("code 1", "signature 2"))
+	write("tr.lproj/Localizable.strings", strings2)
+	write("_CodeSignature/CodeResources", "seal 2")
+	if got := fp(); got != signed {
+		t.Fatalf("signing again or rewriting .strings changed the fingerprint: %s vs %s", got, signed)
+	}
+	write("MyApp", macho("code 2", "signature 2"))
+	if got := fp(); got == signed {
+		t.Fatal("a changed signed binary kept the fingerprint")
+	}
+	write("MyApp", macho("code 1", "signature 2"))
+	write("tr.lproj/Localizable.strings", strings.Replace(strings1, "<string>A</string>", "<string>Ä</string>", 1))
+	if got := fp(); got == signed {
+		t.Fatal("a changed localization kept the fingerprint")
 	}
 }

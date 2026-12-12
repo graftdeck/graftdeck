@@ -301,31 +301,92 @@ func fingerprintCmd(app string) string {
 		shellQuote(app), shellQuote(fingerprintPy))
 }
 
-// fingerprintPy hashes an app bundle's files in a fixed order, with every Info.plist by its content rather than its
-// bytes: x86sim's build writes the same Info.plist with different bytes on each build (Windows 11 test PC, 12 Dec
-// 2026: HelloWorld rebuilt with nothing changed, only Info.plist's SHA-256 differed), so an unchanged app looked new
-// and was installed again (14-29 s each run).
-const fingerprintPy = `import hashlib, json, os, plistlib
+// fingerprintPy hashes an app bundle's files in a fixed order by what they hold, not by bytes a rebuild rewrites:
+// x86sim's build writes the same Info.plist with other bytes on each build (Windows 11 test PC, 12 Dec 2026:
+// HelloWorld rebuilt with nothing changed, only Info.plist's SHA-256 differed), and in an app with resource bundles
+// and localizations (WUW TV, the same PC) also every compiled .strings file and, as the signatures cover those bytes,
+// every _CodeSignature file and the code signature inside each binary: 97 files differed, so an unchanged app looked
+// new and was installed again. Property lists count by their content, signatures not at all; a binary counts by
+// everything but its signature, so a code change still gives a new fingerprint.
+const fingerprintPy = `import hashlib, json, os, plistlib, struct
+
+def macho_signature(f, base):
+    # the code signature's [start, end) in the thin Mach-O at base (LC_CODE_SIGNATURE), or None
+    f.seek(base)
+    head = f.read(32)
+    if len(head) < 28 or head[:4] not in (b"\xcf\xfa\xed\xfe", b"\xce\xfa\xed\xfe"):
+        return None
+    ncmds, sizeofcmds = struct.unpack_from("<II", head, 16)
+    if sizeofcmds > 1 << 24:
+        return None
+    f.seek(base + (32 if head[:4] == b"\xcf\xfa\xed\xfe" else 28))
+    cmds, off = f.read(sizeofcmds), 0
+    for _ in range(ncmds):
+        if off + 8 > len(cmds):
+            return None
+        cmd, size = struct.unpack_from("<II", cmds, off)
+        if cmd == 0x1d and off + 16 <= len(cmds):
+            dataoff, datasize = struct.unpack_from("<II", cmds, off + 8)
+            return (base + dataoff, base + dataoff + datasize)
+        if size < 8:
+            return None
+        off += size
+    return None
+
+def signatures(f):
+    f.seek(0)
+    if f.read(4) == b"\xca\xfe\xba\xbe":  # a universal binary: each slice's own
+        n = struct.unpack(">I", f.read(4))[0]
+        if n > 30:  # a Java class file starts with the same magic
+            return []
+        arches = f.read(20 * n)
+        found = []
+        for i in range(n):
+            if 20 * i + 20 > len(arches):
+                return []
+            sig = macho_signature(f, struct.unpack_from(">IIIII", arches, 20 * i)[2])
+            if sig:
+                found.append(sig)
+        return sorted(found)
+    sig = macho_signature(f, 0)
+    return [sig] if sig else []
+
+def file_digest(p, name):
+    f = hashlib.sha256()
+    if name.endswith((".plist", ".strings", ".stringsdict")):
+        data = open(p, "rb").read()
+        try:
+            data = b"plist:" + json.dumps(plistlib.loads(data), sort_keys=True, default=str).encode()
+        except Exception:
+            pass
+        f.update(data)
+        return f.digest()
+    with open(p, "rb") as r:
+        pos = 0
+        for a, b in signatures(r) + [(None, None)]:
+            r.seek(pos)
+            left = None if a is None else max(0, a - pos)
+            while left is None or left > 0:
+                chunk = r.read(1 << 20 if left is None else min(1 << 20, left))
+                if not chunk:
+                    break
+                f.update(chunk)
+                if left is not None:
+                    left -= len(chunk)
+            if b is not None:
+                pos = b
+    return f.digest()
+
 h = hashlib.sha256()
 for root, dirs, files in os.walk("."):
-    dirs.sort()
+    dirs[:] = sorted(d for d in dirs if d != "_CodeSignature")
     for name in sorted(files):
         p = os.path.join(root, name)
-        f = hashlib.sha256()
         if os.path.islink(p):
-            f.update(("link:" + os.readlink(p)).encode())
-        elif name == "Info.plist":
-            data = open(p, "rb").read()
-            try:
-                data = json.dumps(plistlib.loads(data), sort_keys=True, default=str).encode()
-            except Exception:
-                pass
-            f.update(data)
+            digest = hashlib.sha256(("link:" + os.readlink(p)).encode()).digest()
         else:
-            with open(p, "rb") as r:
-                for chunk in iter(lambda: r.read(1 << 20), b""):
-                    f.update(chunk)
-        h.update(p.encode() + b"\0" + f.digest())
+            digest = file_digest(p, name)
+        h.update(p.encode() + b"\0" + digest)
 print(h.hexdigest())`
 
 // RuntimeEntry is a simulator runtime an engine offers or has.
