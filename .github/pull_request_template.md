@@ -13,7 +13,10 @@
 <!-- Which tests you added or changed. If you tried it on a real host: which engine and OS. -->
 
 - [ ] `bash scripts/check.sh` passes
-- [ ] Tests added or updated for every behaviour change (or the reason there are none: "visual only", "docs only")
+- [ ] Tests added or updated for every behaviour change
+
+<!-- Changing code with no test? Keep the next line and give the reason, or the PR tests check fails. -->
+<!-- Tests: none (the reason) -->
 
 ## Checklist
 

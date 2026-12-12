@@ -70,6 +70,11 @@ jobs:
           python3 -I scripts/ci-summary.py --go-failures go-test.json
           exit "$status"
 
+      - name: Go coverage floor
+        id: cover
+        continue-on-error: true
+        run: python3 -I scripts/ci-summary.py --coverage-floor cover.out .github/coverage-floor
+
       - name: Panel JavaScript syntax
         id: jssyntax
         continue-on-error: true
@@ -110,6 +115,7 @@ jobs:
           OUTCOME_JSTEST: ${{ steps.jstest.outcome }}
           OUTCOME_SHELLCHECK: ${{ steps.shellcheck.outcome }}
           OUTCOME_BUILD: ${{ steps.build.outcome }}
+          OUTCOME_COVER: ${{ steps.cover.outcome }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
@@ -136,7 +142,7 @@ jobs:
         env:
           OUTCOMES: >-
             ${{ steps.fmt.outcome }} ${{ steps.vet.outcome }} ${{ steps.gotest.outcome }} ${{ steps.jssyntax.outcome }}
-            ${{ steps.jstest.outcome }} ${{ steps.shellcheck.outcome }} ${{ steps.build.outcome }}
+            ${{ steps.jstest.outcome }} ${{ steps.shellcheck.outcome }} ${{ steps.build.outcome }} ${{ steps.cover.outcome }}
         run: |
           for outcome in $OUTCOMES; do
             if [ "$outcome" != "success" ]; then

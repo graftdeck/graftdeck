@@ -20,9 +20,14 @@ fi
 step "go vet ./..."
 go vet ./...
 
-step "go test ./..."
+step "go test ./... (with coverage)"
+cover=$(mktemp)
+trap 'rm -f "$cover"' EXIT
 # shellcheck disable=SC2086 # GO_TEST_FLAGS is a list of flags
-go test ${GO_TEST_FLAGS:-} ./...
+go test ${GO_TEST_FLAGS:-} -coverprofile="$cover" ./...
+
+step "Go coverage floor (.github/coverage-floor)"
+python3 -I scripts/ci-summary.py --coverage-floor "$cover" .github/coverage-floor
 
 step "Panel JavaScript syntax"
 for f in internal/panel/web/js/*.js; do

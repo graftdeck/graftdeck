@@ -37,8 +37,12 @@ on real devices, install Graftdeck on a host as [docs/INSTALL.md](docs/INSTALL.m
 3. Follow the project rules:
    - **Go standard library only.** Do not add Go module dependencies. The module is `github.com/graftdeck/graftdeck`.
    - **Tests with every behaviour change.** Add or update the unit, integration or UI test that proves the change, in
-     the same pull request. Tests assert real behaviour and fail when it breaks; a change without a test says why in
-     the pull request (for example "visual only").
+     the same pull request. Tests assert real behaviour and fail when it breaks. The **PR tests** check fails when a
+     pull request changes code (Go, panel JavaScript, scripts) but no test; when no test can show the change (a log
+     message, a visual-only tweak), add the line `Tests: none (the reason)` to the description, and a maintainer may
+     agree with the `no-tests-needed` label.
+   - **Coverage does not go down.** CI fails when Go statement coverage drops below the floor in
+     `.github/coverage-floor`. Maintainers raise the floor as coverage grows.
    - **No hard-coded user settings.** A value a user may need to change becomes a setting in `internal/config` with a
      default, and is listed in `config/graftdeck.example.json`.
    - **Plain JavaScript under CSP.** The panel is plain JavaScript under a content security policy: no inline
@@ -56,8 +60,8 @@ on real devices, install Graftdeck on a host as [docs/INSTALL.md](docs/INSTALL.m
    bash scripts/check.sh
    ```
 
-   It runs `gofmt`, `go vet`, the Go tests, the panel JavaScript checks and tests, `shellcheck`, the builds for every
-   release target and, if installed, `actionlint` — the same checks CI runs.
+   It runs `gofmt`, `go vet`, the Go tests with the coverage floor, the panel JavaScript checks and tests, `shellcheck`,
+   the builds for every release target and, if installed, `actionlint` — the same checks CI runs.
 
 ## Open the pull request
 
@@ -77,6 +81,7 @@ on real devices, install Graftdeck on a host as [docs/INSTALL.md](docs/INSTALL.m
 - **CI** runs every check on the pull request and posts a summary comment (tests passed and failed, coverage). On a
   first-time contributor's pull request a maintainer approves the run first.
 - **Labels** are added from the title (type) and the changed files (area).
+- **PR tests** checks that code changes come with tests (see "Make the change").
 - **Review:** a maintainer reviews within a few days. One approving review from a code owner, green checks and
   resolved conversations are required to merge. Push follow-up commits to the same branch; do not force-push after a
   review has started unless asked.

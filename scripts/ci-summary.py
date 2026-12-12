@@ -11,7 +11,6 @@ Writes the summary to the path given as the first argument and prints it.
 import json
 import os
 import re
-import subprocess
 import sys
 
 STEPS = [
@@ -22,6 +21,7 @@ STEPS = [
     ("JSTEST", "Panel JavaScript tests"),
     ("SHELLCHECK", "shellcheck"),
     ("BUILD", "Builds for every release target"),
+    ("COVER", "Go coverage floor"),
 ]
 MAX_LISTED = 20
 
@@ -56,14 +56,23 @@ def short(pkg):
 
 
 def total_coverage(path):
+    """Statement coverage of a Go coverage profile, as `go tool cover -func` totals it: covered statements over all
+    statements, each block counted once (a block run in any package's tests is covered)."""
     if not os.path.exists(path):
         return None
-    try:
-        out = subprocess.run(["go", "tool", "cover", "-func=" + path], capture_output=True, text=True, timeout=120).stdout
-    except (OSError, subprocess.SubprocessError):
+    blocks = {}
+    with open(path, encoding="utf-8", errors="replace") as f:
+        for line in f:
+            m = re.match(r"^(\S+:\d+\.\d+,\d+\.\d+) (\d+) (\d+)$", line.strip())
+            if not m:
+                continue
+            stmts, count = int(m.group(2)), int(m.group(3))
+            old = blocks.get(m.group(1), (stmts, False))
+            blocks[m.group(1)] = (stmts, old[1] or count > 0)
+    total = sum(s for s, _ in blocks.values())
+    if total == 0:
         return None
-    m = re.search(r"total:\s+\(statements\)\s+([0-9.]+)%", out)
-    return float(m.group(1)) if m else None
+    return 100.0 * sum(s for s, c in blocks.values() if c) / total
 
 
 def node_results(path):
@@ -99,6 +108,8 @@ def main(out_path):
             result += f" · {c['pass']} passed, {c['fail']} failed, {c['skip']} skipped"
         if key == "JSTEST" and node:
             result += f" · {node[0]['pass']} passed, {node[0]['fail']} failed"
+        if key == "COVER" and total is not None and os.path.exists(FLOOR_FILE):
+            result += f" · {total:.1f}% of statements, floor {read_floor(FLOOR_FILE):.1f}%"
         lines.append(f"| {label} | {result} |")
     if total is not None:
         lines.append(f"| Go statement coverage | {total:.1f}% |")
@@ -119,6 +130,26 @@ def main(out_path):
     with open(out_path, "w", encoding="utf-8") as f:
         f.write(text)
     print(text)
+
+
+FLOOR_FILE = ".github/coverage-floor"
+
+
+def read_floor(path):
+    with open(path, encoding="utf-8") as f:
+        return float(f.read().split()[0])
+
+
+def check_coverage_floor(cover, floor_file):
+    """Exits 1 when the Go statement coverage is below the floor (a ratchet: raise the floor as coverage grows)."""
+    total, floor = total_coverage(cover), read_floor(floor_file)
+    if total is None:
+        print(f"no coverage total in {cover}")
+        sys.exit(1)
+    if total < floor:
+        print(f"Go statement coverage {total:.1f}% is below the floor {floor:.1f}% ({floor_file}): add tests for the new code.")
+        sys.exit(1)
+    print(f"Go statement coverage {total:.1f}% (floor {floor:.1f}%).")
 
 
 def print_go_failures(path):
@@ -145,5 +176,7 @@ def print_go_failures(path):
 if __name__ == "__main__":
     if len(sys.argv) == 3 and sys.argv[1] == "--go-failures":
         print_go_failures(sys.argv[2])
+    elif len(sys.argv) == 4 and sys.argv[1] == "--coverage-floor":
+        check_coverage_floor(sys.argv[2], sys.argv[3])
     else:
         main(sys.argv[1] if len(sys.argv) > 1 else "summary.md")

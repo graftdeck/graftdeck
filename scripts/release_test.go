@@ -133,3 +133,65 @@ func TestCISummaryNamesOutcomesFailuresAndCoverage(t *testing.T) {
 		t.Fatalf("failure output %q, %v", out, err)
 	}
 }
+
+// A pull request that changes code must change a test too, unless its description says why not or a maintainer
+// labelled it no-tests-needed; documentation and workflow changes need no test.
+func TestPullRequestCodeChangesComeWithTests(t *testing.T) {
+	run := func(files, body, labels string) (string, error) {
+		cmd := exec.Command("bash", "pr-tests.sh")
+		cmd.Stdin = strings.NewReader(files)
+		cmd.Env = append(os.Environ(), "BODY="+body, "LABELS="+labels)
+		out, err := cmd.CombinedOutput()
+		return string(out), err
+	}
+	for _, tc := range []struct {
+		name, files, body, labels string
+		pass                      bool
+		want                      string
+	}{
+		{"docs only", "README.md\ndocs/INSTALL.md\n.github/workflows/ci.yml\ndocs/screens/a.png\n", "", "", true, "No code changed"},
+		{"code with a Go test", "internal/panel/oauth.go\ninternal/panel/oauth_ip_test.go\n", "", "", true, "Code and tests changed together"},
+		{"panel script with a JS test", "internal/panel/web/js/engines.js\ninternal/panel/web_test.cjs\n", "", "", true, "Code and tests changed together"},
+		{"code without a test", "internal/panel/oauth.go\nREADME.md\n", "Fixes a thing.", "", false, "internal/panel/oauth.go"},
+		{"installer without a test", "scripts/install.sh\n", "", "", false, "scripts/install.sh"},
+		{"a reason in the description", "internal/logx/logx.go\n", "Fixes the wording.\r\nTests: none (log text only)\r\n", "", true, "log text only"},
+		{"an empty reason is not one", "internal/logx/logx.go\n", "Tests: none ()", "", false, "Tests: none (the reason)"},
+		{"the maintainer's label", "internal/logx/logx.go\n", "", "area: docs,no-tests-needed", true, "no-tests-needed"},
+		{"a similar label is not it", "internal/logx/logx.go\n", "", "no-tests-needed-later", false, "changes code but no test"},
+	} {
+		out, err := run(tc.files, tc.body, tc.labels)
+		if (err == nil) != tc.pass || !strings.Contains(out, tc.want) {
+			t.Errorf("%s: pass=%v (want %v), output %q", tc.name, err == nil, tc.pass, out)
+		}
+	}
+}
+
+// CI fails when the Go statement coverage drops below the floor in .github/coverage-floor.
+func TestCoverageFloorFailsBelowTheFloor(t *testing.T) {
+	dir := t.TempDir()
+	// a one-package profile: 3 of 4 statements covered (75%)
+	profile := "mode: set\n" +
+		"github.com/graftdeck/graftdeck/internal/logx/logx.go:10.1,12.2 2 1\n" +
+		"github.com/graftdeck/graftdeck/internal/logx/logx.go:14.1,15.2 1 1\n" +
+		"github.com/graftdeck/graftdeck/internal/logx/logx.go:17.1,18.2 1 0\n"
+	cover := filepath.Join(dir, "cover.out")
+	floor := filepath.Join(dir, "floor")
+	if err := os.WriteFile(cover, []byte(profile), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	script, _ := filepath.Abs("ci-summary.py")
+	check := func(f string) (string, error) {
+		if err := os.WriteFile(floor, []byte(f+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command("python3", "-I", script, "--coverage-floor", cover, floor)
+		out, err := cmd.CombinedOutput()
+		return string(out), err
+	}
+	if out, err := check("74.0"); err != nil || !strings.Contains(out, "75.0% (floor 74.0%)") {
+		t.Fatalf("75%% against a 74%% floor: %v %s", err, out)
+	}
+	if out, err := check("80.0"); err == nil || !strings.Contains(out, "below the floor 80.0%") {
+		t.Fatalf("75%% against an 80%% floor passed: %s", out)
+	}
+}

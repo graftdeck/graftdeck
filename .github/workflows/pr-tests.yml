@@ -1,0 +1,39 @@
+name: PR tests
+
+# Code changes come with tests (scripts/pr-tests.sh). A pull request that changes code but no test fails this check
+# unless its description has `Tests: none (the reason)` or a maintainer adds the no-tests-needed label.
+# pull_request_target runs this repository's script from the base branch; the pull request's code is never checked
+# out or run, and its description is read from the environment.
+on:
+  pull_request_target:
+    types: [opened, edited, reopened, synchronize, labeled, unlabeled]
+
+permissions: {}
+
+jobs:
+  tests:
+    name: PR tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/pr-tests.sh
+          sparse-checkout-cone-mode: false
+
+      - name: Code changes come with tests
+        env:
+          BODY: ${{ github.event.pull_request.body }}
+          LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
+          PR: ${{ github.event.pull_request.number }}
+          REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api --paginate "repos/$REPO/pulls/$PR/files" --jq '.[] | select(.status != "removed") | .filename' > changed.txt
+          bash scripts/pr-tests.sh < changed.txt

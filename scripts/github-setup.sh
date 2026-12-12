@@ -13,7 +13,7 @@
 #   - security: Dependabot alerts and security updates, secret scanning with push protection, private vulnerability
 #     reporting
 #   - labels: the type, area and community labels the workflows and templates use
-#   - a ruleset on main: pull requests with one approving review (code owners), the CI and PR title checks green,
+#   - a ruleset on main: pull requests with one approving review (code owners), the CI, PR title and PR tests checks green,
 #     resolved conversations, linear history, no force pushes or deletion. Repository admins may bypass it.
 #   - a ruleset on v* tags: only repository admins create, move or delete release tags; immutable releases
 # Some of these GitHub offers free only to public repositories; while the repository is private those steps warn and
@@ -90,6 +90,7 @@ chore|ededed|Housekeeping (chore: titles)
 breaking-change|b60205|Changes something users or agents rely on (a ! title)
 security|ee0701|A security fix or hardening
 skip-changelog|ffffff|Left out of the release notes
+no-tests-needed|ffffff|A maintainer agrees this code change needs no new test
 dependencies|0366d6|Dependency updates
 area: panel|1d76db|The web panel and device relay
 area: ios|1d76db|x86sim and xnulinux engines, Xcode
@@ -124,7 +125,7 @@ ruleset=$(cat <<'EOF'
       "allowed_merge_methods": ["squash"]}},
     {"type": "required_status_checks", "parameters": {
       "strict_required_status_checks_policy": false,
-      "required_status_checks": [{"context": "Check and test"}, {"context": "PR title"}]}}
+      "required_status_checks": [{"context": "Check and test"}, {"context": "PR title"}, {"context": "PR tests"}]}}
   ]
 }
 EOF
