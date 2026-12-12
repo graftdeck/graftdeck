@@ -29,7 +29,8 @@
 #      android engine (Cuttlefish), in a kept configuration too, and checks what it needs: cvd, adb and /dev/kvm,
 #      which scripts/install-android.sh installs as root (the exact command is printed when something is missing). --update-ports also updates the three listen settings
 #      and x86sim's serve URL in an existing x86sim configuration, saving the old file as .bak.
-#   5. prepares the requested Xcode archive and the Android image, then starts the device pools and waits for readiness (25 minutes by default).
+#   5. prepares the requested Xcode archive (and the XCTest files `x86sim test` needs from it) and the Android image, then
+#      starts the device pools and waits for readiness (25 minutes by default).
 #      --pools and GRAFTDECK_POOLS choose the pool sizes; --wait-ready repeats the wait for an existing installation.
 #   6. runs `graftdeck doctor`, prints the panel's address and, on a first install, opens the setup page in this
 #      machine's browser with the setup code filled in (Windows' browser under WSL; not in an SSH session, without
@@ -44,9 +45,11 @@ set -euo pipefail
 FROM="" URL="${GRAFTDECK_BASE_URL:-}" PREFIX="$HOME/.local/bin" HOME_DIR="${GRAFTDECK_HOME:-$HOME/.graftdeck}"
 REPO="${GRAFTDECK_REPO:-}" VERSION="${GRAFTDECK_VERSION:-latest}"
 X86SIM=auto X86SIM_FROM="" X86SIM_URL="${GRAFTDECK_X86SIM_URL:-}" X86SIM_REPO="${GRAFTDECK_X86SIM_REPO:-x86sim/x86sim}"
-# The x86sim release this Graftdeck was tested with end to end (the one-command installer on a Windows 11 PC, 12 Dec 2026; 0.13.0 ran there too, upgraded in place, but no installer run used it yet). x86sim ships often
-# (six releases from 10 to 12 Dec 2026), so `latest` can be a version nobody ran Graftdeck with; it stays one flag away.
-X86SIM_TESTED=v0.12.9
+# The x86sim release this Graftdeck is pinned to. 0.13.2 is the version the 12 Dec 2026 fixes target (it registers the
+# Darwin SDK's XCTest and x86sim's Swift for tests); its end-to-end installer run is pending. The last release that ran
+# the one-command installer end to end was 0.12.9 (a Windows 11 PC, 12 Dec 2026). x86sim ships often (six releases from
+# 10 to 12 Dec 2026), so `latest` can be a version nobody ran Graftdeck with; it stays one flag away.
+X86SIM_TESTED=v0.13.2
 X86SIM_VERSION="${GRAFTDECK_X86SIM_VERSION:-$X86SIM_TESTED}" X86SIM_DIR="${GRAFTDECK_X86SIM_DIR:-$HOME/.local/share/graftdeck/x86sim}"
 # What x86sim's Xcode setup and app builds need from Debian/Ubuntu: Swift's own list for Ubuntu 24.04 (swiftlang/swift-docker
 # 6.2/ubuntu/24.04/Dockerfile; its versioned libgcc/libstdc++ -dev packages as build-essential, which every release has) and the narrow curses library its lldb links (without it x86sim aliases the wide one,
@@ -56,12 +59,15 @@ X86SIM_VERSION="${GRAFTDECK_X86SIM_VERSION:-$X86SIM_TESTED}" X86SIM_DIR="${GRAFT
 # heif-convert is missing" without them), python3-venv and python3-pip (its pymobiledevice3 venv: "ensurepip is not
 # available" without them, same day) and the -dev packages a working 24.04 host had (bz2, sqlite3, libusb, uuid). Not Ubuntu's libimobiledevice-dev: its 1.3.0 lacks idevice_events_subscribe, which xtool's
 # SwiftyMobileDevice needs, and the build then fails where it would otherwise build its own copy (seen the same day).
+# x86sim's asset compiler also converts SVG assets with rsvg-convert (librsvg2-bin) and HEIC assets with heif-convert,
+# whose HEVC decoder Ubuntu 24.04 ships apart (libheif-plugin-libde265): without them RevenueCatUI's own Media.xcassets
+# failed "rsvg-convert exited 127" and "heif-convert exited 1: ... Unsupported codec" (a Windows 11 test PC, same day).
 # GRAFTDECK_X86SIM_PACKAGES sets it.
-X86SIM_PACKAGES="${GRAFTDECK_X86SIM_PACKAGES:-binutils git unzip gnupg2 build-essential libcurl4-openssl-dev libedit2 libpython3-dev libsqlite3-0 libxml2-dev libncurses-dev libz3-dev pkg-config tzdata zlib1g-dev libncurses6 libssl-dev liblzma-dev zip poppler-utils libheif-examples python3-venv python3-pip libbz2-dev libsqlite3-dev libusb-1.0-0-dev uuid-dev ffmpeg}"
+X86SIM_PACKAGES="${GRAFTDECK_X86SIM_PACKAGES:-binutils git unzip gnupg2 build-essential libcurl4-openssl-dev libedit2 libpython3-dev libsqlite3-0 libxml2-dev libncurses-dev libz3-dev pkg-config tzdata zlib1g-dev libncurses6 libssl-dev liblzma-dev zip poppler-utils libheif-examples libheif-plugin-libde265 librsvg2-bin python3-venv python3-pip libbz2-dev libsqlite3-dev libusb-1.0-0-dev uuid-dev ffmpeg}"
 BACKEND=auto LISTEN="127.0.0.1:7390" DEVICE_LISTEN="127.0.0.1:7391" X86SIM_SERVE_PORT=7380
 SERVICE=1 DRY=0 BROWSER=1 CHECK=1 UPDATE_PORTS=0 ANDROID="${GRAFTDECK_ANDROID:-0}"
 POOLS=${GRAFTDECK_POOLS:-} WAIT_ONLY=0 SKIP_IOS_READY=0
-XCODE="" REBUILD_XCODE=0 XCODE_STATUS=0 POOL_PHASE=""
+XCODE="" REBUILD_XCODE=0 XCODE_STATUS=0 XCTEST="" POOL_PHASE=""
 # WSL measurements: 3.4 GiB per iPhone, about 3 GiB per Android spare. An iPhone takes 1.5–1.8 min to erase and return.
 POOL_RESERVE_MIB=${GRAFTDECK_POOL_RESERVE_MIB:-6144} POOL_IOS_MIB=${GRAFTDECK_POOL_IOS_MIB:-3584}
 POOL_ANDROID_MIB=${GRAFTDECK_POOL_ANDROID_MIB:-3072}
@@ -91,6 +97,8 @@ while [ $# -gt 0 ]; do
     --xcode) [ $# -ge 2 ] && [ -n "$2" ] || { echo "--xcode requires a path" >&2; exit 2; }; XCODE=$2; shift ;;
     --rebuild-xcode) REBUILD_XCODE=1 ;;
     --xcode-status) XCODE_STATUS=1 ;; # Shared status probe for the Windows installer.
+    --xctest-platform) [ $# -ge 2 ] || { echo "--xctest-platform requires missing or always" >&2; exit 2; }
+      XCTEST=$2; shift ;; # The Windows installer's XCTest step after its own Xcode steps.
     --pause-pools|--defer-pools|--start-pools) POOL_PHASE=${1#--} ;; # Windows calls each phase around setup.
     --pools|--pool-reserve-mib|--pool-ios-mib|--pool-android-mib|--ready-timeout-seconds)
       [ $# -ge 2 ] || { echo "$1 requires a value" >&2; exit 2; }
@@ -133,6 +141,7 @@ for n in "$POOL_IOS_MIB" "$POOL_ANDROID_MIB" "$READY_POLL" "$READY_PROBE" "$READ
   [[ $n =~ ^[1-9][0-9]{0,8}$ ]] || die "per-device memory in MiB and readiness intervals in seconds must be positive integers"
 done
 case "$ANDROID" in 1|yes) ANDROID=1 ;; 0|no) ANDROID=0 ;; *) die "GRAFTDECK_ANDROID must be 1 (yes) or 0 (no)" ;; esac
+case "$XCTEST" in ''|missing|always) ;; *) die "--xctest-platform requires missing or always" ;; esac
 
 BIN="$PREFIX/graftdeck" CFG="$HOME_DIR/graftdeck.json"
 graftdeck() { GRAFTDECK_HOME="$HOME_DIR" GRAFTDECK_CONFIG="$CFG" "$BIN" "$@"; }
@@ -148,6 +157,7 @@ import os
 from pathlib import Path
 import re
 from selectors import DefaultSelector, EVENT_READ
+import shlex
 import signal
 import stat
 import subprocess
@@ -223,7 +233,7 @@ android = backend['android']
 ios = backend['x86sim']
 scrcpy = android['scrcpy']
 
-if mode in ('xcode-status', 'xcode'):
+if mode in ('xcode-status', 'xcode', 'xctest-missing', 'xctest-always'):
     version_pattern = r'[0-9]+(?:\.[0-9]+)*'
     statuses = r'(ok|missing|update|check|fail|warn)'
     # Only plain versioned archive names identify the same release shown by xcresulttool.
@@ -255,12 +265,48 @@ if mode in ('xcode-status', 'xcode'):
         return dict(version=installed, archiveVersion=requested, appleParts=apple_parts, complete=complete,
                     matchesArchive=complete and requested == installed)
 
+    def xctest_platform(refresh):
+        # x86sim test takes XCTest's frameworks from its own sdks/ folder first, then from a Darwin SDK, which x86sim
+        # 0.12.9 looks for under ~/.config/swiftpm only, while x86sim dev setup sdk registers it where SwiftPM keeps it,
+        # ~/.swiftpm on a stock Ubuntu (x86sim's xctest/targets.rs find_platform and dev/mod.rs swiftpm_dir). Every XCTest
+        # run on a Windows 11 test PC (12 Dec 2026) ended "x86sim test: no XCTest frameworks for iPhoneSimulator".
+        # 0.13.2 also looks in the registered SDK. `x86sim test fetch-platform` copies the files into sdks/, which every
+        # version reads first; so after a new SDK the copy is renewed, or tests would load an older Xcode's XCTest.
+        fetch = ios['command'] + ['test', 'fetch-platform', 'ios']
+        bounded = ['timeout', f'--kill-after={probe}s', '600s'] + fetch
+        # Without a hint, fetch-platform succeeds only when x86sim finds the files by itself (then nothing is copied).
+        if not refresh and subprocess.run(bounded, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0:
+            print("XCTest platform files are in place.", flush=True)
+            return True
+        # Where SwiftPM, and so x86sim dev setup sdk, keeps the SDK: $XDG_CONFIG_HOME/swiftpm, ~/.swiftpm or ~/.config/swiftpm.
+        config_home = os.environ.get('XDG_CONFIG_HOME')
+        roots = ([Path(config_home) / 'swiftpm'] if config_home else []) + [Path.home() / '.swiftpm', Path.home() / '.config/swiftpm']
+        platforms = next((p for p in (root / 'swift-sdks/darwin.artifactbundle/Developer/Platforms' for root in roots)
+                          if (p / 'iPhoneSimulator.platform/Developer/Library/Frameworks/XCTest.framework').is_dir()), None)
+        command = ' '.join(map(shlex.quote, fetch))
+        if platforms:
+            print("Copying XCTest platform files for iPhoneSimulator from the Xcode SDK.", flush=True)
+            env = dict(os.environ, X86SIM_XCTEST_PLATFORMS=str(platforms))
+            if subprocess.run(bounded, stdout=subprocess.DEVNULL, env=env).returncode == 0:
+                print("XCTest platform files are set up.", flush=True)
+                return True
+            command = f'X86SIM_XCTEST_PLATFORMS={shlex.quote(str(platforms))} {command}'
+        else:
+            command = f'X86SIM_XCTEST_PLATFORMS=<the Xcode SDK>/Developer/Platforms {command}'
+        print(f"warning: XCTest platform files are not set up, so app tests cannot run yet. Run: {command}",
+              file=sys.stderr, flush=True)
+        return False
+
+    if mode.startswith('xctest-'):
+        sys.exit(0 if xctest_platform(mode == 'xctest-always') else 1)
+
     status = xcode_status()
     if mode == 'xcode-status':
         print(json.dumps(status))
         sys.exit(0)
     if status['matchesArchive'] and rebuild == '0':
         print(f"Xcode {status['version']} is already set up", flush=True)
+        xctest_platform(False)
         sys.exit(0)
 
     limit = duration(cfg['session']['timeouts']['build'])
@@ -273,6 +319,7 @@ if mode in ('xcode-status', 'xcode'):
     if not status['complete'] or (expected and not status['matchesArchive']):
         sys.exit("Could not confirm Xcode setup. Check Platforms › iOS in the panel.")
     print(f"Xcode {status['version']} is set up.", flush=True)
+    xctest_platform(True)
     sys.exit(0)
 
 def scrcpy_file():
@@ -485,6 +532,35 @@ if [ "$XCODE_STATUS" = 1 ]; then
   run install_devices xcode-status
   exit
 fi
+if [ -n "$XCTEST" ]; then
+  run install_devices "xctest-$XCTEST"
+  exit
+fi
+
+# A log of every direct run, named first: an SSH session that ends takes the output with it. It holds the first-visit
+# setup code, so only this user may read it. None for a dry run (it changes nothing) or for the steps the Windows
+# installer calls (its transcript records them).
+INSTALL_LOG="" TEE_PID=""
+finish() {
+  [ -z "${TMP:-}" ] || rm -rf "$TMP"
+  if [ -n "$TEE_PID" ]; then
+    exec >&- 2>&-
+    # bash 3.2 (macOS) cannot wait for a process substitution: give tee up to 5 s for its last lines
+    for _ in $(seq 1 50); do kill -0 "$TEE_PID" 2>/dev/null || break; sleep 0.1; done
+  fi
+}
+trap finish EXIT
+if [ "$DRY" = 0 ] && [ "$WAIT_ONLY" = 0 ] && [ -z "$POOL_PHASE" ]; then
+  INSTALL_LOG="${XDG_STATE_HOME:-$HOME/.local/state}/graftdeck/install-$(date +%Y%m%d-%H%M%S).log"
+  if mkdir -p "$(dirname "$INSTALL_LOG")" 2>/dev/null && (umask 077 && : >> "$INSTALL_LOG") 2>/dev/null; then
+    exec > >(tee -a "$INSTALL_LOG") 2>&1
+    TEE_PID=${!:-}
+    say "log: $INSTALL_LOG"
+  else
+    warn "cannot write the log $INSTALL_LOG; this run keeps none"
+    INSTALL_LOG=""
+  fi
+fi
 say "platform: $OS/$ARCH$([ $WSL = 1 ] && echo ' (WSL2)')"
 [ "$REBUILD_XCODE" = 0 ] || [ -n "$XCODE" ] || die "--rebuild-xcode requires --xcode PATH"
 if [ -n "$XCODE" ]; then
@@ -696,7 +772,7 @@ if [ "$POOL_PHASE" = start-pools ]; then
 fi
 
 # 2. binary
-TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT
+TMP=$(mktemp -d) # removed by finish
 UPDATE_URL=$URL
 if [ -z "$FROM" ] && [ -z "$URL" ] && [ -n "$REPO" ]; then
   URL=$(release_base "$REPO" "$VERSION")
@@ -898,6 +974,9 @@ if [ "$SERVICE" = 1 ]; then
     say "user service $UNIT"
     if [ "$DRY" = 0 ]; then
       mkdir -p "$(dirname "$UNIT")"
+      # Builds run as the service's children with its open-file limit: under the user manager's default soft 1024 a large
+      # app's build on a Windows 11 test PC (12 Dec 2026) crashed Xcode's build service with "Too many open files (24)".
+      # systemd lowers the value to the user manager's hard limit where that is lower (setrlimit_closest).
       cat > "$UNIT" <<EOF
 [Unit]
 Description=graftdeck control panel, device relay and MCP endpoint
@@ -910,6 +989,7 @@ Environment="PATH=$(sd_env "$PATH")"
 ExecStart="$(sd_exec "$BIN")" serve
 Restart=on-failure
 RestartSec=3
+LimitNOFILE=1048576
 
 [Install]
 WantedBy=default.target
@@ -1039,4 +1119,5 @@ if [ "$DRY" = 0 ] && [ "$CHECK" = 1 ]; then
   echo "            ${ENVP}graftdeck backup"
   echo "            ${ENVP}graftdeck users reset EMAIL (forgotten password)"
   echo "    config: $CFG"
+  [ -z "$INSTALL_LOG" ] || echo "    log:    $INSTALL_LOG"
 fi

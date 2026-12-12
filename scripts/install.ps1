@@ -39,7 +39,7 @@ param(
   [switch]$NoBrowser,
   [switch]$NoPackages,
   [switch]$NoAutostart,
-  [string]$Packages = "binutils git unzip gnupg2 build-essential libcurl4-openssl-dev libedit2 libpython3-dev libsqlite3-0 libxml2-dev libncurses-dev libz3-dev pkg-config tzdata zlib1g-dev libncurses6 libssl-dev liblzma-dev zip poppler-utils libheif-examples python3-venv python3-pip libbz2-dev libsqlite3-dev libusb-1.0-0-dev uuid-dev ffmpeg curl bzip2 fuse3 python3 iproute2",
+  [string]$Packages = "binutils git unzip gnupg2 build-essential libcurl4-openssl-dev libedit2 libpython3-dev libsqlite3-0 libxml2-dev libncurses-dev libz3-dev pkg-config tzdata zlib1g-dev libncurses6 libssl-dev liblzma-dev zip poppler-utils libheif-examples libheif-plugin-libde265 librsvg2-bin python3-venv python3-pip libbz2-dev libsqlite3-dev libusb-1.0-0-dev uuid-dev ffmpeg curl bzip2 fuse3 python3 iproute2",
   [switch]$DryRun,
   [switch]$Uninstall
 )
@@ -80,11 +80,30 @@ $settings.DistroSpecified = $PSBoundParameters.ContainsKey('Distro') -or [bool]$
 & {
 param([hashtable]$settings, [switch]$Resuming)
 $ErrorActionPreference = 'Stop'
+# Over SSH Windows PowerShell writes progress records to stderr as CLIXML (a bare "#< CLIXML" line after step 1 on a
+# Windows 11 test PC, 12 Dec 2026; which call wrote it is unproven). Only this block's scope, not the caller's session.
+$ProgressPreference = 'SilentlyContinue'
 $scriptBlock = $MyInvocation.MyCommand.ScriptBlock
 if (-not $Resuming) {
   $settings.ScriptDir = if ($scriptBlock.File) { Split-Path -Parent $scriptBlock.File } else { '' }
 }
 foreach ($name in $settings.Keys) { Set-Variable -Name $name -Value $settings[$name] }
+
+# Every run keeps a transcript and names it first: over SSH a dropped connection leaves the installer running with
+# nowhere to print (a Windows 11 test PC, 12 Dec 2026), and the transcript is the way back in. Like the panel's token
+# file it holds the first-visit setup code, in this Windows user's own folder.
+$installLog = ''
+$transcribing = $false
+try {
+  $installLog = Join-Path $env:LOCALAPPDATA ('graftdeck\install-{0:yyyyMMdd-HHmmss}.log' -f (Get-Date))
+  New-Item -ItemType Directory -Force -Path (Split-Path -Parent $installLog) | Out-Null
+  Start-Transcript -LiteralPath $installLog | Out-Null
+  $transcribing = $true
+  Write-Host "  Log of this run: $installLog"
+} catch { Write-Warning "This run keeps no log. $($_.Exception.Message)" }
+$installError = $null
+# The rest of the block runs inside this try, so the transcript ends on every return and error.
+try {
 
 # Keep the script ASCII so Windows PowerShell can read it without a BOM.
 $iosPanelPage = "Platforms $([char]0x203A) iOS"
@@ -724,6 +743,7 @@ try {
     return $r.Out | ConvertFrom-Json
   }
   $xcodeResult = 'x86sim installation and setup skipped.'
+  $sdkBuilt = $false
   $appleParts = $false
   $extractedParts = $false
   if ($X86Sim -ne 'no') {
@@ -745,6 +765,7 @@ try {
         $limit = @('timeout', '--kill-after=15s', "${XcodeTimeoutSeconds}s")
         $sdk = UserWsl ($limit + $engine + @('dev', 'setup', 'sdk', '--xip', $stagedXcode)) -Live -Log $log
         if ($sdk.Code -eq 0) {
+          $sdkBuilt = $true
           # Xcode projects build with Swift Build, project.yml projects need XcodeGen first: without them x86sim's build
           # stops with "Swift Build is not installed" or "XcodeGen is not installed" (a Windows 11 test PC, 12 Dec 2026: 4 s and 109 s)
           foreach ($tool in @('swiftbuild', 'xcodegen')) {
@@ -784,6 +805,16 @@ try {
       } else {
         $xcodeResult = "Check the Xcode toolchain in $iosPanelPage."
         if (-not $Xcode) { Say 'To install Xcode, download Xcode_<version>.xip from https://developer.apple.com/download/all/ and rerun with -Xcode PATH.' }
+      }
+    }
+    # x86sim test needs XCTest's platform files from the SDK in its own folder (install.sh --xctest-platform): renewed
+    # after a new SDK, otherwise copied only when missing. A failure leaves the rest of the installation alone.
+    $xctestWhen = if ($sdkBuilt) { 'always' } elseif ($xcodeStatus.complete) { 'missing' } else { '' }
+    if ($xctestWhen) {
+      $xctest = UserWsl (@('env', 'GRAFTDECK_ANDROID=0') + $readyEnv + @('bash', $installer, '--xctest-platform', $xctestWhen) + $engineHost) -Live
+      if ($xctest.Code -ne 0) {
+        Write-Warning "App tests cannot run until the command above has run in $Distro (wsl -d $Distro)."
+        $xcodeResult += ' XCTest platform files are not set up yet.'
       }
     }
   }
@@ -941,6 +972,7 @@ try {
     try { Start-Process $openUrl; $opened = $true } catch { Write-Warning 'Windows could not open the browser.' }
   }
   Write-Host "`nGraftdeck is running at $panelUrl/" -ForegroundColor Green
+  if ($transcribing) { Say "Log of this run: $installLog" }
   Say $xcodeResult
   if ($runtimeReady -and $appleParts -and $setupReady -and $engineSocket) { Say 'iOS is installed. Choose New simulator in the panel.' }
   elseif ($runtimeReady -and -not $appleParts) { Say "iOS is installed. Check Xcode simulator components in $iosPanelPage." }
@@ -963,5 +995,17 @@ try {
 } finally {
   $r = Wsl @('rm', '-rf', '--', $temp)
   if ($r.Code -ne 0) { Write-Warning "Could not remove the installer temporary folder. $($r.Out)" }
+}
+} catch {
+  $installError = $_
+  throw
+} finally {
+  if ($transcribing) {
+    try { Stop-Transcript | Out-Null } catch { }
+    # PowerShell shows the error after this block, when the transcript has stopped: keep it in the log too.
+    if ($installError) {
+      try { [IO.File]::AppendAllText($installLog, "`r`nThe installer stopped: $($installError | Out-String)") } catch { }
+    }
+  }
 }
 } $settings

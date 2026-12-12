@@ -25,6 +25,13 @@ import (
 
 const appImage = "#!/bin/sh\necho x86sim test build\n"
 
+// A direct install.sh run writes its log under XDG_STATE_HOME, else under HOME: every test that runs it sets HOME to
+// a temporary folder, so none writes into the real home of whoever runs the tests.
+func TestMain(m *testing.M) {
+	os.Unsetenv("XDG_STATE_HOME")
+	os.Exit(m.Run())
+}
+
 func sum(s string) string { h := sha256.Sum256([]byte(s)); return hex.EncodeToString(h[:]) }
 
 // mirror serves SHA256SUMS and one AppImage, the way x86sim's GitHub releases do.
@@ -393,6 +400,7 @@ func TestWindowsInstallerPoolFlags(t *testing.T) {
 	} {
 		args := []string{"-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "install.ps1", "-DryRun", "-From", binary, "-Xcode", xip}
 		cmd := exec.CommandContext(t.Context(), powershell, append(args, tc.args...)...)
+		cmd.Env = append(os.Environ(), "LOCALAPPDATA="+dir) // every run writes its transcript there
 		out, err := cmd.CombinedOutput()
 		if (err != nil) != tc.fail || !strings.Contains(string(out), tc.want) {
 			t.Errorf("flags %v: %v\n%s", tc.args, err, out)
@@ -431,13 +439,18 @@ ok      XcodeGen  xcodegen 2.49.0
 ok      Apple's xcresulttool (from Xcode.xip, in a phone) Xcode 27.2 (27B52): xcresulttool
 `
 
+// The Xcode step also leaves XCTest's platform files where x86sim test looks for them: copied from the SDK it just
+// built (a newer Xcode's replace an older copy), and on a rerun only when x86sim does not find them by itself.
 func TestInstallerSkipsOnlyMatchingCompleteXcode(t *testing.T) {
 	const status = xcodeDevStatus
 	for _, tc := range []struct {
 		name, before, archive string
 		force, skip, fails    bool
+		xctestThere           bool
 	}{
 		{name: "matching", before: status, skip: true},
+		{name: "matching with XCTest files", before: status, skip: true, xctestThere: true},
+		{name: "rebuilt over XCTest files", before: status, force: true, xctestThere: true},
 		{name: "forced", before: status, force: true},
 		{name: "other version", before: strings.ReplaceAll(status, "Xcode 27.2", "Xcode 27.20")},
 		{name: "simulator parts missing", before: status + "missing Apple's simulator parts\n"},
@@ -466,6 +479,16 @@ func TestInstallerSkipsOnlyMatchingCompleteXcode(t *testing.T) {
 			t.Setenv("XCODE_FAIL", fmt.Sprint(tc.fails))
 			actions := filepath.Join(dir, "actions")
 			t.Setenv("XCODE_ACTIONS", actions)
+			// x86sim dev setup sdk registers the SDK where SwiftPM keeps it: ~/.swiftpm on a stock Ubuntu
+			platforms := filepath.Join(dir, ".swiftpm", "swift-sdks", "darwin.artifactbundle", "Developer", "Platforms")
+			must(t, os.MkdirAll(filepath.Join(platforms, "iPhoneSimulator.platform", "Developer", "Library", "Frameworks", "XCTest.framework"), 0o700))
+			copied := filepath.Join(dir, "sdks-iPhoneSimulator")
+			t.Setenv("XCTEST_COPY", copied)
+			t.Setenv("X86SIM_XCTEST_PLATFORMS", "")
+			t.Setenv("XDG_CONFIG_HOME", "")
+			if tc.xctestThere {
+				must(t, os.WriteFile(copied, nil, 0o600))
+			}
 			fakeCommand(t, dir, "timeout", `shift 2; exec "$@"`)
 			fakeCommand(t, dir, "x86sim", `
 case "$*" in
@@ -476,6 +499,10 @@ case "$*" in
     [ "$XCODE_FAIL" = false ] ;;
   'dev setup swiftbuild') echo swiftbuild >> "$XCODE_ACTIONS" ;;
   'dev setup xcodegen') echo xcodegen >> "$XCODE_ACTIONS"; cp "$XCODE_FIXTURE.complete" "$XCODE_FIXTURE" ;;
+  'test fetch-platform ios')
+    # x86sim 0.12.9 finds the files by itself only once they are in its sdks/ folder
+    if [ -n "$X86SIM_XCTEST_PLATFORMS" ]; then echo "fetch $X86SIM_XCTEST_PLATFORMS" >> "$XCODE_ACTIONS"; : > "$XCTEST_COPY"
+    else echo probe >> "$XCODE_ACTIONS"; [ -e "$XCTEST_COPY" ]; fi ;;
   *) exit 1 ;;
 esac`)
 			args := []string{"install.sh", "--from", filepath.Join(dir, "graftdeck"), "--prefix", filepath.Join(dir, "bin"),
@@ -489,9 +516,13 @@ esac`)
 			if err != nil {
 				t.Fatalf("installation: %v\n%s", err, out)
 			}
-			wantEvents, wantMessage := "status\nsdk\nswiftbuild\nxcodegen\nstatus\n", "Xcode 27.2 is set up."
+			fetch := "fetch " + platforms + "\n"
+			wantEvents, wantMessage := "status\nsdk\nswiftbuild\nxcodegen\nstatus\n"+fetch, "Xcode 27.2 is set up."
 			if tc.skip {
-				wantEvents, wantMessage = "status\n", "Xcode 27.2 is already set up"
+				wantEvents, wantMessage = "status\nprobe\n"+fetch, "Xcode 27.2 is already set up"
+				if tc.xctestThere {
+					wantEvents = "status\nprobe\n"
+				}
 			}
 			if tc.fails {
 				wantEvents, wantMessage = "status\nsdk\n", "Xcode setup failed. Check Platforms › iOS in the panel."
@@ -501,7 +532,73 @@ esac`)
 			if string(events) != wantEvents || !strings.Contains(string(out), wantMessage) {
 				t.Fatalf("want %q and %q, got %q\n%s", wantEvents, wantMessage, events, out)
 			}
+			if !tc.fails && !strings.Contains(string(out), "XCTest platform files are") {
+				t.Fatalf("no word on XCTest's platform files:\n%s", out)
+			}
 		})
+	}
+}
+
+// The Windows installer runs its own Xcode steps and then asks install.sh for the XCTest step: --xctest-platform
+// always after it built the SDK, missing on a rerun. A failure exits nonzero with the command to run by hand, so the
+// Windows side warns and goes on.
+func TestInstallerSetsUpXCTestPlatformFilesForWindows(t *testing.T) {
+	for _, tc := range []struct {
+		name, when             string
+		sdk, there, fetchFails bool
+		wantEvents, wantOut    string
+		fails                  bool
+	}{
+		{name: "rerun, files there", when: "missing", sdk: true, there: true, wantEvents: "probe\n", wantOut: "XCTest platform files are in place."},
+		{name: "rerun, files missing", when: "missing", sdk: true, wantEvents: "probe\nfetch {platforms}\n", wantOut: "XCTest platform files are set up."},
+		{name: "SDK just built", when: "always", sdk: true, there: true, wantEvents: "fetch {platforms}\n", wantOut: "XCTest platform files are set up."},
+		{name: "copy fails", when: "always", sdk: true, fetchFails: true, wantEvents: "fetch {platforms}\n", fails: true,
+			wantOut: "Run: X86SIM_XCTEST_PLATFORMS={platforms} {x86sim} test fetch-platform ios"},
+		{name: "no SDK", when: "missing", wantEvents: "probe\n", fails: true,
+			wantOut: "Run: X86SIM_XCTEST_PLATFORMS=<the Xcode SDK>/Developer/Platforms {x86sim} test fetch-platform ios"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir, cfg := fakeDeviceConfig(t)
+			writeEffectiveConfig(t, cfg)
+			platforms := filepath.Join(dir, ".swiftpm", "swift-sdks", "darwin.artifactbundle", "Developer", "Platforms")
+			if tc.sdk {
+				must(t, os.MkdirAll(filepath.Join(platforms, "iPhoneSimulator.platform", "Developer", "Library", "Frameworks", "XCTest.framework"), 0o700))
+			}
+			copied, actions := filepath.Join(dir, "sdks-iPhoneSimulator"), filepath.Join(dir, "actions")
+			if tc.there {
+				must(t, os.WriteFile(copied, nil, 0o600))
+			}
+			t.Setenv("XCTEST_COPY", copied)
+			t.Setenv("XCODE_ACTIONS", actions)
+			t.Setenv("FETCH_FAILS", fmt.Sprint(tc.fetchFails))
+			t.Setenv("X86SIM_XCTEST_PLATFORMS", "")
+			t.Setenv("XDG_CONFIG_HOME", "")
+			fakeCommand(t, dir, "timeout", `shift 2; exec "$@"`)
+			fakeCommand(t, dir, "x86sim", `
+[ "$*" = 'test fetch-platform ios' ] || exit 1
+if [ -n "$X86SIM_XCTEST_PLATFORMS" ]; then
+  echo "fetch $X86SIM_XCTEST_PLATFORMS" >> "$XCODE_ACTIONS"
+  [ "$FETCH_FAILS" = false ] || { echo 'x86sim test: copy failed' >&2; exit 1; }
+  : > "$XCTEST_COPY"
+else
+  echo probe >> "$XCODE_ACTIONS"; [ -e "$XCTEST_COPY" ]
+fi`)
+			cmd := exec.CommandContext(t.Context(), "bash", "install.sh", "--home", dir, "--prefix", dir, "--xctest-platform", tc.when)
+			cmd.Env = append(os.Environ(), "HOME="+dir)
+			out, err := cmd.CombinedOutput()
+			events, _ := os.ReadFile(actions)
+			want := strings.NewReplacer("{platforms}", platforms, "{x86sim}", filepath.Join(dir, "x86sim"))
+			if (err != nil) != tc.fails || string(events) != want.Replace(tc.wantEvents) || !strings.Contains(string(out), want.Replace(tc.wantOut)) {
+				t.Fatalf("err %v, events %q (want %q)\n%s", err, events, want.Replace(tc.wantEvents), out)
+			}
+			if _, err := os.Stat(filepath.Join(dir, ".local", "state", "graftdeck")); !os.IsNotExist(err) {
+				t.Fatalf("a step for the Windows installer wrote a log of its own: %v", err)
+			}
+		})
+	}
+	cmd := exec.CommandContext(t.Context(), "bash", "install.sh", "--xctest-platform", "sometimes")
+	if out, err := cmd.CombinedOutput(); err == nil {
+		t.Fatalf("accepted --xctest-platform sometimes:\n%s", out)
 	}
 }
 
@@ -1154,5 +1251,173 @@ esac`)
 	out := waitForDevices(t, dir, "--ready-timeout-seconds", "5")
 	if !strings.Contains(out, "Ready: 1 iPhone(s)") || strings.Contains(out, "no progress") {
 		t.Fatalf("a few stale chunks kept the install waiting:\n%s", out)
+	}
+}
+
+// fakeLinuxHost makes install.sh see an x86-64 Linux host, so its Linux steps run on any test machine.
+func fakeLinuxHost(t *testing.T) string {
+	t.Helper()
+	fakes := t.TempDir()
+	fakeCommand(t, fakes, "uname", `case "$1" in -s) echo Linux ;; -m) echo x86_64 ;; *) exit 1 ;; esac`)
+	t.Setenv("PATH", fakes+":"+os.Getenv("PATH"))
+	return fakes
+}
+
+// x86sim's asset compiler converts SVG assets with rsvg-convert and HEIC assets with heif-convert, whose HEVC decoder
+// Ubuntu 24.04 ships apart (libheif-plugin-libde265). A Windows 11 test PC (12 Dec 2026) had neither, and RevenueCatUI's
+// own Media.xcassets failed: "rsvg-convert exited 127", then "heif-convert exited 1: ... Unsupported codec".
+// install.sh names them when they are missing; install.ps1 installs its own list, which has all of install.sh's.
+func TestInstallersListTheAssetConverters(t *testing.T) {
+	fakes := fakeLinuxHost(t)
+	fakeCommand(t, fakes, "dpkg-query", "exit 1") // nothing is installed
+	t.Setenv("GRAFTDECK_X86SIM_PACKAGES", "")
+	app := filepath.Join(fakes, "x86sim.AppImage")
+	must(t, os.WriteFile(app, []byte(appImage), 0o700))
+	in := runInstall(t, "--backend", "x86sim", "--x86sim", "yes", "--x86sim-from", app, "--no-check")
+	line := regexp.MustCompile(`install them with: sudo apt install( [^\n]*)`).FindStringSubmatch(in.out)
+	if in.err != nil || line == nil {
+		t.Fatalf("no apt line for the missing packages: %v\n%s", in.err, in.out)
+	}
+	for _, p := range []string{"librsvg2-bin", "libheif-examples", "libheif-plugin-libde265"} {
+		if !strings.Contains(line[1]+" ", " "+p+" ") {
+			t.Errorf("install.sh does not name %s:%s", p, line[1])
+		}
+	}
+
+	sh, err := os.ReadFile("install.sh")
+	must(t, err)
+	ps, err := os.ReadFile("install.ps1")
+	must(t, err)
+	shList := regexp.MustCompile(`X86SIM_PACKAGES="\$\{GRAFTDECK_X86SIM_PACKAGES:-([^}"]*)\}"`).FindSubmatch(sh)
+	psList := regexp.MustCompile(`\[string\]\$Packages = "([^"]*)"`).FindSubmatch(ps)
+	if shList == nil || psList == nil {
+		t.Fatal("the default package lists were not found")
+	}
+	windows := map[string]bool{}
+	for _, p := range strings.Fields(string(psList[1])) {
+		windows[p] = true
+	}
+	for _, p := range strings.Fields(string(shList[1])) {
+		if !windows[p] {
+			t.Errorf("install.ps1's -Packages lacks %s from install.sh's list", p)
+		}
+	}
+}
+
+// Builds run as children of the service and get its open-file limit: under the user manager's default soft 1024, a
+// large app's build on a Windows 11 test PC (12 Dec 2026) crashed Xcode's build service with "Too many open files
+// (24)". The unit raises it, and a rerun over an older unit rewrites it and restarts the service with it.
+func TestInstallerRaisesTheServiceOpenFileLimit(t *testing.T) {
+	dir := t.TempDir()
+	fakes := fakeLinuxHost(t)
+	systemctl := filepath.Join(dir, "systemctl.log")
+	fakeCommand(t, fakes, "systemctl", `echo "$*" >> "$SYSTEMCTL_LOG"`)
+	fakeCommand(t, fakes, "loginctl", "exit 0")
+	t.Setenv("GRAFTDECK_POOLS", "")
+	unit := filepath.Join(dir, ".config", "systemd", "user", "graftdeck.service")
+	must(t, os.MkdirAll(filepath.Dir(unit), 0o700))
+	must(t, os.WriteFile(unit, []byte("[Service]\nExecStart=/old/graftdeck serve\n"), 0o600))
+	fake := filepath.Join(dir, "graftdeck-build")
+	must(t, os.WriteFile(fake, []byte("#!/bin/sh\nexit 0\n"), 0o700))
+	cmd := exec.CommandContext(t.Context(), "bash", "install.sh", "--from", fake, "--home", filepath.Join(dir, "home"),
+		"--prefix", filepath.Join(dir, "bin"), "--backend", "none", "--no-check", "--listen", "127.0.0.1:9")
+	cmd.Env = append(os.Environ(), "HOME="+dir, "SYSTEMCTL_LOG="+systemctl)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	b, err := os.ReadFile(unit)
+	must(t, err)
+	section := ""
+	limit := ""
+	for _, line := range strings.Split(string(b), "\n") {
+		if strings.HasPrefix(line, "[") {
+			section = line
+		} else if strings.HasPrefix(line, "LimitNOFILE=") {
+			limit = section + line
+		}
+	}
+	if limit != "[Service]LimitNOFILE=1048576" || strings.Contains(string(b), "/old/graftdeck") {
+		t.Fatalf("the unit does not raise the open-file limit in [Service] (got %q):\n%s", limit, b)
+	}
+	calls, err := os.ReadFile(systemctl)
+	must(t, err)
+	reload := strings.Index(string(calls), "--user daemon-reload\n")
+	restart := strings.LastIndex(string(calls), "--user restart graftdeck.service\n")
+	if reload < 0 || restart < reload {
+		t.Fatalf("the service was not reloaded and restarted with the new unit:\n%s", calls)
+	}
+}
+
+// Every direct run keeps a log of all it printed (an SSH session that ends takes the output with it), private to the
+// user because it holds the first-visit setup code. A dry run changes nothing, so it writes none.
+func TestInstallerKeepsALogOfADirectRun(t *testing.T) {
+	in := runInstall(t, "--backend", "none")
+	logs, err := filepath.Glob(filepath.Join(in.dir, ".local", "state", "graftdeck", "install-*.log"))
+	must(t, err)
+	if in.err != nil || len(logs) != 1 || !regexp.MustCompile(`/install-[0-9]{8}-[0-9]{6}\.log$`).MatchString(logs[0]) {
+		t.Fatalf("want one install-<date>-<time>.log, got %v (%v)\n%s", logs, in.err, in.out)
+	}
+	if first, _, _ := strings.Cut(in.out, "\n"); !strings.Contains(first, "log: "+logs[0]) {
+		t.Fatalf("the first line does not name the log:\n%s", in.out)
+	}
+	b, err := os.ReadFile(logs[0])
+	must(t, err)
+	if string(b) != in.out || !strings.Contains(string(b), "is not on PATH") || !strings.Contains(string(b), "    config: ") {
+		t.Fatalf("the log is not the whole run, warnings included:\n--- log\n%s\n--- output\n%s", b, in.out)
+	}
+	if fi, err := os.Stat(logs[0]); err != nil || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("log mode %v, %v", fi.Mode().Perm(), err)
+	}
+
+	state := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", state)
+	if in := runInstall(t, "--backend", "none", "--no-check"); in.err != nil || !strings.Contains(in.out, "log: "+filepath.Join(state, "graftdeck", "install-")) {
+		t.Fatalf("XDG_STATE_HOME not used: %v\n%s", in.err, in.out)
+	}
+	t.Setenv("XDG_STATE_HOME", "")
+	dry := runInstall(t, "--backend", "none", "--dry-run")
+	if _, err := os.Stat(filepath.Join(dry.dir, ".local", "state")); dry.err != nil || !os.IsNotExist(err) || strings.Contains(dry.out, "log: ") {
+		t.Fatalf("a dry run wrote a log (%v, %v):\n%s", dry.err, err, dry.out)
+	}
+}
+
+// Windows PowerShell 5.1 reads a script without a byte order mark in the system's legacy code page.
+func TestWindowsInstallerIsASCII(t *testing.T) {
+	b, err := os.ReadFile("install.ps1")
+	must(t, err)
+	for i, c := range b {
+		if c > 0x7f {
+			line := strings.Count(string(b[:i]), "\n") + 1
+			t.Fatalf("install.ps1 line %d has a non-ASCII byte %#x", line, c)
+		}
+	}
+}
+
+// Every Windows run writes a transcript and names it first: over SSH, a dropped connection leaves the installer
+// running with nowhere to print (a Windows 11 test PC, 12 Dec 2026), and the transcript is the only way back in.
+func TestWindowsInstallerWritesATranscript(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("the PowerShell installer runs on Windows")
+	}
+	powershell, err := exec.LookPath("powershell.exe")
+	if err != nil {
+		t.Skip("Windows PowerShell not installed")
+	}
+	dir := t.TempDir()
+	binary := filepath.Join(dir, "graftdeck")
+	must(t, os.WriteFile(binary, nil, 0o600))
+	cmd := exec.CommandContext(t.Context(), powershell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "install.ps1", "-DryRun", "-From", binary)
+	cmd.Env = append(os.Environ(), "LOCALAPPDATA="+dir)
+	out, err := cmd.CombinedOutput()
+	logs, _ := filepath.Glob(filepath.Join(dir, "graftdeck", "install-*.log"))
+	if err != nil || len(logs) != 1 {
+		t.Fatalf("want one transcript, got %v (%v)\n%s", logs, err, out)
+	}
+	if head := strings.Join(strings.SplitN(string(out), "\n", 4)[:3], "\n"); !strings.Contains(head, logs[0]) {
+		t.Fatalf("the first lines do not name the transcript %s:\n%s", logs[0], out)
+	}
+	b, err := os.ReadFile(logs[0])
+	if err != nil || !strings.Contains(string(b), "[1/8] WSL and Ubuntu") {
+		t.Fatalf("the transcript lacks the run (%v):\n%s", err, b)
 	}
 }

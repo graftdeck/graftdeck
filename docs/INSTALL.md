@@ -58,6 +58,13 @@ bash scripts/install.sh --from graftdeck-linux-amd64
 
 You can also pass `--url BASE` to download `BASE/graftdeck-<os>-<arch>` and verify its `.sha256` file.
 
+Every run except `--dry-run` keeps a log of everything it prints in
+`${XDG_STATE_HOME:-~/.local/state}/graftdeck/install-<yyyyMMdd-HHmmss>.log` (readable only by you: it holds the
+first-visit setup code) and names it in its first line. Over SSH, a dropped connection can stop `install.sh`, so run it
+inside `tmux` or `screen` there. The user service it writes (`~/.config/systemd/user/graftdeck.service`) raises the
+open-file limit to 1048576 (`LimitNOFILE`; systemd caps it at the user manager's own hard limit), which large app
+builds need. A rerun rewrites the unit and restarts the service.
+
 ### Windows
 
 On x86-64 Windows 11 or Windows 10 (2004 or later), run this in PowerShell.
@@ -66,10 +73,11 @@ On x86-64 Windows 11 or Windows 10 (2004 or later), run this in PowerShell.
 irm https://github.com/graftdeck/graftdeck/releases/latest/download/install.ps1 | iex
 ```
 
-If WSL2 needs to be enabled, approve the Windows elevation prompt, restart Windows, and sign in again with the same account. Setup resumes at sign-in. If WSL2 is already enabled, a standard Windows user can install over SSH too. The installer imports Ubuntu 24.04 as a dedicated distro named `Graftdeck`. Pass `-Distro NAME` to install into a distro of your choice.
+If WSL2 needs to be enabled, approve the Windows elevation prompt, restart Windows, and sign in again with the same account. Setup resumes at sign-in. If WSL2 is already enabled, a standard Windows user can install over SSH too. A dropped SSH connection does not stop the installer; its log is `%LOCALAPPDATA%\graftdeck\install-<yyyyMMdd-HHmmss>.log`. Every run writes this transcript and prints its path in its first lines. The installer imports Ubuntu 24.04 as a dedicated distro named `Graftdeck`. Pass `-Distro NAME` to install into a distro of your choice.
 
 Download your own `Xcode_<version>.xip` from [Apple Developer Downloads](https://developer.apple.com/download/all/) with a free Apple ID. The installer picks the most recently modified `Xcode_*.xip` from Downloads. To choose a different file, set `$env:GRAFTDECK_XCODE = 'C:\path with spaces\Xcode_27.2.xip'` before running the one-line command. You can also rerun the installer after downloading Xcode, or use **Platforms › iOS** in the panel. If the SDK build fails, the installer prints the end of its log and tries extracting the Apple components for simulator input and built apps. Source builds require the full SDK. You handle any Apple licence prompts yourself.
 Both installers skip an already complete matching Xcode version. Use `-Xcode PATH -RebuildXcode` on Windows or `--xcode PATH --rebuild-xcode` on x86-64 Linux to rebuild it.
+After the Xcode step, both installers copy Xcode's XCTest files for the iPhone simulator into x86sim's own `sdks/` folder (`x86sim test fetch-platform ios`), where `x86sim test` looks for them. Without them every test run stops with "no XCTest frameworks for iPhoneSimulator". They copy again after a new SDK and otherwise only when the files are missing. If the copy fails, the installer goes on and prints the command to run, for example `X86SIM_XCTEST_PLATFORMS=~/.swiftpm/swift-sdks/darwin.artifactbundle/Developer/Platforms x86sim test fetch-platform ios` (inside the distro on Windows).
 
 **Android.** By default (`-Android ask`) the installer shows Google's terms for the Android image (from
 ci.android.com: using the Android Virtual Device means agreeing to the Google Terms of Service) and asks whether to
@@ -93,7 +101,7 @@ powershell -ExecutionPolicy Bypass -File '.\install.ps1' -Repo graftdeck/graftde
 powershell -ExecutionPolicy Bypass -File '.\scripts\install.ps1' -From '.\bin\graftdeck-linux-amd64'
 ```
 
-Use `-NoPackages` if you manage the Linux dependencies yourself. `-Packages` replaces the apt package list. The default includes Swift's build prerequisites, narrow `libncurses6` and `libssl-dev`. When needed, the installer builds libimobiledevice 1.4 in the distro using the release helper.
+Use `-NoPackages` if you manage the Linux dependencies yourself. `-Packages` replaces the apt package list. The default includes Swift's build prerequisites, narrow `libncurses6` and `libssl-dev`, and the converters x86sim's asset compiler runs: `librsvg2-bin` (`rsvg-convert`, SVG assets) and `libheif-examples` with `libheif-plugin-libde265` (`heif-convert` and its HEVC decoder, HEIC assets). When needed, the installer builds libimobiledevice 1.4 in the distro using the release helper.
 
 **Bootstrap settings.** Flags take precedence when running from a file. For `irm | iex`, set the corresponding PowerShell environment variable, for example `$env:GRAFTDECK_IOS = 'none'`. Use `1` or `0` for switches.
 
@@ -119,8 +127,9 @@ The Linux installer (`install.sh`) accepts these x86sim options:
 
 - `--x86sim auto|yes|no`: `auto` (default) installs x86sim on x86-64 Linux when none is found; `yes` reinstalls it; `no` skips it.
 - `--x86sim-repo OWNER/NAME`: GitHub repository for x86sim releases (default `x86sim/x86sim`).
-- `--x86sim-version latest|vX.Y.Z`: x86sim release tag (default: the release this Graftdeck was tested with,
-  `X86SIM_TESTED` in install.sh, now v0.12.9; `latest` takes the newest, which may not have been tested).
+- `--x86sim-version latest|vX.Y.Z`: x86sim release tag (default: the release this Graftdeck is pinned to,
+  `X86SIM_TESTED` in install.sh, now v0.13.2, the version the 12 Dec 2026 fixes target; its end-to-end installer run
+  is pending, the last one ran v0.12.9. `latest` takes the newest, which may not have been tested).
 - `--x86sim-url BASE`: mirror folder holding `SHA256SUMS` and the AppImage.
 - `--x86sim-from FILE`: local x86sim AppImage file.
 - `--x86sim-dir DIR`: install directory (default `~/.local/share/graftdeck/x86sim`).
@@ -310,7 +319,9 @@ Ubuntu 24.04 (also the default under WSL2) offers 1.3.0. `scripts/build-libimobi
 libraries it needs into `/usr/local` from their release tarballs (pinned SHA-256, about 30 s): `install.ps1` runs it,
 `install.sh` prints the `sudo bash` command. Do not install Ubuntu's `libimobiledevice-dev`: its 1.3.0 headers break the
 xtool build. The SDK step also needs a few packages beyond Swift's own list (`libncurses6`, `libssl-dev`,
-`liblzma-dev`, `python3-venv`; the installers' package lists have them all). With these, `examples/HelloWorld` was
+`liblzma-dev`, `python3-venv`), and apps with SVG or HEIC assets need `librsvg2-bin` and `libheif-plugin-libde265`:
+without them asset catalogs fail with "rsvg-convert exited 127" or "heif-convert exited 1: ... Unsupported codec"
+(RevenueCat's RevenueCatUI has both kinds). The installers' package lists have them all. With these, `examples/HelloWorld` was
 built from source and ran on Windows 11 under WSL2 (12 Dec 2026).
 
 Ubuntu 26.04 is not usable yet: x86sim 0.12.9 installs Swift's Ubuntu 24.04 toolchain, which needs `libxml2.so.2` and
