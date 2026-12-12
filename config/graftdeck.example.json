@@ -193,6 +193,9 @@
       "workspace": "~/.local/state/graftdeck/sessions",
       "boot_wait": "30m",
       "boot_off_grace": "90s",
+      // A cold device is ready when its home screen exposes labelled app icons.
+      "home_ready_timeout": "20s",
+      "home_ready_poll": "500ms",
       "fidelity": "high",
       "shell_bin": "x86sim",
       "mcp_event_bytes": 67108864,
@@ -207,6 +210,7 @@
         "reset": "apps",
         "lease": "15m",
         "refill_every": "2m",
+        "take_wait": "20s",
         "command_timeout": "5s",
         "lock_retry": "25ms",
         "up_timeout": "10m",

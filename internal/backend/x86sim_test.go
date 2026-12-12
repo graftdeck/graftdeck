@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/md5"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -12,6 +13,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"graftdeck/internal/config"
 )
 
 // Sync copies a project with tar through the backend's shell; when the local tar fails, the error must carry tar's
@@ -84,6 +87,7 @@ func TestX86SimBootReturnsWhileThePhoneKeepsRunning(t *testing.T) {
 	fake := filepath.Join(dir, "x86sim")
 	script := "#!/bin/bash\n# start ID --wait N: leave a background process holding stdout, as the FEXServer did\n" +
 		"[ \"$1 $3 $4\" = \"--phone wait home\" ] && { echo home; exit 0; }\n" +
+		"[ \"$1 $3 $4\" = \"--phone snapshot --json\" ] && { echo " + shellQuote(usableHomeSnapshot) + "; exit 0; }\n" +
 		"[ \"$1\" = start ] || exit 2\n( sleep 20 ) &\necho \"booting (pid $!)\"\n"
 	if err := os.WriteFile(fake, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
@@ -113,6 +117,8 @@ func TestX86SimBootFailureCarriesStartsOutput(t *testing.T) {
 	}
 }
 
+const usableHomeSnapshot = `{"schema":1,"phone":"s1","front":["com.apple.springboard"],"elements":[{"app":"com.apple.springboard","layer":"home","role":"icon","label":"Safari"}]}`
+
 // Boot returns only after the home screen: `start --wait` alone returns while the phone is still starting, and an
 // install then finds no device answering.
 func TestX86SimBootWaitsForTheHomeScreen(t *testing.T) {
@@ -122,6 +128,7 @@ func TestX86SimBootWaitsForTheHomeScreen(t *testing.T) {
 	script := "#!/bin/bash\necho \"$*\" >> " + calls + "\ncase \"$1 $3 $4\" in\n" +
 		"  \"start --wait \"*) echo starting ;;\n" +
 		"  \"--phone wait home\") echo home ;;\n" +
+		"  \"--phone snapshot --json\") echo " + shellQuote(strings.Replace(usableHomeSnapshot, `"s1"`, `"John's phone"`, 1)) + " ;;\n" +
 		"  *) echo \"unexpected: $*\" >&2; exit 2 ;;\nesac\n"
 	if err := os.WriteFile(fake, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
@@ -132,8 +139,71 @@ func TestX86SimBootWaitsForTheHomeScreen(t *testing.T) {
 		t.Fatal(err)
 	}
 	b, _ := os.ReadFile(calls)
-	if got, want := strings.TrimSpace(string(b)), "start John's phone --wait 90\n--phone John's phone wait home 90"; got != want {
+	if got, want := strings.TrimSpace(string(b)), "start John's phone --wait 90\n--phone John's phone wait home 90\n--phone John's phone snapshot --json"; got != want {
 		t.Fatalf("x86sim calls:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+func TestX86SimColdBootWaitsForLabelledHomeIcons(t *testing.T) {
+	dir := t.TempDir()
+	bin, calls := filepath.Join(dir, "x86sim"), filepath.Join(dir, "calls")
+	script := `#!/bin/sh
+case "$1 $3 $4" in
+  'start --wait 60'|'--phone wait home') exit 0 ;;
+  '--phone snapshot --json')
+    test "$2" = s1 || exit 2
+    echo snapshot >> ` + shellQuote(calls) + `
+    case $(wc -l < ` + shellQuote(calls) + ` | tr -d ' ') in
+      1) echo '{"schema":1,"phone":"s1","front":["com.apple.springboard"],"elements":[{"app":"com.apple.springboard","layer":"home","role":"pageindicator","label":"Page 1 of 2"},{"app":"com.apple.springboard","layer":"home","role":"icon"}]}' ;;
+      2) echo '{"schema":1,"phone":"s1","front":["com.apple.Preferences"],"elements":[{"app":"com.apple.Preferences","layer":"app","role":"icon","label":"Settings"}]}' ;;
+      *) echo ` + shellQuote(usableHomeSnapshot) + ` ;;
+    esac ;;
+  *) exit 2 ;;
+esac
+`
+	if err := os.WriteFile(bin, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	x := NewX86Sim([]string{bin}, []string{"sh", "-c"}, filepath.Join(dir, "ws"), time.Minute)
+	x.ShellBin = bin
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if err := x.Boot(ctx, Device{ID: "s1"}); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := os.ReadFile(calls); string(got) != "snapshot\nsnapshot\nsnapshot\n" {
+		t.Fatalf("boot returned before labelled home icons, snapshot calls: %q", got)
+	}
+}
+
+func TestX86SimColdBootReadinessTimeout(t *testing.T) {
+	for _, tc := range []struct{ name, probe, diagnostic string }{
+		{"page-control-only", `echo '{"schema":1,"phone":"s1","front":["com.apple.springboard"],"elements":[{"layer":"home","role":"pageindicator","label":"Page 1 of 2"}]}'`, "home-screen app icons"},
+		{"output-limit", "echo " + shellQuote(usableHomeSnapshot+strings.Repeat(" ", 1024)), "output limit"},
+		{"blocked-stdout", "( sleep 3 ) &", "home-screen app icons"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			bin := filepath.Join(dir, "x86sim")
+			script := "#!/bin/sh\ncase \"$3\" in\n--wait|wait) exit 0 ;;\nsnapshot) " + tc.probe + " ;;\n*) exit 2 ;;\nesac\n"
+			if err := os.WriteFile(bin, []byte(script), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			cfg, err := config.Parse([]byte(`{"backend":{"x86sim":{"home_ready_timeout":"400ms","home_ready_poll":"10ms"}}}`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			x := NewX86Sim([]string{bin}, []string{"sh", "-c"}, dir, time.Minute)
+			x.ShellBin, x.MCPEventBytes = bin, 1024
+			x.ConfigurePool(cfg)
+			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+			defer cancel()
+			start := time.Now()
+			err = x.Boot(ctx, Device{ID: "s1"})
+			if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), tc.diagnostic) || time.Since(start) >= 2*time.Second {
+				t.Fatalf("boot returned %v after %s", err, time.Since(start))
+			}
+		})
 	}
 }
 

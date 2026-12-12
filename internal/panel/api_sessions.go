@@ -37,8 +37,9 @@ func caps(b backend.Backend) map[string]bool {
 	_, ctl := b.(backend.DeviceControl)
 	_, tc := b.(backend.Toolchain)
 	_, hosted := b.(backend.HostedOS)
+	_, tests := b.(backend.TestRunner)
 	return map[string]bool{"hosted": hosted, "apps": apps, "devices": devs, "live": live && lv.DeviceUI() != "", "audit": audit, "applog": applog,
-		"record": rec, "models": models, "device_control": ctl, "toolchain": tc}
+		"record": rec, "tests": tests, "models": models, "device_control": ctl, "toolchain": tc}
 }
 
 func (s *Server) sessions(w http.ResponseWriter, r *http.Request) {

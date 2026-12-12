@@ -43,7 +43,7 @@ func TestLocalFramesAndConsole(t *testing.T) {
 			// An IPv4-only relay has no listener on [::1].
 			relay = "http://127.0.0.1:7391"
 		}
-		if !slices.Contains(f.FrameAncestors(), origin) {
+		if slices.Contains(f.FrameAncestors(), origin) != (host != "[::1]") {
 			t.Fatal(f.FrameAncestors())
 		}
 		for _, path := range []string{"/", "/api/sessions/" + x.ID + "/live", "/api/backends/fake/ui"} {
@@ -76,6 +76,18 @@ func TestLocalFramesAndConsole(t *testing.T) {
 		if slices.Contains(f.FrameAncestors(), "http://localhost:7390") {
 			t.Fatal("widened framing", raw)
 		}
+	}
+}
+
+func TestFrameAncestorsOmitIPv6LiteralsFromExplicitAddresses(t *testing.T) {
+	f := fixture(t)
+	configureAddresses(t, f.Server, `{"panel":{"public_url":"https://[2001:db8::1]:7392","listen":"[::1]:7390"}}`)
+	if got := f.FrameAncestors(); len(got) != 0 {
+		t.Fatalf("IPv6-only frame ancestors: %v", got)
+	}
+	configureAddresses(t, f.Server, `{"panel":{"listen":"[::1]:7390"}}`)
+	if got := f.FrameAncestors(); !slices.Equal(got, []string{"http://localhost:7390", "http://127.0.0.1:7390"}) {
+		t.Fatalf("loopback frame ancestors: %v", got)
 	}
 }
 

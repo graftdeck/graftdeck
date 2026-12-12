@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -144,14 +145,32 @@ func DropPanelSetCookies(h http.Header) {
 	}
 }
 
+var frameAncestorOrigin = regexp.MustCompile(`^(?i:http)[sS]?://[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*\.?(?::[0-9]+)?$`)
+
+// FrameAncestorSources keeps HTTP(S) origins that can be serialized as CSP host sources, plus 'self' for
+// same-origin relays. CSP's host grammar excludes IPv6 literals, even when they are valid browser origins.
+func FrameAncestorSources(origins []string) []string {
+	var sources []string
+	for _, origin := range origins {
+		if origin == "'self'" || frameAncestorOrigin.MatchString(origin) {
+			sources = append(sources, origin)
+		}
+	}
+	return sources
+}
+
+func frameAncestorsDirective(origins []string) string {
+	if sources := FrameAncestorSources(origins); len(sources) > 0 {
+		return "frame-ancestors " + strings.Join(sources, " ")
+	}
+	return "frame-ancestors 'none'"
+}
+
 // Reframe drops X-Frame-Options and sets frame-ancestors in Content-Security-Policy to the given origins (keeping the
 // policy's other directives). With no origins it leaves a policy that allows no framing at all.
 func Reframe(h http.Header, origins []string) {
 	h.Del("X-Frame-Options")
-	fa := "frame-ancestors 'none'"
-	if len(origins) > 0 {
-		fa = "frame-ancestors " + strings.Join(origins, " ")
-	}
+	fa := frameAncestorsDirective(origins)
 	policies := h.Values("Content-Security-Policy")
 	h.Del("Content-Security-Policy")
 	if len(policies) == 0 {

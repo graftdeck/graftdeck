@@ -60,9 +60,12 @@ Secrets travel in bodies, never in paths (the access log records paths).
 | POST | `/api/sessions/{id}/live` | watch | `{url, expires, control}`: the live frame. Use `?role=view` for a separate watch-only share link |
 | GET | `/api/sessions/{id}/thumb` | watch | `image/jpeg`: a small picture of the device's screen for lists (kept 3 s); 404 when the engine has none or the session is not ready |
 | POST | `/api/sessions/{id}/run` · `/screenshot` · `/record/{start\|stop}` · `/apps/{bundle}/{action}` · `/down` | drive | |
+| POST | `/api/sessions/{id}/test` | drive | `{scheme, target, app, test_bundle, component}` → 202 test job |
+| GET | `/api/sessions/{id}/test` | watch | `{result, job}` with the latest saved summary and the panel job log |
+| GET | `/api/sessions/{id}/test/{run}/{file}` | watch | `junit.xml`, `summary.json` or an image named in the summary |
 | POST | `/api/sessions/{id}/exec` | drive + instance | `{cmd}` (only with `panel.allow_exec`) |
 | GET | `/api/options` | use | engines with device models, installed iOS versions or the Android image build in `runtime_note`, selectable x86sim runtime builds in `runtimes`, server projects, app sources |
-| GET | `/api/jobs` · `/api/jobs/{jid}` | view | jobs of sessions you see (and installation jobs for admins), one with its log |
+| GET | `/api/jobs` · `/api/jobs/{jid}[?wait=1]` | view | jobs of sessions you see (and installation jobs for admins), one with its log. `wait=1` waits up to `panel.refresh` for a running job to finish |
 | GET | `/api/info` | view | name, version, engines' health, session counts of your organization |
 | GET | `/api/agents/tools` | view | the MCP tools an agent with your role gets |
 
@@ -122,6 +125,48 @@ A launch that worked is checked again after `session.launch_check` (default `5s`
 says the app is no longer running, the timeline's `app.launch` has `ok: false, crashed: true, reason`, the run fails
 with "The app closed right after it opened: <reason>", and the session's `stats.crash` holds the reason until a later
 launch stays up. For a device build that could not load a library the message adds what to upload instead.
+
+### Test runs
+
+Open a session with a project or app upload and wait for it to be ready. Send `POST /api/sessions/{id}/test`
+with an empty object or the options for the engine. This operation takes the session's build lock.
+
+- **x86sim source** takes a shared Xcode `scheme` and an optional XCTest `target` (a target or Xcode test
+  identifier). Swift packages use `target` and leave `scheme` empty. XCUITest requires the device's
+  `xctest` feature and the matching XCTest frameworks on the engine host.
+- **x86sim prebuilt** takes a zipped simulator `.app` with hosted tests. Include an XCUITest
+  `-Runner.app` or logic `.xctest` in the same upload and name it in `test_bundle` to run it.
+- **Android source** builds one debug app APK and one instrumentation APK with `assembleDebug` and
+  `assembleAndroidTest`, subject to `backend.android.source_builds`.
+- **Android prebuilt** takes a zip with the app and instrumentation APKs. Pass the test APK's relative
+  path as `test_bundle`. Both APKs are installed before running instrumentation. Graftdeck discovers the
+  runner declared by the test APK for that app. Use `component` (for example
+  `com.example.app.test/androidx.test.runner.AndroidJUnitRunner`) when there are several matching runners.
+- For either prebuilt format, pass `app` to select the main app if the upload contains multiple apps.
+
+Poll `GET /api/jobs/{jid}?wait=1` for the log and final result. A job in state `done` has a completed
+test run. Use `result.failed` for the test verdict. State `failed` is a build, runner, or infrastructure
+error and may still include a partial report. A completed report looks like this.
+
+```json
+{
+  "id": "test-1260202594",
+  "passed": 7,
+  "failed": 1,
+  "skipped": 2,
+  "duration_ms": 1234,
+  "failures": [{"class":"LoginTests","test":"testLogin","message":"Expected an error","file":"LoginTests.swift","line":42}],
+  "junit": "junit.xml",
+  "screenshots": ["screenshot-1.png"],
+  "log": "test-1260202594.log"
+}
+```
+
+`file`, `line` and screenshots appear when the engine provides them. `error` describes an
+interrupted or unsuccessful run. `log_truncated` flags a capped log. The latest saved summary and its
+artifacts remain readable after the session closes. Download the log from
+`/api/sessions/{id}/files/logs/{log}`. Tests reuse the existing `session.timeouts.build` deadline
+(the default applies if builds disable their deadline) and `uploads.inspect_bytes` for log and report bounds.
 
 ### Android sessions
 

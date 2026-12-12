@@ -2,6 +2,7 @@ package backend
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -57,6 +58,16 @@ cd "${0%/*}" || exit 88
 { printf '%s' "$1"; shift_args=("$@"); for arg in "${shift_args[@]:1}"; do printf '|%s' "$arg"; done; printf '\n'; } >> calls
 case "$1 $2" in
   "device path") test "$3" = gdprobe-template && printf '%s/device-a64-gdprobe-template\n' "$PWD" ;;
+  "gpu list") echo '0 cpu llvmpipe [auto]' ;;
+  "--phone gdprobe-template")
+    test "$3" = fidelity || exit 89
+    if test -n "$4"; then
+      if test -f fidelity_error; then exit 1; fi
+      printf '%s\n' "$4" > fidelity
+    fi
+    mode=high
+    if test -f fidelity; then mode=$(cat fidelity); fi
+    printf '%s (screen 1206x2622 at 3x)\n' "$mode" ;;
   "pool status") cat status ;;
   "pool take")
     if test -f take_error; then cat take_error >&2; exit 1; fi
@@ -73,7 +84,9 @@ case "$1 $2" in
     if test -f up_error; then cat up_error >&2; exit 1; fi
     cp free status ;;
   "pool down") cp empty status ;;
-  "device create"|"device delete"|"--phone gdprobe-1"|"--phone device-a64-gdprobe-1")
+  "device create")
+    if test "${!#}" = gdprobe-template; then cat template_only > status; fi ;;
+  "device delete"|"--phone gdprobe-1"|"--phone device-a64-gdprobe-1")
     if test "$3" = logs; then echo following; sleep 10; fi
     exit 0 ;;
   *) exit 89 ;;
@@ -93,6 +106,7 @@ esac
 	for name, value := range map[string]string{
 		"status": emptyProbePool, "empty": emptyProbePool, "free": freeProbePool, "resetting": resettingProbePool,
 		"take_name": "gdprobe-1\n", "up_output": probeUpOutput,
+		"template_only": strings.Replace(emptyProbePool, `"template":null`, `"template":"gdprobe-template"`, 1),
 	} {
 		f.write(t, name, value)
 	}
@@ -113,7 +127,7 @@ func (f *poolFixture) write(t *testing.T, name, content string) {
 
 func (f *poolFixture) markOwned(t *testing.T) {
 	t.Helper()
-	if err := f.recordTemplate(t.Context(), "gdprobe-template"); err != nil {
+	if _, err := f.recordTemplate(t.Context(), "gdprobe-template", ""); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -172,7 +186,7 @@ func TestX86SimPoolLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	calls := slices.DeleteFunc(f.calls(t), func(s string) bool {
-		return strings.HasPrefix(s, "pool|status|") || s == "device|path|gdprobe-template"
+		return strings.HasPrefix(s, "pool|status|") || s == "device|path|gdprobe-template" || s == "--phone|gdprobe-template|fidelity"
 	})
 	want := []string{
 		"pool|up|1|--pool|gdprobe|--model|iPhone 17 Pro|--os|27.2",
@@ -184,6 +198,79 @@ func TestX86SimPoolLifecycle(t *testing.T) {
 	}
 	if !slices.Equal(calls, want) {
 		t.Fatalf("calls = %q, want %q", calls, want)
+	}
+}
+
+func TestX86SimPoolSetsFidelityBeforeFirstUp(t *testing.T) {
+	for _, setting := range []string{"fast", "auto", "high"} {
+		t.Run(setting, func(t *testing.T) {
+			f := fakeX86SimPool(t)
+			f.Fidelity = setting
+			if state, diagnostic, _ := f.refillPool(t.Context()); state != "refill completed" {
+				t.Fatalf("refill: %s %s", state, diagnostic)
+			}
+			calls := f.calls(t)
+			create := slices.Index(calls, "device|create|--model|iPhone 17 Pro|--ios|27.2|gdprobe-template")
+			set := slices.Index(calls, "--phone|gdprobe-template|fidelity|fast")
+			up := slices.Index(calls, "pool|up|1|--pool|gdprobe|--model|iPhone 17 Pro|--os|27.2")
+			if setting == "high" && (create >= 0 || set >= 0 || up < 0) || setting != "high" && !(0 <= create && create < set && set < up) {
+				t.Fatalf("pool creation order for %s: %q", setting, calls)
+			}
+		})
+	}
+}
+
+func TestX86SimPoolReportsExistingTemplateFidelity(t *testing.T) {
+	f := fakeX86SimPool(t)
+	f.Fidelity = "high"
+	f.write(t, "fidelity", "fast\n")
+	f.write(t, "status", freeProbePool)
+	for _, owned := range []bool{false, true} {
+		if owned {
+			f.markOwned(t)
+		}
+		p, err := f.PoolStatus(t.Context())
+		if err != nil || !strings.Contains(p.Note, "fidelity fast") || !strings.Contains(p.Note, "configured high") ||
+			(owned && p.Ready != 1) || (!owned && (p.Ready != 0 || !strings.Contains(p.Note, "ownership"))) {
+			t.Fatalf("pool status (owned=%v): %+v, %v", owned, p, err)
+		}
+		f.refillPool(t.Context())
+	}
+	for _, call := range f.calls(t) {
+		if strings.HasPrefix(call, "device|create|") || strings.HasPrefix(call, "device|delete|") || strings.HasPrefix(call, "--phone|gdprobe-template|fidelity|") {
+			t.Fatalf("altered existing template: %s", call)
+		}
+	}
+}
+
+func TestX86SimPoolRetriesFidelityBeforeUp(t *testing.T) {
+	f := fakeX86SimPool(t)
+	f.Fidelity = "fast"
+	f.write(t, "fidelity_error", "offline")
+	if state, _, _ := f.refillPool(t.Context()); state != "setting pool template fidelity failed" {
+		t.Fatalf("refill after a failed setter: %s", state)
+	}
+	if slices.ContainsFunc(f.calls(t), func(call string) bool { return strings.HasPrefix(call, "pool|up|") }) {
+		t.Fatal("pool up ran before fidelity was set")
+	}
+	if err := os.Remove(filepath.Join(f.dir, "fidelity_error")); err != nil {
+		t.Fatal(err)
+	}
+	f.write(t, "up_error", "boot failed")
+	if state, _, _ := f.refillPool(t.Context()); state != "up exited 1" {
+		t.Fatalf("refill after a failed up: %s", state)
+	}
+	if err := os.Remove(filepath.Join(f.dir, "up_error")); err != nil {
+		t.Fatal(err)
+	}
+	f.write(t, "calls", "")
+	if state, diagnostic, _ := f.refillPool(t.Context()); state != "refill completed" {
+		t.Fatalf("refill retry: %s %s", state, diagnostic)
+	}
+	for _, call := range f.calls(t) {
+		if strings.HasPrefix(call, "device|create|") || strings.HasSuffix(call, "|fidelity|fast") {
+			t.Fatalf("altered the prepared template on retry: %s", call)
+		}
 	}
 }
 
@@ -354,6 +441,44 @@ func TestX86SimPoolLinkCleanupAndBuildMatch(t *testing.T) {
 	handler.HandleFunc("GET /api/phones", func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprint(w, `{"phones":[{"name":"gdprobe-1","build":"24B8117","os":"27.2"},{"name":"gdprobe-template","build":"24B99","os":"27.2"}]}`)
 	})
+	jpeg := "\xff\xd8 leased picture"
+	var captures atomic.Int32
+	handler.HandleFunc("GET /api/phones/gdprobe-1/thumb.jpg", func(w http.ResponseWriter, r *http.Request) {
+		t.Error("used x86sim's device-wide thumbnail cache for a lease")
+	})
+	handler.HandleFunc("POST /mcp", func(w http.ResponseWriter, r *http.Request) {
+		var msg struct {
+			Method string
+			ID     int
+			Params struct {
+				Name      string
+				Arguments struct {
+					Phone, Format string
+					Settle        *bool
+				}
+			}
+		}
+		if err := json.NewDecoder(r.Body).Decode(&msg); err != nil {
+			t.Error(err)
+			return
+		}
+		switch msg.Method {
+		case "initialize":
+			w.Header().Set("Mcp-Session-Id", "test")
+			fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%d,"result":{}}`, msg.ID)
+		case "notifications/initialized":
+			w.WriteHeader(http.StatusAccepted)
+		case "tools/call":
+			a := msg.Params.Arguments
+			if msg.Params.Name != "screenshot" || a.Phone != "gdprobe-1" || a.Format != "jpeg" || a.Settle == nil || *a.Settle {
+				t.Errorf("bad capture request: %+v", msg)
+			}
+			captures.Add(1)
+			fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%d,"result":{"content":[{"type":"image","mimeType":"image/jpeg","data":%q}]}}`, msg.ID, base64.StdEncoding.EncodeToString([]byte(jpeg)))
+		default:
+			t.Errorf("unexpected MCP call: %s", msg.Method)
+		}
+	})
 	handler.HandleFunc("GET /api/links", func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprint(w, `[{"id":"old","phone":"device-a64-gdprobe-1","label":"link:graftdeck-old-frame-a"},
 {"id":"foreign","phone":"gdprobe-1","label":"link:user-share"},{"id":"other","phone":"gdprobe-2","label":"link:graftdeck-other"}]`)
@@ -402,6 +527,12 @@ func TestX86SimPoolLinkCleanupAndBuildMatch(t *testing.T) {
 	}
 	if img, ok, err := f.Thumbnail(t.Context(), d); err != nil || ok || len(img) != 0 {
 		t.Fatalf("unscoped thumbnail: %v (%t, %v)", img, ok, err)
+	}
+	if img, ok, err := f.Thumbnail(WithLeaseSession(t.Context(), "previous"), d); !errors.Is(err, ErrDeviceLeaseLost) || ok || len(img) != 0 {
+		t.Fatalf("previous lease thumbnail: %v (%t, %v)", img, ok, err)
+	}
+	if img, ok, err := f.Thumbnail(ctx, d); err != nil || !ok || string(img) != jpeg || captures.Load() != 1 {
+		t.Fatalf("current lease thumbnail: %v (%t, %v), captures %d", img, ok, err, captures.Load())
 	}
 	if _, err := f.LiveLink(ctx, d, "graftdeck-probe", time.Hour, false); err != nil || issuedTTL.Load() <= 0 || issuedTTL.Load() >= 299 {
 		t.Fatalf("link lifetime %ds, error %v", issuedTTL.Load(), err)
@@ -758,5 +889,28 @@ func TestX86SimPoolReleaseBlockedLog(t *testing.T) {
 		}
 	case <-ctx.Done():
 		t.Fatal("log follower stuck")
+	}
+}
+
+// A take waits only when a member is being reset and none is free (an apps reset takes ~3 s; a cold iPhone 110-200 s).
+func TestPoolTakeWaitsOnlyForAResettingMember(t *testing.T) {
+	m := func(state string, ready bool) x86simPoolMember { return x86simPoolMember{State: state, Ready: ready} }
+	for _, tc := range []struct {
+		name    string
+		members []x86simPoolMember
+		want    time.Duration
+	}{
+		{"one resetting", []x86simPoolMember{m("leased", true), m("resetting", false)}, 20 * time.Second},
+		{"free after reset, still booting", []x86simPoolMember{m("free", false)}, 20 * time.Second},
+		{"one free", []x86simPoolMember{m("resetting", false), m("free", true)}, 0},
+		{"all leased", []x86simPoolMember{m("leased", true), m("leased", true)}, 0},
+		{"empty pool", nil, 0},
+	} {
+		if got := takeWait(x86simPoolStatus{Members: tc.members}, 20*time.Second); got != tc.want {
+			t.Errorf("%s: wait %v, want %v", tc.name, got, tc.want)
+		}
+	}
+	if got := takeWait(x86simPoolStatus{Members: []x86simPoolMember{m("resetting", false)}}, 0); got != 0 {
+		t.Errorf("take_wait 0 waited %v", got)
 	}
 }

@@ -1,0 +1,83 @@
+name: Graftdeck tests
+description: Run device tests on Graftdeck and preserve their JUnit report.
+inputs:
+  panel-url:
+    description: Graftdeck panel URL (HTTPS, or loopback HTTP).
+    required: true
+  agent-token:
+    description: Graftdeck agent token, supplied from a GitHub secret.
+    required: true
+  bundle:
+    description: Path to an upload with a built app and its tests.
+  git:
+    description: Public HTTPS Git repository to build and test instead of a bundle.
+  git-ref:
+    description: Public Git branch or tag.
+  backend:
+    description: x86sim or android. Defaults to the panel's selection.
+  device:
+    description: Device model. Defaults to the backend's selection.
+  runtime:
+    description: iOS runtime version or build. Defaults to the backend's selection.
+  scheme:
+    description: Shared Xcode test scheme.
+  target:
+    description: Optional iOS test target or test identifier.
+  app:
+    description: App path in a prebuilt upload when the upload contains multiple apps.
+  test-bundle:
+    description: Test APK, XCUITest runner app, or logic XCTest bundle path inside the upload.
+  component:
+    description: Android package/runner if the test APK has multiple runners.
+  timeout-seconds:
+    description: Total deadline for upload, session startup, and test execution.
+    default: '7200'
+  request-timeout-seconds:
+    description: HTTP request deadline and separate session cleanup budget.
+    default: '300'
+  artifact-name:
+    description: Name of the uploaded JUnit artifact. Set a unique name for each matrix job.
+    default: graftdeck-junit
+outputs:
+  junit:
+    description: Runner-local path to the downloaded JUnit XML.
+    value: ${{ steps.run.outputs.junit }}
+  failed:
+    description: Number of failed tests.
+    value: ${{ steps.run.outputs.failed }}
+runs:
+  using: composite
+  steps:
+    - id: run
+      name: Run device tests
+      shell: bash
+      env:
+        GD_PANEL_URL: ${{ inputs.panel-url }}
+        GD_AGENT_TOKEN: ${{ inputs.agent-token }}
+        GD_BUNDLE: ${{ inputs.bundle }}
+        GD_GIT: ${{ inputs.git }}
+        GD_GIT_REF: ${{ inputs.git-ref }}
+        GD_BACKEND: ${{ inputs.backend }}
+        GD_DEVICE: ${{ inputs.device }}
+        GD_RUNTIME: ${{ inputs.runtime }}
+        GD_SCHEME: ${{ inputs.scheme }}
+        GD_TARGET: ${{ inputs.target }}
+        GD_APP: ${{ inputs.app }}
+        GD_TEST_BUNDLE: ${{ inputs.test-bundle }}
+        GD_COMPONENT: ${{ inputs.component }}
+        GD_TIMEOUT: ${{ inputs.timeout-seconds }}
+        GD_REQUEST_TIMEOUT: ${{ inputs.request-timeout-seconds }}
+      run: bash "$GITHUB_ACTION_PATH/run.sh"
+    - name: Upload JUnit
+      if: always() && steps.run.outputs.junit != ''
+      uses: actions/upload-artifact@v7
+      with:
+        name: ${{ inputs.artifact-name }}
+        path: ${{ steps.run.outputs.junit }}
+        if-no-files-found: error
+    - name: Check test verdict
+      if: steps.run.outputs.failed != ''
+      shell: bash
+      env:
+        FAILED: ${{ steps.run.outputs.failed }}
+      run: bash "$GITHUB_ACTION_PATH/run.sh" check

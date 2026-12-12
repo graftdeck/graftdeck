@@ -305,12 +305,13 @@ const (
 	thumbKeep  = time.Minute
 )
 
-// thumbCache holds the last picture per device for a few seconds: a list of cards polled by several people asks the
-// engine once, and a device's first picture is fetched once however many ask at the same moment.
+// thumbCache shares a fetch among viewers of the same session, even when the engine reuses device names.
 type thumbCache struct {
 	mu sync.Mutex
-	m  map[string]*thumbEntry
+	m  map[thumbKey]*thumbEntry
 }
+
+type thumbKey struct{ session, device string }
 
 type thumbEntry struct {
 	img  []byte
@@ -318,10 +319,10 @@ type thumbEntry struct {
 	wait chan struct{} // closed when the fetch in progress ends
 }
 
-func (c *thumbCache) get(key string, fetch func() []byte) []byte {
+func (c *thumbCache) get(key thumbKey, fetch func() []byte) []byte {
 	c.mu.Lock()
 	if c.m == nil {
-		c.m = map[string]*thumbEntry{}
+		c.m = map[thumbKey]*thumbEntry{}
 	}
 	for k, e := range c.m {
 		if e.wait == nil && time.Since(e.at) > thumbKeep {
@@ -377,8 +378,9 @@ func (s *Server) thumb(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "no picture", http.StatusNotFound)
 		return
 	}
-	img := s.thumbs.get(x.Backend+"/"+dev, func() []byte {
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 20*time.Second)
+	img := s.thumbs.get(thumbKey{session: x.ID, device: dev}, func() []byte {
+		ctx := backend.WithLeaseSession(context.WithoutCancel(r.Context()), x.ID)
+		ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 		defer cancel()
 		img, ok, err := th.Thumbnail(ctx, backend.Device{ID: dev})
 		if err != nil {
@@ -394,7 +396,7 @@ func (s *Server) thumb(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "image/jpeg")
-	w.Header().Set("Cache-Control", "private, max-age=3")
+	w.Header().Set("Cache-Control", "no-store")
 	_, _ = w.Write(img)
 }
 

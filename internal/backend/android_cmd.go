@@ -160,13 +160,17 @@ func (a *Android) sdkProbe() string {
 }
 
 func (a *Android) buildCommand(dir string) string {
+	return a.gradleCommand(dir, "assembleDebug")
+}
+
+func (a *Android) gradleCommand(dir, task string) string {
 	line := "cd " + shellQuote(dir) + " && export ANDROID_HOME=" + shellPath(a.cfg.SDKDir) +
 		` ANDROID_SDK_ROOT=` + shellPath(a.cfg.SDKDir) + ` && exec ./gradlew --no-daemon`
 	if a.cfg.IsEmulator() {
 		// The Android Gradle plugin can otherwise install missing SDK packages while building.
 		line += " -Pandroid.builder.sdkDownload=false"
 	}
-	return line + " assembleDebug"
+	return line + " " + shellQuote(task)
 }
 
 func (a *Android) buildProducts(dir string) string {

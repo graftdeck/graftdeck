@@ -44,8 +44,10 @@ var (
 	errX86SimPoolBusy  = errors.New("another operation holds the x86sim pool device")
 )
 
-// ConfigurePool applies the validated installation settings before the backend is used.
+// ConfigurePool configures the lifecycle of both warm and cold devices.
 func (x *X86Sim) ConfigurePool(cfg config.Config) {
+	x.homeReadyTimeout = config.Dur(cfg.Backend.X86Sim.HomeReadyTimeout)
+	x.homeReadyPoll = config.Dur(cfg.Backend.X86Sim.HomeReadyPoll)
 	p, legacy := cfg.ResolvedX86SimPool()
 	x.pool = &x86simPool{
 		X86SimPool: p, legacySize: legacy, stateDir: cfg.Paths.Sessions, defaultModel: cfg.Session.DefaultDevice,
@@ -262,15 +264,45 @@ func (x *X86Sim) PoolStatus(ctx context.Context) (PoolStatus, error) {
 	p := x.summarizePool(s)
 	if owner, ok := x.poolOwner(); ok && x.matchesTemplate(ctx, owner, s) {
 		p.Runtime = owner.OS
+		if owner.PendingFidelity != "" {
+			p.Ready = 0
+			p.Note = "Waiting to set fidelity on the new pool template"
+		}
 	} else if ok || s.Template != "" || len(s.Members) != 0 {
 		p.Ready = 0
 		p.Note = poolAdoption
-		return p, nil
 	}
-	if build := x.poolBuild(ctx, s); build != "" {
-		p.Runtime = build
+	if p.Note != poolAdoption {
+		if build := x.poolBuild(ctx, s); build != "" {
+			p.Runtime = build
+		}
+	}
+	if s.Template != "" {
+		if note := x.poolTemplateFidelityNote(ctx, s.Template); note != "" {
+			if p.Note != "" {
+				p.Note += " "
+			}
+			p.Note += note
+		}
 	}
 	return p, nil
+}
+
+func (x *X86Sim) poolTemplateFidelityNote(ctx context.Context, template string) string {
+	out, code, err := x.poolCommand(ctx, x.pool.quick, "--phone", template, "fidelity")
+	// x86sim prints the configured mode first, followed by the screen size and scale.
+	fields := strings.Fields(out)
+	if err != nil || code != 0 || len(fields) == 0 || (fields[0] != x86simDefaultFidelity && fields[0] != "fast") {
+		return ""
+	}
+	want := x.wantFidelity(ctx)
+	if want == "" {
+		want = x86simDefaultFidelity
+	}
+	if fields[0] == want {
+		return ""
+	}
+	return fmt.Sprintf("Existing pool template has fidelity %s (configured %s).", fields[0], want)
 }
 
 // poolBuild reads each eligible member's build from x86sim serve. Pool status and
@@ -313,6 +345,9 @@ func (x *X86Sim) tryPool(ctx context.Context, sessionID string, t Target) (Devic
 	if !ok {
 		return miss("pool has not been created by this installation")
 	}
+	if owner.PendingFidelity != "" {
+		return miss("pool template fidelity is pending")
+	}
 	s, err := x.readPool(ctx)
 	if err != nil {
 		return miss(err.Error())
@@ -336,8 +371,14 @@ func (x *X86Sim) tryPool(ctx context.Context, sessionID string, t Target) (Devic
 		return miss("invalid session ID")
 	}
 	reset, org := x.poolReset()
-	out, code, err := x.poolCommand(ctx, x.pool.quick, "pool", "take", "--pool", x.pool.Name,
-		"--ttl", x.pool.leaseTTL, "--reset", reset, "--holder", "graftdeck "+sessionID)
+	take := []string{"pool", "take", "--pool", x.pool.Name, "--ttl", x.pool.leaseTTL, "--reset", reset, "--holder", "graftdeck " + sessionID}
+	limit := x.pool.quick
+	if wait := takeWait(s, config.Dur(x.pool.TakeWait)); wait > 0 {
+		// a member is being reset and none is free: waiting seconds for it beats booting a cold device
+		take = append(take, "--wait", strconv.Itoa(int(wait/time.Second)))
+		limit += wait
+	}
+	out, code, err := x.poolCommand(ctx, limit, take...)
 	switch {
 	case err != nil:
 		return miss("take: " + err.Error())
@@ -415,10 +456,11 @@ func (x *X86Sim) poolOwnershipPath() string {
 }
 
 type x86simPoolOwner struct {
-	Marker   string `json:"marker"`
-	Inode    uint64 `json:"inode"`
-	Template string `json:"template"`
-	OS       string `json:"os"`
+	Marker          string `json:"marker"`
+	Inode           uint64 `json:"inode"`
+	Template        string `json:"template"`
+	OS              string `json:"os"`
+	PendingFidelity string `json:"pending_fidelity,omitempty"`
 }
 
 const poolAdoption = "Cannot verify x86sim template ownership. Drain the pool and explicitly re-adopt it as described in docs/INSTALL.md."
@@ -465,14 +507,14 @@ func (x *X86Sim) matchesTemplate(ctx context.Context, owner x86simPoolOwner, s x
 	return err == nil && inode == owner.Inode
 }
 
-func (x *X86Sim) recordTemplate(ctx context.Context, template string) error {
-	owner := x86simPoolOwner{Template: template, OS: x.pool.OS, Marker: rand.Text()}
+func (x *X86Sim) recordTemplate(ctx context.Context, template, pendingFidelity string) (x86simPoolOwner, error) {
+	owner := x86simPoolOwner{Template: template, OS: x.pool.OS, Marker: rand.Text(), PendingFidelity: pendingFidelity}
 	inode, err := x.templateInode(ctx, owner, true)
 	if err != nil {
-		return err
+		return x86simPoolOwner{}, err
 	}
 	owner.Inode = inode
-	return x.writePoolOwner(owner)
+	return owner, x.writePoolOwner(owner)
 }
 
 func (x *X86Sim) poolOwner() (x86simPoolOwner, bool) {
@@ -483,7 +525,7 @@ func (x *X86Sim) poolOwner() (x86simPoolOwner, bool) {
 		return owner, false
 	}
 	b, err := os.ReadFile(path)
-	if err != nil || json.Unmarshal(b, &owner) != nil || owner.Template == "" {
+	if err != nil || json.Unmarshal(b, &owner) != nil || owner.Template == "" || (owner.PendingFidelity != "" && owner.PendingFidelity != "fast") {
 		return x86simPoolOwner{}, false
 	}
 	return owner, true
@@ -534,7 +576,7 @@ func (x *X86Sim) markPoolWeak(phone, org string) error {
 // Taking the time after the call would overstate how long the lease is valid.
 func (x *X86Sim) ownedPoolLease(ctx context.Context, phone string) (x86simPoolMember, time.Time, error) {
 	owner, ok := x.poolOwner()
-	if !ok {
+	if !ok || owner.PendingFidelity != "" {
 		return x86simPoolMember{}, time.Time{}, ErrDeviceLeaseLost
 	}
 	start := time.Now()
@@ -800,6 +842,23 @@ func (x *X86Sim) refillPool(ctx context.Context) (state, output string, done boo
 		if owned && owner.OS != x.pool.OS {
 			return "existing pool runtime differs from configuration", "", false
 		}
+		if !owned {
+			if want := x.wantFidelity(ctx); want != "" && want != x86simDefaultFidelity {
+				owner, err = x.createPoolTemplate(ctx, want)
+				if err != nil {
+					return "creating pool template failed", err.Error(), false
+				}
+				owned = true
+			}
+		}
+		if owner.PendingFidelity != "" {
+			if len(s.Members) != 0 || s.Model != "" {
+				return "pool template is already in use", "The template was used before Graftdeck could set its fidelity.", false
+			}
+			if err := x.setPoolTemplateFidelity(ctx, owner); err != nil {
+				return "setting pool template fidelity failed", err.Error(), false
+			}
+		}
 	}
 	out, code, err := x.poolCommand(ctx, limit, args...)
 	if err != nil {
@@ -819,11 +878,41 @@ func (x *X86Sim) refillPool(ctx context.Context) (state, output string, done boo
 		if s.Template == "" {
 			return "checking started pool failed", "x86sim did not report a template", false
 		}
-		if err := x.recordTemplate(ctx, s.Template); err != nil {
+		if _, err := x.recordTemplate(ctx, s.Template, ""); err != nil {
 			return "recording pool ownership failed", err.Error(), false
 		}
 	}
 	return "refill completed", "", false
+}
+
+// Pool up boots and clones an existing template, so set non-default fidelity before its first invocation.
+func (x *X86Sim) createPoolTemplate(ctx context.Context, fidelity string) (x86simPoolOwner, error) {
+	template := x.pool.Name + "-template"
+	args := []string{"device", "create", "--model", x.pool.Model}
+	if x.pool.OS != "" {
+		args = append(args, "--ios", x.pool.OS)
+	}
+	_, code, err := x.poolCommand(ctx, x.pool.up, append(args, template)...)
+	if err != nil {
+		return x86simPoolOwner{}, err
+	}
+	if code != 0 {
+		return x86simPoolOwner{}, fmt.Errorf("x86sim device create exited %d", code)
+	}
+	// Persist ownership before setting fidelity so the next refill can retry a failed setter on this unused template.
+	return x.recordTemplate(ctx, template, fidelity)
+}
+
+func (x *X86Sim) setPoolTemplateFidelity(ctx context.Context, owner x86simPoolOwner) error {
+	_, code, err := x.poolCommand(ctx, x.pool.quick, "--phone", owner.Template, "fidelity", owner.PendingFidelity)
+	if err != nil {
+		return err
+	}
+	if code != 0 {
+		return fmt.Errorf("x86sim fidelity exited %d", code)
+	}
+	owner.PendingFidelity = ""
+	return x.writePoolOwner(owner)
 }
 
 func (x *X86Sim) disownPool() (state, output string, done bool) {
@@ -831,4 +920,23 @@ func (x *X86Sim) disownPool() (state, output string, done bool) {
 		return "forgetting removed pool failed", err.Error(), false
 	}
 	return "removed", "", true
+}
+
+// takeWait is how long a take waits: the configured wait when no member is free but one is being reset (or booting
+// after a reset), else 0 (nothing to wait for: all leased, or one is free).
+func takeWait(s x86simPoolStatus, wait time.Duration) time.Duration {
+	if wait < time.Second {
+		return 0
+	}
+	resetting := false
+	for _, m := range s.Members {
+		if m.free() {
+			return 0
+		}
+		resetting = resetting || m.State == "resetting" || (m.State == "free" && !m.Ready && !m.Hung)
+	}
+	if !resetting {
+		return 0
+	}
+	return wait
 }

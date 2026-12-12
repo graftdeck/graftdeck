@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+
+	"graftdeck/internal/relay"
 )
 
 var loopbackHosts = []string{"localhost", "127.0.0.1", "::1"}
@@ -32,7 +34,7 @@ func (s *Server) FrameAncestors() []string {
 			}
 		}
 	}
-	return origins
+	return relay.FrameAncestorSources(origins)
 }
 
 // base uses an explicit public URL even when it looks identical to the default.

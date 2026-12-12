@@ -219,12 +219,8 @@ func (v *viewer) file(w http.ResponseWriter, r *http.Request, name string, statu
 // headers: the page runs only its own files and x86sim's engine from this origin, talks only to this origin, and
 // can be framed only by the panel. No referrer: the link's token is in the address.
 func (v *viewer) headers(h http.Header) {
-	fa := "frame-ancestors 'none'"
-	if len(v.ancestors) > 0 {
-		fa = "frame-ancestors " + strings.Join(v.ancestors, " ")
-	}
 	h.Set("Content-Security-Policy", "default-src 'self'; img-src 'self' blob: data:; media-src 'self' blob:; connect-src 'self' ws: wss:; "+
-		"style-src 'self'; script-src 'self'; worker-src 'self' blob:; "+fa+"; base-uri 'none'; form-action 'none'")
+		"style-src 'self'; script-src 'self'; worker-src 'self' blob:; "+frameAncestorsDirective(v.ancestors)+"; base-uri 'none'; form-action 'none'")
 	h.Set("Referrer-Policy", "no-referrer")
 	h.Set("X-Content-Type-Options", "nosniff")
 }

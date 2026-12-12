@@ -10,23 +10,25 @@ import (
 	"sync"
 	"time"
 
+	"graftdeck/internal/config"
 	"graftdeck/internal/logx"
 )
 
 // A job is a long action started from the panel (open a session, build and run, close, start a device). The request
 // answers at once with the job; the page follows it in /api/jobs and in the session's timeline.
 type job struct {
-	ID      string     `json:"id"`
-	Kind    string     `json:"kind"`
-	Session string     `json:"session_id,omitempty"`
-	Title   string     `json:"title"`
-	State   string     `json:"state"` // running | done | failed
-	Started time.Time  `json:"started"`
-	Ended   *time.Time `json:"ended,omitempty"`
-	Err     string     `json:"error,omitempty"`
-	Result  any        `json:"result,omitempty"`
-	Log     []string   `json:"log,omitempty"` // the last lines a long job wrote (downloads, installs)
-	partial string
+	ID        string     `json:"id"`
+	Kind      string     `json:"kind"`
+	Session   string     `json:"session_id,omitempty"`
+	Title     string     `json:"title"`
+	State     string     `json:"state"` // running | done | failed
+	Started   time.Time  `json:"started"`
+	Ended     *time.Time `json:"ended,omitempty"`
+	Err       string     `json:"error,omitempty"`
+	Result    any        `json:"result,omitempty"`
+	Log       []string   `json:"log,omitempty"` // the last lines a long job wrote (downloads, installs)
+	partial   string
+	completed chan struct{}
 }
 
 const jobLogLines = 400
@@ -85,7 +87,7 @@ type jobs struct {
 func (j *jobs) start(kind, sessionID, title string, limit time.Duration, fn func(ctx context.Context, jb *job) (any, error)) job {
 	j.mu.Lock()
 	j.n++
-	jb := &job{ID: fmt.Sprintf("j%d-%d", time.Now().Unix(), j.n), Kind: kind, Session: sessionID, Title: title, State: "running", Started: time.Now().UTC()}
+	jb := &job{ID: fmt.Sprintf("j%d-%d", time.Now().Unix(), j.n), Kind: kind, Session: sessionID, Title: title, State: "running", Started: time.Now().UTC(), completed: make(chan struct{})}
 	j.list = append(j.list, jb)
 	if len(j.list) > 200 {
 		j.list = j.list[len(j.list)-200:]
@@ -100,6 +102,7 @@ func (j *jobs) start(kind, sessionID, title string, limit time.Duration, fn func
 		defer j.mu.Unlock()
 		now := time.Now().UTC()
 		jb.Ended, jb.Result = &now, res
+		defer close(jb.completed)
 		if err != nil {
 			jb.State, jb.Err = "failed", err.Error()
 			logx.For("panel").Warn("job failed", "event", "panel.job", "kind", kind, "session_id", jb.Session, "err", err.Error(), logx.Since(jb.Started))
@@ -118,6 +121,9 @@ func (j *jobs) snapshot(sessionID string) []job {
 	for _, x := range j.list {
 		if sessionID == "" || x.Session == sessionID {
 			c := *x
+			if x.Kind == "test" {
+				c.Result = nil // the Tests pane reads the latest saved result separately
+			}
 			if n := len(x.Log); n > 0 { // the list carries the last line only; /api/jobs/{jid} has them all
 				c.Log = []string{x.Log[n-1]}
 			}
@@ -162,6 +168,23 @@ func (s *Server) jobDetail(w http.ResponseWriter, r *http.Request) {
 	if !ok || len(s.visibleJobs(r, []job{jb})) == 0 {
 		writeError(w, http.StatusNotFound, "no such job")
 		return
+	}
+	if r.URL.Query().Get("wait") == "1" && jb.State == "running" && jb.completed != nil {
+		delay := s.Refresh
+		if delay <= 0 {
+			delay = config.Dur(config.Default().Panel.Refresh)
+		}
+		timer := time.NewTimer(delay)
+		defer timer.Stop()
+		select {
+		case <-r.Context().Done():
+			return
+		case <-timer.C:
+		case <-jb.completed:
+		}
+		if latest, ok := s.jobs.get(jb.ID); ok {
+			jb = latest
+		}
 	}
 	writeJSON(w, jb)
 }

@@ -324,6 +324,33 @@ func Register(s *Server, d Deps) {
 				"incremental": res.Incremental, "install_skipped": res.InstallSkipped})}, nil
 		}})
 
+	s.Add(Tool{Name: "session_test", Description: "Run the project's tests on this session's device. Returns counts, failures and saved artifacts. Blocks until the run finishes.",
+		Schema: Object(map[string]any{
+			"session": sessionArg(), "scheme": P("string", "shared Xcode test scheme"),
+			"target":      P("string", "optional iOS test target or test identifier"),
+			"app":         P("string", "optional app path inside a prebuilt upload"),
+			"test_bundle": P("string", "test APK, XCUITest runner app, or logic XCTest bundle path inside a prebuilt upload"),
+			"component":   P("string", "Android test package/runner, if the test APK has multiple runners"),
+		}, "session"),
+		Raw: func(ctx context.Context, c Caller, a map[string]any) (json.RawMessage, error) {
+			id, err := own(c, a, true)
+			if err != nil {
+				return nil, err
+			}
+			result, err := m.Test(ctx, who(c), id, session.TestOptions{
+				Scheme: Str(a, "scheme"), Target: Str(a, "target"), App: Str(a, "app"),
+				TestBundle: Str(a, "test_bundle"), Component: Str(a, "component"),
+			}, nil)
+			if result == nil {
+				return nil, err
+			}
+			content := []Content{JSON(result)}
+			if err != nil && result.Error == "" {
+				content = append(content, Text(err.Error()))
+			}
+			return json.Marshal(map[string]any{"content": content, "structuredContent": result, "isError": err != nil})
+		}})
+
 	s.Add(Tool{Name: "session_screenshot", Description: "The session's screen as a PNG (also saved in the session's screenshots). For finding and acting on elements, device_snapshot is cheaper when the backend has it.",
 		Schema: Object(map[string]any{"session": sessionArg()}, "session"),
 		Run: func(ctx context.Context, c Caller, a map[string]any) ([]Content, error) {

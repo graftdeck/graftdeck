@@ -364,7 +364,7 @@ function liveScreen(el, id, device) {
 
 async function simOne(id, tab0) {
   let d = await api("/api/sessions/" + encodeURIComponent(id));
-  const TABS = [["activity", "Activity"], ["logs", "Logs"], ["apps", "Apps"], ["files", "Files"], ["info", "Info"], ...(S.info?.allow_exec && d.session.backend !== "android" ? [["shell", "Shell"]] : [])];
+  const TABS = [["activity", "Activity"], ["logs", "Logs"], ["apps", "Apps"], ["files", "Files"], ...(d.caps?.tests && d.session.project ? [["tests", "Tests"]] : []), ["info", "Info"], ...(S.info?.allow_exec && d.session.backend !== "android" ? [["shell", "Shell"]] : [])];
   let tab = TABS.some(t => t[0] === tab0) ? tab0 : "activity", key = "", liveFor = "", stopScreen;
   onLeave(() => { liveFor = ""; stopScreen?.(); });
   $("#page").innerHTML = `<div id="simHead"></div><div class="simbody"><div class="stagewrap" id="simWrap"><div class="maxbar"><button class="btn sm" id="simUnmax">${ic("shrink")}Exit full screen</button><b class="trunc">${esc(simTitle(d.session))}</b><span class="muted small trunc">${esc(d.session.device)}</span></div><p class="muted small" id="simPreparing" role="status" style="padding:8px 12px" hidden></p><div class="stage" id="simStage"></div></div>
@@ -391,8 +391,8 @@ async function simOne(id, tab0) {
     if ($("#aStop")) $("#aStop").onclick = async () => { if (await ask("Stop this simulator?", "The device is released. Its activity, logs and files stay in the history.", "Stop")) act(() => api(`/api/sessions/${encodeURIComponent(id)}/down`, {method: "POST"}), "Stopping…"); };
   };
   const stage = async () => {
-    const s = d.session, el = $("#simStage"), prog = d.progress || [], job = (d.jobs || []).slice(-1)[0];
-    const crash = s.stats?.crash, running = (d.jobs || []).some(j => j.state === "running");
+    const s = d.session, el = $("#simStage"), prog = d.progress || [], jobs = (d.jobs || []).filter(j => j.kind !== "test"), job = jobs.slice(-1)[0];
+    const crash = s.stats?.crash, running = jobs.some(j => j.state === "running");
     const failedJob = !running && job && job.state === "failed" ? job : null;
     if (s.state === "ready" && d.caps?.live) {
       const note = crash ? `<div class="banner bad" style="position:absolute;left:12px;right:12px;top:12px;z-index:2;margin:0">${ic("warn")}<span><b>The app closed right after it opened.</b> ${esc(crash)}</span><button class="btn sm" data-goto="logs">Log</button></div>`
@@ -431,7 +431,7 @@ async function simOne(id, tab0) {
     $$("[data-tab]").forEach(b => { b.classList.toggle("on", b.dataset.tab === tab); b.setAttribute("aria-selected", b.dataset.tab === tab); });
     if (S.es) { S.es.close(); S.es = null; }
     S.paneTimers = (S.paneTimers || []).filter(t => { clearInterval(t); return false; });
-    ({activity: paneActivity, logs: paneLogs, apps: paneApps, files: paneFiles, info: paneInfo, shell: paneShell}[tab])(id, d, $("#simPane"));
+    ({activity: paneActivity, logs: paneLogs, apps: paneApps, files: paneFiles, tests: (id, _d, el) => paneTests(id, () => d, el), info: paneInfo, shell: paneShell}[tab])(id, d, $("#simPane"));
   };
   const setTab = (t, query = "") => { tab = t; history.replaceState(null, "", location.pathname + location.search + `#/simulators/${encodeURIComponent(id)}/${encodeURIComponent(t)}${query}`); S.query = new URLSearchParams(query.replace(/^\?/, "")); pane(); };
   $("#simUnmax").onclick = () => maximize($("#simWrap"), false);
@@ -539,3 +539,67 @@ function paneShell(id, d, el) {
 }
 
 page("simulators", {title: "Simulators", perm: "view", render(parts, q) { return parts[0] ? simOne(parts[0], parts[1]) : simList(parts, q); }});
+
+function paneTests(id, current, el) {
+  const path = `/api/sessions/${encodeURIComponent(id)}/test`;
+  const s = current().session, built = Boolean(s.stats?.prebuilt_app), android = s.backend === "android";
+  el.innerHTML = `<form id="testsForm" hidden>
+    ${built ? `<div class="field"><label>App path (optional)<input class="input" name="app" placeholder="${android ? "app.apk" : "MyApp.app"}"></label></div>
+    <div class="field"><label>${android ? "Test APK path" : "Test bundle path (optional)"}<input class="input" name="test_bundle" placeholder="${android ? "test.apk" : "MyAppUITests-Runner.app"}" ${android ? "required" : ""}></label></div>` : ""}
+    ${!android && !built ? '<div class="field"><label>Scheme (optional)<input class="input" name="scheme"></label></div>' : ""}
+    ${!android ? '<details><summary>Test selection</summary><div class="field"><label>Target (optional)<input class="input" name="target"></label></div></details>'
+      : '<details><summary>Runner</summary><div class="field"><label>Component (optional)<input class="input" name="component" placeholder="com.example.test/androidx.test.runner.AndroidJUnitRunner"></label></div></details>'}
+    <button class="btn primary" type="submit">Run tests</button>
+    </form><div id="testsResult" aria-live="polite"></div><details id="testsLog" hidden><summary>Test log</summary><pre class="log"></pre></details>`;
+  const form = $("#testsForm", el), display = $("#testsResult", el), log = $("#testsLog", el);
+  const button = $("button", form);
+  let submitting = false, revision = 0, resultKey;
+  const refresh = async () => {
+    const version = ++revision;
+    const {result, job} = await api(path);
+    if (!display.isConnected || version !== revision) return;
+    const d = current(), running = job?.state === "running";
+    form.hidden = !d.can_drive || d.session.state !== "ready";
+    button.disabled = submitting || running;
+    const error = job?.state === "failed" ? job.error : result?.error;
+    const key = JSON.stringify([result?.id, error, running]);
+    if (key !== resultKey) {
+      resultKey = key;
+      const file = name => `${path}/${encodeURIComponent(result.id)}/${encodeURIComponent(name)}`;
+      display.innerHTML = `${running ? '<p role="status">Running tests…</p>' : ""}${error ? `<p class="bad">${esc(error)}</p>` : ""}
+        ${result ? `<p><b>${esc(result.passed)} passed · ${esc(result.failed)} failed · ${esc(result.skipped)} skipped</b> · ${esc(dur(result.duration_ms))}</p>
+        ${result.log_truncated ? '<p class="muted">The test log reached its size limit.</p>' : ""}
+        ${result.junit ? `<a class="btn sm" href="${file(result.junit)}" download>JUnit XML</a>` : ""}
+        <div class="list">${result.failures.map(f => `<div class="field"><b>${esc([f.class, f.test].filter(Boolean).join("."))}</b>
+          ${f.file ? `<div class="muted small">${esc(f.file)}${f.line ? ":" + esc(f.line) : ""}</div>` : ""}
+          <div style="white-space:pre-wrap;overflow-wrap:anywhere">${esc(f.message)}</div></div>`).join("")}</div>
+        ${(result.screenshots || []).map((name, i) => `<a class="btn sm" href="${file(name)}" target="_blank" rel="noopener">Screenshot ${i + 1}</a>`).join(" ")}`
+        : !running && !error ? '<p class="muted">No test runs yet.</p>' : ""}`;
+    }
+    const content = (job?.log || []).join("\n");
+    $("pre", log).textContent = content;
+    log.hidden = !content && !result?.log;
+    let full = $(".test-full-log", log);
+    if (full) full.remove();
+    if (!running && result?.log) {
+      full = document.createElement("a");
+      full.className = "test-full-log btn sm";
+      full.href = `/api/sessions/${encodeURIComponent(id)}/files/logs/${encodeURIComponent(result.log)}`;
+      full.textContent = "Open saved log";
+      log.appendChild(full);
+    }
+  };
+  form.onsubmit = async e => {
+    e.preventDefault();
+    if (button.disabled) return;
+    submitting = button.disabled = true;
+    try {
+      await api(path, {method: "POST", body: Object.fromEntries(new FormData(form))});
+    } catch (e) { toast(e.message, "bad"); }
+    finally {
+      submitting = false;
+      await refresh().catch(e => toast(e.message, "bad"));
+    }
+  };
+  paneEvery(R(), refresh);
+}

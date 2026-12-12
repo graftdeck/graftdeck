@@ -556,6 +556,68 @@ func TestThumbnailOfASessionsDevice(t *testing.T) {
 	}
 }
 
+type pooledThumbnailEngine struct {
+	*fake
+	frame string
+}
+
+func (*pooledThumbnailEngine) Create(context.Context, string, backend.Target) (backend.Device, error) {
+	return backend.Device{ID: "gdprobe-1"}, nil
+}
+
+func (*pooledThumbnailEngine) ReusesDeviceName(string) bool { return true }
+
+func (b *pooledThumbnailEngine) Thumbnail(context.Context, backend.Device) ([]byte, bool, error) {
+	return []byte(b.frame), true, nil
+}
+
+func TestThumbnailCacheIsolatedAcrossPoolLeases(t *testing.T) {
+	f := fixture(t)
+	b := &pooledThumbnailEngine{fake: &fake{}, frame: "first tenant's frame"}
+	f.Manager.Backends["fake"] = b
+	firstUser, firstCookie := f.member(t, identity.Developer)
+	firstActor := store.Actor{Kind: "human", Org: f.org, Owner: "user:" + firstUser.ID}
+	other, err := f.Identity.CreateUser("other@example.org", "Other", "another good password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	org, err := f.Identity.CreateOrg("Other Team", other.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherCookie, err := f.Identity.StartSession(other.ID, org.ID, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	open := func(actor store.Actor) string {
+		t.Helper()
+		x, err := f.Manager.Up(t.Context(), actor, "fake", backend.Target{}, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return x.ID
+	}
+	path := func(id string) string { return "/api/sessions/" + id + "/thumb" }
+	first := open(firstActor)
+	if w := f.call("GET", path(first), firstCookie, ""); w.Code != 200 || w.Body.String() != b.frame {
+		t.Fatalf("first lease: %d %q", w.Code, w.Body.String())
+	}
+	if err := f.Manager.Down(t.Context(), firstActor, first, "test"); err != nil {
+		t.Fatal(err)
+	}
+	b.frame = "second tenant's frame"
+	second := open(store.Actor{Kind: "human", Org: org.ID, Owner: "user:" + other.ID})
+	if w := f.call("GET", path(second), otherCookie, ""); w.Code != 200 || w.Body.String() != b.frame || w.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("second lease: %d %q", w.Code, w.Body.String())
+	}
+	if w := f.call("GET", path(first), firstCookie, ""); w.Code != 404 {
+		t.Fatalf("closed lease: %d %q", w.Code, w.Body.String())
+	}
+	if w := f.call("GET", path(second), firstCookie, ""); w.Code != 404 {
+		t.Fatalf("another organization's lease: %d %q", w.Code, w.Body.String())
+	}
+}
+
 func TestEngineOverviewOnOneScreen(t *testing.T) {
 	e := newEnv(t)
 	withEngine(e)

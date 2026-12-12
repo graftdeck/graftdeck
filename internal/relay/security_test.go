@@ -59,3 +59,35 @@ func TestReframeAllPoliciesAndWhitespace(t *testing.T) {
 		t.Fatalf("policies %q", got)
 	}
 }
+
+func TestFrameAncestorsAcceptOnlyValidSources(t *testing.T) {
+	u, err := url.Parse("http://engine.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name    string
+		origins []string
+		want    string
+	}{
+		{"mixed", []string{"http://127.0.0.1:7392", "http://[::1]:7392", "http://localhost:7392", "https://test.example; img-src *"}, "frame-ancestors http://127.0.0.1:7392 http://localhost:7392"},
+		{"ipv6-only", []string{"https://[2001:db8::4]"}, "frame-ancestors 'none'"},
+		{"same-origin", []string{"'self'", "http://[::1]:7392"}, "frame-ancestors 'self'"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := http.Header{}
+			Reframe(h, tc.origins)
+			if got := h.Get("Content-Security-Policy"); got != tc.want {
+				t.Errorf("proxied CSP = %q, want %q", got, tc.want)
+			}
+			v, err := newViewer(u, tc.origins, Viewer{Path: "/viewer"}, slog.Default())
+			if err != nil {
+				t.Fatal(err)
+			}
+			v.headers(h)
+			if got := h.Get("Content-Security-Policy"); !strings.Contains(got, "; "+tc.want+";") {
+				t.Errorf("viewer CSP = %q, want directive %q", got, tc.want)
+			}
+		})
+	}
+}

@@ -2,6 +2,7 @@ package backend
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -97,14 +98,14 @@ func (x *X86Sim) raw(ctx context.Context, p string, limit int64) (status int, co
 	return 0, "", nil, fmt.Errorf("x86sim serve GET %s: token refused", p)
 }
 
-// Thumbnail is x86sim's own small picture of a running device (240 px wide). A device that is off answers 204.
+// Thumbnail returns a small picture of a running device. Pooled leases need a fresh capture from x86sim.
 func (x *X86Sim) Thumbnail(ctx context.Context, d Device) ([]byte, bool, error) {
 	if err := validBundleID(d.ID); err != nil {
 		return nil, false, fmt.Errorf("device %w", err)
 	}
-	if x.ReusesDeviceName(d.ID) && leaseSession(ctx) == "" {
-		// The panel's current thumbnail cache is keyed on device name.
-		// Require a session-scoped request before returning a pooled image.
+	reused := x.ReusesDeviceName(d.ID)
+	if reused && leaseSession(ctx) == "" {
+		// A reused name can refer to a different organization's phone by the time the thumbnail is fetched.
 		return nil, false, nil
 	}
 	ctx, done, err := x.poolDeviceContext(ctx, d.ID)
@@ -112,6 +113,9 @@ func (x *X86Sim) Thumbnail(ctx context.Context, d Device) ([]byte, bool, error) 
 		return nil, false, err
 	}
 	defer done()
+	if reused {
+		return x.freshThumbnail(ctx, d.ID)
+	}
 	code, ct, b, err := x.raw(ctx, "/api/phones/"+d.ID+"/thumb.jpg", 4<<20)
 	if err != nil {
 		return nil, false, err
@@ -123,6 +127,42 @@ func (x *X86Sim) Thumbnail(ctx context.Context, d Device) ([]byte, bool, error) 
 		return nil, false, nil // off, or no frame yet
 	}
 	return nil, false, fmt.Errorf("x86sim serve GET thumb.jpg of %s: %d %s", d.ID, code, truncate(strings.TrimSpace(string(b)), 200))
+}
+
+func (x *X86Sim) freshThumbnail(ctx context.Context, phone string) ([]byte, bool, error) {
+	// x86sim 0.13.0 caches thumb.jpg by device name and width across leases. The MCP screenshot reads the current
+	// frame and defaults to one pixel per point, so it stays small without using that cache.
+	raw, err := x.mcpCall(ctx, "tools/call", map[string]any{"name": "screenshot", "arguments": map[string]any{
+		"phone": phone, "format": "jpeg", "settle": false,
+	}})
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, false, ctx.Err()
+		}
+		return nil, false, errors.New("x86sim MCP screenshot failed")
+	}
+	var result struct {
+		IsError bool
+		Content []struct {
+			Type, MIMEType, Data string
+		}
+	}
+	if len(raw) > x.MCPEventBytes || json.Unmarshal(raw, &result) != nil {
+		return nil, false, errors.New("x86sim returned an invalid screenshot result")
+	}
+	if result.IsError {
+		return nil, false, nil
+	}
+	for _, item := range result.Content {
+		if item.Type == "image" && item.MIMEType == "image/jpeg" {
+			b, err := base64.StdEncoding.DecodeString(item.Data)
+			if err != nil || len(b) < 2 || b[0] != 0xff || b[1] != 0xd8 {
+				return nil, false, errors.New("x86sim returned an invalid JPEG thumbnail")
+			}
+			return b, true, nil
+		}
+	}
+	return nil, false, nil
 }
 
 // hubAOT is /api/hub/aot/ (numbers arrive as integers or floats).

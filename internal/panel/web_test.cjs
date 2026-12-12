@@ -287,3 +287,53 @@ test("Codex setup uses the issued token in Bash and PowerShell", () => {
   assert.match(setup, /^export GRAFTDECK_TOKEN=issued-token$/m);
   assert.match(setup, /^\$env:GRAFTDECK_TOKEN = "issued-token"$/m);
 });
+
+test("session Tests pane runs tests and escapes failures while keeping artifacts readable", async () => {
+  const doc = {
+    state: {can_drive: true, session: {state: "ready", backend: "x86sim"}},
+    button: {}, form: {}, display: {isConnected: true}, el: {},
+    log: {appendChild() {}}, pre: {},
+  };
+  const nodes = {
+    "#testsForm": doc.form, "#testsResult": doc.display, "#testsLog": doc.log,
+    button: doc.button, pre: doc.pre,
+  };
+  let poll, starts = 0;
+  const run = panel({
+    doc, $: selector => nodes[selector], R: () => 1, dur: ms => ms + " ms",
+    setInterval: fn => { poll = fn; }, S: {}, toast: e => assert.fail(e),
+    document: {createElement: () => ({})},
+    FormData: class extends Map { constructor() { super([["scheme", "CI Tests"]]); } },
+    api: async (url, req) => {
+      assert.equal(url, "/api/sessions/session-1/test");
+      if (req) {
+        starts++;
+        assert.equal(req.method, "POST");
+        assert.equal(req.body.scheme, "CI Tests");
+        return {id: "j1-1", state: "running"};
+      }
+      if (!starts) return {result: null, job: null};
+      return {job: {id: "j1-1", state: "done", log: ["raw <log>"]}, result: {
+        id: "test-1", passed: 1, failed: 1, skipped: 0, duration_ms: 21, junit: "junit.xml",
+        failures: [{class: "Login", test: "testAlert", message: "<img src=x>", file: "Login.swift", line: 42}],
+        screenshots: ["screenshot-1.png"],
+      }};
+    },
+  });
+  run('paneTests("session-1", () => doc.state, doc.el)');
+  await poll();
+  assert.match(doc.el.innerHTML, /Run tests/);
+  assert.match(doc.display.innerHTML, /No test runs yet/);
+  await doc.form.onsubmit({preventDefault() {}});
+  assert.equal(starts, 1);
+  assert.match(doc.display.innerHTML, /1 passed · 1 failed · 0 skipped/);
+  assert.match(doc.display.innerHTML, /Login.swift:42/);
+  assert.match(doc.display.innerHTML, /&lt;img src=x>/);
+  assert.doesNotMatch(doc.display.innerHTML, /<img src=x>/);
+  assert.match(doc.display.innerHTML, /href="\/api\/sessions\/session-1\/test\/test-1\/junit.xml"/);
+  assert.equal(doc.pre.textContent, "raw <log>");
+  doc.state.session.state = "closed";
+  await poll();
+  assert.equal(doc.form.hidden, true);
+  assert.match(doc.display.innerHTML, /Screenshot 1/);
+});

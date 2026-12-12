@@ -102,10 +102,54 @@ For an Android source project, supply the Gradle wrapper. Source builds are enab
 installs Android SDK components on the engine host, accepts the SDK licences themselves and sets
 `backend.android.sdk_dir`. Use a prebuilt APK when SDK builds are disabled.
 
+## Run tests
+
+Open a session with your project or built app/test bundle. Wait for `ready`, then call
+`session_test {session, scheme, target}` for x86sim or `session_test {session, test_bundle: "test.apk"}`
+for a prebuilt Android upload. A completed call returns passed, failed and skipped counts, duration,
+and assertion messages with source locations when available. Treat a positive `failed` count as a test
+failure. The panel's **Tests** tab shows the log and result. The JUnit report is available at
+`GET /api/sessions/{session}/test/{id}/junit.xml` using the returned run `id` and the agent token.
+
+- **iOS source** uses a shared Xcode scheme or the Swift package in the project. Set `target` to narrow
+  the run. **Prebuilt iOS** uses a simulator app zip containing hosted XCTest tests, or a zip with the
+  app plus an XCUITest `-Runner.app` or logic `.xctest` named in `test_bundle`.
+- **Android source** uses the Gradle wrapper and debug app and test variants when
+  `backend.android.source_builds` permits Gradle. **Prebuilt Android** uses a zip containing both
+  APKs. Name the instrumentation APK in `test_bundle` and use `app` if the upload contains multiple apps.
+  Graftdeck discovers the runner targeting the app, or accepts `component` to select one.
+
+### GitHub Actions
+
+Make a developer agent token in **Agents** and save it as `GRAFTDECK_AGENT_TOKEN` in GitHub Actions
+secrets. Use a runner with network access to the panel. Replace `OWNER`, the action ref, and the example
+repository and scheme with your own values.
+
+```yaml
+name: Simulator tests
+on: [workflow_dispatch]
+jobs:
+  ios:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: OWNER/graftdeck/.github/actions/graftdeck-test@YOUR_GRAFTDECK_REF
+        with:
+          panel-url: ${{ vars.GRAFTDECK_URL }}
+          agent-token: ${{ secrets.GRAFTDECK_AGENT_TOKEN }}
+          backend: x86sim
+          git: https://github.com/YOUR_ORG/public-ios-app.git
+          scheme: App CI
+```
+
+For a prebuilt Android job, set `backend: android`, supply `bundle: dist/app-with-tests.zip`,
+`app: app.apk` and `test-bundle: test.apk`, and omit the Git and scheme inputs. The zip is produced
+by an earlier step or job. The action uploads JUnit to the workflow's artifacts, requests session
+release after the run, and fails the job for test failures or a run that could not complete.
+
 ## Tools
 
 Graftdeck's own tools: `status`, `backends`, `sessions_list`, `session_open`, `session_wait`, `session_get`,
-`session_run`, `session_screenshot` (PNG), `session_apps`, `session_app` (launch, terminate, uninstall),
+`session_run`, `session_test`, `session_screenshot` (PNG), `session_apps`, `session_app` (launch, terminate, uninstall),
 `session_app_log`, `session_timeline`, `session_live_link` (a browser link to the live screen for a person),
 `session_record` (MP4), `session_close`, `devices_models`, `devices_list`, `device_power`, `hosted_screen` and `hosted_input` (the macOS that xnulinux hosts: its screen as a
 picture, and mouse and keyboard events into it), `xcodes_list`,

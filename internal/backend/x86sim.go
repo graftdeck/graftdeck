@@ -40,6 +40,8 @@ type X86Sim struct {
 	BuildTailBytes    int
 	MCPEventBytes     int
 	BootWait          time.Duration
+	homeReadyTimeout  time.Duration
+	homeReadyPoll     time.Duration
 	// BootOffGrace: a device that was starting and is then off for this long has been given up by x86sim (its own
 	// watchdog stops a boot that stalls); Boot then fails at once instead of waiting out BootWait. 0 = no check.
 	BootOffGrace time.Duration
@@ -59,7 +61,8 @@ type X86Sim struct {
 }
 
 func NewX86Sim(command, shell []string, workspace string, bootWait time.Duration) *X86Sim {
-	return &X86Sim{Command: command, Shell: shell, Workspace: workspace, BuildTailBytes: config.DefaultBuildTailBytes, MCPEventBytes: config.DefaultMCPEventBytes, BootWait: bootWait, log: logx.For("backend.x86sim")}
+	return &X86Sim{Command: command, Shell: shell, Workspace: workspace, BuildTailBytes: config.DefaultBuildTailBytes, MCPEventBytes: config.DefaultMCPEventBytes, BootWait: bootWait,
+		homeReadyTimeout: config.Dur(config.DefaultHomeReadyTimeout), homeReadyPoll: config.Dur(config.DefaultHomeReadyPoll), log: logx.For("backend.x86sim")}
 }
 
 func (x *X86Sim) Name() string { return "x86sim" }
@@ -231,6 +234,8 @@ func (x *X86Sim) applyFidelity(ctx context.Context, name string) {
 	x.log.Info("device fidelity set", "event", "device.fidelity", "device", name, "fidelity", want)
 }
 
+const x86simDefaultFidelity = "high"
+
 // wantFidelity is the fidelity to set, or "" for x86sim's own default. auto is fast when every GPU `x86sim gpu list`
 // shows is the CPU (llvmpipe/lavapipe), asked once per process.
 func (x *X86Sim) wantFidelity(ctx context.Context) string {
@@ -249,8 +254,15 @@ func (x *X86Sim) wantFidelity(ctx context.Context) string {
 // rendersOnCPUOnly reads `x86sim gpu list` (0.13.0: "#  type  name" then "0  cpu  llvmpipe  [auto]", one row per GPU).
 // No answer counts as "has a GPU", so a failed check never lowers the picture.
 func (x *X86Sim) rendersOnCPUOnly(ctx context.Context) bool {
-	out, err := x.sim(ctx, nil, "gpu", "list")
-	if err != nil {
+	var out string
+	var code int
+	var err error
+	if x.pool != nil {
+		out, code, err = x.poolCommand(ctx, x.pool.quick, "gpu", "list")
+	} else {
+		out, err = x.sim(ctx, nil, "gpu", "list")
+	}
+	if err != nil || code != 0 {
 		return false
 	}
 	rows := 0
@@ -275,6 +287,10 @@ func (x *X86Sim) rendersOnCPUOnly(ctx context.Context) bool {
 // FEXServer that kept the caller's stdout/stderr (notes/upstream-issues.md #21, fixed locally), and `nerdctl exec` then
 // did not return for the whole boot_wait. Whether this is still needed with the FEX fix was not tested.
 func (x *X86Sim) Boot(ctx context.Context, d Device) error {
+	return x.boot(ctx, d, true)
+}
+
+func (x *X86Sim) boot(ctx context.Context, d Device, checkIcons bool) error {
 	if phone, ok := x.pooledPhone(d.ID); ok {
 		ctx, done, err := x.poolDeviceContext(ctx, phone)
 		if err != nil {
@@ -317,7 +333,77 @@ func (x *X86Sim) Boot(ctx context.Context, d Device) error {
 	if err == nil && code != 0 {
 		err = fmt.Errorf("x86sim start %s exited %d: %s", d.ID, code, truncate(tailStr(out, 600), 600))
 	}
-	return err
+	if err != nil || !checkIcons {
+		return err
+	}
+	stop(nil)
+	return x.waitForHomeIcons(ctx, d.ID)
+}
+
+func (x *X86Sim) waitForHomeIcons(ctx context.Context, phone string) error {
+	ctx, cancel := context.WithTimeout(ctx, x.homeReadyTimeout)
+	defer cancel()
+	// On the Windows test PC (12 Dec 2026), wait home completed while accessibility exposed only the page control.
+	var lastErr error
+	for ctx.Err() == nil {
+		ready, err := x.homeIcons(ctx, phone)
+		if ready && ctx.Err() == nil {
+			return nil
+		}
+		if ctx.Err() == nil {
+			lastErr = err
+			select {
+			case <-ctx.Done():
+			case <-time.After(x.homeReadyPoll):
+			}
+		}
+	}
+	return fmt.Errorf("waiting for labelled home-screen app icons: %w", errors.Join(ctx.Err(), lastErr))
+}
+
+func (x *X86Sim) homeIcons(ctx context.Context, phone string) (bool, error) {
+	if len(x.Command) == 0 {
+		return false, errors.New("missing x86sim command")
+	}
+	args := append(append([]string{}, x.Command[1:]...), "--phone", phone, "snapshot", "--json")
+	cmd := exec.CommandContext(ctx, x.Command[0], args...)
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return false, err
+	}
+	if err := cmd.Start(); err != nil {
+		return false, err
+	}
+	// A child of the CLI may inherit stdout. Close the read end at the deadline even if the child keeps it open.
+	stop := context.AfterFunc(ctx, func() { _ = stdout.Close() })
+	defer stop()
+	data, readErr := io.ReadAll(io.LimitReader(stdout, int64(x.MCPEventBytes)))
+	_ = stdout.Close()
+	if err := errors.Join(readErr, cmd.Wait()); err != nil {
+		return false, err
+	}
+	if len(data) >= x.MCPEventBytes {
+		return false, errors.New("x86sim snapshot exceeded its output limit")
+	}
+	var snap struct {
+		Schema   int
+		Phone    string
+		Front    []string
+		Locked   bool
+		Elements []struct {
+			App, Layer, Role, Label string
+			Covered, Offscreen      bool
+		}
+	}
+	if json.Unmarshal(data, &snap) != nil || snap.Schema != 1 || snap.Phone != phone || len(snap.Front) == 0 {
+		return false, errors.New("x86sim returned an invalid accessibility snapshot")
+	}
+	for _, e := range snap.Elements {
+		if !snap.Locked && e.App == snap.Front[0] && e.Layer == "home" && e.Role == "icon" && !e.Covered && !e.Offscreen && strings.TrimSpace(e.Label) != "" {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // RunsDeviceBuilds: x86sim converts an app built for a real iPhone at install (its `install` says "a device build:

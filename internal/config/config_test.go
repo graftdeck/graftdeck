@@ -167,6 +167,24 @@ func TestX86SimFidelitySetting(t *testing.T) {
 	}
 }
 
+func TestX86SimHomeReadinessConfig(t *testing.T) {
+	c, err := Parse(nil)
+	if err != nil || Dur(c.Backend.X86Sim.HomeReadyTimeout) != 20*time.Second || Dur(c.Backend.X86Sim.HomeReadyPoll) != 500*time.Millisecond {
+		t.Fatalf("home readiness defaults: %+v, %v", c.Backend.X86Sim, err)
+	}
+	for key, value := range map[string]string{"home_ready_timeout": "0", "home_ready_poll": "-1ms"} {
+		file := fmt.Sprintf(`{"backend":{"x86sim":{%q:%q}}}`, key, value)
+		if _, err := Parse([]byte(file)); err == nil || !strings.Contains(err.Error(), "backend.x86sim."+key) {
+			t.Errorf("%s %q: %v", key, value, err)
+		}
+	}
+	t.Setenv("GRAFTDECK_BACKEND_X86SIM_HOME_READY_POLL", "250ms")
+	c, err = Parse([]byte(`{"backend":{"x86sim":{"home_ready_timeout":"8s"}}}`))
+	if err != nil || c.Backend.X86Sim.HomeReadyTimeout != "8s" || c.Backend.X86Sim.HomeReadyPoll != "250ms" {
+		t.Fatalf("home readiness overrides: %+v, %v", c.Backend.X86Sim, err)
+	}
+}
+
 func TestX86SimPoolDefaultNameFollowsHome(t *testing.T) {
 	name := func(home, override string) string {
 		t.Helper()

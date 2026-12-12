@@ -579,7 +579,7 @@ func (x *X86Sim) StartDevice(ctx context.Context, id string) error {
 	if err := validBundleID(id); err != nil {
 		return fmt.Errorf("device %w", err)
 	}
-	return x.Boot(ctx, Device{ID: id})
+	return x.boot(ctx, Device{ID: id}, false)
 }
 
 func (x *X86Sim) StopDevice(ctx context.Context, id string) error {
@@ -599,7 +599,7 @@ func (x *X86Sim) Toolchain(ctx context.Context) (ToolchainInfo, error) {
 	if x.pool != nil {
 		if _, recorded := x.poolOwner(); recorded || x.pool.Size > 0 {
 			status, err := x.PoolStatus(ctx)
-			if err != nil || status.Note == poolAdoption {
+			if err != nil || strings.HasPrefix(status.Note, poolAdoption) {
 				ti.Checks = append(ti.Checks, Check{Name: "Pool ownership", Status: "check", Detail: poolAdoption, Fix: "Verify engine access and the template before changing the ownership record."})
 			}
 		}

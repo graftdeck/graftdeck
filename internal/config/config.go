@@ -36,9 +36,12 @@ type X86SimPool struct {
 	Lease          string `json:"lease"`
 	RefillEvery    string `json:"refill_every"`
 	CommandTimeout string `json:"command_timeout"`
-	LockRetry      string `json:"lock_retry"`
-	UpTimeout      string `json:"up_timeout"`
-	OutputBytes    int    `json:"output_bytes"`
+	// TakeWait: when no member is free but one is being reset, a session waits this long for it instead of booting a
+	// cold device (an apps reset takes about 3 s, a cold iPhone 110-200 s; a Windows 11 test PC, 12 Dec 2026). 0: never.
+	TakeWait    string `json:"take_wait"`
+	LockRetry   string `json:"lock_retry"`
+	UpTimeout   string `json:"up_timeout"`
+	OutputBytes int    `json:"output_bytes"`
 }
 
 // ResolvedX86SimPool applies the session defaults after file and environment overrides.
@@ -102,6 +105,9 @@ func (c Config) validateX86SimPool() []string {
 		if d, err := time.ParseDuration(value); err != nil || d <= 0 {
 			errs = append(errs, prefix+name+" must be a positive duration")
 		}
+	}
+	if d, err := time.ParseDuration(p.TakeWait); err != nil || d < 0 || d > 10*time.Minute {
+		errs = append(errs, prefix+"take_wait must be a duration from 0 to 10m")
 	}
 	if lease, err := time.ParseDuration(p.Lease); err != nil || lease < time.Second || lease%time.Second != 0 {
 		errs = append(errs, prefix+"lease must be a positive whole number of seconds (e.g. 15m)")
@@ -242,6 +248,9 @@ type Config struct {
 			// watchdog stops a boot that stalls): opening fails at once with that reason instead of waiting out
 			// boot_wait. "0" turns the check off.
 			BootOffGrace string `json:"boot_off_grace"`
+			// HomeReadyTimeout bounds the wait for labelled app icons after a cold device reaches its home screen.
+			HomeReadyTimeout string `json:"home_ready_timeout"`
+			HomeReadyPoll    string `json:"home_ready_poll"` // time between accessibility snapshots
 			// Fidelity of the devices Graftdeck creates: "high" (x86sim's own default, native scale), "fast" (a 3x iPhone
 			// drawn at 2x with Reduce Transparency and Reduce Motion), "auto" (fast when the engine renders on the CPU
 			// only). Measured on a Windows 11 PC under WSL2 (CPU rendering), 12 Dec 2026, iPhone 17 Pro paging its home
@@ -371,7 +380,12 @@ const (
 	DefaultMaxFrameBytes  = 64 << 20
 	DefaultInputCleanup   = "1s"
 )
-const DefaultMCPEventBytes = 64 << 20
+
+const (
+	DefaultMCPEventBytes    = 64 << 20
+	DefaultHomeReadyTimeout = "20s"
+	DefaultHomeReadyPoll    = "500ms"
+)
 
 // Default returns the built-in defaults; a config file only needs the keys it changes.
 const DefaultProjectKeep = "168h"
@@ -434,12 +448,14 @@ func Default() Config {
 	c.Backend.X86Sim.Workspace = "~/.local/state/graftdeck/sessions"
 	c.Backend.X86Sim.BootWait = "30m"
 	c.Backend.X86Sim.BootOffGrace = "90s"
+	c.Backend.X86Sim.HomeReadyTimeout = DefaultHomeReadyTimeout
+	c.Backend.X86Sim.HomeReadyPoll = DefaultHomeReadyPoll
 	c.Backend.X86Sim.Fidelity = "high"
 	c.Backend.X86Sim.MCPEventBytes = DefaultMCPEventBytes
 	c.Backend.X86Sim.Pool = X86SimPool{
 		// apps (3 s) unless more than one organization: the pool then uses erase by itself (1.5-1.8 min, so a single
 		// iPhone in the pool missed the next session; a Windows 11 test PC, 12 Dec 2026)
-		Reset: "apps", Lease: "15m", RefillEvery: "2m",
+		Reset: "apps", Lease: "15m", RefillEvery: "2m", TakeWait: "20s",
 		CommandTimeout: "5s", LockRetry: "25ms", UpTimeout: "10m", OutputBytes: 1 << 20,
 	}
 	// sim_diagnose collects host logs as well as device logs.
@@ -670,6 +686,9 @@ func (c Config) Validate() error {
 		}
 	}
 	for name, value := range map[string]string{
+		"backend.x86sim.home_ready_timeout": c.Backend.X86Sim.HomeReadyTimeout,
+		"backend.x86sim.home_ready_poll":    c.Backend.X86Sim.HomeReadyPoll,
+
 		"backend.xnulinux.input_cleanup": c.Backend.XNULinux.InputCleanup,
 		"panel.control_ttl":              c.Panel.ControlTTL,
 		"panel.stream_recheck":           c.Panel.StreamRecheck,

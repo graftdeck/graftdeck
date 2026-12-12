@@ -404,7 +404,8 @@ func TestBootEndsWhenTheEngineGaveUp(t *testing.T) {
 
 	// a device that is never seen starting is not judged: the boot command itself decides
 	calls.Store(100)
-	os.WriteFile(bin, []byte("#!/bin/sh\nexit 0\n"), 0o755)
+	// it succeeds, and its home screen shows app icons (a cold device is ready only then)
+	os.WriteFile(bin, []byte("#!/bin/sh\n[ \"$1 $3 $4\" = \"--phone snapshot --json\" ] && echo "+shellQuote(usableHomeSnapshot)+"\nexit 0\n"), 0o755)
 	if err := x.Boot(context.Background(), Device{ID: "s1"}); err != nil {
 		t.Fatalf("a boot whose command succeeds: %v", err)
 	}
