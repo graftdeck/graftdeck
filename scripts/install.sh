@@ -6,7 +6,7 @@
 #                   [--backend auto|x86sim|xnulinux|none] [--x86sim auto|yes|no] [--x86sim-dir DIR]
 #                   [--x86sim-from FILE | --x86sim-url BASE | --x86sim-repo OWNER/NAME [--x86sim-version latest|vX.Y.Z]]
 #                   [--listen ADDR] [--device-listen ADDR] [--x86sim-serve-port PORT] [--update-ports]
-#                   [--no-service] [--no-browser] [--no-check] [--dry-run]
+#                   [--android] [--no-service] [--no-browser] [--no-check] [--dry-run]
 #
 # What it does, in order (every step is printed; --dry-run only prints):
 #   1. picks the graftdeck binary for this OS/CPU: a local file (--from), BASE/graftdeck-<os>-<arch> with its .sha256
@@ -21,7 +21,9 @@
 #      the computer, installs Darling and downloads iOS from Apple) is left to the owner: x86sim's page at
 #      http://127.0.0.1:7380/ in a browser on this machine (or through SSH port forwarding), or `x86sim aot setup`.
 #      xnulinux is not installed (a kernel module, a reboot and a macOS disk made on a Mac): its host checks are shown.
-#   4. writes a configuration for the backend this host can run. --update-ports also updates the three listen settings
+#   4. writes a configuration for the backend this host can run; --android (or GRAFTDECK_ANDROID=1) also enables the
+#      android engine (Cuttlefish), in a kept configuration too, and checks what it needs: cvd, adb and /dev/kvm,
+#      which scripts/install-android.sh installs as root (the exact command is printed when something is missing). --update-ports also updates the three listen settings
 #      and x86sim's serve URL in an existing x86sim configuration, saving the old file as .bak.
 #   5. installs a user service (systemd --user on Linux, a LaunchAgent on macOS) running `graftdeck serve`
 #   6. runs `graftdeck doctor`, prints the panel's address and, on a first install, opens the setup page in this
@@ -49,7 +51,7 @@ X86SIM_VERSION="${GRAFTDECK_X86SIM_VERSION:-latest}" X86SIM_DIR="${GRAFTDECK_X86
 # GRAFTDECK_X86SIM_PACKAGES sets it.
 X86SIM_PACKAGES="${GRAFTDECK_X86SIM_PACKAGES:-binutils git unzip gnupg2 build-essential libcurl4-openssl-dev libedit2 libpython3-dev libsqlite3-0 libxml2-dev libncurses-dev libz3-dev pkg-config tzdata zlib1g-dev libncurses6 libssl-dev liblzma-dev zip poppler-utils libheif-examples python3-venv python3-pip libbz2-dev libsqlite3-dev libusb-1.0-0-dev uuid-dev}"
 BACKEND=auto LISTEN="127.0.0.1:7390" DEVICE_LISTEN="127.0.0.1:7391" X86SIM_SERVE_PORT=7380
-SERVICE=1 DRY=0 BROWSER=1 CHECK=1 UPDATE_PORTS=0
+SERVICE=1 DRY=0 BROWSER=1 CHECK=1 UPDATE_PORTS=0 ANDROID="${GRAFTDECK_ANDROID:-0}"
 while [ $# -gt 0 ]; do
   case "$1" in
     --from) FROM=$2; shift ;;
@@ -69,6 +71,7 @@ while [ $# -gt 0 ]; do
     --device-listen) DEVICE_LISTEN=$2; shift ;;
     --x86sim-serve-port) X86SIM_SERVE_PORT=$2; shift ;;
     --update-ports) UPDATE_PORTS=1 ;;
+    --android) ANDROID=1 ;;
     --no-service) SERVICE=0 ;;
     --no-browser) BROWSER=0 ;;
     --no-check) CHECK=0 ;;
@@ -180,7 +183,10 @@ else
 fi
 say "installing $BIN"
 run mkdir -p "$PREFIX" "$HOME_DIR"
-run install -m 0755 "$SRC" "$BIN"
+# through a temporary name: install(1) removes the old file first, and a copy that then failed left no graftdeck
+# at all, so the next run could not read its own settings (win-desk, 12 Dec 2026)
+run install -m 0755 "$SRC" "$BIN.part"
+run mv -f "$BIN.part" "$BIN"
 case ":$PATH:" in *":$PREFIX:"*) ;; *) warn "$PREFIX is not on PATH; add it to your shell profile" ;; esac
 
 # 3. x86sim. X86SIM_CMD names the installed AppImage for the configuration.
@@ -339,6 +345,48 @@ if [ "$HOME_DIR" != "$HOME/.graftdeck" ] || [ "$CFG" != "$HOME_DIR/graftdeck.jso
   ENVP="GRAFTDECK_HOME=$(printf '%q' "$HOME_DIR") GRAFTDECK_CONFIG=$(printf '%q' "$CFG") "
 fi
 START="${ENVP}$(printf '%q' "$BIN") serve"
+
+# 4b. the android engine (Cuttlefish): enabled in the configuration, its system parts checked
+case "$ANDROID" in 1|yes) ANDROID=1 ;; 0|no) ANDROID=0 ;; *) die "GRAFTDECK_ANDROID must be 1 (yes) or 0 (no)" ;; esac
+if [ "$ANDROID" = 1 ]; then
+  [ "$OS/$ARCH" = linux/amd64 ] || die "--android: Cuttlefish's phone runs on x86-64 Linux (this is $OS/$ARCH)"
+  say "enabling the android engine in $CFG"
+  run python3 - "$CFG" <<'PY'
+import json, os, shutil, sys
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+path = Path(sys.argv[1]).resolve()
+lines = path.read_text(encoding="utf-8").splitlines()
+head = [l for l in lines if l.lstrip().startswith("//")]
+cfg = json.loads("\n".join(l for l in lines if not l.lstrip().startswith("//")))
+backend = cfg.setdefault("backend", {})
+enabled = backend.get("enabled") or [backend.get("kind", "x86sim")]
+if "android" not in enabled:
+    backend["enabled"] = enabled + ["android"]
+    with NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as f:
+        staged = Path(f.name)
+        try:
+            f.write("".join(l + "\n" for l in head) + json.dumps(cfg, indent=2, ensure_ascii=False) + "\n")
+            f.close()
+            os.chmod(staged, 0o600)
+            os.replace(staged, path)
+        finally:
+            staged.unlink(missing_ok=True)
+PY
+  missing=""
+  for t in cvd adb; do command -v "$t" >/dev/null 2>&1 || missing="$missing $t"; done
+  { [ -r /dev/kvm ] && [ -w /dev/kvm ]; } || missing="$missing /dev/kvm-access"
+  if [ -n "$missing" ]; then
+    helper="$(cd "$(dirname "$0")" 2>/dev/null && pwd)/install-android.sh"
+    if [ ! -f "$helper" ]; then
+      helper=install-android.sh
+      [ -n "$REPO" ] && helper="<(curl -fsSL https://github.com/$REPO/releases/latest/download/install-android.sh)"
+    fi
+    warn "android engine: missing$missing; as root, then log in again (WSL: wsl --shutdown): sudo bash $helper $(id -un)"
+  else
+    say "android engine: cvd, adb and /dev/kvm are ready; fetch its image in the panel (Engines) or with: graftdeck android-image fetch"
+  fi
+fi
 
 # 5. service
 if [ "$SERVICE" = 1 ] && [ "$OS" = darwin ]; then

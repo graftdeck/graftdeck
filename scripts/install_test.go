@@ -357,13 +357,14 @@ func TestReleaseStampsTheRepository(t *testing.T) {
 		!strings.Contains(string(sums), "  install.sh\n") || !strings.Contains(string(sums), "  install.ps1\n") {
 		t.Fatalf("installers not stamped or not listed:\n%s", sums)
 	}
-	const helper = "build-libimobiledevice.sh"
-	published, err := os.ReadFile(filepath.Join(out, helper))
-	must(t, err)
-	original, err := os.ReadFile(helper)
-	must(t, err)
-	if string(published) != string(original) || !strings.Contains(string(sums), sum(string(published))+"  "+helper+"\n") {
-		t.Fatalf("published helper differs or SHA256SUMS has the wrong checksum:\n%s", sums)
+	for _, helper := range []string{"build-libimobiledevice.sh", "install-android.sh"} {
+		published, err := os.ReadFile(filepath.Join(out, helper))
+		must(t, err)
+		original, err := os.ReadFile(helper)
+		must(t, err)
+		if string(published) != string(original) || !strings.Contains(string(sums), sum(string(published))+"  "+helper+"\n") {
+			t.Fatalf("published %s differs or SHA256SUMS has the wrong checksum:\n%s", helper, sums)
+		}
 	}
 	// the stamped installer downloads from that repository with no --repo
 	c := exec.CommandContext(t.Context(), "bash", filepath.Join(out, "install.sh"), "--backend", "none", "--no-service", "--dry-run")
@@ -478,5 +479,89 @@ func TestInstallerNamesMissingPackages(t *testing.T) {
 	in := runInstall(t, "--backend", "x86sim", "--x86sim", "yes", "--x86sim-url", srv.URL)
 	if in.err != nil || !strings.Contains(in.out, "install them with: sudo apt install libc6-dev libncurses6") {
 		t.Errorf("%v\n%s", in.err, in.out)
+	}
+}
+
+// A copy of the binary that fails keeps the installed one: install(1) removes its destination first, and an
+// interrupted run on win-desk (12 Dec 2026) left no graftdeck, so the next run could not read its own settings.
+func TestInstallerKeepsTheOldBinaryWhenTheCopyFails(t *testing.T) {
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "bin")
+	must(t, os.MkdirAll(bin, 0o700))
+	must(t, os.WriteFile(filepath.Join(bin, "graftdeck"), []byte("old build\n"), 0o700))
+	wrap := filepath.Join(dir, "wrap")
+	must(t, os.MkdirAll(wrap, 0o700))
+	// like GNU install when it cannot read its source: the destination is gone, then it fails
+	must(t, os.WriteFile(filepath.Join(wrap, "install"), []byte("#!/bin/sh\nfor a; do last=$a; done\nrm -f \"$last\"\necho \"install: cannot open source: Permission denied\" >&2\nexit 1\n"), 0o700))
+	fake := filepath.Join(dir, "graftdeck-build")
+	must(t, os.WriteFile(fake, []byte("#!/bin/sh\nexit 0\n"), 0o700))
+	cmd := exec.CommandContext(t.Context(), "bash", "install.sh", "--from", fake, "--home", filepath.Join(dir, "home"),
+		"--prefix", bin, "--backend", "none", "--no-service", "--listen", "127.0.0.1:9")
+	cmd.Env = append(os.Environ(), "PATH="+wrap+":"+os.Getenv("PATH"), "HOME="+dir)
+	out, err := cmd.CombinedOutput()
+	if err == nil {
+		t.Fatalf("a failed copy was reported as installed:\n%s", out)
+	}
+	if b, rerr := os.ReadFile(filepath.Join(bin, "graftdeck")); rerr != nil || string(b) != "old build\n" {
+		t.Fatalf("the installed binary was lost (%v, %q):\n%s", rerr, b, out)
+	}
+}
+
+// --android enables the android engine next to x86sim, in a new configuration and in a kept one, and names the root
+// helper with this user when cvd, adb or /dev/kvm access is missing. Off Linux x86-64 it refuses.
+func TestInstallerEnablesAndroid(t *testing.T) {
+	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
+		in := runInstall(t, "--backend", "none", "--android")
+		if in.err == nil || !strings.Contains(in.out, "x86-64 Linux") {
+			t.Fatalf("--android on %s/%s: %v\n%s", runtime.GOOS, runtime.GOARCH, in.err, in.out)
+		}
+		return
+	}
+	for _, kept := range []string{"", "// kept\n{\"backend\": {\"kind\": \"x86sim\", \"enabled\": [\"x86sim\"]}, \"panel\": {\"listen\": \"127.0.0.1:9\"}}\n"} {
+		in := runInstallWithConfig(t, kept, "--backend", "none", "--android")
+		if in.err != nil {
+			t.Fatalf("%v\n%s", in.err, in.out)
+		}
+		b, err := os.ReadFile(in.cfg)
+		must(t, err)
+		var cfg struct {
+			Backend struct{ Enabled []string } `json:"backend"`
+		}
+		lines := []string{}
+		for _, l := range strings.Split(string(b), "\n") {
+			if !strings.HasPrefix(strings.TrimSpace(l), "//") {
+				lines = append(lines, l)
+			}
+		}
+		must(t, json.Unmarshal([]byte(strings.Join(lines, "\n")), &cfg))
+		if strings.Join(cfg.Backend.Enabled, ",") != "x86sim,android" {
+			t.Fatalf("kept=%v: enabled %v in\n%s", kept != "", cfg.Backend.Enabled, b)
+		}
+		if kept != "" && !strings.HasPrefix(string(b), "// kept\n") {
+			t.Fatalf("the configuration's comment was lost:\n%s", b)
+		}
+		ready := strings.Contains(in.out, "cvd, adb and /dev/kvm are ready")
+		named := strings.Contains(in.out, "sudo bash "+filepath.Join(mustAbs(t, "."), "install-android.sh")+" ")
+		if ready == named {
+			t.Fatalf("want either ready or the helper command:\n%s", in.out)
+		}
+	}
+}
+
+func mustAbs(t *testing.T, p string) string {
+	t.Helper()
+	a, err := filepath.Abs(p)
+	must(t, err)
+	return a
+}
+
+// The Android helper changes nothing unless it runs as root for an existing user.
+func TestAndroidHelperNeedsRoot(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("running as root")
+	}
+	out, err := exec.CommandContext(t.Context(), "bash", "install-android.sh", "nobody").CombinedOutput()
+	if err == nil || !strings.Contains(string(out), "run it as root") {
+		t.Fatalf("%v\n%s", err, out)
 	}
 }

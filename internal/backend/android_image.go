@@ -35,9 +35,11 @@ func (a *Android) checks(ctx context.Context) ([]Check, bool) {
 		}
 		checks = append(checks, c)
 	}
-	probe("cvd", a.cvdArgs("version"), "cvd version command failed",
-		"sudo apt install cuttlefish-base cuttlefish-user")
-	probe("adb", a.adbArgs("version"), "adb version command failed", "sudo apt install adb")
+	// Cuttlefish's packages come from Google's own apt repository, which install-android.sh adds (Graftdeck's
+	// scripts folder and every release carry it)
+	helper := `sudo bash install-android.sh "$(id -un)"`
+	probe("cvd", a.cvdArgs("version"), "cvd version command failed", helper)
+	probe("adb", a.adbArgs("version"), "adb version command failed", helper)
 	probe("/dev/kvm", `[ -c /dev/kvm ] && ( : <> /dev/kvm ) && printf 'read/write access\n'`,
 		"/dev/kvm is missing or cannot be opened read/write",
 		// a running service keeps the groups it started with: seen on win-desk (12 Dec 2026) until its user manager

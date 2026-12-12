@@ -6,6 +6,7 @@
 #   graftdeck-<os>-<arch>.sha256 its SHA-256 ("<hash>  <name>")
 #   install.sh, install.ps1      the installers (REPO=OWNER/NAME makes that repository their default source)
 #   build-libimobiledevice.sh    the installer helper for Ubuntu's x86sim source builds
+#   install-android.sh           the installer helper for the android engine (Cuttlefish, adb; run as root)
 #   SHA256SUMS                   all of them
 # Publish OUT's files at one address (BASE); install with `install.sh --url BASE`, update with `graftdeck update`.
 set -euo pipefail
@@ -32,7 +33,9 @@ for f in install.sh install.ps1; do
   sed -e "s#GRAFTDECK_REPO:-}#GRAFTDECK_REPO:-$REPO}#" -e "s#\[string\]\$Repo = \"\"#[string]\$Repo = \"$REPO\"#" "scripts/$f" > "$OUT/$f"
   echo "$(sum "$OUT/$f")  $f" >> "$OUT/SHA256SUMS"
 done
-cp scripts/build-libimobiledevice.sh "$OUT/"
-echo "$(sum "$OUT/build-libimobiledevice.sh")  build-libimobiledevice.sh" >> "$OUT/SHA256SUMS"
+for f in build-libimobiledevice.sh install-android.sh; do
+  cp "scripts/$f" "$OUT/"
+  echo "$(sum "$OUT/$f")  $f" >> "$OUT/SHA256SUMS"
+done
 echo "$V" > "$OUT/VERSION"
 echo "done: $OUT"

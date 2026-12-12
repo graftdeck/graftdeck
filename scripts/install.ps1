@@ -19,6 +19,7 @@ param(
   [string]$LibimobiledeviceBase = "",
   [string]$Xcode = "",
   [string]$IOS = "latest",
+  [string]$Android = "auto",
   [int]$PanelPort = 0,
   [int]$DevicePort = 0,
   [int]$ServePort = 0,
@@ -39,7 +40,7 @@ $envNames = @{
   Distro='DISTRO'; From='FROM'; Url='BASE_URL'; Repo='REPO'; Version='VERSION'; X86Sim='X86SIM'
   X86SimFrom='X86SIM_FROM'; X86SimUrl='X86SIM_URL'; X86SimRepo='X86SIM_REPO'; X86SimVersion='X86SIM_VERSION'
   X86SimDir='X86SIM_DIR'; LinuxUser='LINUX_USER'; UbuntuImageBase='UBUNTU_IMAGE_BASE'
-  LibimobiledeviceBase='LIBIMOBILEDEVICE_BASE'; Xcode='XCODE'; IOS='IOS'; PanelPort='PANEL_PORT'
+  LibimobiledeviceBase='LIBIMOBILEDEVICE_BASE'; Xcode='XCODE'; IOS='IOS'; Android='ANDROID'; PanelPort='PANEL_PORT'
   DevicePort='DEVICE_PORT'; ServePort='SERVE_PORT'; IOSWaitSeconds='IOS_WAIT_SECONDS'; XcodeTimeoutSeconds='XCODE_TIMEOUT_SECONDS'
   NoKeepRunning='NO_KEEP_RUNNING'; NoBrowser='NO_BROWSER'; NoPackages='NO_PACKAGES'; NoAutostart='NO_AUTOSTART'
   Packages='X86SIM_PACKAGES'; DryRun='DRY_RUN'; Uninstall='UNINSTALL'
@@ -154,6 +155,7 @@ if ($Uninstall) {
 if ($Repo -and $Repo -notmatch '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$') { throw 'Use -Repo OWNER/NAME.' }
 if ($Version -notmatch '^[A-Za-z0-9][A-Za-z0-9._+-]*$') { throw 'Use -Version latest or a release tag.' }
 if ($X86Sim -notin @('auto', 'yes', 'no')) { throw 'Use -X86Sim auto, yes or no.' }
+if ($Android -notin @('auto', 'yes', 'no')) { throw 'Use -Android auto, yes or no.' }
 if ($IOS -notin @('latest', 'none') -and $IOS -cnotmatch '^[0-9]{2}[A-Z][0-9A-Za-z]{2,10}$') { throw 'Use -IOS latest, none or an iOS build such as 24B8117.' }
 foreach ($port in @($PanelPort, $DevicePort, $ServePort)) {
   if ($port -ne 0 -and ($port -lt 1024 -or $port -gt 65535)) { throw 'Use a port from 1024 to 65535, or 0 for automatic selection.' }
@@ -186,9 +188,10 @@ if ($DryRun) {
   Step 1 'WSL and Ubuntu'; Say "Check WSL2 and import Ubuntu 24.04 as $Distro if needed."
   Step 2 'Linux service'; Say "Configure systemd, linger and WSL idle timeouts (unless skipped)."
   Step 3 'Linux packages'; Say 'Install the selected packages and build libimobiledevice 1.4 if needed (unless skipped).'
+  Say "Android: $Android (Cuttlefish and adb when WSL has /dev/kvm)."
   Step 4 'Graftdeck'; Say 'Find three unused ports, install Graftdeck and x86sim, and verify the service.'
   Step 5 'Xcode'; Say "Archive: $Xcode"
-  Step 6 'iOS'; Say "Runtime: $IOS"
+  Step 6 'iOS and Android'; Say "Runtime: $IOS. Android image: when Android is installed."
   Step 7 'x86sim Setup'; Say 'Check Setup and mark it done when ready.'
   Step 8 'Windows sign-in'; Say 'Add a Startup entry unless skipped and print the panel address.'
   return
@@ -416,6 +419,36 @@ try {
     Say "Linux packages installed. libimobiledevice: $imd."
   }
 
+  # Android (Cuttlefish) needs KVM inside WSL: Windows 11 gives it with nested virtualization on.
+  $androidOn = $false
+  if ($Android -ne 'no') {
+    $kvm = Wsl @('test', '-c', '/dev/kvm')
+    if ($kvm.Code -ne 0) {
+      $note = 'Android needs /dev/kvm in WSL (nested virtualization: Windows 11 and virtualization on in the firmware).'
+      if ($Android -eq 'yes') { throw $note }
+      Say "$note Android skipped."
+    } else {
+      Say 'Installing Android (Cuttlefish and adb from Google''s apt repository).'
+      $helper = StageScript 'install-android.sh'
+      Require (Wsl @('timeout', '--kill-after=15s', '1800s', 'bash', $helper, $user) -Root -Live) 'Installing Android' | Out-Null
+      # a running user manager keeps the groups it started with, and the service gets them from it (seen on win-desk,
+      # 12 Dec 2026: /dev/kvm denied to the service until user@UID restarted)
+      $fresh = Wsl @('sh', '-c', 'pid=$(systemctl show -p MainPID --value user@$1.service) && kvm=$(getent group kvm | cut -d: -f3) && grep ^Groups: /proc/$pid/status | grep -qw $kvm', 'sh', $uid) -Root
+      if ($fresh.Code -ne 0) {
+        Say "Restarting $user's service manager so services get the new groups."
+        Require (Wsl @('systemctl', 'restart', "user@$uid.service") -Root) "Restarting $user's service manager" | Out-Null
+        $readyBy = [DateTime]::UtcNow.AddSeconds(30)
+        do {
+          $manager = UserWsl @('timeout', '5s', 'systemctl', '--user', 'show-environment')
+          if ($manager.Code -eq 0) { break }
+          Start-Sleep -Seconds 1
+        } while ([DateTime]::UtcNow -lt $readyBy)
+        Require $manager "Connecting to $user's systemd manager" | Out-Null
+      }
+      $androidOn = $true
+    }
+  }
+
   Step 4 'Start Graftdeck and verify this panel'
   $installer = StageScript 'install.sh'
   $graftHome = "$linuxHome/.graftdeck"
@@ -437,7 +470,16 @@ try {
   }
   $existing = $null
   $r = Wsl @('test', '-f', $configPath)
-  if ($r.Code -eq 0) { $existing = (Require (Wsl ($graftdeck + 'config')) 'Reading the existing Graftdeck settings') | ConvertFrom-Json }
+  if ($r.Code -eq 0) {
+    $read = Wsl ($graftdeck + 'config')
+    if ($read.Code -eq 0) { $existing = $read.Out | ConvertFrom-Json }
+    else {
+      # graftdeck itself is missing or broken (an interrupted run): its own settings file still has the ports
+      Say "graftdeck could not print its settings (exit $($read.Code)); reading $configPath instead."
+      $raw = Require (Wsl @('cat', '--', $configPath)) 'Reading the existing Graftdeck settings'
+      $existing = (($raw -split '\r?\n') | Where-Object { $_ -notmatch '^\s*//' }) -join "`n" | ConvertFrom-Json
+    }
+  }
   elseif ($r.Code -ne 1) { Require $r 'Checking the existing Graftdeck settings' | Out-Null }
 
   function Preferred-Port([int]$requested, [string]$listen, [int]$fallback) {
@@ -501,6 +543,7 @@ try {
     $panelUrl = "http://$listen"
     $serveUrl = "http://$serveListen"
     $argsSh += @('--listen', $listen, '--device-listen', $deviceListen, '--x86sim-serve-port', $ports[2])
+    if ($androidOn) { $argsSh += '--android' }
     if ($existing -and ($existing.panel.listen -ne $listen -or $existing.panel.device_listen -ne $deviceListen -or
         $existing.backend.x86sim.serve.listen -ne $serveListen -or $existing.backend.x86sim.serve.url -ne $serveUrl)) { $argsSh += '--update-ports' }
     Say "Panel $listen, live screens $deviceListen, x86sim $serveListen."
@@ -609,7 +652,54 @@ try {
     }
   }
 
-  Step 6 'Download an iOS runtime'
+  Step 6 'Download an iOS runtime and the Android image'
+  # Follows a panel job until it ends, printing its newest log line. A busy WSL can drop one call (seen on win-desk
+  # while the iOS runtime unpacked, 12 Dec 2026: Wsl/Service/WSAETIMEDOUT); the job goes on in the panel, so only
+  # several misses in a row end the wait.
+  function Wait-PanelJob([string]$id, [string]$what, [string]$where, [string]$doneText) {
+    $by = [DateTime]::UtcNow.AddSeconds($IOSWaitSeconds)
+    $lastLine = ''
+    $lastProgress = [DateTime]::UtcNow
+    $misses = 0
+    while ([DateTime]::UtcNow -lt $by) {
+      $poll = Panel 'GET' "/api/jobs/$id"
+      if ($poll.Code -ne 0) {
+        $misses++
+        if ($misses -ge 6) { $null = Require $poll "Checking the $what" }
+        Start-Sleep -Seconds 10
+        continue
+      }
+      $misses = 0
+      $job = $poll.Out | ConvertFrom-Json
+      $line = $job.log | Select-Object -Last 1
+      if ($line -and $line -ne $lastLine) { Say $line; $lastLine = $line; $lastProgress = [DateTime]::UtcNow }
+      if ($job.state -eq 'done') { Say $doneText; return $true }
+      if ($job.state -eq 'failed') { throw "The $what failed. $($job.error)" }
+      if (([DateTime]::UtcNow - $lastProgress).TotalMinutes -ge 10) {
+        Say "The $what has reported no new progress for 10 minutes. Check $where in the panel for its current state."
+        return $false
+      }
+      Start-Sleep -Seconds 5
+    }
+    Say "The $what is still running. Follow it in $where in the panel."
+    return $false
+  }
+  function Install-AndroidImage {
+    # the engine's own check says whether its image is there: the image fact is the image's path when it is
+    $route = '/api/engines/android/overview'
+    $by = [DateTime]::UtcNow.AddSeconds(120)
+    do {
+      $overview = (Require (Panel 'GET' $route) 'Checking the Android engine') | ConvertFrom-Json
+      if (-not $overview.health.checking) { break }
+      Start-Sleep -Seconds 3
+    } while ([DateTime]::UtcNow -lt $by)
+    $image = "$($overview.health.facts.'Android image')"
+    if ($image.StartsWith('/')) { Say "The Android image is already in $image."; return $true }
+    Say "Downloading the Android image ($($overview.image_build), about 3 GB). Watch Engines > android in the panel."
+    $job = (Require (Panel 'POST' '/api/engines/android/image/fetch') 'Starting the Android image download') | ConvertFrom-Json
+    if ($job.id -notmatch '^j[0-9]+-[0-9]+$') { throw 'The panel did not return an Android image job.' }
+    return Wait-PanelJob $job.id 'Android image download' 'Engines > android' 'The Android image is ready.'
+  }
   function Install-IOS {
     $route = '/api/engines/x86sim/runtimes'
     $catalogueBy = [DateTime]::UtcNow.AddSeconds(120)
@@ -640,34 +730,12 @@ try {
     Say "Downloading $($selected.name) ($($selected.build), $($selected.size)). Watch Xcode & iOS in the panel for progress."
     $job = (Require (Panel 'POST' "$route/$($selected.build)/fetch") 'Starting the iOS download') | ConvertFrom-Json
     if ($job.id -notmatch '^j[0-9]+-[0-9]+$') { throw 'The panel did not return an iOS download job.' }
-    $downloadBy = [DateTime]::UtcNow.AddSeconds($IOSWaitSeconds)
-    $lastLine = ''
-    $lastProgress = [DateTime]::UtcNow
-    $misses = 0
-    while ([DateTime]::UtcNow -lt $downloadBy) {
-      # A busy WSL can drop one call (seen on win-desk while the runtime unpacked, 12 Dec 2026:
-      # Wsl/Service/WSAETIMEDOUT); the job goes on in the panel, so only several misses in a row end the wait.
-      $poll = Panel 'GET' "/api/jobs/$($job.id)"
-      if ($poll.Code -ne 0) {
-        $misses++
-        if ($misses -ge 6) { $null = Require $poll 'Checking iOS download progress' }
-        Start-Sleep -Seconds 10
-        continue
-      }
-      $misses = 0
-      $job = $poll.Out | ConvertFrom-Json
-      $line = $job.log | Select-Object -Last 1
-      if ($line -and $line -ne $lastLine) { Say $line; $lastLine = $line; $lastProgress = [DateTime]::UtcNow }
-      if ($job.state -eq 'done') { Say "$($selected.name) is installed."; return $true }
-      if ($job.state -eq 'failed') { throw "iOS download failed. $($job.error)" }
-      if (([DateTime]::UtcNow - $lastProgress).TotalMinutes -ge 10) {
-        Say 'The job has reported no new progress for 10 minutes. Check Xcode & iOS in the panel for its current state.'
-        return $false
-      }
-      Start-Sleep -Seconds 5
-    }
-    Say 'The iOS job is still running. Follow it in Xcode & iOS in the panel.'
-    return $false
+    return Wait-PanelJob $job.id 'iOS download' 'Xcode & iOS' "$($selected.name) is installed."
+  }
+  $androidReady = $false
+  if ($androidOn) {
+    try { $androidReady = Install-AndroidImage }
+    catch { Write-Warning "$($_.Exception.Message) Use Engines > android in the panel to retry." }
   }
   $runtimeReady = $false
   if ($IOS -eq 'none' -or $X86Sim -eq 'no') { Say 'iOS download skipped.' }
@@ -728,6 +796,8 @@ try {
   elseif ($runtimeReady) { Say 'iOS is installed. Complete any remaining Xcode or x86sim Setup steps before starting a simulator.' }
   elseif ($IOS -eq 'none' -and $X86Sim -ne 'no') { Say 'The iOS download was skipped. Choose an iOS runtime in Xcode & iOS.' }
   elseif ($IOS -ne 'none' -and $X86Sim -ne 'no') { Say 'Check the iOS runtime status in Xcode & iOS.' }
+  if ($androidReady) { Say 'Android is ready: choose New simulator > android in the panel.' }
+  elseif ($androidOn) { Say 'Android is installed; fetch its image in Engines > android.' }
   if ($code) {
     if ($opened) { Say 'The browser opened with the setup code filled in. Create your owner account and team.' }
     else { Say "On your first visit, create the owner account and team with this setup code: $code" }
