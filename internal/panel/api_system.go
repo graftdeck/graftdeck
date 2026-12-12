@@ -118,6 +118,7 @@ func (s *Server) info(w http.ResponseWriter, r *http.Request) {
 		host = s.Host.Read()
 	}
 	writeJSON(w, map[string]any{"name": s.Name, "version": s.Version, "backends": bs, "host": host, "counts": counts,
+		"started":    s.started,
 		"refresh_ms": s.Refresh.Milliseconds(), "device_ui": s.DevicePublicURL != "", "allow_exec": s.AllowExec && p.InstanceAdmin, "extra": extraFor(p, s.Extra, s.base(r)),
 		"jobs": s.visibleJobs(r, s.jobs.snapshot(""))})
 }
@@ -126,8 +127,21 @@ func (s *Server) info(w http.ResponseWriter, r *http.Request) {
 func (s *Server) options(w http.ResponseWriter, r *http.Request) {
 	var bs []map[string]any
 	canUse := principalOf(r).Can(identity.PermUse)
+	readyOnly := r.URL.Query().Get("ready") == "1"
+	c := s.activeConfig()
+	platform := c.Session.DefaultPlatform
+	if platform == "" {
+		platform = kindForBackend(s.Manager.Default, c).Platform
+	}
 	for _, n := range s.Manager.Names() {
-		e := map[string]any{"name": n}
+		kind := kindForBackend(n, c)
+		e := map[string]any{"name": n, "platform": kind.Platform, "label": kind.Label}
+		b, _ := s.Manager.Backend(n)
+		s.addPool(e, r, n, b)
+		if readyOnly {
+			bs = append(bs, e)
+			continue
+		}
 		if p := s.Manager.EnginePreparing(r.Context(), n); p != nil {
 			e["preparing"] = p
 		}
@@ -136,10 +150,10 @@ func (s *Server) options(w http.ResponseWriter, r *http.Request) {
 			bs = append(bs, e)
 			continue
 		}
-		b, _ := s.Manager.Backend(n)
 		e["default"], e["default_device"] = n == s.Manager.Default, s.Manager.DeviceDefault(n, s.DefaultDev)
+		e["platform_default"] = n == c.Session.DefaultIOSEngine
+		_, e["saved_states"] = b.(backend.StateSaver)
 		e["models"], e["runtimes"] = []string{}, []any{}
-		s.addPool(e, r, n, b)
 		if dr, ok := b.(backend.DeviceBuildRunner); ok && dr.RunsDeviceBuilds() {
 			e["device_builds"] = true // it installs apps built for a real iPhone (the dialog picks it for one)
 		}
@@ -179,7 +193,7 @@ func (s *Server) options(w http.ResponseWriter, r *http.Request) {
 		}
 		bs = append(bs, e)
 	}
-	if !canUse {
+	if readyOnly || !canUse {
 		writeJSON(w, map[string]any{"backends": bs})
 		return
 	}
@@ -191,7 +205,7 @@ func (s *Server) options(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	writeJSON(w, map[string]any{"backends": bs, "projects": projects, "projects_dir": s.ProjectsDir, "default_device": s.DefaultDev,
+	writeJSON(w, map[string]any{"backends": bs, "projects": projects, "projects_dir": s.ProjectsDir, "default_device": s.DefaultDev, "default_platform": platform,
 		"sources": s.appSources(len(projects) > 0)})
 }
 
@@ -403,10 +417,11 @@ func (s *Server) xcodes(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) backends(w http.ResponseWriter, r *http.Request) {
+	c := s.activeConfig()
 	var out []any
 	for _, n := range s.Manager.Names() {
 		b, _ := s.Manager.Backend(n)
-		e := map[string]any{"name": n, "default": n == s.Manager.Default, "caps": caps(b), "health": s.backendHealth(n, b),
+		e := map[string]any{"name": n, "label": kindForBackend(n, c).Label, "default": n == s.Manager.Default, "caps": caps(b), "health": s.backendHealth(n, b),
 			"toolchain": s.backendToolchain(n, b)}
 		s.addPool(e, r, n, b)
 		if lv, ok := b.(backend.LiveViewer); ok && lv.DeviceUI() != "" {
@@ -515,7 +530,7 @@ func (s *Server) restart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.log.Info("restart requested", "event", "panel.restart", "actor", "human:"+actor(r).Name)
-	writeJSON(w, map[string]any{"restarting": true})
+	writeJSON(w, map[string]any{"restarting": true, "started": s.started})
 	s.restartSoon()
 }
 

@@ -26,7 +26,7 @@ function showAuth(kind, arg) {
     const code = new URLSearchParams(location.search).get("setup"); if (code) { $("#aCode").value = code; $("#aCode").closest(".field").hidden = true; }
     authSubmit(async () => {
       await api("/api/auth/setup", {method: "POST", body: {code: $("#aCode").value.trim(), name: $("#aName").value, email: $("#aEmail").value, password: $("#aPw").value, org: $("#aOrg").value}});
-      history.replaceState(null, "", location.pathname + "#/simulators"); boot();
+      history.replaceState(null, "", location.pathname + "#/devices"); boot();
     });
   } else if (kind === "invite") {
     authCard("You are invited", "", `<div id="invInfo" class="empty small"><span class="spin"></span></div>`);
@@ -46,7 +46,7 @@ function showAuth(kind, arg) {
       authSubmit(async () => {
         const b = {secret: arg}; if (!r.signed_in) Object.assign(b, {name: $("#aName").value, email: $("#aEmail").value, password: $("#aPw").value});
         await api("/api/auth/invite/accept", {method: "POST", body: b}); toast("Welcome to " + i.org_name);
-        history.replaceState(null, "", location.pathname + "#/simulators"); boot();
+        history.replaceState(null, "", location.pathname + "#/devices"); boot();
       });
     })();
   } else if (kind === "reset") {
@@ -65,7 +65,7 @@ function showAuth(kind, arg) {
       $(".auth-card .lead").innerHTML = `<b>${esc(r.client)}</b> wants to use Graftdeck as you (${esc(S.me.user?.email || "")}).
         ${r.loopback ? "It runs on your computer. Allow it only if you just started it." : `It answers at <b>${esc(r.redirect_host)}</b>.`}`;
       $("#azInfo").outerHTML = ((r.orgs || []).length > 1 ? field("Organization", `<select class="input" id="azO">${r.orgs.map(o => `<option value="${esc(o.id)}" ${o.id === cur ? "selected" : ""}>${esc(o.name)}</option>`).join("")}</select>`) : `<input type="hidden" id="azO" value="${esc(cur || "")}">`) +
-        `<div class="field"><span>It may</span>${choices("azR", [["viewer", "Watch", "see simulators and their history"], ["developer", "Run apps", "open simulators and drive its own"], ["admin", "Manage", "drive every simulator of the team"]], "developer", true)}</div>` +
+        `<div class="field"><span>It may</span>${choices("azR", [["viewer", "Watch", "see devices and their history"], ["developer", "Run apps", "open devices and drive its own"], ["admin", "Manage", "drive every device on the team"]], "developer", true)}</div>` +
         field("For", `<select class="input" id="azD"><option value="1">1 day</option><option value="7">7 days</option><option value="${Math.min(30, r.max_days)}" selected>${Math.min(30, r.max_days)} days</option></select>`, "You can disconnect it at any time under Agents.") +
         `<div class="fields2"><button class="btn" type="button" id="azNo">Deny</button><button class="btn primary" type="submit">Allow</button></div>`;
       const decide = async approve => {
@@ -81,7 +81,7 @@ function showAuth(kind, arg) {
     authSubmit(async () => {
       await api("/api/auth/login", {method: "POST", body: {email: $("#aEmail").value, password: $("#aPw").value}});
       const next = new URLSearchParams(location.hash.slice(location.hash.indexOf("?") + 1)).get("next");
-      location.hash = next ? "#/" + next : "#/simulators"; boot();
+      location.hash = next ? "#/" + next : "#/devices"; boot();
     });
   }
 }

@@ -1,7 +1,7 @@
 "use strict";
 // Graftdeck panel, shared code: helpers, the dialog and menu, the menu bar and the router. docs/UI.md describes the
 // screens. Every area is its own file in js/ and registers its page with page(); boot.js starts the app.
-// Routes: #/simulators[/<id>[/<tab>]], #/apps, #/agents, #/team[/<tab>], #/account, and for the installation's
+// Routes: #/devices[/<id>[/<tab>]], #/apps, #/agents, #/team[/<tab>], #/account, and for the installation's
 // admins #/versions[/<engine>], #/engines[/<name>[/<tab>]], #/settings[/<tab>]. Signed out: js/auth.js.
 
 // ---------- helpers ----------
@@ -127,7 +127,7 @@ function openDialog({title, body, footer = "", size = "", onClose = null}) {
   document.addEventListener("keydown", key);
   ov.addEventListener("mousedown", e => { if (e.target === ov) d.close(); });
   ov.addEventListener("click", e => { if (e.target.closest("[data-close]")) d.close(); });
-  const f = $("[autofocus]", ov) || $(".dbody input:not([type=radio]):not([type=checkbox]):not([type=file]), .dbody select, .dbody textarea", ov); if (f) f.focus();
+  const f = $("[autofocus]", ov) || $(".dbody :is(input, textarea):read-write, .dbody select", ov); if (f) f.focus();
   return d;
 }
 // formDialog is a dialog with one form. submit(form, dialog) does the work: an error it throws shows in the dialog;
@@ -219,16 +219,16 @@ setTheme(theme());
 // The menu: everyone sees what their role allows; the installation's admins also see Admin.
 const PAGES = {};
 const page = (name, def) => { PAGES[name] = def; };
-const NAV = [["simulators", "phone"], ["apps", "box"], ["agents", "bot"], ["team", "team"], ["-", "Admin"], ["versions", "layers"], ["engines", "server"], ["settings", "gear"]];
+const NAV = [["devices", "phone"], ["apps", "box"], ["agents", "bot"], ["team", "team"], ["-", "Admin"], ["versions", "layers"], ["engines", "server"], ["settings", "gear"]];
 // addresses of the earlier panel keep working
-const MOVED = {home: "simulators", sessions: "simulators", xcodes: "versions", backends: "engines", devices: "engines", users: "settings/people", logs: "settings/logs"};
+const MOVED = {home: "devices", sessions: "devices", xcodes: "versions", backends: "engines", simulators: "devices", users: "settings/people", logs: "settings/logs"};
 const MOVED_TAB = {live: "", timeline: "activity", media: "files", details: "info", console: "info"};
 const allowed = n => PAGES[n] && can(PAGES[n].perm || "view");
 function renderNav() {
   const cur = S.route[0], live = S.info?.counts?.live || 0;
   const items = NAV.filter(([k]) => k === "-" ? can("instance") : allowed(k));
   $("#nav").innerHTML = items.map(([k, i]) => k === "-" ? `<div class="head">${esc(i)}</div>` :
-    `<a href="#/${esc(encodeURIComponent(k))}" class="${k === cur ? "on" : ""}" ${k === cur ? 'aria-current="page"' : ""}>${ic(i)}${esc(PAGES[k].title)}${k === "simulators" && live ? `<span class="count" title="running">${live}</span>` : ""}</a>`).join("");
+    `<a href="#/${esc(encodeURIComponent(k))}" class="${k === cur ? "on" : ""}" ${k === cur ? 'aria-current="page"' : ""}>${ic(i)}${esc(PAGES[k].title)}${k === "devices" && live ? `<span class="count" title="running">${live}</span>` : ""}</a>`).join("");
   const main = items.filter(([k]) => k !== "-").slice(0, 4);
   $("#tabbar").innerHTML = main.map(([k, i]) => `<a href="#/${esc(encodeURIComponent(k))}" class="${k === cur ? "on" : ""}">${ic(i)}${esc(PAGES[k].short || PAGES[k].title)}</a>`).join("") +
     `<button type="button" id="moreTab" class="${main.some(([k]) => k === cur) ? "" : "on"}" aria-haspopup="menu">${ic("more")}More</button>`;
@@ -249,7 +249,7 @@ function meItems() {
     "-", {head: "Theme"}, {label: "Same as the system", tick: !t, run: () => setTheme("")}, {label: "Light", tick: t === "light", run: () => setTheme("light")}, {label: "Dark", tick: t === "dark", run: () => setTheme("dark")},
     "-", {label: "Sign out", icon: "out", run: signOut}];
 }
-async function switchOrg(id) { try { await api("/api/me/org", {method: "POST", body: {org: id}}); await loadMe(); location.hash = "#/simulators"; route(); } catch (e) { toast(e.message, "bad"); } }
+async function switchOrg(id) { try { await api("/api/me/org", {method: "POST", body: {org: id}}); await loadMe(); location.hash = "#/devices"; route(); } catch (e) { toast(e.message, "bad"); } }
 async function signOut() { try { await api("/api/auth/logout", {method: "POST"}); } catch (e) {} S.me = null; location.hash = "#/login"; showAuth("login"); }
 $("#meBtn").onclick = e => openMenu(e.currentTarget, meItems());
 
@@ -270,15 +270,15 @@ function route() {
   clearPage();
   const h = location.hash.replace(/^#\/?/, "");
   const [path, q = ""] = h.split("?");
-  let parts = (path || "simulators").split("/").map(decodeURIComponent);
+  let parts = (path || "devices").split("/").map(decodeURIComponent);
   if (parts[0] === "authorize") { if (!S.me) { location.hash = "#/login?next=" + encodeURIComponent("authorize?" + q); return; } return showAuth("authorize", q); }
-  if (["invite", "reset", "setup", "login"].includes(parts[0])) { if (parts[0] === "invite" || parts[0] === "reset") return showAuth(parts[0], parts[1]); if (S.me) { location.hash = "#/simulators"; return; } return showAuth(parts[0]); }
+  if (["invite", "reset", "setup", "login"].includes(parts[0])) { if (parts[0] === "invite" || parts[0] === "reset") return showAuth(parts[0], parts[1]); if (S.me) { location.hash = "#/devices"; return; } return showAuth(parts[0]); }
   if (!S.me) return boot();
   if (MOVED[parts[0]]) { // an address of the earlier panel
     const rest = parts.slice(1); if (parts[0] === "sessions" && rest[1] in MOVED_TAB) rest[1] = MOVED_TAB[rest[1]];
-    history.replaceState(null, "", location.pathname + "#/" + [MOVED[parts[0]], ...rest.filter(Boolean).map(encodeURIComponent)].join("/")); return route();
+    history.replaceState(null, "", location.pathname + location.search + "#/" + [MOVED[parts[0]], ...rest.filter(Boolean).map(encodeURIComponent)].join("/") + (q ? "?" + q : "")); return route();
   }
-  if (!allowed(parts[0]) && parts[0] !== "account") parts = ["simulators"];
+  if (!allowed(parts[0]) && parts[0] !== "account") parts = ["devices"];
   S.route = parts; S.query = new URLSearchParams(q);
   $(".app").hidden = false; $("#auth").hidden = true;
   const def = PAGES[parts[0]];
@@ -301,6 +301,6 @@ async function boot() {
   }
   try { await loadMe(); } catch (e) { return showAuth("login"); }
   await refreshInfo();
-  if (!location.hash || ["#/login", "#/setup", "#/"].includes(location.hash.split("?")[0])) history.replaceState(null, "", location.pathname + "#/simulators");
+  if (!location.hash || ["#/login", "#/setup", "#/"].includes(location.hash.split("?")[0])) history.replaceState(null, "", location.pathname + "#/devices");
   route();
 }

@@ -8,13 +8,25 @@ async function setGeneral(el) {
   el.innerHTML = `<div class="card"><div class="cbody"><dl class="kv"><dt>Name</dt><dd>${esc(i.name || "")}</dd><dt>Version</dt><dd>${esc(i.version || "")}</dd><dt>Address</dt><dd>${esc(location.origin)}</dd>
       <dt>Settings file</dt><dd class="mono">${esc(c.file || "")}</dd></dl></div></div>
     <div class="shead"><h2>Maintenance</h2></div>
-    <div class="list"><div class="row" style="--cols:minmax(0,1fr) auto"><div class="main"><div class="t"><b>Restart Graftdeck</b><span class="s">Running simulators keep running. The panel is back in a few seconds.</span></div></div><div class="act"><button class="btn" id="stRestart">Restart</button></div></div>
+    <div class="list"><div class="row" style="--cols:minmax(0,1fr) auto"><div class="main"><div class="t"><b>Restart Graftdeck</b><span class="s">Running devices keep running. The panel is back in a few seconds.</span></div></div><div class="act"><button class="btn" id="stRestart">Restart</button></div></div>
       <div class="row" style="--cols:minmax(0,1fr) minmax(0,340px)"><div class="main"><div class="t"><b>Update</b><span class="s">On the machine Graftdeck runs on. The old version is kept for a way back.</span></div></div><div>${copyable("graftdeck update")}</div></div>
-      <div class="row" style="--cols:minmax(0,1fr) minmax(0,340px)"><div class="main"><div class="t"><b>Back up</b><span class="s">Accounts, settings and history into one file.</span></div></div><div>${copyable("graftdeck backup")}</div></div></div>`;
-  $("#stRestart").onclick = async () => { if (!await ask("Restart Graftdeck?", "Running simulators keep running.", "Restart")) return; try { await api("/api/restart", {method: "POST"}); toast("Restarting…"); waitBack(); } catch (e) { toast(e.message, "bad"); } };
+      <div class="row" style="--cols:minmax(0,1fr) minmax(0,340px)"><div class="main"><div class="t"><b>Back up</b><span class="s">Accounts, settings and history into one file.</span></div></div><div>${copyable("graftdeck backup")}</div></div></div>
+    <div class="shead"><h2>Devices</h2></div><div class="list"><div class="row" style="--cols:minmax(0,1fr) auto"><b>New device defaults</b><div class="act"><button class="btn" id="stDeviceDefaults">Change</button></div></div></div>`;
+  $("#stDeviceDefaults").onclick = () => engineSettingsDialog(deviceDefaultsDialog);
+  $("#stRestart").onclick = async () => { if (!await ask("Restart Graftdeck?", "Running devices keep running.", "Restart")) return; try { const r = await api("/api/restart", {method: "POST"}); toast("Restarting…"); waitBack(r.started); } catch (e) { toast(e.message, "bad"); } };
 }
-function waitBack() {
-  let n = 0; const t = setInterval(async () => { n++; try { await api("/api/info"); clearInterval(t); toast("Graftdeck is back"); route(); } catch (e) { if (n > 60) clearInterval(t); } }, 1500);
+function waitBack(started = S.info?.started, onTimeout = () => toast("Could not confirm the restart", "bad")) {
+  let n = 0, pending = false, done = false;
+  const controller = new AbortController();
+  const t = setInterval(async () => {
+    if (++n > 60) { done = true; clearInterval(t); controller.abort(); onTimeout(); return; }
+    if (pending) return;
+    pending = true;
+    try {
+      const info = await api("/api/info", {signal: controller.signal});
+      if (!done && info.started !== started) { clearInterval(t); S.info = info; toast("Graftdeck is back"); route(); }
+    } catch (e) {} finally { pending = false; }
+  }, 1500);
 }
 
 async function setPeople(el) {
@@ -44,12 +56,12 @@ async function setTeams(el) {
   let orgs = [];
   const draw = async () => {
     orgs = await api("/api/admin/orgs");
-    el.innerHTML = `<div class="list"><div class="row head" style="--cols:${cols}"><div>Team</div><div>Members</div><div>Simulators running</div><div>Limit</div><div></div></div>${orgs.map(o =>
+    el.innerHTML = `<div class="list"><div class="row head" style="--cols:${cols}"><div>Team</div><div>Members</div><div>Devices running</div><div>Limit</div><div></div></div>${orgs.map(o =>
       `<div class="row" style="--cols:${cols}"><div class="main"><div class="t"><b>${esc(o.name)}${o.id === S.me.org?.id ? ' <span class="faint" style="font-weight:400">(current)</span>' : ""}</b><span class="s only-s">${o.members} members · ${o.live_sessions} running</span></div></div>
         <div class="c">${o.members}</div><div class="c">${o.live_sessions}</div><div class="c">${o.limits?.live_sessions ? o.limits.live_sessions + " at once" : "No limit"}</div><div class="act">${moreBtn("team", {oid: o.id, name: o.name, limit: o.limits?.live_sessions || 0})}</div></div>`).join("")}</div>`;
   };
   MENUS.team = b => [{label: "Switch to this team", icon: "right", run: () => switchOrg(b.dataset.oid)},
-    {label: "Set the limit", icon: "gear", run: () => formDialog({title: "Limit of " + b.dataset.name, body: field("Simulators running at once", `<input class="input" name="n" type="number" min="0" value="${esc(b.dataset.limit)}">`, "0 for no limit."),
+    {label: "Set the limit", icon: "gear", run: () => formDialog({title: "Limit of " + b.dataset.name, body: field("Devices running at once", `<input class="input" name="n" type="number" min="0" value="${esc(b.dataset.limit)}">`, "0 for no limit."),
       submit: async f => { await api(`/api/admin/orgs/${encodeURIComponent(b.dataset.oid)}`, {method: "PUT", body: {limits: {live_sessions: +fval(f, "n")}}}); toast("Saved"); draw(); }})},
     orgs.length > 1 ? "-" : null, orgs.length > 1 ? {label: "Delete the team", icon: "trash", danger: true, run: async () => { if (!await ask("Delete " + b.dataset.name + "?", "Its members lose access and its tokens stop working. The history stays on disk.")) return; try { await api(`/api/admin/orgs/${encodeURIComponent(b.dataset.oid)}`, {method: "DELETE"}); await loadMe(); draw(); } catch (e) { toast(e.message, "bad"); } }} : null];
   $("#stAct").innerHTML = `<button class="btn primary" id="stNew">${ic("plus")}<span class="lbl">New team</span></button>`;
@@ -71,7 +83,7 @@ function setLogs(el) {
       const rest = Object.assign({}, e); ["ts", "level", "msg", "component", "event", "session_id", "actor", "duration_ms"].forEach(k => delete rest[k]);
       return `<div class="row" style="--cols:74px 70px minmax(0,1fr);min-height:0;padding:7px 14px;align-items:start"><div class="c mono nowrap" style="font-size:12px">${esc(tm(e.ts))}</div><div class="c">${lvl[e.level] ? tag(e.level.toLowerCase(), lvl[e.level]) : `<span class="faint small">${esc(e.component || "")}</span>`}</div>
         <div style="min-width:0;overflow-wrap:anywhere"><b style="font-weight:550">${esc(e.msg || e.event)}</b> <span class="faint small">${esc(lvl[e.level] ? e.component || "" : "")}${e.duration_ms ? " · " + dur(e.duration_ms) : ""}${e.actor ? " · " + esc(e.actor) : ""}</span>
-          ${e.session_id ? ` <a class="small" href="#/simulators/${esc(encodeURIComponent(e.session_id))}">simulator</a>` : ""}${Object.keys(rest).length ? `<div class="mono faint" style="font-size:11.5px">${esc(JSON.stringify(rest))}</div>` : ""}</div></div>`; }).join("")}</div>` : `<div class="list">${empty("No matching lines")}</div>`;
+          ${e.session_id ? ` <a class="small" href="#/devices/${esc(encodeURIComponent(e.session_id))}">device</a>` : ""}${Object.keys(rest).length ? `<div class="mono faint" style="font-size:11.5px">${esc(JSON.stringify(rest))}</div>` : ""}</div></div>`; }).join("")}</div>` : `<div class="list">${empty("No matching lines")}</div>`;
   };
   ["lq", "ll", "lc"].forEach(i => { $("#" + i).oninput = () => { delete $("#lo").dataset.done; load().catch(() => {}); }; });
   every(R(), load);

@@ -57,6 +57,9 @@
     "sync_git": false,
     "default_xcode": "",
     "default_device": "iPhone 17 Pro",
+    // The New device dialog follows backend.kind when the platform or iOS engine is empty.
+    "default_platform": "",
+    "default_ios_engine": "",
     "cpus": "4",
     "memory": "12g",
     "idle_timeout": "2h",
@@ -309,6 +312,10 @@
     "refresh": "5s",
     "health_every": "2m",
     "engine_timeout": "3m",
+    "engine_check_bytes": 4096,
+    "pool_memory": {"ios_mib": 3584, "android_mib": 3072, "reserve_mib": 6144},
+    // On macOS the default is launchctl kickstart -k gui/$(id -u)/dev.graftdeck.serve.
+    "restart_command": "systemctl --user restart graftdeck",
     "pretranslation_stall": "5m",
     "hosted_timeout": "15s",
     "trusted_proxies": null

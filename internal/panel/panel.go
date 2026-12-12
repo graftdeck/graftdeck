@@ -101,6 +101,7 @@ type Server struct {
 	MCP        http.Handler      // Graftdeck's MCP endpoint for agents (bearer token), mounted at /mcp
 	MCPServer  *mcp.Server       // the same server, for the tool list the Agents page shows
 	log        *slog.Logger
+	started    string
 	jobs       jobs
 	routes     []routeInfo
 	limits     throttle
@@ -147,7 +148,8 @@ func (s *Server) Handler() http.Handler {
 	files := http.FileServer(http.FS(sub))
 	// The page names its script and styles with this process's start time, so a browser never runs an old build's
 	// script against a new server (it had cached app.js across a restart).
-	stamp := fmt.Sprint(time.Now().Unix())
+	stamp := fmt.Sprint(time.Now().UnixNano())
+	s.started = stamp
 	index, _ := fs.ReadFile(sub, "index.html")
 	index = assetRef.ReplaceAll(index, []byte(`$1$2?v=`+stamp+`"`))
 	mux.Handle("GET /", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -261,6 +263,11 @@ func (s *Server) Handler() http.Handler {
 	h("POST /api/engines/{name}/xcode/install", identity.PermInstance, s.xcodeInstall)
 	h("POST /api/engines/{name}/xcode/download", identity.PermInstance, s.xcodeDownload)
 	h("GET /api/engines/{name}/account", identity.PermInstance, s.appleAccount)
+	h("GET /api/engine-settings", identity.PermInstance, s.engineSettings)
+	h("POST /api/engine-settings/check", identity.PermInstance, s.checkEngineSettings)
+	h("POST /api/engine-settings", identity.PermInstance, s.addEngine)
+	h("PUT /api/engine-settings/pools", identity.PermInstance, s.setPoolSize)
+	h("PUT /api/engine-settings/defaults", identity.PermInstance, s.setDeviceDefaults)
 	h("POST /api/engines/{name}/image/fetch", identity.PermInstance, s.fetchImage)
 	h("GET /api/engines/{name}/runtimes", identity.PermInstance, s.runtimes)
 	h("POST /api/engines/{name}/runtimes/{build}/{action}", identity.PermInstance, s.runtimeAction)
@@ -461,11 +468,13 @@ func actor(r *http.Request) store.Actor {
 	return store.Actor{Kind: p.ActorKind(), Name: p.Name(), Org: p.Org, Owner: p.Subject()}
 }
 
+const panelJSONBytes = 1 << 20
+
 func decode(r *http.Request, v any) error {
 	if r.Body == nil {
 		return nil
 	}
-	dec := json.NewDecoder(http.MaxBytesReader(nil, r.Body, 1<<20))
+	dec := json.NewDecoder(http.MaxBytesReader(nil, r.Body, panelJSONBytes))
 	if err := dec.Decode(v); err != nil && !errors.Is(err, io.EOF) {
 		return err
 	}

@@ -51,7 +51,7 @@ Secrets travel in bodies, never in paths (the access log records paths).
 | Method | Path | Needs | |
 |---|---|---|---|
 | GET | `/api/sessions[?live=1]` | view | the organization's sessions with `can_drive` and `mine` |
-| POST | `/api/sessions` | use | `{backend, device, runtime, run, scheme}` and one of `{upload}`, `{git, git_ref}`, `{project}` → 202 job. For x86sim use an installed runtime build (e.g. `24B8117`) or version. Android uses the configured Cuttlefish image. Omit `runtime` for the engine's default. `scheme` applies to source builds with `run: true`. On x86sim, scheme selection is supported for builds that use its Xcode project or workspace builder. |
+| POST | `/api/sessions` | use | `{backend, device, runtime, run, scheme}` and one of `{upload}`, `{git, git_ref}`, `{project}` → 202 job. For x86sim use an installed runtime build (e.g. `24B8117`) or version. Android uses its configured Cuttlefish or Emulator image. Omit `runtime` for the engine's default. `scheme` applies to source builds with `run: true`. On x86sim, scheme selection is supported for builds that use its Xcode project or workspace builder. |
 | GET | `/api/states` | view | `{states: [{id, title, backend, model, runtime, ios_version, size_bytes, saved_by, saved_at}]}` for the current organization |
 | POST | `/api/sessions/{id}/state` | drive | `{title}` → 201 saved state. The request waits for x86sim to copy the device and restart it to the home screen. |
 | DELETE | `/api/states/{state}` | use | 200 `{ok: true}` after deleting a state in the current organization |
@@ -67,10 +67,18 @@ Secrets travel in bodies, never in paths (the access log records paths).
 | GET | `/api/sessions/{id}/test` | watch | `{result, job}` with the latest saved summary and the panel job log |
 | GET | `/api/sessions/{id}/test/{run}/{file}` | watch | `junit.xml`, `summary.json` or an image named in the summary |
 | POST | `/api/sessions/{id}/exec` | drive + instance | `{cmd}` (only with `panel.allow_exec`) |
-| GET | `/api/options` | use | engines with device models, installed iOS versions or the Android image build in `runtime_note`, selectable x86sim runtime builds in `runtimes`, server projects, app sources |
+| GET | `/api/options` | view | engine labels, platforms and aggregate pools. Callers with `use` also receive `default_platform`, engine/model defaults, installed versions and app sources. `?ready=1` returns the engine list with pool summaries only. |
 | GET | `/api/jobs` · `/api/jobs/{jid}[?wait=1]` | view | jobs of sessions you see (and installation jobs for admins), one with its log. `wait=1` waits up to `panel.refresh` for a running job to finish |
-| GET | `/api/info` | view | name, version, engines' health, session counts of your organization |
+| GET | `/api/info` | view | name, version, the current process stamp (`started`), engine health and session counts of your organization |
 | GET | `/api/agents/tools` | view | the MCP tools an agent with your role gets |
+
+Send `{"backend":"android","ready":true}` to open a session using the model and runtime reported by
+that engine's pool. The API checks current readiness and returns 409 when it cannot find a ready device.
+Taking a device uses normal session admission and the engine's pool/reset path. Another session can take the
+last device between the check and allocation, in which case the engine's normal cold-start fallback applies.
+
+Send `{"backend":"x86sim","pool":false}` to request an x86sim device of its own, as needed for saving state.
+The ready and saved-state modes cannot be combined with this option.
 
 Pass `{state: "<id>"}` to `POST /api/sessions` to open a device from a saved state. The state supplies the x86sim
 engine, model and runtime. If the request supplies a model or runtime as well, it must match. An app or project
@@ -107,7 +115,7 @@ organizations.
 | GET | `/api/engines/{name}/pretranslation` | the engine's pre-translation (below); `{"supported": false}` for an engine without one |
 | POST | `/api/engines/{name}/pretranslation/{action}` | one of the `actions` the GET lists (x86sim: `start`, `stop`) → the new state |
 | GET | `/api/engines/{name}/overview` | one engine on one screen (below) |
-| GET | `/api/devices` · POST `/api/devices/{backend}/{id}/{start\|stop}` | every engine's simulators |
+| GET | `/api/devices` · POST `/api/devices/{backend}/{id}/{start\|stop}` | every engine's devices |
 | GET | `/api/backends` · `/api/backends/{name}/extras` · `/screen` · `/log` | engine health, state, hosted screen and kernel log |
 | POST | `/api/backends/{name}/ui` | creates a console link and ends the previous one |
 | GET | `/api/backends/{name}/hosted` | what the engine's hosted system offers a page: `{screen, frame, input}` |
@@ -116,7 +124,34 @@ organizations.
 | POST | `/api/backends/{name}/links/{id}/revoke` | revoke an engine access link |
 | GET | `/api/agents` | agents seen in the engines' MCP audits |
 | GET | `/api/logs?q=&level=&component=&session=&limit=` | Graftdeck's own log, newest first |
+| GET | `/api/engine-settings` | supported engine kinds, enabled or blocked choices, form settings, pool sizes and memory estimate inputs |
+| POST | `/api/engine-settings/check` | the Add engine payload → read-only host checks with operator commands |
+| POST | `/api/engine-settings` | enable one engine kind and save its settings |
+| PUT | `/api/engine-settings/pools` | `{backend, size}`, where backend is `x86sim` or `android`. Size zero turns off that pool. |
+| PUT | `/api/engine-settings/defaults` | any of `{platform, ios_engine, ios_model, android_model}` to update New device defaults |
 | GET, PUT | `/api/config` · POST `/api/restart` | settings (PUT `{text, dry_run, restart}` validates first) |
+
+Engine settings endpoints require an installation admin. The Add request accepts `kind` plus these optional fields.
+Omitted fields retain their configured values.
+
+| Kind | Fields |
+|---|---|
+| `x86sim` | Uses the existing x86sim command and workspace. A configured loopback engine listener can supply the live viewer URL when the relay is enabled. |
+| `cuttlefish` | `build`, `image_dir`, `sdk_dir` |
+| `emulator` | `sdk_root`, `system_image`, `sdk_dir` |
+| `xnulinux` | `host`, `user`, `key_file`, `jump`, `linux_host` |
+
+Cuttlefish and Emulator use the same `backend.enabled` entry, `android`. Adding an engine cannot replace an enabled
+Android engine. The host checks use the engine's configured account and read-only probes. An operator runs the
+suggested setup commands and handles licence acceptance.
+
+Mutations accept only the listed fields, reject writes controlled by environment overrides and validate the resulting
+configuration. The previous file is saved as `.bak` before replacing it. The installation audit records
+`config.engine.add`, `config.pool.set` and `config.device.defaults`. Successful saves return
+`{saved, restart_required, can_restart, restart_command}`. Call `POST /api/restart` to apply when `can_restart` is true,
+or run `restart_command` on the host. Compare the returned `started` stamp with `/api/info` to confirm the restart.
+The defaults write `session.default_platform`, `session.default_ios_engine`, `session.default_device` and
+`backend.android.default_model`. An empty platform or iOS engine follows the installation default when available.
 
 ## Shapes the pages read
 

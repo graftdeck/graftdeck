@@ -16,8 +16,8 @@ function connectAgent(done) {
     body: `<div class="field"><span>Agent</span>${choices("client", CLIENTS.map(c => [c[0], c[1], ""]), "claude")}</div>
       <div class="fields2">${field("Name", `<input class="input" name="label" placeholder="e.g. claude-laptop" required maxlength="60">`, "So you can tell it apart later.")}
         ${field("Works for", `<select class="input" name="days"><option value="1">1 day</option><option value="7">7 days</option><option value="30" selected>30 days</option></select>`)}</div>
-      ${team ? `<div class="field"><span>It acts as</span>${choices("kind", [["personal", "You", "your role, your simulators"], ["agent", "A team agent", "its own role, for a shared bot or CI"]], "personal")}</div>
-        <div data-kind="agent" hidden>${field("Role", `<select class="input" name="role"><option value="developer">Developer: runs apps, drives its own simulators</option><option value="viewer">Viewer: watches only</option>${can("manage") ? '<option value="admin">Admin: drives every simulator of the team</option>' : ""}</select>`)}</div>` : ""}`,
+      ${team ? `<div class="field"><span>It acts as</span>${choices("kind", [["personal", "You", "your role, your devices"], ["agent", "A team agent", "its own role, for a shared bot or CI"]], "personal")}</div>
+        <div data-kind="agent" hidden>${field("Role", `<select class="input" name="role"><option value="developer">Developer: runs apps, drives its own devices</option><option value="viewer">Viewer: watches only</option>${can("manage") ? '<option value="admin">Admin: drives every device on the team</option>' : ""}</select>`)}</div>` : ""}`,
     submit: async (f, d) => {
       const kind = team ? f.elements.kind.value : "personal", c = CLIENTS.find(x => x[0] === f.elements.client.value);
       const r = await api("/api/tokens", {method: "POST", body: {kind, label: fval(f, "label"), role: kind === "agent" ? fval(f, "role") : "", ttl_days: +fval(f, "days")}});
@@ -40,11 +40,11 @@ async function showTools() {
 const engineCaller = who => /^owner token/i.test(who || "") ? "Through Graftdeck (the engine's own key)" : who;
 
 page("agents", {title: "Agents", perm: "view", render() {
-  $("#page").innerHTML = `<div class="page">${phead("Agents", {sub: "AI agents that use the simulators for you", actions: can("use") ? `<button class="btn primary" id="agNew">${ic("plus")}<span class="lbl">Connect an agent</span></button>` : ""})}
+  $("#page").innerHTML = `<div class="page">${phead("Agents", {sub: "AI agents that use the devices for you", actions: can("use") ? `<button class="btn primary" id="agNew">${ic("plus")}<span class="lbl">Connect an agent</span></button>` : ""})}
     <p class="muted small" style="margin-bottom:12px">MCP address <code>${esc(S.me.panel_url)}/mcp</code></p>
     <div id="agL">${skel(2)}</div>
     <div class="shead"><h2>What agents can do</h2><span class="sp"></span><button class="btn sm" id="agTools">See the tools</button></div>
-    <div class="list"><div class="row" style="--cols:minmax(0,1fr)"><div class="muted">Open a simulator, build and run an app, tap and type, read the screen, take screenshots and recordings, read logs. Everything an agent does shows in the simulator's activity.</div></div></div>
+    <div class="list"><div class="row" style="--cols:minmax(0,1fr)"><div class="muted">Open a device, build and run an app, tap and type, read the screen, take screenshots and recordings, read logs. Everything an agent does shows in the device's activity.</div></div></div>
     ${can("instance") ? `<div class="shead"><h2>Calls on the engines</h2></div><div id="agCalls">${skel(1)}</div>` : ""}</div>`;
   const cols = "minmax(0,2fr) 130px 120px 110px 40px";
   const draw = async () => {

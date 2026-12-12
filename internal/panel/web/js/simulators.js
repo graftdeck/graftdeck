@@ -1,11 +1,11 @@
 "use strict";
-// Simulators: what is running and its history, the "New simulator" dialog, and one simulator's screen (the device
+// Devices: what is running and its history, the "New device" dialog, and one device's screen (the device
 // on the left, activity, logs, apps, files and info on the right).
 
 // appName is what a simulator runs: the uploaded file's or repository's name, else the project folder's
 const appName = s => { if (s.stats?.source) return s.stats.source.replace(/\.(app\.zip|zip|ipa|apk|tar\.gz|tgz|tar|git)$/i, ""); const n = s.project ? s.project.split("/").pop() : "";
   return n === "src" ? s.stats?.prebuilt_bundle || s.stats?.app || "Uploaded app" : n; }; // "src" is where an upload unpacks
-const simTitle = s => appName(s) || "Empty simulator";
+const simTitle = s => appName(s) || (s.backend === "android" ? "Empty emulator" : "Empty simulator");
 const actorName = s => (s.mine ? "You" : s.actor?.name || "") + (s.actor?.kind === "agent" ? " (agent)" : "");
 const live = s => ["ready", "preparing", "closing", "release_pending", "lost"].includes(s.state);
 
@@ -75,16 +75,29 @@ function simulatorPlatform(source, option, file) {
 }
 
 function simulatorAppProblem(engine, platform) {
-  if (platform === "android" && engine.name !== "android") return "Select the android engine for an APK or Android project.";
-  if (platform && platform !== "android" && engine.name === "android") return "Android requires an APK or Gradle project. Select an iOS engine for this app.";
+  if (platform === "android" && engine.name !== "android") return "Choose Android for an APK or Android project.";
+  if (platform && platform !== "android" && engine.name === "android") return "Android requires an APK or Gradle project. Choose iOS for this app.";
   if (platform === "device" && !engine.device_builds) return "Built for a real iPhone. Select an engine that can convert device builds, build for the simulator, or upload the project.";
   return "";
 }
 
-function simulatorEngine(backends, platform) {
-  if (!platform) return;
-  const available = backends.filter(b => !simulatorAppProblem(b, platform));
-  return available.find(b => b.default) || available.find(b => b.name === "x86sim") || available[0];
+const devicePlatform = b => b.platform || (b.name === "android" ? "android" : "ios");
+const devicePlatformLabel = platform => platform === "android" ? "Android" : "iOS";
+
+function preferredEngine(backends, remembered) {
+  return backends.find(b => b.name === remembered) || backends.find(b => b.platform_default) ||
+    backends.find(b => b.default) || backends[0];
+}
+
+function devicePreferences(value) {
+  const user = typeof S !== "undefined" && S.me?.user?.id;
+  if (!user) return {};
+  const key = "graftdeck-new-device:" + user;
+  try {
+    if (value) localStorage.setItem(key, JSON.stringify(value));
+    else return JSON.parse(localStorage.getItem(key)) || {};
+  } catch (e) {}
+  return {};
 }
 
 function readyDeviceHint(engine, model, runtime) {
@@ -106,12 +119,12 @@ function showEnginePreparing(el, preparing) {
   el.hidden = !text;
 }
 
-// newSimulator: pick the app (or none), the device and the image; it opens the simulator's screen at once
-async function newSimulator(preset = {}) {
+// newDevice: pick the app (or none), the device and the image; it opens the device's screen at once
+async function newDevice(preset = {}) {
   let selected;
-  const d = formDialog({title: "New simulator", ok: "Open", size: "lg", body: `<div class="empty small"><span class="spin"></span></div>`,
+  const d = formDialog({title: "New device", ok: "Open", size: "lg", body: `<div class="empty small"><span class="spin"></span></div>`,
     submit: async f => {
-      if (!selected) throw new Error("Simulator options are still loading.");
+      if (!selected) throw new Error("Device options are still loading.");
       const item = selectItem(), {src, file, inputs} = item;
       const body = {...inputs, run: src !== "none" && src !== "saved"};
       if (src === "saved" && !body.state) throw new Error("Pick a saved state.");
@@ -120,7 +133,7 @@ async function newSimulator(preset = {}) {
       if (src === "git" && !body.git) throw new Error("Enter the repository's address.");
       await item.pending;
       if (d.closed) return false;
-      if (item !== selectItem()) throw new Error("The app changed. Open the simulator again.");
+      if (item !== selectItem()) throw new Error("The app changed. Open the device again.");
       if (src === "upload") {
         if (!file) throw new Error("Choose a file.");
         const bar = $(".progress", f); bar.hidden = false;
@@ -128,67 +141,106 @@ async function newSimulator(preset = {}) {
           .catch(e => { delete item.upload; throw e; }));
         const platform = await inspect({upload: body.upload}, item.controller.signal);
         if (d.closed) return false;
-        if (item !== selectItem()) throw new Error("The app changed. Open the simulator again.");
-        if (platform) follow(platform);
+        if (item !== selectItem()) throw new Error("The app changed. Open the device again.");
+        if (platform) follow(platform, item);
       }
       if (src !== "saved") {
         const problem = simulatorAppProblem(eng(), item.platform);
         if (problem) throw new Error(problem);
         Object.assign(body, {backend: eng().name, device: fval(f, "device"), runtime: fval(f, "runtime")});
+        if (canSkipPool(eng()) && fval(f, "own")) body.pool = false;
       }
       const j = await api("/api/sessions", {method: "POST", body});
-      go("#/simulators/" + encodeURIComponent(j.session_id));
+      if (src !== "saved") {
+        const p = devicePlatform(o.backends.find(b => b.name === body.backend));
+        devicePreferences({platform: p, engines: {...preferences.engines, [p]: body.backend}, models: {...preferences.models, [body.backend]: body.device}});
+      }
+      go("#/devices/" + encodeURIComponent(j.session_id));
     }});
   let o, apps = [], states = [];
   try {
     [o, apps] = await Promise.all([api("/api/options"), api("/api/apps").then(r => (r.apps || []).filter(a => !a.error), () => [])]);
-    if (o.backends.some(b => b.name === "x86sim")) states = await api("/api/states").then(r => r.states || [], () => []);
+    o.backends ||= [];
+    if (o.backends.some(b => b.saved_states)) states = await api("/api/states").then(r => r.states || [], () => []);
     for (let i = 0; !d.closed && i < 6 && o.backends.some(b => b.runtime_checking || b.models_checking && !(b.models || []).length); i++) { await new Promise(r => setTimeout(r, 1500)); o = await api("/api/options"); }
   } catch (e) { if (!d.closed) $("form", d.el).innerHTML = `<p class="bad-text">${esc(e.message)}</p>`; return; }
   if (d.closed) return;
+  if (!o.backends.length) { $("form", d.el).innerHTML = empty("No device engine is enabled"); return; }
+  const preferences = devicePreferences();
+  const platforms = ["ios", "android"].filter(p => o.backends.some(b => devicePlatform(b) === p));
+  const initialPlatform = [preset.state && "ios", preferences.platform, o.default_platform, ...platforms].find(p => platforms.includes(p));
   const has = id => (o.sources || []).some(s => s.id === id);
   const srcs = [...(apps.length ? [["lib", "From Apps", "an app you added"]] : []), ["upload", "Upload", ".apk, .ipa, .app or project (.zip)"], ...(has("git") ? [["git", "Git repository", "an https address"]] : []),
-    ...(has("server") && (o.projects || []).length ? [["server", "On the server", "a project folder"]] : []), ["none", "No app", "an empty simulator"],
-    ...(states.length ? [["saved", "A saved state", "apps, data and settings"]] : [])];
-  const start = states.some(s => s.id === preset.state) ? "saved" : preset.app ? "lib" : preset.empty ? "none" : srcs[0][0], multi = o.backends.length > 1;
-  $("form", d.el).innerHTML = `<div class="field"><span>Start from</span>${choices("src", srcs, start)}</div>
+    ...(has("server") && (o.projects || []).length ? [["server", "On the server", "a project folder"]] : []), ["none", "No app", "an empty device"],
+    ...(states.length ? [["saved", "Start from a saved state", "apps, data and settings"]] : [])];
+  const start = states.some(s => s.id === preset.state) ? "saved" : apps.some(a => a.id === preset.app) ? "lib" : "none";
+  $("form", d.el).innerHTML = `<div class="field"><span>Platform</span>${choices("platform", platforms.map(p => [p, devicePlatformLabel(p)]), initialPlatform)}</div>
+    <div id="nsEngine">${field("Engine", '<select class="input" name="backend"></select>')}</div>
+    <div id="nsTarget"><div class="fields2">${field("Device model", `<select class="input" name="device" aria-describedby="nsReady"></select><div class="hint" id="nsReady" aria-live="polite" hidden></div>`)}<div id="nsRuntime"></div></div></div>
+    <p class="muted small" id="nsPreparing" role="status" hidden></p>
+    <div class="field"><span>App or project</span>${choices("src", srcs, start)}</div>
     ${states.length ? `<div data-src="saved">${field("Saved state", `<select class="input" name="state">${states.map(s => `<option value="${esc(s.id)}" ${s.id === preset.state ? "selected" : ""}>${esc(s.title)} · ${esc(s.model)} · iOS ${esc(s.ios_version)}</option>`).join("")}</select>`)}</div>` : ""}
     <div data-src="lib">${field("Which app", `<select class="input" name="app">${apps.map(a => `<option value="${esc(a.id)}" data-plat="${esc(a.platform || "")}" data-kind="${esc(a.kind || "")}" ${a.id === preset.app ? "selected" : ""}>${esc(a.title || a.name)}${a.kind === "project" ? " (project)" : a.platform === "device" ? " (device build)" : ""}</option>`).join("")}</select>`)}</div>
     <div data-src="upload">${field("File", `<input class="input" name="file" type="file" accept=".apk,.zip,.ipa,.tar,.tgz,.gz" style="padding:6px">`, "An .apk, an .ipa, a built .app (zipped), or a project folder as .zip. It is kept under Apps.")}<div class="progress" hidden style="margin-bottom:14px"><i style="width:0"></i></div></div>
     <div data-src="git"><div class="fields2">${field("Repository", `<input class="input" name="git" type="url" placeholder="https://github.com/you/app.git">`)}${field("Branch or tag", `<input class="input" name="git_ref" placeholder="main">`)}</div></div>
     <div data-src="server">${field("Project", `<select class="input" name="project">${(o.projects || []).map(p => `<option>${esc(p)}</option>`).join("")}</select>`)}</div>
-    <div id="nsTarget"><div class="banner warn" id="nsDev" hidden>${ic("warn")}<span>${DEVICE_BUILD}</span></div>
-    <div class="fields2">${field("Device", `<select class="input" name="device" aria-describedby="nsReady"></select><div class="hint" id="nsReady" aria-live="polite" hidden></div>`)}<div id="nsRuntime"></div></div>
-    ${multi ? `<details><summary class="muted small" style="cursor:pointer;margin-bottom:10px">Advanced</summary>${field("Engine", `<select class="input" name="backend">${o.backends.map(b => `<option ${b.default ? "selected" : ""}>${esc(b.name)}</option>`).join("")}</select>`)}</details>` : ""}
-    <p class="muted small" id="nsPreparing" role="status" hidden></p></div>
-    <p class="faint small">A simulator that was off takes a few minutes to start. You can follow it on the next screen.</p>`;
-  const f = $("form", d.el), be = () => multi ? fval(f, "backend") : o.backends[0]?.name, eng = () => o.backends.find(x => x.name === be()) || {};
+    <div class="banner warn" id="nsDev" hidden>${ic("warn")}<span>${DEVICE_BUILD}</span></div>
+    <label class="check" id="nsOwn" hidden><input type="checkbox" name="own">Device of its own (needed to save a state)</label>`;
+  const f = $("form", d.el), be = () => fval(f, "backend"), eng = () => o.backends.find(x => x.name === be()) || {};
+  const canSkipPool = b => b.name === "x86sim" && b.saved_states;
+  const enginesFor = p => o.backends.filter(b => devicePlatform(b) === p);
+  const platform = () => fval(f, "platform");
+  const chooseRadio = (name, value) => {
+    const radio = $$("[name=" + name + "]", f).find(r => r.value === value);
+    if (radio) radio.checked = true;
+  };
   const preparation = $("#nsPreparing", f), showPreparing = () => showEnginePreparing(preparation, eng().preparing);
   const hint = () => {
     const el = $("#nsReady", f);
-    el.textContent = readyDeviceHint(eng(), fval(f, "device"), fval(f, "runtime"));
+    el.textContent = canSkipPool(eng()) && fval(f, "own") ? "" : readyDeviceHint(eng(), fval(f, "device"), fval(f, "runtime"));
     el.hidden = !el.textContent;
   };
+  let lastEngine;
   const fill = () => {
     const def = eng().default_device || o.default_device;
-    const ms = (eng().models || []).length ? eng().models : [def];
-    f.elements.device.innerHTML = ms.map(m => `<option ${m === def ? "selected" : ""}>${esc(m)}</option>`).join("");
+    const ms = (eng().models || []).length ? eng().models : [def].filter(Boolean);
+    const remembered = preferences.models?.[be()], current = fval(f, "device");
+    const model = lastEngine === be() && ms.includes(current) ? current : ms.includes(remembered) ? remembered : def;
+    f.elements.device.innerHTML = ms.map(m => `<option ${m === model ? "selected" : ""}>${esc(m)}</option>`).join("");
+    lastEngine = be();
+    $("#nsOwn", f).hidden = !canSkipPool(eng()) || selected?.src === "saved";
     $("#nsRuntime", f).innerHTML = runtimeField(eng(), can("instance"));
     if (f.elements.runtime) f.elements.runtime.onchange = hint;
     hint();
     showPreparing();
   };
   const showProblem = () => {
-    const platform = selected.platform;
-    const problem = simulatorAppProblem(eng(), platform), note = problem || (platform === "device" ? DEVICE_BUILD : "");
+    const app = selected?.platform;
+    const problem = simulatorAppProblem(eng(), app), note = problem || (app === "device" ? DEVICE_BUILD : "");
     $("#nsDev", f).hidden = !note;
     $("#nsDev span", f).textContent = note;
     $("#nsDev", f).className = "banner " + (problem ? "bad" : "warn");
   };
-  const follow = platform => {
-    selected.platform = platform;
-    const match = multi && !selected.manual && simulatorEngine(o.backends, platform);
-    if (match && match.name !== be()) { f.elements.backend.value = match.name; fill(); }
+  const pickEngine = (p, match) => {
+    chooseRadio("platform", p);
+    const candidates = enginesFor(p);
+    const chosen = match || preferredEngine(candidates, preferences.engines?.[p]);
+    f.elements.backend.innerHTML = candidates.map(b =>
+      `<option value="${esc(b.name)}">${esc(b.label || b.name)}</option>`).join("");
+    f.elements.backend.value = chosen?.name || "";
+    $("#nsEngine", f).hidden = candidates.length < 2;
+    const saved = $$("[name=src]", f).find(r => r.value === "saved");
+    if (saved) saved.closest("label").hidden = p !== "ios";
+    fill();
+  };
+  const follow = (app, item) => {
+    item.platform = app;
+    if (app && !item.manual) {
+      const p = app === "android" ? "android" : "ios";
+      const candidates = enginesFor(p).filter(b => !simulatorAppProblem(b, app));
+      const match = preferredEngine(candidates, preferences.engines?.[p]);
+      if (match && match.name !== be()) pickEngine(p, match);
+    }
     showProblem();
   };
   const inspect = (body, signal) => api("/api/apps/platform", {method: "POST", body, signal}).then(x => x.platform, () => "");
@@ -202,11 +254,13 @@ async function newSimulator(preset = {}) {
     const item = selected = {src, inputs, key, file, controller: new AbortController()};
     $$("[data-src]", f).forEach(el => { el.hidden = el.dataset.src !== src; });
     $("#nsTarget", f).hidden = src === "saved";
-    follow(simulatorPlatform(src, f.elements.app?.selectedOptions?.[0], file));
+    if (src === "saved") pickEngine("ios", enginesFor("ios").find(b => b.saved_states));
+    else $("#nsOwn", f).hidden = !canSkipPool(eng());
+    follow(simulatorPlatform(src, f.elements.app?.selectedOptions?.[0], file), item);
     if (inputs.project) {
       item.pending = inspect(inputs, item.controller.signal).then(platform => {
         // A response may arrive after another source or folder was chosen.
-        if (!d.closed && item === selected && key === JSON.stringify([src, sourceInputs(src)])) follow(platform);
+        if (!d.closed && item === selected && key === JSON.stringify([src, sourceInputs(src)])) follow(platform, item);
       });
     }
     return item;
@@ -232,36 +286,79 @@ async function newSimulator(preset = {}) {
   for (const name of ["app", "file", "project", "git", "git_ref"]) f.elements[name].onchange = selectItem;
   if (f.elements.state) f.elements.state.onchange = selectItem;
   f.elements.device.onchange = hint;
-  if (multi) f.elements.backend.onchange = () => { selected.manual = true; fill(); showProblem(); };
-  fill(); selectItem(); schedulePreparation();
+  f.elements.own.onchange = hint;
+  $$("[name=platform]", f).forEach(r => r.onchange = () => {
+    if (selected.src === "saved" && platform() === "android") { chooseRadio("src", "none"); selectItem(); }
+    selected.manual = true;
+    pickEngine(platform()); showProblem();
+  });
+  f.elements.backend.onchange = () => {
+    if (selected.src === "saved" && !eng().saved_states) { chooseRadio("src", "none"); selectItem(); }
+    selected.manual = true; fill(); showProblem();
+  };
+  pickEngine(initialPlatform); selectItem(); schedulePreparation();
+  if (f.isConnected) $("[name=platform]:checked", f)?.focus();
 }
 
 // ---------- the list ----------
+function readyDevicesHTML(backends, mayOpen) {
+  const pools = backends.filter(b => b.pool);
+  return `<div class="shead"><h2>Ready devices</h2></div><div class="list">${pools.length ? pools.map(b => {
+    const p = b.pool, unit = devicePlatform(b) === "android" ? "emulator" : "simulator";
+    return `<div class="row" style="--cols:minmax(0,1fr) auto"><div class="main"><div class="t"><b>${esc(b.label || b.name)}</b>
+      <span class="s">${esc([`${p.ready} ${unit}${p.ready === 1 ? "" : "s"} ready`, p.model, p.runtime].filter(Boolean).join(" · "))}</span></div></div>
+      <div class="act">${mayOpen && p.ready > 0 ? `<button class="btn sm" data-ready="${esc(b.name)}">Open</button>` : ""}</div></div>`;
+  }).join("") : empty("No ready pools")}</div>`;
+}
+
+async function openReadyDevice(button) {
+  button.disabled = true;
+  try {
+    const job = await api("/api/sessions", {method: "POST", body: {backend: button.dataset.ready, ready: true}});
+    go("#/devices/" + encodeURIComponent(job.session_id));
+  } catch (e) {
+    toast(e.message, "bad");
+    button.disabled = false;
+  }
+}
+
 function simList(parts, q) {
   const hist = q.get("view") === "history";
-  $("#page").innerHTML = `<div class="page">${phead("Simulators", {actions: can("use") ? `<button class="btn primary" id="simNew">${ic("plus")}<span class="lbl">New simulator</span></button>` : ""})}
-    <div id="simSetup"></div>
-    <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:14px"><div class="seg"><a href="#/simulators" class="${hist ? "" : "on"}">Running</a><a href="#/simulators?view=history" class="${hist ? "on" : ""}">History</a></div>
+  $("#page").innerHTML = `<div class="page">${phead("Devices", {actions: can("use") ? `<button class="btn primary" id="simNew">${ic("plus")}<span class="lbl">New device</span></button>` : ""})}
+    <div id="simSetup"></div>${hist ? "" : '<div id="readyDevices" style="margin-bottom:18px"></div>'}
+    <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:14px"><div class="seg"><a href="#/devices" class="${hist ? "" : "on"}">Running</a><a href="#/devices?view=history" class="${hist ? "on" : ""}">History</a></div>
       <label class="check small" id="simMineL" hidden><input type="checkbox" id="simMine">Only mine</label><span class="sp"></span>${hist ? `<input class="input search" id="simQ" type="search" placeholder="Search" aria-label="Search the history">` : ""}</div>
     <div id="simL">${skel(3)}</div></div>`;
-  if ($("#simNew")) $("#simNew").onclick = () => newSimulator();
+  if ($("#simNew")) $("#simNew").onclick = () => newDevice();
   let list = [];
   const draw = () => {
     const mineOnly = $("#simMine").checked, query = ($("#simQ")?.value || "").toLowerCase();
     $("#simMineL").hidden = !list.some(s => !s.mine);
     const l = list.filter(s => (hist ? !live(s) : live(s)) && (!mineOnly || s.mine) && (!query || [simTitle(s), s.device, s.actor?.name, s.state, s.backend].join(" ").toLowerCase().includes(query)));
-    if (!l.length) { $("#simL").innerHTML = `<div class="list">${hist ? empty("Nothing here yet", "Simulators you close show up here with their logs and recordings.")
-      : empty("No simulator is running", can("use") ? "Open one to run your app and use it from here." : "You can watch simulators your team opens.", can("use") ? `<button class="btn primary" id="simNew2">${ic("plus")}New simulator</button>` : "")}</div>`;
-      if ($("#simNew2")) $("#simNew2").onclick = () => newSimulator(); return; }
+    if (!l.length) { $("#simL").innerHTML = `<div class="list">${hist ? empty("Nothing here yet", "Devices you close show up here with their logs and recordings.")
+      : empty("No device is running", can("use") ? "Open a device to run your app." : "You can watch devices your team opens.")}</div>`;
+      return; }
     $("#simL").innerHTML = hist ? `<div class="list"><div class="row head" style="--cols:minmax(0,2fr) minmax(0,1fr) 110px 110px"><div>App</div><div>Opened by</div><div>When</div><div>Ended</div></div>${l.map(s =>
-        `<a class="row" href="#/simulators/${esc(encodeURIComponent(s.id))}" style="--cols:minmax(0,2fr) minmax(0,1fr) 110px 110px"><div class="main"><div class="t"><b>${esc(simTitle(s))}</b><span class="s">${esc(s.device)}<span class="only-s"> · ${esc(actorName(s))} · ${esc(ago(s.created))}</span></span></div></div>
+        `<a class="row" href="#/devices/${esc(encodeURIComponent(s.id))}" style="--cols:minmax(0,2fr) minmax(0,1fr) 110px 110px"><div class="main"><div class="t"><b>${esc(simTitle(s))}</b><span class="s">${esc(s.device)}<span class="only-s"> · ${esc(actorName(s))} · ${esc(ago(s.created))}</span></span></div></div>
           <div class="c">${esc(actorName(s))}</div><div class="c">${when(s.created)}</div><div class="c">${chip(s.state)}</div></a>`).join("")}</div>`
-      : `<div class="cards">${l.map(s => `<a class="card simcard" href="#/simulators/${esc(encodeURIComponent(s.id))}"><span class="thumb" data-thumb="${s.state === "ready" ? esc(s.id) : ""}">${THUMBS.get(s.id)?.url ? `<img src="${esc(THUMBS.get(s.id).url)}" alt="">` : ic("phone")}</span>
+      : `<div class="cards">${l.map(s => `<a class="card simcard" href="#/devices/${esc(encodeURIComponent(s.id))}"><span class="thumb" data-thumb="${s.state === "ready" ? esc(s.id) : ""}">${THUMBS.get(s.id)?.url ? `<img src="${esc(THUMBS.get(s.id).url)}" alt="">` : ic("phone")}</span>
           <div class="body"><b class="trunc">${esc(simTitle(s))}</b><span class="s trunc">${esc(s.device)}</span><span class="sp"></span>${chip(s.state)}<span class="s trunc">${esc(nowStep(s) || actorName(s) + " · " + ago(s.created))}</span></div></a>`).join("")}</div>`;
     $$("[data-thumb]").forEach(el => { if (el.dataset.thumb) thumb(el.dataset.thumb).then(url => { if (url && el.isConnected && $("img", el)?.src !== url) el.innerHTML = `<img src="${esc(url)}" alt="">`; }); });
   };
   $("#simMine").onchange = draw; if ($("#simQ")) $("#simQ").oninput = draw;
   every(R(), async () => { list = await api("/api/sessions" + (hist ? "" : "?live=1")); draw(); });
+  if (!hist) {
+    const ready = $("#readyDevices");
+    every(R(), async () => {
+      const result = await api("/api/options?ready=1");
+      if (!ready.isConnected) return;
+      const html = readyDevicesHTML(result.backends || [], can("use"));
+      if (ready.dataset.html === html || $("[data-ready]:disabled", ready)) return;
+      ready.dataset.html = html;
+      ready.innerHTML = html;
+      $$("[data-ready]", ready).forEach(b => b.onclick = () => openReadyDevice(b));
+    });
+  }
   if (can("instance") && !hist) {
     const el = $("#simSetup");
     every(3 * R(), () => setupStrip(el));
@@ -289,13 +386,26 @@ async function setupStrip(el) {
   const steps = [[healthy.length > 0, "Check the engine host", "#/engines" + suffix],
     [usable.length > 0, android ? "Set up the Android image" : "Download an iOS runtime", "#/versions" + suffix],
     ...(android ? [] : [[engine && sdk(engine), "Install Xcode (every simulator needs its parts)", "#/versions" + suffix]]),
-    [hist.some(s => s.stats?.app_launched === true || s.stats?.app && !s.stats.crash), "Run a first app", "#/simulators"],
+    [hist.some(s => s.stats?.app_launched === true || s.stats?.app && !s.stats.crash), "Run a first app", "#/devices"],
     [(tok.agent || []).length + (tok.personal || []).length > 0, "Connect an agent", "#/agents"], [(org.members || []).length > 1, "Invite your team", "#/team"]];
   const left = steps.filter(s => !s[0]);
   if (!el.isConnected) return;
+  // The owner could not close this banner (12 Dec 2026). Hidden steps stay hidden in this browser; a step that becomes
+  // undone later brings it back.
+  const hidden = setupHidden();
+  if (left.length && left.every(s => hidden.includes(s[1]))) { el.innerHTML = ""; return; }
   el.innerHTML = left.length ? `<div class="banner">${ic("info")}<div><b>Finish setting up</b> · ${steps.length - left.length} of ${steps.length} done
-    <ul>${left.map(([, label, link]) => `<li><a href="${esc(link)}">${esc(label)}</a></li>`).join("")}</ul></div></div>` : "";
+    <ul>${left.map(([, label, link]) => `<li><a href="${esc(link)}">${esc(label)}</a></li>`).join("")}</ul></div>
+    <button class="btn ghost icon sm" type="button" aria-label="Hide these setup steps" title="Hide" data-hide-setup>${ic("x")}</button></div>` : "";
+  el.querySelector?.("[data-hide-setup]")?.addEventListener("click", () => {
+    try { localStorage.setItem(SETUP_HIDDEN, JSON.stringify(left.map(s => s[1]))); } catch (e) {}
+    el.innerHTML = "";
+  });
 }
+
+const SETUP_HIDDEN = "graftdeck-setup-hidden";
+// setupHidden: the setup steps this browser chose to hide (none when storage is unavailable)
+const setupHidden = () => { try { return JSON.parse(localStorage.getItem(SETUP_HIDDEN)) || []; } catch (e) { return []; } };
 
 // ---------- one simulator ----------
 const STEP = {device: "Start the device", copy: "Copy the app", build: "Build", install: "Install", launch: "Open the app"};
@@ -381,7 +491,7 @@ async function simOne(id, tab0) {
   const act = async (fn, ok) => { try { const r = await fn(); if (ok) toast(ok); refresh(); return r; } catch (e) { toast(e.message, "bad"); } };
   const head = () => {
     const s = d.session, drive = d.can_drive, on = s.state === "ready", rec = s.stats && s.stats.recording;
-    $("#simHead").innerHTML = `<div class="simhead"><a class="btn ghost icon" href="#/simulators" aria-label="Back to Simulators">${ic("back")}</a>
+    $("#simHead").innerHTML = `<div class="simhead"><a class="btn ghost icon" href="#/devices" aria-label="Back to Devices">${ic("back")}</a>
       <div class="t"><b class="trunc" style="display:block">${esc(simTitle(s))}</b><span class="trunc">${esc(s.device)} · ${esc(actorName({...s, mine: d.mine}))} · ${esc(ago(s.created))}</span></div>${chip(s.state)}${on && !drive ? tag("watch only") : ""}
       <div class="actions">${on && drive ? `${s.project ? `<button class="btn" id="aRun" title="Build, install and open the app again">${ic("play")}<span class="lbl">Run again</span></button>` : ""}
         <button class="btn" id="aShot" title="Screenshot">${ic("camera")}<span class="lbl">Screenshot</span></button>
@@ -443,8 +553,8 @@ async function simOne(id, tab0) {
     el.innerHTML = `<div class="center"><h2 style="margin-bottom:6px">${s.state === "failed" ? "This simulator could not open" : s.state === "lost" ? "The device stopped" : "This simulator is closed"}</h2>
       ${why ? `<p class="${s.state === "closed" ? "muted" : "bad-text"}" style="margin-bottom:14px;overflow-wrap:anywhere">${esc(why.slice(0, 600))}</p>` : ""}${prog.length && s.state === "failed" ? stepsHTML(prog) : ""}
       <p class="faint small" style="margin-top:14px">Its activity, logs and files are on the right.</p>
-      ${can("use") ? `<button class="btn" id="simAgain" style="margin-top:14px">${ic("plus")}New simulator</button>` : ""}</div>`;
-    if ($("#simAgain")) $("#simAgain").onclick = () => newSimulator();
+      ${can("use") ? `<button class="btn" id="simAgain" style="margin-top:14px">${ic("plus")}New device</button>` : ""}</div>`;
+    if ($("#simAgain")) $("#simAgain").onclick = () => newDevice();
   };
   const pane = () => {
     $$("[data-tab]").forEach(b => { b.classList.toggle("on", b.dataset.tab === tab); b.setAttribute("aria-selected", b.dataset.tab === tab); });
@@ -452,7 +562,7 @@ async function simOne(id, tab0) {
     S.paneTimers = (S.paneTimers || []).filter(t => { clearInterval(t); return false; });
     ({activity: paneActivity, logs: paneLogs, apps: paneApps, files: paneFiles, tests: (id, _d, el) => paneTests(id, () => d, el), info: paneInfo, shell: paneShell}[tab])(id, d, $("#simPane"));
   };
-  const setTab = (t, query = "") => { tab = t; history.replaceState(null, "", location.pathname + location.search + `#/simulators/${encodeURIComponent(id)}/${encodeURIComponent(t)}${query}`); S.query = new URLSearchParams(query.replace(/^\?/, "")); pane(); };
+  const setTab = (t, query = "") => { tab = t; history.replaceState(null, "", location.pathname + location.search + `#/devices/${encodeURIComponent(id)}/${encodeURIComponent(t)}${query}`); S.query = new URLSearchParams(query.replace(/^\?/, "")); pane(); };
   $("#simUnmax").onclick = () => maximize($("#simWrap"), false);
   S.simTab = setTab;
   $$("[data-tab]").forEach(b => b.onclick = () => setTab(b.dataset.tab));
@@ -557,7 +667,7 @@ function paneShell(id, d, el) {
     try { const r = await api(`/api/sessions/${encodeURIComponent(id)}/exec`, {method: "POST", body: {cmd: $("#cxC").value}}); o.textContent = `exit ${r.exit}\n${r.output}`; } catch (x) { o.textContent = x.message; } };
 }
 
-page("simulators", {title: "Simulators", perm: "view", render(parts, q) { return parts[0] ? simOne(parts[0], parts[1]) : simList(parts, q); }});
+page("devices", {title: "Devices", perm: "view", render(parts, q) { return parts[0] ? simOne(parts[0], parts[1]) : simList(parts, q); }});
 
 function paneTests(id, current, el) {
   const path = `/api/sessions/${encodeURIComponent(id)}/test`;

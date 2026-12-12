@@ -41,7 +41,7 @@ test("onboarding links all unfinished steps and requires a successful app launch
   assert.match(el.innerHTML, /href="#\/engines\/engine%2Ftest">Check the engine host/);
   assert.match(el.innerHTML, /href="#\/versions\/engine%2Ftest">Download an iOS runtime/);
   assert.match(el.innerHTML, /href="#\/versions\/engine%2Ftest">Install Xcode/);
-  assert.match(el.innerHTML, /href="#\/simulators">Run a first app/);
+  assert.match(el.innerHTML, /href="#\/devices">Run a first app/);
   assert.match(el.innerHTML, /href="#\/team">Invite your team/);
   backend.health = {checked: "2026-12-12T12:00:00Z"};
   backend.toolchain.value.runtimes.push({name: "tvOS 27.2"}, {name: "iOS 27.1", note: "not available"});
@@ -54,6 +54,29 @@ test("onboarding links all unfinished steps and requires a successful app launch
   data["/api/org"].members.push({});
   await run("setupStrip(el)");
   assert.equal(el.innerHTML, "");
+});
+
+test("the setup banner can be hidden and comes back for a new undone step", async () => {
+  const store = {};
+  globalThis.localStorage = {getItem: k => store[k] ?? null, setItem: (k, v) => { store[k] = String(v); }};
+  let onHide;
+  const el = {isConnected: true, dataset: {}, innerHTML: "", querySelector: () => ({addEventListener: (_, f) => { onHide = f; }})};
+  const backend = {name: "x86sim", default: true, health: {ok: true, checked: "2026-12-12T12:00:00Z"},
+    toolchain: {checked: "2026-12-12T12:00:00Z", value: {runtimes: [{name: "iOS 27.2"}], sdk_ready: true}}};
+  const data = {"/api/backends": [backend], "/api/tokens": {personal: []}, "/api/org": {members: [{}]}, "/api/sessions": []};
+  const run = panel({api: async p => data[p], el, localStorage: globalThis.localStorage});
+  await run("setupStrip(el)");
+  assert.match(el.innerHTML, /Finish setting up/);
+  assert.match(el.innerHTML, /data-hide-setup/);
+  onHide();
+  assert.equal(el.innerHTML, "");
+  await run("setupStrip(el)");
+  assert.equal(el.innerHTML, "", "hidden steps stay hidden");
+  data["/api/org"] = {members: []}; // a step that was done becomes undone: shown again
+  data["/api/backends"] = [{...backend, health: {ok: false, checked: "2026-12-12T12:30:00Z", error: "down"}}];
+  await run("setupStrip(el)");
+  assert.match(el.innerHTML, /Check the engine host/);
+  delete globalThis.localStorage;
 });
 
 test("engine setup shows host-side instructions and source builds require the SDK", async () => {
@@ -86,7 +109,7 @@ test("a completed Xcode check with no version ends the checking state", () => {
   assert.equal(run("xcodeStatus({error: 'unreachable'})"), "Could not read the Xcode version");
 });
 
-test("New simulator offers the installed builds and links to downloads when missing", () => {
+test("New device offers the installed builds and links to downloads when missing", () => {
   const run = panel({field: (label, control, hint = "") => label + control + hint});
   const choices = run('runtimeField({runtimes: [{name: "iOS 27.2", build: "24B8117"}]}, true)');
   assert.match(choices, /<select [^>]*name="runtime"/);
@@ -99,31 +122,40 @@ test("New simulator offers the installed builds and links to downloads when miss
   assert.match(missing, /href="#\/versions\/engine%2Ftest">Open Platforms › iOS/);
 });
 
-test("New simulator follows inspected apps while keeping a manual engine choice for the current item", async () => {
-  const elements = Object.fromEntries(["src", "app", "project", "git", "git_ref", "file", "backend", "device"].map(name => [name, {value: ""}]));
-  Object.assign(elements.src, {value: "lib"});
+test("New device follows inspected apps while keeping a manual engine choice for the current item", async () => {
+  const elements = Object.fromEntries(["src", "platform", "app", "project", "git", "git_ref", "file", "backend", "device", "own"].map(name => [name, {value: ""}]));
+  const label = {};
+  const radios = (name, values) => values.map(value => ({
+    value, set checked(checked) { if (checked) elements[name].value = value; }, closest: () => label,
+  }));
+  const sourceRadios = radios("src", ["saved", "none", "lib", "server", "upload", "git"]);
+  const platformRadios = radios("platform", ["ios", "android"]);
   Object.assign(elements.app, {value: "apk", selectedOptions: [{dataset: {plat: "android", kind: "app"}}]});
   Object.assign(elements.backend, {value: "x86sim"});
   Object.assign(elements.file, {files: []});
   Object.defineProperty(elements.device, "innerHTML", {set(html) {
     this.value = html.match(/<option selected>([^<]+)/)?.[1] || html.match(/<option[^>]*>([^<]+)/)?.[1] || "";
   }});
-  const form = {elements, isConnected: true}, radio = {}, hint = {}, banner = {}, warning = {}, runtime = {}, preparing = {}, target = {};
-  const nodes = {form, "#nsRuntime": runtime, "#nsReady": hint, "#nsDev": banner, "#nsDev span": warning, "#nsPreparing": preparing, "#nsTarget": target};
+  const form = {elements, isConnected: true}, [radio] = sourceRadios, hint = {}, banner = {}, warning = {}, runtime = {}, preparing = {}, target = {}, engine = {}, own = {};
+  const nodes = {form, "#nsRuntime": runtime, "#nsReady": hint, "#nsDev": banner, "#nsDev span": warning, "#nsPreparing": preparing, "#nsTarget": target, "#nsEngine": engine, "#nsOwn": own};
   const options = {
     backends: [
-      {name: "x86sim", default: true, default_device: "iPhone 17 Pro", models: ["iPhone 17 Pro", "iPhone 17"],
+      {name: "x86sim", platform_default: true, saved_states: true, default_device: "iPhone 17 Pro", models: ["iPhone 17 Pro", "iPhone 17"],
         preparing: {state: "running", chunks_done: 330, chunks_total: 597},
         pool: {size: 2, ready: 1, model: "iPhone 17 Pro", runtime: "iOS 27.2"}},
       {name: "android", default_device: "Phone"}, {name: "xnulinux", default_device: "iPhone 17"},
     ],
-    projects: ["Weather", "Unknown"], sources: [{id: "server"}, {id: "git"}],
+    default_platform: "ios", projects: ["Weather", "Unknown"], sources: [{id: "server"}, {id: "git"}],
   };
   let gitProbes = 0, submit, sessionBody, poll;
   const run = panel({AbortController, go() {}, R: () => 10, conn: assert.ifError, setTimeout: fn => { poll = fn; },
     formDialog: options => { submit = options.submit; return {el: {}, close() {}}; }, $: s => nodes[s],
-    $$: s => s === "[name=src]" ? [radio] : [], field: (_label, control) => control, choices: () => "", can: () => false,
-    fval: (f, name) => f.elements[name]?.value || "",
+    $$: s => s === "[name=src]" ? sourceRadios : s === "[name=platform]" ? platformRadios : [],
+    field: (label, control) => label + control, choices: (name, choices, current) => {
+      elements[name].value = current;
+      return choices.map(([, label]) => label).join(" ");
+    }, can: () => false,
+    fval: (f, name) => name === "own" ? f.elements.own.checked : f.elements[name]?.value || "",
     api: async (path, request) => {
       if (path === "/api/options") return structuredClone(options);
       if (path === "/api/apps") return {apps: [{id: "apk", kind: "app", platform: "android"}]};
@@ -137,7 +169,25 @@ test("New simulator follows inspected apps while keeping a manual engine choice 
       return {platform: request.body.project === "Weather" ? "ios" : ""};
     },
   });
-  await run("newSimulator()");
+  await run("newDevice()");
+  assert.match(form.innerHTML, /Platform.*iOS Android[\s\S]*Engine[\s\S]*Device model[\s\S]*App or project/);
+  assert.doesNotMatch(form.innerHTML, /Advanced/);
+  assert.equal(elements.platform.value, "ios");
+  assert.equal(elements.backend.value, "x86sim");
+  assert.equal(engine.hidden, false);
+  assert.equal(own.hidden, false);
+  elements.own.checked = true;
+  elements.own.onchange();
+  assert.equal(hint.hidden, true);
+  await submit(form);
+  assert.equal(sessionBody.pool, false);
+  elements.own.checked = false;
+  elements.src.value = "lib";
+  radio.onchange();
+  assert.equal(elements.platform.value, "android");
+  assert.equal(engine.hidden, true);
+  assert.equal(label.hidden, true);
+  assert.equal(own.hidden, true);
   assert.equal(elements.backend.value, "android");
   assert.equal(elements.device.value, "Phone");
   assert.equal(hint.hidden, true);
@@ -150,6 +200,8 @@ test("New simulator follows inspected apps while keeping a manual engine choice 
   await radio.onchange().pending;
   assert.equal(elements.backend.value, "x86sim");
   assert.equal(elements.device.value, "iPhone 17 Pro");
+  assert.equal(elements.platform.value, "ios");
+  assert.equal(label.hidden, false);
   assert.equal(hint.hidden, false);
   assert.equal(hint.textContent, "A ready device is waiting: it opens in seconds.");
   assert.equal(preparing.hidden, false);
@@ -361,4 +413,105 @@ test("session Tests pane runs tests and escapes failures while keeping artifacts
   await poll();
   assert.equal(doc.form.hidden, true);
   assert.match(doc.display.innerHTML, /Screenshot 1/);
+});
+
+test("Devices shows pool counts and opens the selected engine through the normal sessions API", async () => {
+  const pools = [
+    {name: "android", platform: "android", label: "Android · Emulator", pool: {ready: 1, model: "Phone", runtime: "<image>"}},
+    {name: "x86sim", platform: "ios", label: "iOS · x86sim", pool: {ready: 0, model: "iPhone"}},
+  ];
+  const calls = [], routes = [], toasts = [], button = {disabled: false, dataset: {ready: "android"}};
+  let reject;
+  const run = panel({pools, button, empty: s => s, go: h => routes.push(h), toast: s => toasts.push(s),
+    api: async (path, opts) => {
+      calls.push({path, ...opts, body: {...opts.body}});
+      if (reject) throw new Error("No ready device is available");
+      return {session_id: "device/id"};
+    },
+  });
+  const html = run("readyDevicesHTML(pools, true)");
+  assert.match(html, /Ready devices[\s\S]*Android · Emulator[\s\S]*1 emulator ready · Phone · &lt;image>[\s\S]*data-ready="android">Open/);
+  assert.match(html, /iOS · x86sim[\s\S]*0 simulators ready/);
+  assert.doesNotMatch(html, /data-ready="x86sim"/);
+  assert.doesNotMatch(run("readyDevicesHTML(pools, false)"), /<button/);
+  reject = true;
+  await run("openReadyDevice(button)");
+  assert.equal(button.disabled, false);
+  assert.deepEqual(toasts, ["No ready device is available"]);
+  reject = false;
+  await run("openReadyDevice(button)");
+  assert.deepEqual(calls, Array(2).fill({path: "/api/sessions", method: "POST", body: {backend: "android", ready: true}}));
+  assert.deepEqual(routes, ["#/devices/device%2Fid"]);
+});
+
+test("Add engine checks the draft, saves only its fields, and offers the operator restart command", async () => {
+  const fields = {}, out = {}, check = {}, form = {elements: {kind: {}}};
+  const nodes = {form, "#engFields": fields, "#engChecks": out, "#engCheck": check};
+  const data = {kinds: [
+    {id: "x86sim", label: "iOS · x86sim", enabled: true},
+    {id: "emulator", label: "Android · Emulator"},
+    {id: "xnulinux", label: "macOS · xnulinux"},
+    {id: "cuttlefish", label: "Android · Cuttlefish", blocked: true},
+  ], emulator: {sdk_root: "/sdk", system_image: "default image", sdk_dir: ""}};
+  Object.assign(form.elements, Object.fromEntries(Object.entries(data.emulator).map(([k, value]) => [k, {value}])));
+  const calls = [];
+  let dialog, result;
+  const d = {el: {}, result: html => { result = html; }};
+  const run = panel({data, AbortController, $: sel => nodes[sel], onLeave() {}, fval: (f, key) => f.elements[key]?.value || "",
+    field: (label, input) => label + input, copyable: s => "<pre>" + s.replaceAll("<", "&lt;") + "</pre>",
+    formDialog: opts => { dialog = opts; return d; },
+    api: async (path, opts) => {
+      calls.push({path, method: opts.method, body: {...opts.body}});
+      if (path.endsWith("/check")) return {checks: [{name: "SDK <root>", status: "missing", detail: "<img src=x>", fix: "sdkmanager --licenses"}]};
+      return {can_restart: false, restart_command: "systemctl --user restart graftdeck"};
+    },
+  });
+  run("addEngineDialog(data)");
+  assert.match(dialog.body, /Android · Cuttlefish \(Android slot in use\)/);
+  assert.match(dialog.body, /macOS · xnulinux/);
+  assert.match(fields.innerHTML, /SDK root[\s\S]*System image package/);
+  form.elements.sdk_root.value = "/new-sdk";
+  fields.oninput();
+  await check.onclick();
+  assert.match(out.innerHTML, /SDK &lt;root>[\s\S]*&lt;img src=x>[\s\S]*sdkmanager --licenses/);
+  assert.equal(await dialog.submit(form, d), false);
+  assert.match(result, /systemctl --user restart graftdeck/);
+  assert.doesNotMatch(result, /id="engRestart"/);
+  assert.deepEqual(calls, [
+    {path: "/api/engine-settings/check", method: "POST", body: {kind: "emulator"}},
+    {path: "/api/engine-settings/check", method: "POST", body: {kind: "emulator", sdk_root: "/new-sdk"}},
+    {path: "/api/engine-settings", method: "POST", body: {kind: "emulator", sdk_root: "/new-sdk"}},
+  ]);
+});
+
+test("Pool size estimates memory from both pools and saves the selected engine", async () => {
+  const data = {pool_memory: {ios_mib: 3584, android_mib: 3072, reserve_mib: 6144}, host_memory_mib: 15000,
+    pools: [{backend: "x86sim", label: "iOS · x86sim", size: 2}, {backend: "android", label: "Android · Emulator", size: 1, max: 2}]};
+  const form = {elements: {size: {value: "1"}}}, memory = {}, calls = [];
+  let opts;
+  const d = {el: {}, result() {}};
+  const run = panel({data, $: key => key === "form" ? form : key === "#engMemory" ? memory : null,
+    field: (label, input) => label + input, copyable: s => s, fval: (f, k) => f.elements[k].value,
+    formDialog: o => { opts = o; return d; },
+    api: async (path, request) => { calls.push({path, method: request.method, body: {...request.body}}); return {}; },
+  });
+  run('poolSizeDialog(data, "android")');
+  assert.match(opts.body, /max="2"[\s\S]*3\.5 GiB per iPhone simulator, 3 GiB per Android emulator and 6 GiB/);
+  form.elements.size.value = "2";
+  form.elements.size.oninput();
+  assert.match(memory.textContent, /19 GiB[\s\S]*Reduce pool sizes/);
+  assert.equal(await opts.submit(form, d), false);
+  assert.deepEqual(calls, [{path: "/api/engine-settings/pools", method: "PUT", body: {backend: "android", size: 2}}]);
+});
+
+test("New device preferences are isolated by browser user and fall back to configured engine defaults", () => {
+  const S = {me: {user: {id: "alice"}}}, data = new Map();
+  const run = panel({S, localStorage: {setItem: (k, v) => data.set(k, v), getItem: k => data.get(k) || null}});
+  run('devicePreferences({platform: "ios", engines: {ios: "xnulinux"}, models: {xnulinux: "iPhone"}})');
+  assert.equal(run('preferredEngine([{name: "x86sim", platform_default: true}, {name: "xnulinux"}], devicePreferences().engines?.ios).name'), "xnulinux");
+  S.me.user.id = "bob";
+  assert.equal(run('preferredEngine([{name: "xnulinux", default: true}, {name: "x86sim", platform_default: true}], devicePreferences().engines?.ios).name'), "x86sim");
+  assert.equal(run("devicePreferences().platform"), undefined);
+  S.me.user.id = "alice";
+  assert.equal(run("devicePreferences().models.xnulinux"), "iPhone");
 });

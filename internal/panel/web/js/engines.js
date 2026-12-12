@@ -1,5 +1,5 @@
 "use strict";
-// Engines (admins): the machines that run the simulators. A card per engine; an engine's page has its checks, its
+// Engines (admins): the machines that run devices. A card per engine; an engine's page has its checks, its
 // devices and what only that engine has (x86sim: pre-translation and its own console; xnulinux: the macOS screen).
 
 const engState = b => { const h = b.health || {}; return h.error ? "failed" : !h.checked || h.checked.startsWith("0001") ? "checking" : "ready"; };
@@ -16,22 +16,158 @@ function poolLine(name, engine) {
 }
 
 function engineList() {
-  $("#page").innerHTML = `<div class="page">${phead("Engines", {sub: "The machines that run the simulators"})}<div id="enHost"></div><div id="enL">${skel(2)}</div></div>`;
+  $("#page").innerHTML = `<div class="page">${phead("Engines", {sub: "The machines that run devices", actions: can("instance") ? `<button class="btn primary" id="enAdd">${ic("plus")}<span class="lbl">Add engine</span></button>` : ""})}
+    <div id="enHost"></div><div id="enL">${skel(2)}</div></div>`;
+  if ($("#enAdd")) $("#enAdd").onclick = () => engineSettingsDialog(addEngineDialog);
   every(3 * R(), async () => {
     const [bs, devs] = await Promise.all([api("/api/backends"), api("/api/devices").catch(() => [])]);
     const h = S.info?.host;
     $("#enHost").innerHTML = h ? `<div class="card" style="margin-bottom:16px"><div class="cbody" style="display:grid;gap:10px 28px;grid-template-columns:repeat(auto-fit,minmax(220px,1fr))">
       ${meterHTML("CPU", h.cpu_pct, h.cpu_pct.toFixed(0) + "%")}${meterHTML("Memory", h.mem_total_mb ? 100 * h.mem_used_mb / h.mem_total_mb : 0, mb(h.mem_used_mb) + " of " + mb(h.mem_total_mb))}
       ${meterHTML("Disk", h.disk_total_gb ? 100 * (1 - h.disk_free_gb / h.disk_total_gb) : 0, h.disk_free_gb.toFixed(0) + " GB free")}</div></div>` : "";
-    $("#enL").innerHTML = bs.length ? `<div class="cards" style="grid-template-columns:repeat(auto-fill,minmax(320px,1fr))">${bs.map(b => {
+    $("#enL").innerHTML = bs.length ? `<div class="cards" style="grid-template-columns:repeat(auto-fill,minmax(min(320px,100%),1fr))">${bs.map(b => {
       const v = (b.health || {}).value || {}, d = (devs.find(x => x.backend === b.name) || {}).devices || [], on = d.filter(x => x.device.running).length;
       const facts = Object.entries(v).filter(([k]) => HEALTH_LABEL[k]).map(([k, x]) => `<dt>${esc(HEALTH_LABEL[k])}</dt><dd>${esc(x)}</dd>`).join("");
       const pool = poolLine(b.name, b);
-      return `<a class="card simcard" href="#/engines/${esc(encodeURIComponent(b.name))}"><div class="top"><span class="ico">${ic("server")}</span><div style="min-width:0"><b>${esc(b.name)}</b><span class="s">${b.default ? "Used for new simulators" : "Chosen under Advanced"}</span></div><span class="sp"></span>${engChip(b)}</div>
+      return `<a class="card simcard" href="#/engines/${esc(encodeURIComponent(b.name))}"><div class="top"><span class="ico">${ic("server")}</span><div style="min-width:0"><b>${esc(b.label || b.name)}</b><span class="s">${b.default ? "Installation default" : "Available for new devices"}</span></div><span class="sp"></span>${engChip(b)}</div>
         ${(b.health || {}).error ? `<div class="bad-text small" style="overflow-wrap:anywhere">${esc(b.health.error.slice(0, 260))}</div>` : facts ? `<dl class="kv small" style="grid-template-columns:130px minmax(0,1fr);gap:4px 12px">${facts}</dl>` : ""}
         ${pool ? `<div class="small muted" style="overflow-wrap:anywhere">Ready devices · ${pool}</div>` : ""}
-        <div class="foot">${on} running · ${d.length} device${d.length === 1 ? "" : "s"}</div></a>`; }).join("")}</div>` : `<div class="list">${empty("No engine is set up", "Add one in Settings › Advanced.")}</div>`;
+        <div class="foot">${on} running · ${d.length} device${d.length === 1 ? "" : "s"}</div></a>`; }).join("")}</div>` : `<div class="list">${empty("No engine is set up", "Choose Add engine to get started.")}</div>`;
   });
+}
+
+const ENGINE_SETTINGS = "/api/engine-settings";
+
+async function engineSettingsDialog(open) {
+  try { open(await api(ENGINE_SETTINGS)); } catch (e) { toast(e.message, "bad"); }
+}
+
+const SETUP_FIELDS = {
+  cuttlefish: [["build", "Cuttlefish build"], ["image_dir", "Image directory"], ["sdk_dir", "SDK directory for Gradle (optional)"]],
+  emulator: [["sdk_root", "Android SDK root"], ["system_image", "System image package"], ["sdk_dir", "SDK directory for Gradle (optional)"]],
+  xnulinux: [["host", "Hosted macOS host"], ["user", "SSH user"], ["key_file", "SSH private key path (optional)"],
+    ["jump", "SSH jump host or alias (optional)"], ["linux_host", "xnulinux Linux host or alias (optional)"]],
+};
+
+function engineSetupFields(data, kind) {
+  if (kind === "x86sim") return '<p class="muted small">Uses the configured x86sim command and workspace. Run the host checks to see the SDK and runtime setup.</p>';
+  return (SETUP_FIELDS[kind] || []).map(([name, label]) =>
+    field(label, `<input class="input" name="${esc(name)}" value="${esc(data[kind]?.[name] || "")}">`)).join("");
+}
+
+function setupChecksHTML(checks) {
+  return checks?.length ? `<div class="list">${checks.map(c => `<div class="row engine-check" style="--cols:minmax(0,1fr)"><div>
+    <b>${esc(c.name)}</b> · ${esc(c.status)}${c.detail ? `<div class="muted small">${esc(c.detail)}</div>` : ""}${c.fix ? copyable(c.fix, true) : ""}</div></div>`).join("")}</div>`
+    : '<p class="muted small">No checks were reported.</p>';
+}
+
+function savedEngineSettings(d, r) {
+  const manual = `<div${r.can_restart ? " hidden" : ""} id="engManual"><p class="muted small">Run on the Graftdeck host to apply.</p>${copyable(r.restart_command, true)}</div>`;
+  d.result(`<p>Settings saved. Restart Graftdeck to apply them.</p>
+    ${r.can_restart ? '<p class="muted small">Let any device opens, builds and engine jobs finish first.</p><button type="button" class="btn primary" id="engRestart">Restart Graftdeck</button><p role="status" id="engRestartStatus"></p>' : ""}
+    ${manual}`);
+  const button = $("#engRestart", d.el);
+  if (!button) return;
+  const status = $("#engRestartStatus", d.el);
+  const fallback = message => {
+    status.textContent = message;
+    $("#engManual", d.el).hidden = false;
+    button.disabled = false;
+  };
+  button.onclick = async () => {
+    button.disabled = true;
+    try {
+      const res = await api("/api/restart", {method: "POST"});
+      status.textContent = "Restarting…";
+      waitBack(res.started, () => fallback("Could not confirm the restart."));
+    } catch (e) { fallback(e.message); }
+  };
+}
+
+function addEngineDialog(data) {
+  const available = data.kinds.filter(k => !k.enabled && !k.blocked);
+  const note = data.kinds.some(k => k.blocked) ? '<p class="muted small">This installation has one Android engine slot. It is already in use.</p>' : "";
+  if (!available.length) return openDialog({title: "Add engine", body: '<p>All available engines are enabled.</p>' + note,
+    footer: '<button type="button" class="btn primary" data-close>Done</button>'});
+  let check;
+  const request = f => {
+    const kind = fval(f, "kind");
+    const body = {kind};
+    for (const [name] of SETUP_FIELDS[kind] || []) {
+      const value = fval(f, name);
+      if (value !== (data[kind]?.[name] || "")) body[name] = value;
+    }
+    return body;
+  };
+  const d = formDialog({title: "Add engine", ok: "Save engine", size: "lg",
+    body: field("Engine kind", `<select class="input" name="kind">${data.kinds.map(k => `<option value="${esc(k.id)}" ${k.enabled || k.blocked ? "disabled" : ""}>${esc(k.label)}${k.enabled ? " (enabled)" : k.blocked ? " (Android slot in use)" : ""}</option>`).join("")}</select>`) +
+      note + '<div id="engFields"></div><div class="shead"><h2>Host checks</h2><span class="sp"></span><button type="button" class="btn sm" id="engCheck">Check host</button></div><div id="engChecks" aria-live="polite"></div>',
+    submit: async (f, d) => { savedEngineSettings(d, await api(ENGINE_SETTINGS, {method: "POST", body: request(f)})); return false; }});
+  const f = $("form", d.el), fields = $("#engFields", f), out = $("#engChecks", f), button = $("#engCheck", f);
+  const reset = () => { check?.abort(); out.textContent = ""; button.disabled = false; };
+  const probe = async () => {
+    reset();
+    const controller = check = new AbortController();
+    button.disabled = true;
+    out.textContent = "Checking host…";
+    try {
+      const r = await api(ENGINE_SETTINGS + "/check", {method: "POST", body: request(f), signal: controller.signal});
+      if (!controller.signal.aborted) out.innerHTML = setupChecksHTML(r.checks);
+    } catch (e) { if (!controller.signal.aborted) out.textContent = e.message; }
+    finally { if (check === controller) button.disabled = false; }
+  };
+  const fill = () => { fields.innerHTML = engineSetupFields(data, fval(f, "kind")); probe(); };
+  const close = d.close;
+  d.close = () => { check?.abort(); close(); };
+  onLeave(() => check?.abort());
+  f.elements.kind.value = available[0].id;
+  f.elements.kind.onchange = fill;
+  fields.oninput = reset;
+  button.onclick = probe;
+  fill();
+}
+
+function poolMemoryText(data, backend, size) {
+  const {ios_mib: ios, android_mib: android, reserve_mib: reserve} = data.pool_memory;
+  const total = reserve + data.pools.reduce((n, p) => n + (p.backend === backend ? size : p.size) * (p.backend === "android" ? android : ios), 0);
+  const gib = mib => (mib / 1024).toLocaleString(undefined, {maximumFractionDigits: 2}) + " GiB";
+  const hint = `Allow ${gib(ios)} per iPhone simulator, ${gib(android)} per Android emulator and ${gib(reserve)} for the host.`;
+  if (!data.host_memory_mib) return hint;
+  return `${hint} If all pools share this host, the estimate is ${gib(total)} of ${gib(data.host_memory_mib)} RAM.${total > data.host_memory_mib ? " Reduce pool sizes if they share this host." : ""}`;
+}
+
+function poolSizeDialog(data, backend) {
+  const pool = data.pools?.find(p => p.backend === backend);
+  if (!pool) { toast("This engine has no configurable pool", "bad"); return; }
+  const d = formDialog({title: "Pool size · " + pool.label, body:
+    field("Devices to keep ready", `<input class="input" name="size" type="number" min="0" ${pool.max ? `max="${esc(pool.max)}"` : ""} value="${esc(pool.size)}" required>`, "Set zero to turn the pool off.") +
+    `<p id="engMemory" class="muted small">${esc(poolMemoryText(data, backend, pool.size))}</p>`,
+    submit: async (f, d) => {
+      const r = await api(ENGINE_SETTINGS + "/pools", {method: "PUT", body: {backend, size: Number(fval(f, "size"))}});
+      savedEngineSettings(d, r);
+      return false;
+    }});
+  const f = $("form", d.el);
+  f.elements.size.oninput = () => { $("#engMemory", f).textContent = poolMemoryText(data, backend, Number(fval(f, "size"))); };
+}
+
+function deviceDefaultsDialog(data) {
+  const ios = data.kinds.filter(k => k.enabled && k.platform === "ios"), android = data.kinds.some(k => k.enabled && k.platform === "android");
+  const defaults = data.defaults;
+  const option = (value, label, current) => `<option value="${esc(value)}" ${value === current ? "selected" : ""}>${esc(label)}</option>`;
+  const select = (name, values) => `<select class="input" name="${name}">${values.map(([value, label]) => option(value, label, defaults[name])).join("")}</select>`;
+  formDialog({title: "New device defaults", body:
+    field("Platform", select("platform", [["", "Follow default engine"], ...(ios.length ? [["ios", "iOS"]] : []), ...(android ? [["android", "Android"]] : [])])) +
+    (ios.length ? field("iOS engine", select("ios_engine", [["", "Auto"], ...ios.map(k => [k.id, k.label])])) +
+      field("iOS model", `<input class="input" name="ios_model" value="${esc(defaults.ios_model)}" required>`) : "") +
+    (android ? field("Android model", select("android_model", Object.keys(data.android_models).map(m => [m, m]))) : ""),
+    submit: async (f, d) => {
+      const body = Object.fromEntries(Object.keys(defaults).filter(k => f.elements[k] && fval(f, k) !== defaults[k]).map(k => [k, fval(f, k)]));
+      if (!Object.keys(body).length) throw new Error("Change at least one default.");
+      const r = await api(ENGINE_SETTINGS + "/defaults", {method: "PUT", body});
+      savedEngineSettings(d, r);
+      return false;
+    }});
 }
 
 async function engineOne(name, tab0) {
@@ -39,8 +175,11 @@ async function engineOne(name, tab0) {
   if (!b) { $("#page").innerHTML = `<div class="page">${phead("Engines", {back: ["#/engines", "Engines"]})}${empty("No engine called " + name)}</div>`; return; }
   const TABS = [["", "Overview"], ["devices", "Devices"], ...(ENGINE_TABS[name] || []).filter(t => !t[2] || t[2](b)).map(t => [t[0], t[1]])];
   const tab = TABS.some(t => t[0] === tab0) ? tab0 : "";
-  $("#page").innerHTML = `<div class="page">${phead(name, {back: ["#/engines", "Engines"], sub: engChip(b), actions: b.device_ui ? `<button class="btn" id="enCon">${ic("ext")}<span class="lbl">Its own console</span></button>` : ""})}
+  const actions = (["x86sim", "android"].includes(name) && can("instance") ? `<button class="btn" id="enPool">Pool size</button>` : "") +
+    (b.device_ui ? `<button class="btn" id="enCon">${ic("ext")}<span class="lbl">Its own console</span></button>` : "");
+  $("#page").innerHTML = `<div class="page">${phead(b.label || name, {back: ["#/engines", "Engines"], sub: engChip(b), actions})}
     ${tabsHTML("#/engines/" + encodeURIComponent(name), TABS, tab || "")}<div id="enImageJobs"></div><div id="enBody">${skel(3)}</div></div>`;
+  if ($("#enPool")) $("#enPool").onclick = () => engineSettingsDialog(data => poolSizeDialog(data, name));
   if ($("#enCon")) $("#enCon").onclick = () => engineConsole(name);
   const el = $("#enBody");
   if (tab === "devices") return engDevices(name, b, el);
@@ -80,7 +219,7 @@ function engOverview(name, b, el) {
       <div class="card"><div class="cbody" style="display:grid;gap:18px 32px;grid-template-columns:repeat(auto-fit,minmax(260px,1fr))">
         <dl class="kv" style="grid-template-columns:110px minmax(0,1fr)">${t.version ? `<dt>Version</dt><dd>${esc(t.version)}</dd>` : ""}${host.os ? `<dt>Runs on</dt><dd>${esc(host.os)}${host.cpus ? " · " + host.cpus + " CPUs" : ""}</dd>` : ""}
           ${t.xcode ? `<dt>Xcode</dt><dd>${esc(t.xcode)} · <a href="#/versions/${esc(encodeURIComponent(name))}">change</a></dd>` : ""}
-          ${(t.runtimes || []).length ? `<dt>Simulators</dt><dd>${esc(t.runtimes.map(r => r.name).join(", "))}</dd>` : ""}
+          ${(t.runtimes || []).length ? `<dt>${name === "android" ? "Android image" : "Simulator versions"}</dt><dd>${esc(t.runtimes.map(r => name === "android" ? r.build || r.name : r.name).join(", "))}</dd>` : ""}
           ${pool ? `<dt>Ready devices</dt><dd>${pool}</dd>` : ""}</dl>
         <div style="display:flex;flex-direction:column;gap:10px">${host.memory_mb ? meterHTML("Memory", 100 * used / host.memory_mb, mb(host.free_mb) + " free") : ""}
           ${cap && cap.cpus ? meterHTML("Load", 100 * cap.load / cap.cpus, cap.load.toFixed(1) + " of " + cap.cpus) : ""}
@@ -115,11 +254,11 @@ function engDevices(name, b, el) {
     el.innerHTML = mine.error ? `<div class="banner bad">${ic("warn")}<span>${esc(mine.error)}</span></div>` : l.length ? `<div class="list"><div class="row head" style="--cols:${cols}"><div>Device</div><div>State</div><div>CPU</div><div>Memory</div><div>Used by</div><div></div></div>${l.map(x => { const dv = x.device, s = x.session;
       return `<div class="row" style="--cols:${cols}"><div class="main"><span class="avatar" style="border-radius:8px;background:var(--raised);color:var(--text-2)">${ic("phone")}</span><div class="t"><b>${esc(dv.model || dv.id)}</b><span class="s">${esc(dv.os || "")}${dv.uptime_ms && dv.running ? " · up " + dur(dv.uptime_ms) : ""}<span class="only-s"> · ${dv.running ? "on" : "off"}</span></span></div></div>
         <div class="c">${chip(dv.running ? "Booted" : "off")}</div><div class="c">${dv.running ? dv.cpu_pct.toFixed(0) + "%" : ""}</div><div class="c">${dv.running ? mb(dv.memory_mb) : ""}</div>
-        <div class="c">${s ? `<a href="#/simulators/${esc(encodeURIComponent(s.id))}">${esc(s.actor?.name || "A simulator")}</a>` : "Nobody"}</div>
+        <div class="c">${s ? `<a href="#/devices/${esc(encodeURIComponent(s.id))}">${esc(s.actor?.name || "A session")}</a>` : "Nobody"}</div>
         <div class="act">${mine.caps?.device_control ? `<button class="btn sm ${dv.running ? "danger" : ""}" data-dv="${dv.running ? "stop" : "start"}" data-id="${esc(dv.id)}" data-used="${s ? "1" : ""}">${dv.running ? "Stop" : "Start"}</button>` : ""}</div></div>`; }).join("")}</div>`
-      : `<div class="list">${empty("No device", "Devices appear when someone opens a simulator.")}</div>`;
+      : `<div class="list">${empty("No device", "Devices appear when someone opens a device.")}</div>`;
     $$("[data-dv]", el).forEach(btn => btn.onclick = async () => {
-      if (btn.dataset.dv === "stop" && !await ask("Stop this device?", btn.dataset.used ? "A simulator is using it and will show as lost." : "Nobody is using it.", "Stop")) return;
+      if (btn.dataset.dv === "stop" && !await ask("Stop this device?", btn.dataset.used ? "A session is using it and will show as lost." : "Nobody is using it.", "Stop")) return;
       try { await api(`/api/devices/${encodeURIComponent(name)}/${encodeURIComponent(btn.dataset.id)}/${encodeURIComponent(btn.dataset.dv)}`, {method: "POST"}); toast(btn.dataset.dv === "stop" ? "Stopping…" : "Starting…"); } catch (e) { toast(e.message, "bad"); } });
   });
 }

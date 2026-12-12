@@ -304,3 +304,8 @@ html.has-max { overflow: hidden; }
   .simhead { padding: 8px 12px; } .simhead .actions .lbl { display: none; }
   .search { max-width: none; }
 }
+/* Caret browsing can place a caret in static text. Keep selection and keyboard focus available. */
+* { caret-color: transparent; }
+:is(input, textarea):read-write { caret-color: auto; }
+.engine-check { padding-block: 10px; overflow-wrap: anywhere; }
+.engine-check .copy { margin-top: 6px; }

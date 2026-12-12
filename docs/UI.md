@@ -16,8 +16,8 @@ How the panel is laid out and why. The code follows this file: when a screen cha
 1. **The task comes first.** The first screen shows what is running and one button to start something.
 2. **One primary action per screen**, top right. Everything else is secondary or in a `⋯` menu.
 3. **No paragraphs of explanation.** A label, a one-line empty state, a short hint under a field where it needs one.
-4. **Engines are plumbing.** A developer never has to choose or understand one; it sits under `Advanced` and in Admin.
-5. **Names, not ids.** Ids, paths and raw keys live under "For troubleshooting" in a simulator's Info tab.
+4. **Choose a platform first.** Show the engine choice when the platform has more than one enabled engine. Put host setup in Admin.
+5. **Names, not ids.** Ids, paths and raw keys live under "For troubleshooting" in a device's Info tab.
 6. **Creating something is a dialog with a result**: the link, the command or the new row, ready to copy. Never
    "now paste this value into that other box".
 7. **The UI shows only what works.** A feature an engine lacks is absent, not disabled with an apology.
@@ -26,7 +26,7 @@ How the panel is laid out and why. The code follows this file: when a screen cha
 ## Menu
 
 ```
-Simulators      what is running, history, start one          everyone
+Devices         what is ready, running, and in history          everyone
 Apps            what the team uploaded, run it again          members who may run apps
 Agents          connect an AI agent, its tokens               everyone
 Team            members, invitations, activity                everyone (changes: admins)
@@ -37,30 +37,36 @@ Settings        general · people · teams · activity · logs · advanced
 ```
 
 - The account button (bottom of the side bar): your account, team switch (only with two or more), theme, sign out.
-- Phones: a bottom bar with Simulators, Apps, Agents, Team and "More" (Admin and the account menu).
+- Phones: a bottom bar with Devices, Apps, Agents, Team and "More" (Admin and the account menu).
 - The machine's CPU, memory and disk are on Engines, not in a top bar.
-- The earlier panel's addresses still work: `#/home` and `#/sessions` open Simulators, `#/xcodes` opens Platforms,
-  `#/backends` and `#/devices` Engines, `#/users` and `#/logs` their Settings tabs.
+- `#/devices` opens Devices. `#/simulators`, `#/home` and `#/sessions` redirect there. Device links keep their
+  session, tab and query. `#/xcodes` opens Platforms, `#/backends` opens Engines, and `#/users` and `#/logs` open
+  their Settings tabs.
 
 ## Screens
 
-### Simulators
-- Header: `Simulators` · `[+ New simulator]`.
-- `Running | History`; "Only mine" appears when teammates or agents have simulators too.
-- Running: a card each, with a small picture of the screen, the app (or "Empty simulator"), the device, and either the
-  step it is on while it opens or who opened it and when.
-- History: a list (app, opened by, when, how it ended) with a search box.
-- Admins with setup left see one strip: "Finish setting up · 2 of 4 done. Next: …".
+### Devices
 
-### New simulator (dialog)
-1. **App**: `From Apps` (when the team has any) · `Upload` · `Git repository` · `On the server` · `No app`.
-2. **Device** and **iOS version** (the newest installed by default).
-3. `Advanced` (only with two or more engines): the engine.
+- Header `Devices` · `[+ New device]`. Ready devices are grouped by engine and show the count, model and image when
+  reported. `[Open]` starts a session with the pool's model and image for people who can use devices.
+- `Running | History`. "Only mine" appears when teammates or agents have devices too. Running cards show the app or
+  empty simulator/emulator, the device, and the current step or who opened it and when.
+- History shows closed sessions with a search box. Installation admins see the setup checklist while it is incomplete.
 
-`[Open]` goes straight to the simulator's screen, which shows the steps while it opens. An upload made here is kept
-under Apps. A device build shows a note before it is run: built for a real iPhone, it may not start in a simulator.
+### New device (dialog)
 
-### A simulator
+1. **Platform** shows iOS and Android when they have an enabled engine.
+2. **Engine** appears when the selected platform has a choice. **Device model** and **iOS version** or **Android image**
+   follow. Android uses the image configured for its engine.
+3. **App or project** offers From Apps, Upload, Git repository, On the server or No app, based on available sources.
+   A recognized app or project selects a compatible platform. An iPhone device build shows the compatibility note.
+4. **Start from a saved state** appears on iOS when the team has states. **Device of its own (needed to save a state)**
+   on x86sim opens a device outside the pool.
+
+`[Open]` goes to the device screen and shows each step as it runs. Uploads are kept under Apps. The dialog starts with
+installation defaults and remembers the last successful platform, engine and model for each signed-in browser user.
+
+### A device session
 ```
 ←  WUW TV                          ● running      [Run again] [Screenshot] [Record] [Share] [Stop]
    iPhone 17 Pro · You · 9 min ago
@@ -76,7 +82,7 @@ under Apps. A device build shows a note before it is run: built for a real iPhon
   `panel.device_viewer_path: ""` brings x86sim's page back.
 - Opening: the steps (start the device · copy the app · build · install · open the app) with their times and, when
   the engine says so, why it is waiting.
-- Failed: one sentence on what failed, the steps, and `[New simulator]`. When x86sim itself gives up on a boot (the
+- Failed: one sentence on what failed, the steps, and `[New device]`. When x86sim itself gives up on a boot (the
   device goes off again), opening fails within `backend.x86sim.boot_off_grace` with that reason instead of waiting
   out `boot_wait`.
 - An app that closes right after it opens is a crash with its reason on a red strip, never "running".
@@ -92,7 +98,7 @@ under Apps. A device build shows a note before it is run: built for a real iPhon
 - Rows: name, kind (project · simulator app · device build), size, who added it and when · `[Run]` · `⋯` delete.
 - Everyone who may run apps sees and runs the team's uploads; the uploader or an admin deletes them. An app nobody
   runs for `uploads.keep_days` is removed, and the page says so.
-- Git repositories are chosen when a simulator is opened; they are not kept here.
+- Git repositories are chosen when a device is opened; they are not kept here.
 
 ### Agents
 - Header: `Agents` · `[+ Connect an agent]`.
@@ -129,9 +135,15 @@ under Apps. A device build shows a note before it is run: built for a real iPhon
 - Running downloads and installs show as a strip at the top, with progress and their log on request.
 
 ### Engines (admin)
-- The machine's CPU, memory and disk, then a card per engine: state, a few facts, devices running.
+- `[+ Add engine]` opens a sheet with iOS · x86sim, Android · Cuttlefish, Android · Emulator and macOS · xnulinux.
+  The selected kind supplies the settings and read-only host checks, with commands to copy. Android has one engine slot.
+  Saving keeps the previous config as `.bak` and records the change in Activity. Restart Graftdeck from the result or
+  copy the host command.
+- The machine's CPU, memory and disk, then a card per engine with its health and running devices.
+- `[Pool size]` on x86sim and Android sets how many devices to keep ready. The estimate allows 3.5 GiB per iPhone
+  simulator, 3 GiB per Android emulator and 6 GiB for the host by default. Set zero to turn that pool off.
 - An engine: `Overview` · `Devices` · what only it has.
-  - Overview: version, host, Xcode, memory and load, how many more simulators fit; pre-translation (x86sim) with its
+  - Overview: version, host, Xcode, memory and load, how many more devices fit; pre-translation (x86sim) with its
     state, progress, "stuck" when it stands still, and `Update now` / `Stop`; set-up items that are optional, each
     with the line that adds it.
   - Devices: every device with its state, CPU and memory, who uses it, `Start` / `Stop`.
@@ -143,10 +155,11 @@ under Apps. A device build shows a note before it is run: built for a real iPhon
     Versions, Pre-translate and Settings pages stay closed there: x86sim opens them only to its owner.
 
 ### Settings (admin)
-- `General`: name, version, address, settings file; restart; the update and backup commands.
+- `General` shows name, version, address, settings file, restart, update and backup. **New device defaults** sets
+  the platform, iOS engine and iOS or Android model.
 - `People`: every account. `[+ Add person]` is the invite dialog with a name and a team choice; the result is the
   link where the person sets a password. `⋯`: password link, admin right, disable, delete.
-- `Teams`: `[+ New team]`; `⋯`: switch to it, its limit of running simulators, delete.
+- `Teams`: `[+ New team]`; `⋯`: switch to it, its limit of running devices, delete.
 - `Activity`: what happened in the whole installation, as sentences.
 - `Logs`: Graftdeck's own log with search, level and part.
 - `Advanced`: the settings file with check, save, save and restart; the settings in effect beside it.
@@ -155,7 +168,7 @@ under Apps. A device build shows a note before it is run: built for a real iPhon
 - System font, 14 px. Titles 20 px, section titles 13 px semibold in sentence case.
 - Neutral grays, one accent, 8 to 10 px radius, 1 px borders, no gradients. Light and dark follow the system; the
   account menu can fix one.
-- Rows 52 px, buttons 32 px (38 px on phones). A focus ring on every control.
+- Rows 52 px, buttons 32 px (38 px on phones). A focus ring on every control. The panel and Android viewer show a caret in writable text fields.
 - Loading shows the shape of what comes (skeleton rows).
 
 ## Code
@@ -168,7 +181,5 @@ under Apps. A device build shows a note before it is run: built for a real iPhon
 - The device viewer is its own small page in `internal/relay/viewer/`, served on the relay's origin.
 
 ## Not built yet
-- Warm devices (x86sim's pool), which would take the minutes out of opening a simulator.
-- Saved states, the device's environment in one place (dark mode, language, location, permissions), test runs.
+- The device's environment in one place (dark mode, language, location, permissions).
 - A faster macOS picture (the hosted kernel's `fb_dump_ms`), text beyond the US layout, an agent tool for macOS input.
-- A settings form: General shows values; changes go through Advanced.

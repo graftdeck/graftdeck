@@ -160,6 +160,13 @@ type poolEntry struct {
 	failed bool
 }
 
+func (s *Server) poolTimeout() time.Duration {
+	if s.PoolStatusTimeout > 0 {
+		return s.PoolStatusTimeout
+	}
+	return defaultPoolStatusTimeout
+}
+
 func (s *Server) addPool(out map[string]any, r *http.Request, name string, b backend.Backend) {
 	p, ok := b.(backend.Pooler)
 	if !ok {
@@ -175,11 +182,7 @@ func (s *Server) addPool(out map[string]any, r *http.Request, name string, b bac
 	}
 	if time.Since(e.at) >= ttl {
 		// One caller refreshes this engine for every page, even if its own browser disconnects.
-		timeout := s.PoolStatusTimeout
-		if timeout <= 0 {
-			timeout = defaultPoolStatusTimeout
-		}
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), timeout)
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), s.poolTimeout())
 		status, err := p.PoolStatus(ctx)
 		timedOut := ctx.Err() == context.DeadlineExceeded
 		cancel()

@@ -1,6 +1,6 @@
 "use strict";
 // Apps: what the team uploaded (an .apk, .ipa, a built .app, a project). Add one by button or by dropping a file on the
-// page; run it on a new simulator with one click.
+// page; run it on a new device with one click.
 
 const APP_KIND = a => a.error ? ["Not recognized", "bad"] : a.kind === "project" ? ["Project", ""] : a.platform === "android" ? ["Android APK", "ok"] : a.platform === "device" ? ["Device build", "warn"] : ["Simulator app", "ok"];
 
@@ -16,9 +16,9 @@ page("apps", {title: "Apps", perm: "view", render() {
       states.innerHTML = rows.length ? `<div class="list">${rows.map(s => `<div class="row" style="--cols:minmax(0,1fr) auto"><div class="main"><div class="t"><b>${esc(s.title)}</b>
         <span class="s">${esc(s.model)} · iOS ${esc(s.ios_version)} · ${bytes(s.size_bytes)} · ${esc(s.saved_by)} · ${esc(dt(s.saved_at))}</span></div></div>
         <div class="act">${use ? `<button class="btn sm" data-start-state="${esc(s.id)}">Open</button><button class="btn sm danger" data-delete-state="${esc(s.id)}">Delete</button>` : ""}</div></div>`).join("")}</div>` : empty("No saved states yet");
-      $$("[data-start-state]", states).forEach(b => b.onclick = () => newSimulator({state: b.dataset.startState}));
+      $$("[data-start-state]", states).forEach(b => b.onclick = () => newDevice({state: b.dataset.startState}));
       $$("[data-delete-state]", states).forEach(b => b.onclick = async () => {
-        if (!await ask("Delete this saved state?", "Simulators opened from it keep running.")) return;
+        if (!await ask("Delete this saved state?", "Devices opened from it keep running.")) return;
         try { await api(`/api/states/${encodeURIComponent(b.dataset.deleteState)}`, {method: "DELETE"}); await drawStates(); }
         catch (e) { toast(e.message, "bad"); }
       });
@@ -36,7 +36,7 @@ page("apps", {title: "Apps", perm: "view", render() {
         <div class="c">${tag(k, c)}</div><div class="c">${bytes(a.size)}</div><div class="c">${esc(a.mine ? "You" : a.owner_name || "")} · ${esc(ago(a.created))}</div>
         <div class="act">${a.error ? "" : `<button class="btn sm" data-run="${esc(a.id)}">${ic("play")}Run</button>`}${a.can_delete ? moreBtn("app", {aid: a.id, title: a.title || a.name}) : ""}</div></div>`; }).join("")}</div>`
       : `<div class="drop" id="apDrop"><b>No app yet</b>Drop an .apk, an .ipa, a built .app (zipped) or a project folder as .zip here, or use "Add app".</div>`;
-    $$("[data-run]").forEach(b => b.onclick = () => newSimulator({app: b.dataset.run}));
+    $$("[data-run]").forEach(b => b.onclick = () => newDevice({app: b.dataset.run}));
     if ($("#apDrop")) $("#apDrop").onclick = () => $("#apFile").click();
   };
   const upload = async file => {
@@ -46,7 +46,7 @@ page("apps", {title: "Apps", perm: "view", render() {
     catch (e) { toast(e.message, "bad"); }
     if ($("#apUp")) { $("#apUp").innerHTML = ""; draw(); }
   };
-  MENUS.app = b => [{label: "Delete", icon: "trash", danger: true, run: async () => { if (!await ask("Delete " + b.dataset.title + "?", "Simulators that already run it keep running.")) return; try { await api(`/api/apps/${encodeURIComponent(b.dataset.aid)}`, {method: "DELETE"}); draw(); } catch (e) { toast(e.message, "bad"); } }}];
+  MENUS.app = b => [{label: "Delete", icon: "trash", danger: true, run: async () => { if (!await ask("Delete " + b.dataset.title + "?", "Devices that already run it keep running.")) return; try { await api(`/api/apps/${encodeURIComponent(b.dataset.aid)}`, {method: "DELETE"}); draw(); } catch (e) { toast(e.message, "bad"); } }}];
   $("#apAdd").onclick = () => $("#apFile").click();
   $("#apFile").onchange = e => { const f = e.target.files[0]; e.target.value = ""; if (f) upload(f); };
   // dropping a file anywhere on the page adds it

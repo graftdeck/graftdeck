@@ -86,6 +86,8 @@ func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
 		Device  string `json:"device"`
 		Runtime string `json:"runtime"`
 		State   string `json:"state"`
+		Pool    *bool  `json:"pool"`
+		Ready   bool   `json:"ready"`
 		projects.Source
 		Run    bool   `json:"run"` // build and run the project once the device is up
 		Scheme string `json:"scheme"`
@@ -95,7 +97,38 @@ func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	who := actor(r)
-	target := backend.Target{Device: req.Device, Runtime: req.Runtime}
+	target := backend.Target{Device: req.Device, Runtime: req.Runtime, NoPool: req.Pool != nil && !*req.Pool}
+	if ((req.Ready || target.NoPool) && req.State != "") || (req.Ready && target.NoPool) {
+		badRequest(w, "choose either a ready device, a saved state, or a device of its own")
+		return
+	}
+	if req.Ready || target.NoPool {
+		b, err := s.Manager.Backend(req.Backend)
+		if err != nil {
+			badRequest(w, err.Error())
+			return
+		}
+		if target.NoPool && b.Name() != "x86sim" {
+			badRequest(w, "a device of its own is available on x86sim")
+			return
+		}
+		if req.Ready {
+			p, ok := b.(backend.Pooler)
+			if !ok {
+				writeError(w, http.StatusConflict, "This engine has no ready devices.")
+				return
+			}
+			ctx, cancel := context.WithTimeout(r.Context(), s.poolTimeout())
+			pool, err := p.PoolStatus(ctx)
+			timedOut := ctx.Err() != nil
+			cancel()
+			if err != nil || timedOut || pool.Size < 1 || pool.Ready < 1 || pool.Model == "" {
+				writeError(w, http.StatusConflict, "No ready device is available. Refresh Devices to try again.")
+				return
+			}
+			target.Device, target.Runtime = pool.Model, pool.Runtime
+		}
+	}
 	resolve := func(reserve func() error) (string, *projects.Unpacked, error) {
 		return s.Uploads.ResolveForSession(r.Context(), s.CheckoutsDir, who.Org, req.Source, s.projectPath, reserve)
 	}

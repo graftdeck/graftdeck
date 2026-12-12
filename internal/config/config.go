@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -234,17 +235,19 @@ type Config struct {
 	} `json:"versions"`
 
 	Session struct {
-		ProjectKeep    string `json:"project_keep"`   // idle lifetime of a reusable project workspace
-		SyncGit        bool   `json:"sync_git"`       // also send .git to the build machine (trusted sources only)
-		DefaultXcode   string `json:"default_xcode"`  // e.g. "27.2"; empty = newest ready
-		DefaultDevice  string `json:"default_device"` // e.g. "iPhone 17 Pro"
-		CPUs           string `json:"cpus"`           // per-session CPU limit (container --cpus)
-		Memory         string `json:"memory"`         // per-session memory limit (container --memory)
-		IdleTimeout    string `json:"idle_timeout"`   // reap sessions idle this long (Go duration)
-		MaxLifetime    string `json:"max_lifetime"`
-		BuildTailBytes int    `json:"build_tail_bytes"`
-		MaxConcurrent  int    `json:"max_concurrent"`
-		WarmPool       int    `json:"warm_pool"` // legacy fallback for backend.x86sim.pool.size
+		ProjectKeep      string `json:"project_keep"`       // idle lifetime of a reusable project workspace
+		SyncGit          bool   `json:"sync_git"`           // also send .git to the build machine (trusted sources only)
+		DefaultXcode     string `json:"default_xcode"`      // e.g. "27.2"; empty = newest ready
+		DefaultDevice    string `json:"default_device"`     // e.g. "iPhone 17 Pro"
+		DefaultPlatform  string `json:"default_platform"`   // empty follows backend.kind
+		DefaultIOSEngine string `json:"default_ios_engine"` // empty follows backend.kind when it runs iOS
+		CPUs             string `json:"cpus"`               // per-session CPU limit (container --cpus)
+		Memory           string `json:"memory"`             // per-session memory limit (container --memory)
+		IdleTimeout      string `json:"idle_timeout"`       // reap sessions idle this long (Go duration)
+		MaxLifetime      string `json:"max_lifetime"`
+		BuildTailBytes   int    `json:"build_tail_bytes"`
+		MaxConcurrent    int    `json:"max_concurrent"`
+		WarmPool         int    `json:"warm_pool"` // legacy fallback for backend.x86sim.pool.size
 		// Deadlines of one step each (Go durations): a step past its deadline fails the run with that step named,
 		// instead of hanging (an install or launch on a dead simulator otherwise waits for ever).
 		Timeouts struct {
@@ -372,7 +375,10 @@ type Config struct {
 		HealthEvery string `json:"health_every"`
 		// EngineTimeout: the longest an engine query in the background may take (health, toolchain, catalogues);
 		// under emulation and with simulators running, x86sim's check can take minutes.
-		EngineTimeout string `json:"engine_timeout"`
+		EngineTimeout    string     `json:"engine_timeout"`
+		EngineCheckBytes int        `json:"engine_check_bytes"` // maximum displayed bytes per setup check field
+		PoolMemory       PoolMemory `json:"pool_memory"`
+		RestartCommand   string     `json:"restart_command"` // operator command when the panel cannot restart
 		// PretranslationStall: an engine's pre-translation that makes no progress for this long is shown as stuck
 		// (it holds the engine's cache, so installs wait for it), with the way to stop it.
 		PretranslationStall string `json:"pretranslation_stall"`
@@ -538,6 +544,12 @@ func Default() Config {
 	c.Panel.Refresh = "5s"
 	c.Panel.HealthEvery = "2m"
 	c.Panel.EngineTimeout = "3m"
+	c.Panel.EngineCheckBytes = 4096
+	c.Panel.PoolMemory = PoolMemory{IOSMiB: 3584, AndroidMiB: 3072, ReserveMiB: 6144}
+	c.Panel.RestartCommand = "systemctl --user restart graftdeck"
+	if runtime.GOOS == "darwin" {
+		c.Panel.RestartCommand = "launchctl kickstart -k gui/$(id -u)/dev.graftdeck.serve"
+	}
 	c.Panel.PretranslationStall = "5m"
 	c.Panel.HostedTimeout = "15s"
 	c.Panel.DeviceViewerPath = "/graftdeck"
@@ -616,23 +628,33 @@ func Parse(file []byte) (Config, error) {
 
 // Save writes a config file atomically after checking it with Parse; the previous file is kept as <path>.bak.
 func Save(path string, file []byte) (Config, error) {
+	return UpdateFile(path, func([]byte) ([]byte, error) { return file, nil })
+}
+
+func save(path string, file, old []byte) (Config, error) {
 	c, err := Parse(file)
 	if err != nil {
 		return c, err
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return c, err
-	}
-	if old, err := os.ReadFile(path); err == nil {
-		if err := os.WriteFile(path+".bak", old, 0o600); err != nil {
+	if old != nil {
+		if err := replaceConfig(path+".bak", old); err != nil {
 			return c, err
 		}
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, file, 0o600); err != nil {
-		return c, err
+	return c, replaceConfig(path, file)
+}
+
+func replaceConfig(path string, contents []byte) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".graftdeck-config-*")
+	if err != nil {
+		return err
 	}
-	return c, os.Rename(tmp, path)
+	defer os.Remove(tmp.Name())
+	_, writeErr := tmp.Write(contents)
+	if err := errors.Join(writeErr, tmp.Close()); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), path)
 }
 
 // expandHome turns a leading "~/" into the user's home directory.
@@ -712,6 +734,7 @@ func (c Config) Validate() error {
 	if !kindOn {
 		errs = append(errs, fmt.Sprintf("backend.kind %q must be one of backend.enabled %v", c.Backend.Kind, c.Backend.Enabled))
 	}
+	errs = append(errs, c.validatePanelDevices()...)
 	errs = append(errs, c.Backend.Android.validate()...)
 	errs = append(errs, c.validateX86SimPool()...)
 	errs = append(errs, c.resolvedX86SimSaved().validate()...)

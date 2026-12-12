@@ -300,7 +300,7 @@ func TestMemberPreparationProgress(t *testing.T) {
 			}
 			if cookie == viewer {
 				for key := range engines[0] {
-					if key != "name" && key != "preparing" {
+					if key != "name" && key != "preparing" && key != "label" && key != "platform" { // what the New device dialog names, not engine internals
 						t.Fatalf("viewer options disclosed %q: %s", key, result["backends"])
 					}
 				}

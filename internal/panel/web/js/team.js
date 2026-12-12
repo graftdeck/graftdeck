@@ -1,8 +1,8 @@
 "use strict";
 // Team: members and invitations in one list, what happened, the team itself. Also "Your account".
 
-const ROLES = [["viewer", "Viewer", "Watches simulators and their history"], ["developer", "Developer", "Runs apps and drives their own simulators"],
-  ["admin", "Admin", "Manages the team and every simulator"], ["owner", "Owner", "Also renames the team and manages owners"]];
+const ROLES = [["viewer", "Viewer", "Watches devices and their history"], ["developer", "Developer", "Runs apps and drives their own devices"],
+  ["admin", "Admin", "Manages the team and every device"], ["owner", "Owner", "Also renames the team and manages owners"]];
 const rolesFor = () => ROLES.filter(r => r[0] !== "owner" || can("org") || can("instance"));
 
 // invitePerson is the one way to add a person: it ends with a link to send. From Team it invites into this team;
@@ -79,10 +79,10 @@ page("team", {title: "Team", perm: "view", render(parts) {
     body.innerHTML = `<div class="card"><div class="cbody"><form id="orgF" style="max-width:420px">${field("Team name", `<input class="input" name="name" value="${esc(o.org.name)}" ${can("org") ? "" : "readonly"} required>`)}
         ${can("org") ? `<button class="btn" type="submit">Save</button>` : ""}</form></div></div>
       <div class="card"><div class="cbody"><dl class="kv"><dt>Your role</dt><dd>${esc(ROLES.find(r => r[0] === o.your_role)?.[1] || o.your_role)}</dd>
-        <dt>Simulators running</dt><dd>${o.live_sessions}${o.org.limits?.live_sessions ? " of " + o.org.limits.live_sessions + " allowed" : ""}</dd><dt>Created</dt><dd>${esc(dt(o.org.created))}</dd></dl></div></div>
-      ${S.me.user && o.your_role !== "owner" ? `<div class="card"><div class="cbody" style="display:flex;align-items:center;gap:12px"><div class="sp"><b>Leave this team</b><div class="muted small">You lose access to its simulators and apps.</div></div><button class="btn danger" id="orgLeave">Leave</button></div></div>` : ""}`;
+        <dt>Devices running</dt><dd>${o.live_sessions}${o.org.limits?.live_sessions ? " of " + o.org.limits.live_sessions + " allowed" : ""}</dd><dt>Created</dt><dd>${esc(dt(o.org.created))}</dd></dl></div></div>
+      ${S.me.user && o.your_role !== "owner" ? `<div class="card"><div class="cbody" style="display:flex;align-items:center;gap:12px"><div class="sp"><b>Leave this team</b><div class="muted small">You lose access to its devices and apps.</div></div><button class="btn danger" id="orgLeave">Leave</button></div></div>` : ""}`;
     $("#orgF").onsubmit = async e => { e.preventDefault(); try { await api("/api/org", {method: "PUT", body: {name: fval(e.target, "name")}}); await loadMe(); toast("Saved"); route(); } catch (x) { toast(x.message, "bad"); } };
-    if ($("#orgLeave")) $("#orgLeave").onclick = async () => { if (!await ask("Leave " + o.org.name + "?", "An admin has to invite you again to come back.", "Leave")) return; try { await api("/api/me/leave", {method: "POST"}); await loadMe(); go("#/simulators"); } catch (e) { toast(e.message, "bad"); } };
+    if ($("#orgLeave")) $("#orgLeave").onclick = async () => { if (!await ask("Leave " + o.org.name + "?", "An admin has to invite you again to come back.", "Leave")) return; try { await api("/api/me/leave", {method: "POST"}); await loadMe(); go("#/devices"); } catch (e) { toast(e.message, "bad"); } };
   });
   return members();
 }});

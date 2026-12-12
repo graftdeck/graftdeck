@@ -2,6 +2,9 @@
 :root[data-theme="light"] { color-scheme: light; }
 :root[data-theme="dark"] { color-scheme: dark; }
 * { box-sizing: border-box; }
+/* The viewer's keyboard shortcuts need no editable focus target. */
+* { caret-color: transparent; }
+textarea:read-write { caret-color: auto; }
 [hidden] { display: none !important; }
 body { margin: 0; height: 100dvh; display: grid; grid-template-rows: minmax(0, 1fr) auto; }
 main { position: relative; overflow: hidden; }

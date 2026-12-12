@@ -2,6 +2,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
+const path = require("node:path");
 const vm = require("node:vm");
 const script = name => fs.readFileSync(`${__dirname}/web/js/${name}.js`, "utf8");
 const flush = () => new Promise(resolve => setImmediate(resolve));
@@ -241,7 +242,7 @@ test("the bundled viewer reports readiness only if still live at paint time", as
   assert.deepEqual(sent, ["graftdeck-live"]);
 });
 
-test("new simulator matches APKs and iOS apps to compatible engines", () => {
+test("new device matches APKs and iOS apps to compatible engines", () => {
   const ui = {page() {}, esc: x => String(x).replaceAll("<", "&lt;"), field: (...args) => args.join(" ")};
   vm.runInNewContext(script("simulators"), ui);
   const android = {name: "android", runtime_note: "<Cuttlefish>", runtime_missing: true};
@@ -249,7 +250,7 @@ test("new simulator matches APKs and iOS apps to compatible engines", () => {
   assert.equal(ui.simulatorPlatform("upload", null, {name: "Test.APK"}), "android");
   assert.equal(ui.simulatorPlatform("upload", null, {name: "Test.app.zip"}), "ios");
   assert.equal(ui.simulatorPlatform("lib", {dataset: {kind: "app"}}, null), "simulator");
-  assert.match(ui.simulatorAppProblem(apple, "android"), /select the android engine/i);
+  assert.match(ui.simulatorAppProblem(apple, "android"), /choose Android/i);
   assert.match(ui.simulatorAppProblem(android, "ios"), /requires an APK/i);
   assert.equal(ui.simulatorAppProblem(android, "android"), "");
   assert.equal(ui.simulatorAppProblem(android, ""), "");
@@ -447,4 +448,43 @@ test("iOS versions name their build once", () => {
   const html = ui.runtimeField({name: "x86sim", runtimes: [{name: "iOS 27.2 (24B8117)", build: "24B8117"}, {name: "iOS 26.1", build: "23B80"}]}, true);
   assert.match(html, />iOS 27.2 \(24B8117\)<\/option>/);
   assert.match(html, />iOS 26.1 \(23B80\)<\/option>/);
+});
+
+test("old Simulators hashes redirect to Devices with session tabs and query intact", () => {
+  const nodes = {".app": {}, "#auth": {}, "#nav": {}, "#tabbar": {}, "#moreTab": {}, "#meBtn": {}, "#page": {}};
+  const routes = [];
+  const location = {pathname: "/panel", search: "?from=bookmark", hash: "#/simulators/session%20id/info?view=history"};
+  const document = {addEventListener() {}, removeEventListener() {}, querySelectorAll: () => [], querySelector: sel => nodes[sel],
+    documentElement: {dataset: {}, classList: {remove() {}}}};
+  const context = vm.createContext({location, document, URLSearchParams, addEventListener() {}, scrollTo() {}, setTimeout() {}, clearInterval() {},
+    history: {replaceState: (_, __, href) => { location.hash = href.slice(href.indexOf("#")); }},
+    record: (parts, q) => routes.push([Array.from(parts), q.toString()]),
+  });
+  vm.runInContext(script("core"), context);
+  vm.runInContext('S.me = {perms: ["view"]}; page("devices", {title: "Devices", render: record}); route()', context);
+  assert.equal(location.hash, "#/devices/session%20id/info?view=history");
+  assert.deepEqual(routes, [[["session id", "info"], "view=history"]]);
+  assert.match(nodes["#nav"].innerHTML, /href="#\/devices".*Devices/);
+  assert.match(nodes["#tabbar"].innerHTML, /href="#\/devices".*Devices/);
+});
+
+test("caret styling leaves a visible caret only on editable text controls and keeps viewer focus surfaces", () => {
+  const root = path.join(__dirname, "..");
+  const read = filename => fs.readFileSync(path.join(root, filename), "utf8");
+  const panel = read("panel/web/app.css");
+  const android = read("backend/android_viewer/viewer.css");
+  for (const [css, allowed] of [[panel, ":is(input, textarea):read-write"], [android, "textarea:read-write"]]) {
+    assert.match(css, /\*\s*\{\s*caret-color:\s*transparent\s*;/);
+    const visible = [...css.matchAll(/([^{}]+)\{[^{}]*caret-color:\s*(?!transparent)(\w+)\s*;/g)].map(m => m[1].trim());
+    assert.deepEqual(visible, [allowed]);
+  }
+  const markup = ["panel/web/index.html", "backend/android_viewer/index.html", "relay/viewer/index.html"]
+    .map(read).concat(fs.readdirSync(path.join(root, "panel/web/js")).map(name => script(path.basename(name, ".js"))));
+  for (const source of markup) {
+    assert.doesNotMatch(source, /\bcontenteditable\b|\bdesignMode\b|<(?:input|textarea)\b[^>]*\btabindex=/i);
+    for (const [, tag] of source.matchAll(/<([\w-]+)\b[^>]*\btabindex=/gi)) assert.ok(["div", "canvas"].includes(tag), tag);
+  }
+  assert.match(read("relay/viewer/index.html"), /<canvas\b[^>]*tabindex="0"[^>]*><\/canvas>/);
+  assert.match(read("relay/viewer/viewer.js"), /el\("typeText"\)\.focus\(\)/);
+  assert.match(script("engines"), /id="macScreen" tabindex="0"/);
 });
