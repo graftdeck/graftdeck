@@ -1,0 +1,8 @@
+Graftdeck
+Copyright 2026 Okan Yücel
+
+This product includes software developed by Okan Yücel (https://github.com/graftdeck/graftdeck).
+Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+Graftdeck drives separate programs that keep their own licences, among them x86sim (GPL-3.0-or-later),
+Android Cuttlefish (Apache-2.0) and scrcpy (Apache-2.0); see README.md, "Built on".

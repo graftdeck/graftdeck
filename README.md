@@ -161,4 +161,4 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for build instructions, required checks, 
 
 ## License
 
-Graftdeck is licensed under the [Apache License 2.0](LICENSE). The projects it builds on keep their own licences (see [Built on](#built-on)).
+Graftdeck is licensed under the [Apache License 2.0](LICENSE); keep the [NOTICE](NOTICE) with it. The projects it builds on keep their own licences (see [Built on](#built-on)).
