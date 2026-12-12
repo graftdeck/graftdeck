@@ -1,26 +1,29 @@
-## What Changed
+<!-- Title: Conventional Commits, e.g. "fix(panel): keep the caret off read-only text" (see CONTRIBUTING.md). -->
 
-<!-- Summarize the changes made in this pull request. -->
+## What changed
+
+<!-- A short summary of the change. -->
 
 ## Why
 
-<!-- Explain why this change is needed and link any related issue (for example, Fixes #123). -->
+<!-- The problem it solves. Link the issue: "Fixes #123". -->
 
-## Checks Run
+## How it was tested
 
-- [ ] `gofmt -l .` (prints nothing)
-- [ ] `go vet ./...`
-- [ ] `go test ./...`
-- [ ] `for f in internal/panel/web/js/*.js; do node --check "$f"; done`
-- [ ] `node --test internal/panel/web_test.cjs internal/panel/web_ui.test.js`
-- [ ] `shellcheck scripts/*.sh`
+<!-- Which tests you added or changed. If you tried it on a real host: which engine and OS. -->
 
-## Review Checklist
+- [ ] `bash scripts/check.sh` passes
+- [ ] Tests added or updated for every behaviour change (or the reason there are none: "visual only", "docs only")
 
-- [ ] Tests added or updated for any behaviour change
-- [ ] New user-configurable settings added to `internal/config` with defaults and to `config/graftdeck.example.json`
-- [ ] Web UI changes use plain JavaScript with no inline scripts or inline event handlers
+## Checklist
+
+- [ ] One change per pull request; no unrelated edits
+- [ ] No new Go module dependencies; no secrets, SDKs, images or logs with tokens
+- [ ] New user-changeable values are settings in `internal/config` and `config/graftdeck.example.json`
+- [ ] Panel changes use plain JavaScript (no inline scripts or event handlers) and include screenshots below
+- [ ] README, `docs/` and `CHANGELOG.md` (`## [Unreleased]`) updated for anything users or agents will notice
+- [ ] Breaking change? The title has `!` and the description says what users must do
 
 ## Screenshots
 
-<!-- Add screenshots for web UI changes, or write N/A. -->
+<!-- For panel changes; otherwise N/A. -->

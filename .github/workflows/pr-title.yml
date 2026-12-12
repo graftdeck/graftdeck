@@ -1,0 +1,44 @@
+name: PR title
+
+# The pull request title becomes the squashed commit and a line in the release notes, so it follows Conventional
+# Commits: `type(optional-scope)!: summary`. The type also sets the label that sorts the release notes.
+# pull_request_target gives the token write access to labels; the workflow never checks out the pull request's code,
+# and the title is read from the environment, never pasted into the script.
+on:
+  pull_request_target:
+    types: [opened, edited, reopened, synchronize]
+
+permissions: {}
+
+jobs:
+  title:
+    name: PR title
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pull-requests: write
+      issues: write
+    steps:
+      # pull_request_target checks out the base branch: the script is the repository's own, never the pull request's
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/pr-title.sh
+          sparse-checkout-cone-mode: false
+
+      - name: Check the title and label the type
+        env:
+          TITLE: ${{ github.event.pull_request.title }}
+          PR: ${{ github.event.pull_request.number }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if ! labels=$(bash scripts/pr-title.sh); then
+            echo "::error::The pull request title does not follow Conventional Commits (see the log above)."
+            exit 1
+          fi
+          for l in $labels; do
+            gh api --method POST "repos/$REPO/issues/$PR/labels" -f "labels[]=$l" >/dev/null || echo "::warning::Could not add label $l (run scripts/github-setup.sh to create the labels)."
+          done

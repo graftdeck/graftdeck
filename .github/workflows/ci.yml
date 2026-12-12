@@ -1,32 +1,39 @@
 name: CI
 
+# Every pull request and every push to main. The checks are the same as `bash scripts/check.sh`. Each one runs even
+# when an earlier one failed, so one run reports everything; the last step fails the job if any did.
 on:
-  push:
   pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
   check:
     name: Check and test
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Set up Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache: false
 
       - name: Set up Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "22"
 
@@ -37,29 +44,103 @@ jobs:
             sudo apt-get install -y --no-install-recommends shellcheck
           fi
 
-      - name: Check Go formatting
+      - name: Go formatting
+        id: fmt
+        continue-on-error: true
         run: |
           unformatted="$(gofmt -l .)"
           if [ -n "$unformatted" ]; then
-            echo "Files not formatted with gofmt:"
-            echo "$unformatted"
+            echo "::error::Files not formatted with gofmt: $unformatted"
             exit 1
           fi
 
-      - name: Run go vet
+      - name: go vet
+        id: vet
+        continue-on-error: true
         run: go vet ./...
 
-      - name: Run Go tests
-        run: go test ./...
+      - name: Go tests with coverage
+        id: gotest
+        continue-on-error: true
+        run: |
+          set +e
+          go test -json -cover -coverprofile=cover.out ./... > go-test.json
+          status=$?
+          # the JSON stream feeds the summary; the log shows what each failed test printed
+          python3 -I scripts/ci-summary.py --go-failures go-test.json
+          exit "$status"
 
-      - name: Check panel JavaScript syntax
+      - name: Panel JavaScript syntax
+        id: jssyntax
+        continue-on-error: true
         run: |
           for f in internal/panel/web/js/*.js; do
             node --check "$f"
           done
 
-      - name: Run panel JavaScript tests
-        run: node --test internal/panel/web_test.cjs internal/panel/web_ui.test.js
+      - name: Panel JavaScript tests
+        id: jstest
+        continue-on-error: true
+        run: >-
+          node --test
+          --test-reporter=spec --test-reporter-destination=stdout
+          --test-reporter=tap --test-reporter-destination=node.tap
+          internal/panel/web_test.cjs internal/panel/web_ui.test.js
 
-      - name: Lint shell scripts
+      - name: shellcheck
+        id: shellcheck
+        continue-on-error: true
         run: shellcheck scripts/*.sh
+
+      - name: Builds for every release target
+        id: build
+        continue-on-error: true
+        run: |
+          for target in linux/amd64 linux/arm64 darwin/arm64 darwin/amd64; do
+            CGO_ENABLED=0 GOOS="${target%/*}" GOARCH="${target#*/}" go build -o /dev/null ./cmd/graftdeck
+          done
+
+      - name: Summary
+        if: always()
+        env:
+          OUTCOME_FMT: ${{ steps.fmt.outcome }}
+          OUTCOME_VET: ${{ steps.vet.outcome }}
+          OUTCOME_GOTEST: ${{ steps.gotest.outcome }}
+          OUTCOME_JSSYNTAX: ${{ steps.jssyntax.outcome }}
+          OUTCOME_JSTEST: ${{ steps.jstest.outcome }}
+          OUTCOME_SHELLCHECK: ${{ steps.shellcheck.outcome }}
+          OUTCOME_BUILD: ${{ steps.build.outcome }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          mkdir -p pr-summary
+          GITHUB_SHA="$HEAD_SHA" python3 -I scripts/ci-summary.py pr-summary/summary.md >/dev/null
+          cat pr-summary/summary.md >> "$GITHUB_STEP_SUMMARY"
+          if [ -n "$PR_NUMBER" ]; then
+            printf '%s\n' "$PR_NUMBER" > pr-summary/pr-number
+            printf '%s\n' "$HEAD_SHA" > pr-summary/head-sha
+          fi
+
+      # The comment is posted by pr-comment.yml, which runs with write access but never runs this pull request's code.
+      - name: Keep the summary for the pull request comment
+        if: always() && github.event_name == 'pull_request'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pr-summary
+          path: pr-summary/
+          retention-days: 7
+
+      - name: Fail when a check failed
+        if: always()
+        env:
+          OUTCOMES: >-
+            ${{ steps.fmt.outcome }} ${{ steps.vet.outcome }} ${{ steps.gotest.outcome }} ${{ steps.jssyntax.outcome }}
+            ${{ steps.jstest.outcome }} ${{ steps.shellcheck.outcome }} ${{ steps.build.outcome }}
+        run: |
+          for outcome in $OUTCOMES; do
+            if [ "$outcome" != "success" ]; then
+              echo "::error::A check failed; see the summary above."
+              exit 1
+            fi
+          done

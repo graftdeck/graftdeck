@@ -1,7 +1,14 @@
 version: 2
 updates:
-  # Go uses the standard library only, so only GitHub Actions are tracked.
+  # Go uses the standard library only, so only GitHub Actions are tracked. The pinned commit hashes in the workflows
+  # are updated together with their version comments.
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
       interval: "weekly"
+    commit-message:
+      prefix: "ci"
+      include: "scope"
+    groups:
+      actions:
+        patterns: ["*"]

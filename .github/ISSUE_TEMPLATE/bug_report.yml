@@ -2,6 +2,7 @@ name: Bug report
 description: Report an error or unexpected behaviour in Graftdeck.
 labels:
   - bug
+  - needs-triage
 body:
   - type: markdown
     attributes:
@@ -12,7 +13,7 @@ body:
     id: version
     attributes:
       label: Graftdeck version
-      description: Output of `graftdeck --version` or the release tag (for example, `v0.1.0`).
+      description: Output of `graftdeck version` or the release tag (for example, `v0.1.0`).
       placeholder: v0.1.0
     validations:
       required: true

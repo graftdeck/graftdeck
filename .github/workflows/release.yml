@@ -1,12 +1,15 @@
 name: Release
 
+# Pushing a version tag (v1.2.3, or v1.2.3-rc.1 for a pre-release) checks the tagged commit, builds every release
+# file with scripts/release.sh and publishes a GitHub release. The notes are the tag's CHANGELOG.md section followed by
+# GitHub's list of merged pull requests, sorted by label (.github/release.yml). docs/RELEASING.md has the steps.
 on:
   push:
     tags:
       - "v*"
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -16,20 +19,26 @@ jobs:
   release:
     name: Verify, build, and publish release
     runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Set up Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache: false
 
       - name: Set up Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "22"
 
@@ -40,41 +49,47 @@ jobs:
             sudo apt-get install -y --no-install-recommends shellcheck
           fi
 
-      - name: Check Go formatting
+      - name: The tag is a version on main
+        env:
+          TAG: ${{ github.ref_name }}
         run: |
-          unformatted="$(gofmt -l .)"
-          if [ -n "$unformatted" ]; then
-            echo "Files not formatted with gofmt:"
-            echo "$unformatted"
+          set -euo pipefail
+          if ! [[ $TAG =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]; then
+            echo "::error::Tag $TAG is not vMAJOR.MINOR.PATCH[-pre]."
+            exit 1
+          fi
+          # fetch-depth 0 above brought every branch, main included
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::Tag $TAG points at a commit that is not on main."
             exit 1
           fi
 
-      - name: Run go vet
-        run: go vet ./...
+      - name: Run every check
+        run: bash scripts/check.sh
 
-      - name: Run Go tests
-        run: go test ./...
+      - name: Release notes from CHANGELOG.md
+        env:
+          TAG: ${{ github.ref_name }}
+        run: scripts/release-notes.sh "$TAG" > release-notes.md
 
-      - name: Check panel JavaScript syntax
-        run: |
-          for f in internal/panel/web/js/*.js; do
-            node --check "$f"
-          done
-
-      - name: Run panel JavaScript tests
-        run: node --test internal/panel/web_test.cjs internal/panel/web_ui.test.js
-
-      - name: Lint shell scripts
-        run: shellcheck scripts/*.sh
-
-      - name: Build release assets
+      - name: Build release files
         env:
           REPO: ${{ github.repository }}
-        run: scripts/release.sh "${GITHUB_REF_NAME#v}" dist/release
+          TAG: ${{ github.ref_name }}
+        run: scripts/release.sh "${TAG#v}" dist/release
+
+      # Signed statements of which workflow built each file, from which commit (verify with `gh attestation verify`).
+      # GitHub offers artifact attestations to public repositories only, so this is skipped while the repository is private.
+      - name: Attest build provenance
+        if: ${{ !github.event.repository.private }}
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: "dist/release/*"
 
       - name: Create GitHub release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
           shopt -s nullglob
@@ -83,13 +98,9 @@ jobs:
             echo "No release assets found in dist/release" >&2
             exit 1
           fi
-          flags=(
-            --title "Graftdeck ${GITHUB_REF_NAME}"
-            --notes "Release ${GITHUB_REF_NAME}. Verify downloads with SHA256SUMS or each binary's .sha256 file."
-            --generate-notes
-            --verify-tag
-          )
-          if [[ "$GITHUB_REF_NAME" == *-* ]]; then
+          printf '\nVerify downloads with SHA256SUMS or each file'"'"'s .sha256.\n' >> release-notes.md
+          flags=(--title "Graftdeck $TAG" --notes-file release-notes.md --generate-notes --verify-tag)
+          if [[ "$TAG" == *-* ]]; then
             flags+=(--prerelease)
           fi
-          gh release create "$GITHUB_REF_NAME" "${assets[@]}" "${flags[@]}"
+          gh release create "$TAG" "${assets[@]}" "${flags[@]}"

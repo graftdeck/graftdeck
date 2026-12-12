@@ -12,7 +12,7 @@ Do not report security vulnerabilities in public GitHub issues, pull requests, o
 
 Include the following details in your report:
 
-- Graftdeck version (from `graftdeck --version` or the release tag)
+- Graftdeck version (from `graftdeck version` or the release tag)
 - Host operating system, architecture, and engine (`x86sim`, `xnulinux`, or `android`) if relevant
 - Step-by-step instructions to reproduce the issue
 - Impact: what an attacker can read, change, or disrupt

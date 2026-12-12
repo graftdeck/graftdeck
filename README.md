@@ -1,5 +1,10 @@
 <div align="center">
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/brand/graftdeck-mark-dark.svg">
+  <img src="docs/brand/graftdeck-mark.svg" alt="" width="88">
+</picture>
+
 # Graftdeck
 
 **iOS and Android devices for teams and AI agents. No Mac required.**
@@ -150,6 +155,8 @@ Bring your own Xcode and review the terms that apply to your host. The operator 
 | [Panel API](docs/API.md) | HTTP endpoints, permissions, sessions, and test results |
 | [Architecture](docs/ARCHITECTURE.md) | Components, session lifecycle, and access controls |
 | [Example configuration](config/graftdeck.example.json) | Settings for the panel, engines, pools, and sessions |
+| [Releasing](docs/RELEASING.md) | Versions, the changelog, and how a release is made |
+| [Changelog](CHANGELOG.md) | Notable changes in each release |
 
 ## Status and known limitations
 
@@ -163,7 +170,10 @@ Bring your own Xcode and review the terms that apply to your host. The operator 
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for build instructions, required checks, and how to report bugs.
+Contributions are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) explains the setup, the rules every pull request
+follows, and how review and merging work; `bash scripts/check.sh` runs the same checks as CI. Ask questions in
+[Discussions](https://github.com/graftdeck/graftdeck/discussions) ([SUPPORT.md](SUPPORT.md)), follow the
+[Code of Conduct](CODE_OF_CONDUCT.md), and report security problems privately ([SECURITY.md](SECURITY.md)).
 
 ## License
 

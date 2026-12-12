@@ -1,0 +1,62 @@
+name: PR comment
+
+# Posts the CI summary on the pull request and updates the same comment on every new run. CI on a pull request from a
+# fork has no write access, so it only saves the summary; this workflow runs from the default branch with write access
+# and never checks out or runs the pull request's code. The saved files are treated as text.
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  comment:
+    name: Post the CI summary
+    if: github.event.workflow_run.event == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      pull-requests: write
+    steps:
+      - name: Download the summary
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: pr-summary
+          path: pr-summary
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+
+      - name: Post or update the comment
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+          pr=$(head -c 20 pr-summary/pr-number | tr -d '[:space:]')
+          if ! [[ $pr =~ ^[0-9]+$ ]]; then
+            echo "::error::The saved pull request number is not a number."
+            exit 1
+          fi
+          # comment only on the pull request whose head is the commit this CI run tested
+          head=$(gh api "repos/$REPO/pulls/$pr" --jq .head.sha)
+          if [ "$head" != "$RUN_HEAD_SHA" ]; then
+            echo "Pull request #$pr has moved on to $head; this run tested $RUN_HEAD_SHA. Nothing posted."
+            exit 0
+          fi
+          head -c 60000 pr-summary/summary.md > body.md
+          marker='<!-- graftdeck-ci-summary -->'
+          if ! grep -qF "$marker" body.md; then
+            printf '%s\n' "$marker" | cat - body.md > body.tmp && mv body.tmp body.md
+          fi
+          existing=$(gh api --paginate "repos/$REPO/issues/$pr/comments" \
+            --jq "[.[] | select(.user.login == \"github-actions[bot]\" and (.body | startswith(\"$marker\")))][0].id // empty" | head -n 1)
+          if [ -n "$existing" ]; then
+            gh api --method PATCH "repos/$REPO/issues/comments/$existing" -F body=@body.md >/dev/null
+            echo "Updated comment $existing on #$pr."
+          else
+            gh api --method POST "repos/$REPO/issues/$pr/comments" -F body=@body.md >/dev/null
+            echo "Commented on #$pr."
+          fi

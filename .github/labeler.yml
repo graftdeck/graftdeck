@@ -1,0 +1,24 @@
+"area: panel":
+  - changed-files:
+      - any-glob-to-any-file: ["internal/panel/**", "internal/relay/**"]
+"area: ios":
+  - changed-files:
+      - any-glob-to-any-file: ["internal/backend/x86sim*", "internal/backend/xnulinux*", "internal/xcodes/**"]
+"area: android":
+  - changed-files:
+      - any-glob-to-any-file: ["internal/backend/android*", "internal/backend/android_viewer/**", "scripts/install-android.sh"]
+"area: mcp":
+  - changed-files:
+      - any-glob-to-any-file: ["internal/mcp/**"]
+"area: sessions":
+  - changed-files:
+      - any-glob-to-any-file: ["internal/session/**", "internal/store/**", "internal/identity/**"]
+"area: installer":
+  - changed-files:
+      - any-glob-to-any-file: ["scripts/install*", "scripts/build-libimobiledevice.sh"]
+"area: docs":
+  - changed-files:
+      - any-glob-to-any-file: ["docs/**", "*.md", "examples/**"]
+"area: ci":
+  - changed-files:
+      - any-glob-to-any-file: [".github/**", "scripts/check.sh", "scripts/ci-summary.py", "scripts/release*.sh"]
