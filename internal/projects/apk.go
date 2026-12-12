@@ -2,6 +2,7 @@ package projects
 
 import (
 	"archive/zip"
+	"bufio"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -17,9 +18,112 @@ import (
 
 const androidManifest = "AndroidManifest.xml"
 
+// APKs can have tens of thousands of files. Bound directory parsing and the
+// ZIP reader's upfront allocation independently of the size of the APK.
+const (
+	maxAPKEntries        = 50_000
+	maxAPKDirectoryBytes = 16 << 20
+)
+
+func (r *apkReadBudget) checkDirectory(size int64) error {
+	const (
+		endSize     = 22
+		locatorSize = 20
+		zip64Size   = 56
+		entrySize   = 46
+	)
+	le := binary.LittleEndian
+	tail := make([]byte, min(size, 65*1024))
+	if _, err := r.ReaderAt.ReadAt(tail, size-int64(len(tail))); err != nil {
+		return err
+	}
+	i := len(tail) - endSize
+	for i >= 0 && le.Uint32(tail[i:]) != 0x06054b50 {
+		i--
+	}
+	if i < 0 || int(le.Uint16(tail[i+20:])) != len(tail)-i-endSize {
+		return zip.ErrFormat
+	}
+	end := tail[i:]
+	if le.Uint32(end[4:]) != 0 { // APKs occupy a single disk.
+		return zip.ErrFormat
+	}
+	diskCount := uint64(le.Uint16(end[8:]))
+	count := uint64(le.Uint16(end[10:]))
+	dirSize := uint64(le.Uint32(end[12:]))
+	dirOffset := uint64(le.Uint32(end[16:]))
+	dirEnd := uint64(size-int64(len(tail))) + uint64(i)
+	hasZIP64Fields := count == math.MaxUint16 || dirSize == math.MaxUint32 || dirOffset == math.MaxUint32
+	var locator [locatorSize]byte
+	if dirEnd >= locatorSize {
+		if _, err := r.ReaderAt.ReadAt(locator[:], int64(dirEnd-locatorSize)); err != nil {
+			return err
+		}
+	}
+	if le.Uint32(locator[:]) == 0x07064b50 {
+		locOffset := dirEnd - locatorSize
+		recordOffset := le.Uint64(locator[8:])
+		if le.Uint32(locator[4:]) != 0 || le.Uint32(locator[16:]) != 1 ||
+			locOffset < zip64Size || recordOffset > locOffset-zip64Size {
+			return zip.ErrFormat
+		}
+		var record [zip64Size]byte
+		if _, err := r.ReaderAt.ReadAt(record[:], int64(recordOffset)); err != nil {
+			return err
+		}
+		if le.Uint32(record[:]) != 0x06064b50 || le.Uint64(record[4:]) != locOffset-recordOffset-12 ||
+			le.Uint64(record[16:]) != 0 || le.Uint64(record[24:]) != le.Uint64(record[32:]) {
+			return zip.ErrFormat
+		}
+		zip64Count, zip64DirSize, zip64DirOffset := le.Uint64(record[32:]), le.Uint64(record[40:]), le.Uint64(record[48:])
+		if diskCount != math.MaxUint16 && diskCount != zip64Count ||
+			count != math.MaxUint16 && count != zip64Count ||
+			dirSize != math.MaxUint32 && dirSize != zip64DirSize ||
+			dirOffset != math.MaxUint32 && dirOffset != zip64DirOffset {
+			return zip.ErrFormat
+		}
+		count, dirSize, dirOffset = zip64Count, zip64DirSize, zip64DirOffset
+		if !hasZIP64Fields {
+			// Some writers emit ZIP64 records even when the classic fields
+			// fit. Mark the count in the reader's view so archive/zip uses
+			// the same directory end we validated.
+			r.zip64CountOffset = int64(dirEnd) + 10
+		}
+		dirEnd = recordOffset
+	} else if hasZIP64Fields || diskCount != count {
+		return zip.ErrFormat
+	}
+	if count > maxAPKEntries || dirSize > maxAPKDirectoryBytes {
+		return errors.New("APK ZIP central directory exceeds the inspection limit")
+	}
+	if dirOffset > dirEnd || dirSize != dirEnd-dirOffset || count > dirSize/entrySize {
+		return zip.ErrFormat
+	}
+
+	// archive/zip scans past the declared count and compares only its low 16
+	// bits. Verify the actual directory ends within the same entry budget.
+	directory := bufio.NewReader(io.NewSectionReader(r.ReaderAt, int64(dirOffset), int64(dirSize)))
+	var entry [entrySize]byte
+	for range count {
+		if _, err := io.ReadFull(directory, entry[:]); err != nil || le.Uint32(entry[:]) != 0x02014b50 {
+			return zip.ErrFormat
+		}
+		extra := int(le.Uint16(entry[28:])) + int(le.Uint16(entry[30:])) + int(le.Uint16(entry[32:]))
+		if _, err := directory.Discard(extra); err != nil {
+			return zip.ErrFormat
+		}
+		dirSize -= uint64(entrySize + extra)
+	}
+	if dirSize != 0 {
+		return zip.ErrFormat
+	}
+	return nil
+}
+
 type apkReadBudget struct {
 	io.ReaderAt
-	left int64
+	left             int64
+	zip64CountOffset int64
 }
 
 func (r *apkReadBudget) ReadAt(p []byte, off int64) (int, error) {
@@ -28,6 +132,13 @@ func (r *apkReadBudget) ReadAt(p []byte, off int64) (int, error) {
 	}
 	n, err := r.ReaderAt.ReadAt(p, off)
 	r.left -= int64(n)
+	if r.zip64CountOffset != 0 {
+		for i := range int64(2) {
+			if index := r.zip64CountOffset - off + i; index >= 0 && index < int64(n) {
+				p[index] = 0xff
+			}
+		}
+	}
 	return n, err
 }
 
@@ -42,9 +153,16 @@ func readAPK(f *os.File, limit int64) (AppInfo, error) {
 	if !info.Mode().IsRegular() {
 		return AppInfo{}, errors.New("APK must be a regular file")
 	}
-	z, err := zip.NewReader(&apkReadBudget{ReaderAt: f, left: 32<<20 + limit}, info.Size())
+	reader := &apkReadBudget{ReaderAt: f, left: 32<<20 + limit}
+	if err := reader.checkDirectory(info.Size()); err != nil {
+		return AppInfo{}, fmt.Errorf("invalid APK ZIP: %w", err)
+	}
+	z, err := zip.NewReader(reader, info.Size())
 	if err != nil {
 		return AppInfo{}, fmt.Errorf("invalid APK ZIP: %w", err)
+	}
+	if len(z.File) > maxAPKEntries {
+		return AppInfo{}, errors.New("APK ZIP central directory exceeds the inspection limit")
 	}
 	var manifest *zip.File
 	for _, entry := range z.File {
@@ -90,6 +208,7 @@ const noXMLString = math.MaxUint32
 const maxXMLToken = 2048
 
 var errBinaryXML = errors.New("malformed binary AndroidManifest.xml")
+var errAPKStringBudget = errors.New("APK AndroidManifest.xml exceeds the string decoding budget")
 
 func xml16(b []byte) int    { return int(binary.LittleEndian.Uint16(b)) }
 func xml32(b []byte) uint32 { return binary.LittleEndian.Uint32(b) }
@@ -98,14 +217,19 @@ func xmlChunk(b []byte) (kind, header, size int, ok bool) {
 	if len(b) < 8 {
 		return
 	}
-	kind, header, size = xml16(b), xml16(b[2:]), int(xml32(b[4:]))
-	return kind, header, size, header >= 8 && header <= size && size <= len(b)
+	n := uint64(xml32(b[4:]))
+	if n > uint64(len(b)) {
+		return
+	}
+	kind, header, size = xml16(b), xml16(b[2:]), int(n)
+	return kind, header, size, header >= 8 && header <= size
 }
 
 type apkStrings struct {
 	offsets []byte
 	data    []byte
 	utf8    bool
+	left    uint64
 }
 
 func apkStringPool(b []byte, header int) (apkStrings, error) {
@@ -113,34 +237,50 @@ func apkStringPool(b []byte, header int) (apkStrings, error) {
 		return apkStrings{}, errBinaryXML
 	}
 	count, styles := uint64(xml32(b[8:])), uint64(xml32(b[12:]))
-	start, styleStart := int(xml32(b[20:])), int(xml32(b[24:]))
-	if start > len(b) || uint64(header)+4*(count+styles) > uint64(start) ||
-		(styleStart != 0 && (styleStart < start || styleStart > len(b))) {
+	start, styleStart := uint64(xml32(b[20:])), uint64(xml32(b[24:]))
+	tableEnd := uint64(header) + 4*(count+styles)
+	if start > uint64(len(b)) || tableEnd > start ||
+		(styleStart != 0 && (styleStart < start || styleStart > uint64(len(b)))) {
 		return apkStrings{}, errBinaryXML
 	}
 	end := len(b)
 	if styleStart != 0 {
-		end = styleStart
+		end = int(styleStart)
 	}
-	return apkStrings{b[header : header+int(4*count)], b[start:end], xml32(b[16:])&0x100 != 0}, nil
+	return apkStrings{offsets: b[header:int(uint64(header)+4*count)], data: b[int(start):end], utf8: xml32(b[16:])&0x100 != 0}, nil
 }
 
-func (p apkStrings) get(index uint32) (string, error) {
+func (p *apkStrings) spend(n int) bool {
+	if uint64(n) > p.left {
+		return false
+	}
+	p.left -= uint64(n)
+	return true
+}
+
+func (p *apkStrings) get(index uint32) (string, error) {
 	if index == noXMLString {
 		return "", nil
 	}
-	if uint64(index)*4 >= uint64(len(p.offsets)) {
+	slot := uint64(index) * 4
+	if slot+4 > uint64(len(p.offsets)) {
 		return "", errBinaryXML
 	}
-	off := int(xml32(p.offsets[int(index)*4:]))
-	if off < 0 || off >= len(p.data) {
+	off := uint64(xml32(p.offsets[int(slot):]))
+	if off >= uint64(len(p.data)) {
 		return "", errBinaryXML
 	}
-	b := p.data[off:]
+	b := p.data[int(off):]
 	if p.utf8 {
 		_, b = apkLength8(b)  // UTF-16 code units
 		n, b := apkLength8(b) // UTF-8 bytes
-		if n < 0 || n > maxXMLToken || n >= len(b) || b[n] != 0 || !utf8.Valid(b[:n]) {
+		if n < 0 || n > maxXMLToken || n >= len(b) || b[n] != 0 {
+			return "", errBinaryXML
+		}
+		if !p.spend(n) {
+			return "", errAPKStringBudget
+		}
+		if !utf8.Valid(b[:n]) {
 			return "", errBinaryXML
 		}
 		return string(b[:n]), nil
@@ -157,6 +297,9 @@ func (p apkStrings) get(index uint32) (string, error) {
 	}
 	if n > maxXMLToken || n >= len(b)/2 || xml16(b[n*2:]) != 0 {
 		return "", errBinaryXML
+	}
+	if !p.spend(n * 2) {
+		return "", errAPKStringBudget
 	}
 	u := make([]uint16, n)
 	for i := range u {
@@ -184,6 +327,8 @@ func ParseAPKManifest(b []byte) (AppInfo, error) {
 		return AppInfo{}, errBinaryXML
 	}
 	info := AppInfo{Platform: "android"}
+	// Charge source bytes on every lookup, including repeated references.
+	decodeBudget := 4 * uint64(len(b))
 	var pool apkStrings
 	var elements [][2]uint32
 	root := false
@@ -204,6 +349,7 @@ func ParseAPKManifest(b []byte) (AppInfo, error) {
 			if err != nil {
 				return AppInfo{}, err
 			}
+			pool.left = decodeBudget
 		case 0x102: // start element
 			node := chunk[header:]
 			if header < 16 || len(node) < 20 || len(elements) >= 256 {
@@ -211,7 +357,10 @@ func ParseAPKManifest(b []byte) (AppInfo, error) {
 			}
 			ns, name := xml32(node), xml32(node[4:])
 			tag, err := pool.get(name)
-			if err != nil || tag == "" || len(elements) == 0 && (root || tag != "manifest" || ns != noXMLString) {
+			if err != nil {
+				return AppInfo{}, err
+			}
+			if tag == "" || len(elements) == 0 && (root || tag != "manifest" || ns != noXMLString) {
 				return AppInfo{}, errBinaryXML
 			}
 			start, stride, count := xml16(node[8:]), xml16(node[10:]), xml16(node[12:])
@@ -219,7 +368,7 @@ func ParseAPKManifest(b []byte) (AppInfo, error) {
 				return AppInfo{}, errBinaryXML
 			}
 			if len(elements) == 0 || len(elements) == 1 && tag == "application" {
-				if err := readAPKAttributes(&info, pool, node[start:], count, stride, len(elements) == 0); err != nil {
+				if err := readAPKAttributes(&info, &pool, node[start:], count, stride, len(elements) == 0); err != nil {
 					return AppInfo{}, err
 				}
 			}
@@ -243,7 +392,7 @@ func ParseAPKManifest(b []byte) (AppInfo, error) {
 	return info, nil
 }
 
-func readAPKAttributes(info *AppInfo, pool apkStrings, attrs []byte, count, stride int, manifest bool) error {
+func readAPKAttributes(info *AppInfo, pool *apkStrings, attrs []byte, count, stride int, manifest bool) error {
 	for i := 0; i < count; i++ {
 		a := attrs[i*stride:]
 		ns, err := pool.get(xml32(a))
@@ -251,7 +400,10 @@ func readAPKAttributes(info *AppInfo, pool apkStrings, attrs []byte, count, stri
 			return err
 		}
 		name, err := pool.get(xml32(a[4:]))
-		if err != nil || name == "" || xml16(a[12:]) != 8 {
+		if err != nil {
+			return err
+		}
+		if name == "" || xml16(a[12:]) != 8 {
 			return errBinaryXML
 		}
 		var dest *string

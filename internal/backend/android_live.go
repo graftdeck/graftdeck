@@ -15,9 +15,12 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
+	"graftdeck/internal/logx"
 	"graftdeck/internal/relay"
 )
 
@@ -135,6 +138,112 @@ func (a *Android) pruneLinks(dir, label string) (int, error) {
 }
 
 func (a *Android) LiveRelay(ancestors []string) http.Handler {
+	return a.liveRelay(ancestors, 15*time.Second)
+}
+
+const (
+	androidStreamsPerGrant = 2
+	androidInputsPerDevice = 4
+)
+
+type androidLiveSlots struct {
+	mu     sync.Mutex
+	active map[string]int
+	limit  int
+}
+
+func (s *androidLiveSlots) try(key string) (release func(), ok bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.active[key] >= s.limit {
+		return nil, false
+	}
+	s.active[key]++
+	return func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.active[key]--
+		if s.active[key] == 0 {
+			delete(s.active, key)
+		}
+	}, true
+}
+
+type androidLiveWriter struct {
+	http.ResponseWriter
+	controller *http.ResponseController
+	timeout    time.Duration
+	stop       context.CancelFunc
+	writeErr   error
+}
+
+func newAndroidLiveWriter(w http.ResponseWriter, timeout time.Duration, stop context.CancelFunc) *androidLiveWriter {
+	// The panel's logging wrapper exposes Flush without the underlying error.
+	// Keep it for writes and use the underlying controller for I/O errors.
+	base := w
+	for {
+		if _, ok := base.(interface{ FlushError() error }); ok {
+			break
+		}
+		outer, ok := base.(interface{ Unwrap() http.ResponseWriter })
+		if !ok {
+			break
+		}
+		base = outer.Unwrap()
+	}
+	return &androidLiveWriter{ResponseWriter: w, controller: http.NewResponseController(base), timeout: timeout, stop: stop}
+}
+
+func (w *androidLiveWriter) startWrite() error {
+	if w.writeErr != nil {
+		return w.writeErr
+	}
+	err := w.controller.SetWriteDeadline(time.Now().Add(w.timeout))
+	if errors.Is(err, http.ErrNotSupported) {
+		return nil
+	}
+	if err != nil {
+		w.finishWrite(err)
+	}
+	return err
+}
+
+func (w *androidLiveWriter) finishWrite(err error) {
+	if err != nil {
+		w.writeErr = err
+		w.stop()
+		return
+	}
+	// A stream can be idle while the device screen is unchanged.
+	_ = w.controller.SetWriteDeadline(time.Time{})
+}
+
+func (w *androidLiveWriter) WriteHeader(status int) {
+	if w.startWrite() == nil {
+		w.ResponseWriter.WriteHeader(status)
+		w.finishWrite(nil)
+	}
+}
+
+func (w *androidLiveWriter) Write(p []byte) (int, error) {
+	if err := w.startWrite(); err != nil {
+		return 0, err
+	}
+	n, err := w.ResponseWriter.Write(p)
+	w.finishWrite(err)
+	return n, err
+}
+
+func (w *androidLiveWriter) flush() error {
+	if err := w.startWrite(); err != nil {
+		return err
+	}
+	err := w.controller.Flush()
+	w.finishWrite(err)
+	return err
+}
+
+func (a *Android) liveRelay(ancestors []string, writeTimeout time.Duration) http.Handler {
 	mux := http.NewServeMux()
 	slots := make(chan struct{}, 2*a.cfg.MaxInstances)
 	asset := func(name, contentType string) http.HandlerFunc {
@@ -157,38 +266,54 @@ func (a *Android) LiveRelay(ancestors []string) http.Handler {
 	mux.HandleFunc("GET "+androidRelayPath+"viewer.js", asset("viewer.js", "text/javascript; charset=utf-8"))
 	mux.HandleFunc("GET "+androidRelayPath+"viewer.css", asset("viewer.css", "text/css; charset=utf-8"))
 	mux.HandleFunc("GET "+androidRelayPath+"screen", a.withLiveGrant(false, func(w http.ResponseWriter, r *http.Request, d Device, g androidLiveGrant) {
+		ctx, stop := context.WithCancel(r.Context())
+		defer stop()
+		writer := newAndroidLiveWriter(w, writeTimeout, stop)
 		select {
 		case slots <- struct{}{}:
 			defer func() { <-slots }()
 		default:
-			http.Error(w, "screens are busy", http.StatusTooManyRequests)
+			http.Error(writer, "screens are busy", http.StatusTooManyRequests)
 			return
 		}
 		var frame bytes.Buffer
-		if err := a.Screenshot(r.Context(), d, &frame); err != nil {
-			http.Error(w, "Android screen unavailable", http.StatusBadGateway)
+		if err := a.Screenshot(ctx, d, &frame); err != nil {
+			http.Error(writer, "Android screen unavailable", http.StatusBadGateway)
 			return
 		}
 		if g.Control {
 			w.Header().Set("X-Graftdeck-Control", "1")
 		}
 		w.Header().Set("Content-Type", "image/png")
-		_, _ = frame.WriteTo(w)
+		w.Header().Set("Content-Length", strconv.Itoa(frame.Len()))
+		if _, err := frame.WriteTo(writer); err == nil {
+			_ = writer.flush()
+		}
 	}))
 	streams := make(chan struct{}, 2*a.cfg.MaxInstances)
+	perGrant := androidLiveSlots{active: make(map[string]int), limit: androidStreamsPerGrant}
 	mux.HandleFunc("GET "+androidRelayPath+"stream", a.withLiveGrantFor(false, (androidStreamSeconds+30)*time.Second, func(w http.ResponseWriter, r *http.Request, d Device, g androidLiveGrant) {
+		ctx, stop := context.WithCancel(r.Context())
+		defer stop()
+		writer := newAndroidLiveWriter(w, writeTimeout, stop)
+		release, ok := perGrant.try(r.URL.Query().Get("t"))
+		if !ok {
+			http.Error(writer, "screens are busy", http.StatusTooManyRequests)
+			return
+		}
+		defer release()
 		select {
 		case streams <- struct{}{}:
 			defer func() { <-streams }()
 		default:
-			http.Error(w, "screens are busy", http.StatusTooManyRequests)
+			http.Error(writer, "screens are busy", http.StatusTooManyRequests)
 			return
 		}
-		sizeCtx, done := context.WithTimeout(r.Context(), androidLiveAnswer)
+		sizeCtx, done := context.WithTimeout(ctx, androidLiveAnswer)
 		width, height, err := a.screenSize(sizeCtx, d)
 		done()
 		if err != nil {
-			http.Error(w, "Android screen unavailable", http.StatusBadGateway)
+			http.Error(writer, "Android screen unavailable", http.StatusBadGateway)
 			return
 		}
 		h := w.Header()
@@ -197,25 +322,67 @@ func (a *Android) LiveRelay(ancestors []string) http.Handler {
 		if g.Control {
 			h.Set("X-Graftdeck-Control", "1")
 		}
-		rc := http.NewResponseController(w)
-		w.WriteHeader(http.StatusOK)
-		_ = rc.Flush()
-		// after the header an error can only end the stream; the viewer opens the next one
-		_ = a.screenStream(r.Context(), d, w, func() { _ = rc.Flush() })
+		writer.WriteHeader(http.StatusOK)
+		if err := writer.flush(); err != nil {
+			return
+		}
+		// after the header an error can only end the stream; the viewer opens the next one. It is logged: right after
+		// a device booted, its first streams ended without a picture (12 Dec 2026) and the reason was not kept.
+		if err := a.screenStream(ctx, d, writer, func() { _ = writer.flush() }); err != nil && ctx.Err() == nil {
+			logx.For("android").Warn("live stream ended with an error", "event", "android.stream", "device", d.ID,
+				"err", err.Error())
+		}
 	}))
+	inputs := androidLiveSlots{active: make(map[string]int), limit: androidInputsPerDevice}
 	mux.HandleFunc("POST "+androidRelayPath+"input", a.withLiveGrant(true, func(w http.ResponseWriter, r *http.Request, d Device, _ androidLiveGrant) {
+		rc := http.NewResponseController(w)
+		deadline, _ := r.Context().Deadline()
+		if err := rc.SetReadDeadline(deadline); err != nil && !errors.Is(err, http.ErrNotSupported) {
+			http.Error(w, "Android input unavailable", http.StatusInternalServerError)
+			return
+		}
 		typ, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
 		if typ != "application/json" {
 			http.Error(w, "expected JSON input", http.StatusUnsupportedMediaType)
 			return
 		}
+		release, ok := inputs.try(d.ID)
+		if !ok {
+			if r.ProtoMajor == 1 {
+				// Send the rejection without waiting for the unread body.
+				w.Header().Set("Connection", "close")
+			}
+			http.Error(w, "Android input is busy", http.StatusTooManyRequests)
+			return
+		}
+		defer release()
 		b, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 4096))
+		if err == nil {
+			_ = rc.SetReadDeadline(time.Time{})
+		}
 		var event androidInput
 		if err != nil || json.Unmarshal(b, &event) != nil {
 			http.Error(w, "invalid Android input event", http.StatusBadRequest)
 			return
 		}
-		if err := a.input(r.Context(), d, event); err != nil {
+		args, err := event.args()
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		transport, err := a.transport(r.Context(), d)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		path := filepath.Join(a.linksDir(d.ID), r.URL.Query().Get("t"))
+		grant, ok := checkAndroidLiveGrant(w, r, path, true)
+		if !ok {
+			return
+		}
+		ctx, cancel := context.WithDeadline(r.Context(), grant.Expires)
+		defer cancel()
+		if _, err := a.output(ctx, "Android input", a.inputCommand(transport, args)); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
@@ -232,6 +399,19 @@ func (a *Android) LiveRelay(ancestors []string) http.Handler {
 	})
 }
 
+func checkAndroidLiveGrant(w http.ResponseWriter, r *http.Request, path string, control bool) (androidLiveGrant, bool) {
+	g, err := readAndroidGrant(path)
+	if err != nil || !time.Now().Before(g.Expires) {
+		http.NotFound(w, r)
+		return g, false
+	}
+	if control && !g.Control {
+		http.Error(w, "watch-only link", http.StatusForbidden)
+		return g, false
+	}
+	return g, true
+}
+
 func (a *Android) withLiveGrantFor(control bool, limit time.Duration, next func(http.ResponseWriter, *http.Request, Device, androidLiveGrant)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
@@ -241,13 +421,9 @@ func (a *Android) withLiveGrantFor(control bool, limit time.Duration, next func(
 			http.NotFound(w, r)
 			return
 		}
-		g, err := readAndroidGrant(filepath.Join(a.linksDir(d.ID), token))
-		if err != nil || !time.Now().Before(g.Expires) {
-			http.NotFound(w, r)
-			return
-		}
-		if control && !g.Control {
-			http.Error(w, "watch-only link", http.StatusForbidden)
+		path := filepath.Join(a.linksDir(d.ID), token)
+		g, ok := checkAndroidLiveGrant(w, r, path, control)
+		if !ok {
 			return
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), limit)
@@ -262,7 +438,7 @@ func (a *Android) withLiveGrantFor(control bool, limit time.Duration, next func(
 					case <-ctx.Done():
 						return
 					case <-tick.C:
-						g, err := readAndroidGrant(filepath.Join(a.linksDir(d.ID), token))
+						g, err := readAndroidGrant(path)
 						if err != nil || !time.Now().Before(g.Expires) || (control && !g.Control) {
 							cancel()
 							return
