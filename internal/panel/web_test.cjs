@@ -598,3 +598,13 @@ test("New device preferences are isolated by browser user and fall back to confi
   S.me.user.id = "alice";
   assert.equal(run("devicePreferences().models.xnulinux"), "iPhone");
 });
+
+test("A failed build's activity row names its first error before the log tail", () => {
+  const run = panel({});
+  const tail = "x86sim dev build exited 1 (log: /b.log): …ucts/Debug-iphonesimulator/RevenueCat_RevenueCatUI.bundle /home/agent/Library/Developer/Xc …";
+  const first = "error: Failed to rasterise SVG asset 'android' file 'android.svg': rsvg-convert exited 127";
+  assert.equal(run("activityDetail(" + JSON.stringify({first_error: first, err: tail}) + ")"), first + " · " + tail);
+  // an error that already starts with it is not repeated
+  assert.equal(run("activityDetail(" + JSON.stringify({first_error: first, err: "the build failed: " + first}) + ")"), first);
+  assert.equal(run("activityDetail(" + JSON.stringify({err: "boot failed", reason: "lost"}) + ")"), "boot failed · lost");
+});

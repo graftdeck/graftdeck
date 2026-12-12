@@ -592,12 +592,18 @@ function paneActivity(id, d, el) {
     const rows = last.filter(e => ag || (e.source === "graftdeck" && !String(e.event).startsWith("tool."))).slice().reverse();
     $("#tlL").innerHTML = rows.length ? `<div class="tl">${rows.map(e => {
       const f = Object.assign({}, e.fields || {}); delete f.msg;
-      const extra = [f.err, f.reason, f.bundle_id, f.file].filter(Boolean).join(" · "), who = e.actor && !/^system/.test(e.actor) ? e.actor.replace(/^(human|agent):/, "") : "";
+      const extra = activityDetail(f), who = e.actor && !/^system/.test(e.actor) ? e.actor.replace(/^(human|agent):/, "") : "";
       return `<div class="when">${esc(tm(e.ts))}</div><div class="what ${e.ok === false || e.level === "ERROR" ? "bad" : ""}"><b>${esc(cap(e.msg || e.event))}</b>${e.duration_ms ? ` <span>· ${dur(e.duration_ms)}</span>` : ""}${who ? ` <span>· ${esc(who)}</span>` : ""}
         ${extra ? `<div class="muted small">${esc(det || extra.length < 220 ? extra : extra.slice(0, 220) + " …")}</div>` : ""}${det ? `<div class="mono faint" style="font-size:11.5px">${esc(e.event)} ${esc(JSON.stringify(f))}</div>` : ""}</div>`; }).join("")}</div>` : empty("Nothing yet");
   };
   $("#tlAgent").onchange = draw; $("#tlAll").onchange = draw;
   paneEvery(R(), async () => { last = await api(`/api/sessions/${encodeURIComponent(id)}/timeline`); draw(); });
+}
+
+// An activity row's detail: a failed build or test names its first error line first (12 Dec 2026: the rows showed only
+// the end of the log, cut in the middle of a path, and never why).
+function activityDetail(f) {
+  return [f.first_error, f.first_error && f.err && f.err.includes(f.first_error) ? "" : f.err, f.reason, f.bundle_id, f.file].filter(Boolean).join(" · ");
 }
 
 function paneLogs(id, d, el) {

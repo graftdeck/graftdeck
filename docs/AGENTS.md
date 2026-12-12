@@ -10,7 +10,7 @@ Make a token on the panel's **AI agents** page (or let the client sign in throug
 
 | Client | How (tested on 11 Dec 2026 where marked) |
 |---|---|
-| Claude Code | `claude mcp add --transport http graftdeck http://<panel>/mcp --header "Authorization: Bearer <token>"` (tested through `--mcp-config` with the same server entry: `status` answered) |
+| Claude Code | `claude mcp add --transport http graftdeck http://<panel>/mcp --header "Authorization: Bearer <token>"`, then start a **new** Claude Code session: a running session loads MCP servers only when it starts (seen 12 Dec 2026). `-s user` adds Graftdeck for every folder. (Tested 12 Dec: a new `claude -p` in that folder called `status`.) |
 | Codex | `~/.codex/config.toml`: `[mcp_servers.graftdeck]` `url = "http://<panel>/mcp"` `bearer_token_env_var = "GRAFTDECK_TOKEN"` (tested with `-c` overrides: `status` answered) |
 | Gemini CLI | `~/.gemini/settings.json`: `{"mcpServers": {"graftdeck": {"httpUrl": "http://<panel>/mcp", "headers": {"Authorization": "Bearer <token>"}}}}` (format from Gemini CLI's docs; not tested: no Gemini sign-in on the lab machine) |
 | VS Code | `.vscode/mcp.json`: `{"servers": {"graftdeck": {"type": "http", "url": "http://<panel>/mcp", "headers": {"Authorization": "Bearer <token>"}}}}` (format from VS Code's docs; not tested) |
@@ -157,6 +157,27 @@ For a prebuilt Android job, set `backend: android`, supply `bundle: dist/app-wit
 `app: app.apk` and `test-bundle: test.apk`, and omit the Git and scheme inputs. The zip is produced
 by an earlier step or job. The action uploads JUnit to the workflow's artifacts, requests session
 release after the run, and fails the job for test failures or a run that could not complete.
+
+## What differs from Xcode on a Mac
+
+Builds run with Apple's open-source Swift Build on Linux (x86sim's `xcodebuild`). Found with a real app (Firebase,
+RevenueCat, test plans) on 12 Dec 2026:
+
+- **Build configuration.** A plain Xcode project or workspace builds with its scheme's own build configuration, as
+  Xcode's Run does (for example `Development`), and its tests with the scheme's test configuration. Projects that x86sim
+  prepares first (XcodeGen `project.yml`, Tuist, Carthage) and the other kinds it builds (Flutter, React Native, Expo,
+  …) go through `x86sim dev build`, which uses `Debug`.
+- **Run Script phases run in Linux bash.** macOS paths such as `/usr/bin/ditto` or `/usr/libexec/PlistBuddy` do not
+  exist ("No such file or directory"). The build's PATH has x86sim's stand-ins for some tools (`ditto`, `PlistBuddy`,
+  `plutil`, `xcrun`, `codesign`, `lipo`, …); `defaults`, `sw_vers` and `dwarfdump` have none. Skip steps a simulator
+  build does not need (`[ "$PLATFORM_NAME" = iphonesimulator ] && exit 0`).
+- **Tests.** A test plan's StoreKit configuration (`storeKitConfigurationFileReference`) is left out, because x86sim's
+  `xcodebuild` refuses it; the test log says so. Test builds keep debug information in place
+  (`DEBUG_INFORMATION_FORMAT=dwarf`): a dSYM of a hosted test bundle broke the app's signing. A test plan with several
+  configurations runs each of them, as Xcode does.
+- **Asset catalogs** with SVG or HEIC images need `rsvg-convert` and libheif's HEVC decoder on the engine host
+  (RevenueCat's paywalls have both). **Engines › x86sim** shows whether they are there, and so does XCTest's platform
+  files.
 
 ## Tools
 
