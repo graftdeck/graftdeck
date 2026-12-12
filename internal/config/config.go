@@ -50,7 +50,9 @@ func (c Config) ResolvedX86SimPool() (pool X86SimPool, legacySize bool) {
 			home = absolute
 		}
 		sum := sha256.Sum256([]byte(home))
-		pool.Name = fmt.Sprintf("graftdeck-%x", sum[:6])
+		// x86sim takes pool names of 1-16 characters of a-z 0-9 - ("graftdeck-" + 12 hex digits was refused on the
+		// Windows 11 test PC, 12 Dec 2026: "x86sim pool: pool name: 1-16 of a-z 0-9 -")
+		pool.Name = fmt.Sprintf("gd%x", sum[:6])
 	}
 	if pool.Model == "" {
 		pool.Model = c.Session.DefaultDevice
@@ -62,11 +64,11 @@ func (c Config) ResolvedX86SimPool() (pool X86SimPool, legacySize bool) {
 	return pool, legacySize
 }
 
-// X86SimPoolName reports whether a name can safely form an x86sim pool namespace.
+// X86SimPoolName reports whether a name is one x86sim accepts for a pool (0.13.0: "1-16 of a-z 0-9 -").
 func X86SimPoolName(name string) bool { return x86simPoolName.MatchString(name) }
 
 var (
-	x86simPoolName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]*$`)
+	x86simPoolName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,15}$`)
 	x86simPoolOS   = regexp.MustCompile(`^[0-9]+\.[0-9]+(\.[0-9]+)?$`)
 )
 

@@ -105,7 +105,7 @@ func TestX86SimPoolConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	p, legacy := c.ResolvedX86SimPool()
-	if legacy || p.Size != 0 || !strings.HasPrefix(p.Name, "graftdeck-") || p.Model != c.Session.DefaultDevice || p.OS != "" ||
+	if legacy || p.Size != 0 || !strings.HasPrefix(p.Name, "gd") || !X86SimPoolName(p.Name) || p.Model != c.Session.DefaultDevice || p.OS != "" ||
 		p.Reset != "erase" || p.Lease != "15m" || p.RefillEvery != "2m" || p.CommandTimeout != "5s" ||
 		p.LockRetry != "25ms" || p.UpTimeout != "10m" || p.OutputBytes != 1<<20 {
 		t.Fatalf("resolved defaults %+v (legacy %v)", p, legacy)
@@ -183,5 +183,22 @@ func TestX86SimPoolDefaultNameFollowsHome(t *testing.T) {
 	}
 	if got := name("/tmp/gd-first", "testing"); got != "testing" {
 		t.Fatalf("explicit pool name = %q", got)
+	}
+}
+
+// The pool name x86sim gets fits its own rule (0.13.0: "1-16 of a-z 0-9 -"): the first default,
+// "graftdeck-" + 12 hex digits, was refused on the Windows 11 test PC and the pool never came up.
+func TestX86SimPoolNameFitsX86Sim(t *testing.T) {
+	c := Default()
+	c.Paths.Home = "/home/agent/.graftdeck"
+	p, _ := c.ResolvedX86SimPool()
+	if len(p.Name) > 16 || !X86SimPoolName(p.Name) {
+		t.Fatalf("default pool name %q does not fit x86sim's rule", p.Name)
+	}
+	for name, ok := range map[string]bool{"graftdeck": true, "gd1a2b3c4d5e6f": true, "a": true, "0123456789abcdef": true,
+		"graftdeck-556298531105": false, "Graftdeck": false, "gd_pool": false, "-gd": false, "": false} {
+		if X86SimPoolName(name) != ok {
+			t.Errorf("X86SimPoolName(%q) = %v, want %v", name, !ok, ok)
+		}
 	}
 }
