@@ -133,6 +133,18 @@ const maxCIMD = 256
 // cgnat is 100.64.0.0/10: shared address space, where NetBird and Tailscale give their peers addresses.
 var cgnat = &net.IPNet{IP: net.IPv4(100, 64, 0, 0), Mask: net.CIDRMask(10, 32)}
 
+// nonPublicV6 are IPv6 ranges that are not plain public addresses: NAT64 (64:ff9b::/96 and 64:ff9b:1::/48 reach IPv4
+// behind a translator, private ones included), 6to4 (2002::/16) and Teredo (2001::/32) tunnels, discard-only
+// (100::/64), documentation (2001:db8::/32) and the old site-local range (fec0::/10).
+var nonPublicV6 = func() []*net.IPNet {
+	var nets []*net.IPNet
+	for _, cidr := range []string{"64:ff9b::/96", "64:ff9b:1::/48", "2002::/16", "2001::/32", "100::/64", "2001:db8::/32", "fec0::/10"} {
+		_, n, _ := net.ParseCIDR(cidr)
+		nets = append(nets, n)
+	}
+	return nets
+}()
+
 // publicIP: an address on the public internet, the only kind client metadata is fetched from.
 func publicIP(ip net.IP) bool {
 	if ip == nil || ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() ||
@@ -141,6 +153,13 @@ func publicIP(ip net.IP) bool {
 	}
 	if v4 := ip.To4(); v4 != nil && (cgnat.Contains(v4) || v4[0] == 0 || v4[0] >= 240 || (v4[0] == 198 && v4[1]&0xfe == 18) || (v4[0] == 192 && v4[1] == 0 && v4[2] == 0)) {
 		return false // shared, "this network", reserved, benchmarking, IETF protocol assignments
+	}
+	if ip.To4() == nil {
+		for _, n := range nonPublicV6 {
+			if n.Contains(ip) {
+				return false
+			}
+		}
 	}
 	return true
 }
@@ -248,11 +267,15 @@ func (e errRedirect) Error() string { return e.kind + ": " + e.desc }
 func loopbackMatch(registered, got string) bool {
 	a, err1 := url.Parse(registered)
 	b, err2 := url.Parse(got)
-	if err1 != nil || err2 != nil || a.Scheme != "http" || b.Scheme != "http" {
+	if err1 != nil || err2 != nil || a.Scheme != "http" || b.Scheme != "http" || a.User != nil || b.User != nil {
 		return false
 	}
 	lo := func(h string) bool { return h == "127.0.0.1" || h == "localhost" || h == "::1" }
-	return lo(a.Hostname()) && a.Hostname() == b.Hostname() && a.Path == b.Path && a.RawQuery == b.RawQuery
+	if !lo(a.Hostname()) || a.Hostname() != b.Hostname() {
+		return false
+	}
+	// Compare the original bytes, including path escaping and any query, after substituting the port.
+	return strings.Replace(registered, "://"+a.Host, "://"+b.Host, 1) == got
 }
 
 // ourResource accepts this server's MCP endpoint (or its root), scheme and host compared without case.

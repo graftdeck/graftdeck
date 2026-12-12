@@ -9,6 +9,14 @@ import (
 	"time"
 )
 
+func TestX86SimInstallXcodeChecksNameBeforeOpen(t *testing.T) {
+	x := &X86Sim{}
+	err := x.InstallXcode(t.Context(), filepath.Join(t.TempDir(), "other.zip"), &bytes.Buffer{})
+	if err == nil || !strings.Contains(err.Error(), "an Xcode file is named") {
+		t.Fatalf("expected a filename error before filesystem access, got %v", err)
+	}
+}
+
 // Installing Xcode sets up what a source build needs: the SDK from the .xip, then Swift Build and XcodeGen. A build
 // tool that fails is named, and the .xip copy is removed either way.
 func TestX86SimInstallXcodeSetsUpTheBuildTools(t *testing.T) {

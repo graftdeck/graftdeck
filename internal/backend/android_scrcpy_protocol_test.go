@@ -7,8 +7,35 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 	"testing"
 )
+
+func TestAndroidScrcpyTextByteLimits(t *testing.T) {
+	for _, tc := range []struct {
+		kind          string
+		limit, header int
+		encode        func(string) []byte
+	}{
+		{"type", 300, 5, scrcpyText},
+		{"paste", (1 << 18) - 14, 14, scrcpyPaste},
+	} {
+		t.Run(tc.kind, func(t *testing.T) {
+			e := androidInput{Type: tc.kind, Text: strings.Repeat("é", tc.limit/2)}
+			if err := e.validate(); err != nil {
+				t.Fatal(err)
+			}
+			wire := tc.encode(e.Text)
+			if len(wire) != tc.header+tc.limit || binary.BigEndian.Uint32(wire[tc.header-4:]) != uint32(tc.limit) {
+				t.Fatalf("incorrect framing at %d bytes", tc.limit)
+			}
+			e.Text += "x"
+			if e.validate() == nil {
+				t.Fatalf("accepted %d bytes", len(e.Text))
+			}
+		})
+	}
+}
 
 func TestAndroidScrcpyControlEncoding(t *testing.T) {
 	for _, tc := range []struct {

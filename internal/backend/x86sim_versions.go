@@ -74,15 +74,15 @@ func (x *X86Sim) DeleteRuntime(ctx context.Context, build string, dryRun bool, w
 // InstallXcode copies the .xip into the engine's machine (through x86sim's shell, so it also works when x86sim runs in
 // a container or a VM) and builds the dev SDK from it. The copy is removed afterwards.
 func (x *X86Sim) InstallXcode(ctx context.Context, xip string, w io.Writer) error {
+	name := filepath.Base(xip)
+	if !regexp.MustCompile(`^[A-Za-z0-9._-]+\.xip$`).MatchString(name) {
+		return fmt.Errorf("%s: an Xcode file is named like Xcode_27.2.xip", name)
+	}
 	f, err := os.Open(xip)
 	if err != nil {
 		return err
 	}
 	defer f.Close()
-	name := filepath.Base(xip)
-	if !regexp.MustCompile(`^[A-Za-z0-9._-]+\.xip$`).MatchString(name) {
-		return fmt.Errorf("%s: an Xcode file is named like Xcode_27.2.xip", name)
-	}
 	// next to the sessions' workspace, never /tmp: x86sim's own rule (on many hosts /tmp is a small tmpfs)
 	ws, err := x.workspaceDir(ctx)
 	if err != nil {
