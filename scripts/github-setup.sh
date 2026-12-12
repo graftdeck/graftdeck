@@ -131,11 +131,13 @@ EOF
 existing=""
 if [ -z "$DRY_RUN" ]; then
   existing=$(gh api "repos/$REPO/rulesets" --jq '.[] | select(.name == "main") | .id' 2>/dev/null | head -n 1 || true)
+  # an error answer (private repository on a free plan) is not an id
+  [[ $existing =~ ^[0-9]+$ ]] || existing=""
 fi
 if [ -n "$existing" ]; then
-  printf '%s\n' "$ruleset" | call "ruleset main (update)" api --method PUT "repos/$REPO/rulesets/$existing" --input -
+  call "ruleset main (update)" api --method PUT "repos/$REPO/rulesets/$existing" --input - <<<"$ruleset"
 else
-  printf '%s\n' "$ruleset" | call "ruleset main" api --method POST "repos/$REPO/rulesets" --input -
+  call "ruleset main" api --method POST "repos/$REPO/rulesets" --input - <<<"$ruleset"
 fi
 
 cat <<EOF
