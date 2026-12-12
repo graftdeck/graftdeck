@@ -173,18 +173,20 @@ exec ` + original + ` "$@"
 	testOutput := filepath.Join(dir, "app/build/outputs/apk/androidTest/debug/test.apk")
 	instrumentationAPK(t, appOutput, testPackage)
 	instrumentationAPK(t, testOutput, testPkg)
+	// another module's test APK (as architecture-samples' shared-test makes): the app's own module's one is taken
+	instrumentationAPK(t, filepath.Join(dir, "shared-test/build/outputs/apk/androidTest/debug/shared-test.apk"), "com.example.sharedtes")
 	gradle := `#!/bin/sh
 set -eu
 [ "$1" = --no-daemon ]
 printf '%s\n' "$2" >> "$CALLS"
-case "$2" in assembleDebug|assembleAndroidTest) ;; *) exit 9;; esac
+case "$2" in assembleDebug|:app:assembleAndroidTest) ;; *) exit 9;; esac
 `
 	writeAndroidFile(t, filepath.Join(dir, "gradlew"), []byte(gradle), 0700)
 	if _, err := a.Test(ctx, d, req, io.Discard); err != nil {
 		t.Fatal(err)
 	}
 	data, _ := os.ReadFile(calls)
-	const builds = "assembleDebug\nassembleAndroidTest\n"
+	const builds = "assembleDebug\n:app:assembleAndroidTest\n"
 	if string(data) != unfiltered+builds+unfiltered {
 		t.Fatalf("unexpected source run: %s", data)
 	}
@@ -238,5 +240,19 @@ func TestAndroidRejectsInvalidTestOptions(t *testing.T) {
 	if _, err := a.Test(t.Context(), Device{}, TestRequest{Scheme: "Debug", Target: "com.example.Test"}, io.Discard); err == nil ||
 		!strings.Contains(err.Error(), "Leave scheme empty") {
 		t.Errorf("want Android scheme error, got %v", err)
+	}
+}
+
+func TestAppModuleFindsTheGradleModuleOfTheApp(t *testing.T) {
+	for app, want := range map[string]string{
+		"/ws/app/build/outputs/apk/debug/app-debug.apk":             "app",
+		"/ws/feature/login/build/outputs/apk/debug/login-debug.apk": "feature/login",
+		"/ws/build/outputs/apk/debug/root-debug.apk":                "",
+		"/elsewhere/app/build/outputs/apk/debug/app-debug.apk":      "",
+		"/ws/bad name/build/outputs/apk/debug/app.apk":              "",
+	} {
+		if got := appModule("/ws", app); got != want {
+			t.Errorf("appModule(%q) = %q, want %q", app, got, want)
+		}
 	}
 }

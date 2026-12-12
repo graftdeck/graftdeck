@@ -38,7 +38,14 @@ func (a *Android) Test(ctx context.Context, d Device, req TestRequest, log io.Wr
 		if err := a.CheckBuildSource(ctx); err != nil {
 			return TestOutput{}, err
 		}
-		command := a.gradleCommand(req.Workspace, "assembleAndroidTest")
+		// A multi-module project (Google's architecture-samples: app and shared-test) makes a test APK per module: build
+		// and take the one of the module that made the app (13 Dec 2026: "must produce one test APK").
+		module := appModule(req.Workspace, res.App)
+		task := "assembleAndroidTest"
+		if module != "" {
+			task = ":" + strings.ReplaceAll(module, "/", ":") + ":assembleAndroidTest"
+		}
+		command := a.gradleCommand(req.Workspace, task)
 		if err := a.stream(ctx, "Gradle assembleAndroidTest", command, log); err != nil {
 			return TestOutput{}, err
 		}
@@ -52,8 +59,17 @@ func (a *Android) Test(ctx context.Context, d Device, req TestRequest, log io.Wr
 				matches = append(matches, name)
 			}
 		}
+		if module != "" && len(matches) > 1 {
+			mine := matches[:0:0]
+			for _, name := range matches {
+				if strings.HasPrefix(path.Clean(name), module+"/build/outputs/apk/") {
+					mine = append(mine, name)
+				}
+			}
+			matches = mine
+		}
 		if len(matches) != 1 || !safeTestPath(path.Clean(matches[0])) {
-			return TestOutput{}, errors.New("assembleAndroidTest must produce one test APK under build/outputs/apk")
+			return TestOutput{}, fmt.Errorf("assembleAndroidTest must produce one test APK under build/outputs/apk for the app's module; found %d", len(matches))
 		}
 		app, tests = res.App, path.Join(req.Workspace, matches[0])
 	} else {
@@ -255,4 +271,20 @@ func parseInstrumentation(raw string, elapsed time.Duration) (testSuite, error) 
 		return suite, errors.New("instrumentation did not return a complete test run; see the test log")
 	}
 	return suite, nil
+}
+
+var gradleModulePath = regexp.MustCompile(`^[A-Za-z0-9_-]+(/[A-Za-z0-9_-]+)*$`)
+
+// appModule is the Gradle module (its folder, relative to the project) whose build made the app APK, or "" for the root
+// project or a path that does not look like one.
+func appModule(workspace, app string) string {
+	rel, ok := strings.CutPrefix(path.Clean(app), path.Clean(workspace)+"/")
+	if !ok {
+		return ""
+	}
+	module, _, found := strings.Cut(rel, "/build/outputs/apk/")
+	if !found || !gradleModulePath.MatchString(module) {
+		return ""
+	}
+	return module
 }
