@@ -141,6 +141,52 @@ test("the session page updates and clears preparation progress without reconnect
   assert.equal(connected, 1);
 });
 
+test("the device page offers Export to a viewer of a closed session", async () => {
+  const response = {session: {state: "closed", backend: "x86sim", device: "iPhone", reason: "idle"}, can_drive: false, caps: {}};
+  const nodes = Object.fromEntries(["page", "simHead", "simPreparing", "simStage", "simUnmax", "simPane", "aExport"].map(id => ["#" + id, {}]));
+  nodes["#page"].addEventListener = () => {};
+  const toasts = [];
+  const ui = {
+    document: {}, S: {timers: []}, page() {}, onLeave() {}, $: sel => nodes[sel], $$: () => [],
+    esc: x => String(x ?? "").replaceAll("&", "&amp;").replaceAll('"', "&quot;"), ic: String, chip: String, tag: String, ago: String, dt: () => "", can: () => false,
+    conn: assert.ifError, R: () => 1, setInterval: fn => fn, toast: msg => toasts.push(msg),
+    api: async path => { assert.equal(path, "/api/sessions/a%20b%2F1"); return structuredClone(response); },
+  };
+  vm.runInNewContext(script("simulators"), ui);
+  await ui.simOne("a b/1", "info");
+  const head = nodes["#simHead"].innerHTML;
+  assert.match(head, /<a class="btn" id="aExport" href="\/api\/sessions\/a%20b%2F1\/export" download title="[^"]+">download<span class="lbl">Export<\/span><\/a>/);
+  assert.doesNotMatch(head, /id="aStop"|id="aShot"|id="aRun"/, "a viewer of a closed session drives nothing");
+  nodes["#aExport"].onclick();
+  assert.deepEqual(toasts, ["Preparing the export…"]);
+});
+
+test("Settings › Logs exports the lines of the filters it shows", async () => {
+  const nodes = Object.fromEntries(["lq", "ll", "lc", "lf", "lo", "lx"].map(id => ["#" + id, {value: "", dataset: {}}]));
+  nodes["#lf"].checked = true;
+  const calls = [], toasts = [], el = {};
+  const ui = {
+    S: {query: new URLSearchParams("session=s1")}, URLSearchParams, page() {}, $: sel => nodes[sel],
+    esc: String, ic: String, skel: () => "", empty: String, tag: String, tm: String, dur: String,
+    R: () => 1, every: (_, fn) => fn(), toast: msg => toasts.push(msg),
+    api: async path => { calls.push(path); return []; },
+  };
+  vm.runInNewContext(script("settings"), ui);
+  ui.setLogs(el);
+  await flush();
+  assert.match(el.innerHTML, /<a class="btn sm" id="lx" download title="[^"]+">download<span class="lbl">Export<\/span><\/a>/);
+  assert.equal(nodes["#lx"].href, "/api/logs/export?q=&level=&component=&session=s1");
+  Object.assign(nodes["#lq"], {value: "boom"});
+  nodes["#ll"].value = "ERROR";
+  nodes["#lc"].value = "relay";
+  nodes["#lc"].oninput();
+  await flush();
+  assert.equal(nodes["#lx"].href, "/api/logs/export?q=boom&level=ERROR&component=relay&session=s1");
+  assert.equal(calls.at(-1), "/api/logs?q=boom&level=ERROR&component=relay&session=s1&limit=300", "the lines shown use the same filters");
+  nodes["#lx"].onclick();
+  assert.deepEqual(toasts, ["Preparing the export…"]);
+});
+
 test("renewals ignore wall time, wait for live video and survive a failed refresh", async () => {
   const calls = [], frames = [], timers = new Map();
   let receive, now = 100, fail = false;

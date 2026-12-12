@@ -28,6 +28,12 @@ with guidance. Graftdeck is experimental: settings, the panel API and the MCP to
   image's Android release shown in **New device**.
 - **One-command installers** for Windows (WSL2) and Linux that size the pools from memory.
 - **Google's Android Emulator** as an optional engine (tested with fake SDK tools only).
+- **Export a session to share it.** A device's page downloads its activity, build and test logs, test results and
+  Graftdeck's own log lines about it as one zip, with a README that summarises it; tokens, passwords, cookies, keys
+  and e-mail addresses are masked, and screenshots and recordings are only listed. Admins export Graftdeck's log
+  (Settings › Logs, with its filters). Build and test logs say what ran where and how it ended.
+- **New code in the same session.** `session_run` takes an upload, so an agent's changed code builds incrementally
+  on the same device, and `session_log` reads a build or test log.
 
 ### Changed
 

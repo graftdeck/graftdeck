@@ -73,11 +73,17 @@ async function setTeams(el) {
 function setLogs(el) {
   el.innerHTML = `<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px"><input class="input search" id="lq" type="search" placeholder="Search" aria-label="Search the log">
       <select class="input" id="ll" style="width:auto" aria-label="Level"><option value="">Every level</option><option value="ERROR">Errors</option><option value="WARN">Warnings</option><option value="INFO">Info</option><option value="DEBUG">Debug</option></select>
-      <input class="input" id="lc" placeholder="Part, e.g. session, relay" aria-label="Part" style="max-width:200px"><span class="sp"></span><label class="check small"><input type="checkbox" id="lf" checked>Follow</label></div><div id="lo">${skel(5)}</div>`;
+      <input class="input" id="lc" placeholder="Part, e.g. session, relay" aria-label="Part" style="max-width:200px"><span class="sp"></span><label class="check small"><input type="checkbox" id="lf" checked>Follow</label>
+      <a class="btn sm" id="lx" download title="The matching lines in one file to share, secrets masked">${ic("download")}<span class="lbl">Export</span></a></div><div id="lo">${skel(5)}</div>`;
   const lvl = {ERROR: "bad", WARN: "warn"};
+  // the lines shown and the Export file use the same filters
+  const filters = () => ({q: $("#lq").value, level: $("#ll").value, component: $("#lc").value, session: S.query.get("session") || ""});
+  const exportLink = () => { $("#lx").href = "/api/logs/export?" + new URLSearchParams(filters()); };
+  $("#lx").onclick = () => { exportLink(); toast("Preparing the export…"); };
+  exportLink();
   const load = async () => {
     if (!$("#lf").checked && $("#lo").dataset.done) return;
-    const l = await api("/api/logs?" + new URLSearchParams({q: $("#lq").value, level: $("#ll").value, component: $("#lc").value, session: S.query.get("session") || "", limit: 300}));
+    const l = await api("/api/logs?" + new URLSearchParams({...filters(), limit: 300}));
     $("#lo").dataset.done = "1";
     $("#lo").innerHTML = l.length ? `<div class="list">${l.map(e => {
       const rest = Object.assign({}, e); ["ts", "level", "msg", "component", "event", "session_id", "actor", "duration_ms"].forEach(k => delete rest[k]);
@@ -85,7 +91,7 @@ function setLogs(el) {
         <div style="min-width:0;overflow-wrap:anywhere"><b style="font-weight:550">${esc(e.msg || e.event)}</b> <span class="faint small">${esc(lvl[e.level] ? e.component || "" : "")}${e.duration_ms ? " · " + dur(e.duration_ms) : ""}${e.actor ? " · " + esc(e.actor) : ""}</span>
           ${e.session_id ? ` <a class="small" href="#/devices/${esc(encodeURIComponent(e.session_id))}">device</a>` : ""}${Object.keys(rest).length ? `<div class="mono faint" style="font-size:11.5px">${esc(JSON.stringify(rest))}</div>` : ""}</div></div>`; }).join("")}</div>` : `<div class="list">${empty("No matching lines")}</div>`;
   };
-  ["lq", "ll", "lc"].forEach(i => { $("#" + i).oninput = () => { delete $("#lo").dataset.done; load().catch(() => {}); }; });
+  ["lq", "ll", "lc"].forEach(i => { $("#" + i).oninput = () => { delete $("#lo").dataset.done; exportLink(); load().catch(() => {}); }; });
   every(R(), load);
 }
 

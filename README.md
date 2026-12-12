@@ -43,7 +43,7 @@ Graftdeck is a self-hosted layer over x86sim and Android Cuttlefish. Its browser
 | Agents | Use MCP with about 100 device tools from x86sim, subject to role and device capabilities. Read the screen as text on iOS and Android, connect with browser OAuth or an expiring token, and let a teammate take over the live session. |
 | Teams | Manage organizations and roles, invite teammates by link, share watch-only device links, and review session activity and the organization audit log. |
 | Engines | **Engines › Add engine** shows each engine with what it needs and whether it fits this machine, checks the host before saving, switches the Android engine between Cuttlefish and the Emulator, and removes engines. Changes apply after a restart from the panel. |
-| Operations | Install with one command on Windows or Linux. Use `graftdeck update` with a configured release source, `graftdeck update --rollback` to restore the previous binary, and `graftdeck backup` to archive Graftdeck state. |
+| Operations | Install with one command on Windows or Linux. Use `graftdeck update` with a configured release source, `graftdeck update --rollback` to restore the previous binary, and `graftdeck backup` to archive Graftdeck state. **Export** on a device's page downloads its activity, logs and test results as one zip with secrets masked; admins export Graftdeck's log from **Settings › Logs**. |
 
 <table>
   <tr>

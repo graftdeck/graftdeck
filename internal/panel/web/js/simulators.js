@@ -505,6 +505,7 @@ async function simOne(id, tab0) {
         ${d.caps?.saved_states ? `<button class="btn" id="aSaveState">Save state</button>` : ""}
         ${d.caps?.record ? `<button class="btn ${rec ? "danger" : ""}" id="aRec" title="${rec ? "Stop recording" : "Record the screen"}">${ic(rec ? "stop" : "rec")}<span class="lbl">${rec ? "Stop recording" : "Record"}</span></button>` : ""}
         ${d.caps?.live ? `<button class="btn" id="aShare" title="A link to this screen">${ic("share")}<span class="lbl">Share</span></button>` : ""}` : ""}
+        <a class="btn" id="aExport" href="${esc(exportURL(id))}" download title="Activity and logs in one file to share, secrets masked">${ic("download")}<span class="lbl">Export</span></a>
         ${on ? `<button class="btn icon" id="aMax" title="Full screen" aria-label="Full screen">${ic("expand")}</button>` : ""}
         ${drive && ["ready", "lost", "preparing"].includes(s.state) ? `<button class="btn danger" id="aStop">${ic("stop")}<span class="lbl">Stop</span></button>` : ""}</div></div>`;
     if ($("#aRun")) $("#aRun").onclick = () => act(() => api(`/api/sessions/${encodeURIComponent(id)}/run`, {method: "POST", body: {}}), "Running again…");
@@ -523,6 +524,7 @@ async function simOne(id, tab0) {
     if ($("#aShare")) $("#aShare").onclick = async () => { try { const r = await api(`/api/sessions/${encodeURIComponent(id)}/live?role=view`, {method: "POST"});
       openDialog({title: "Share this screen", body: `<p style="margin-bottom:10px">Anyone with this link can watch this simulator until ${esc(tm(r.expires))}. No account needed.</p>${copyable(r.url)}`, footer: `<button class="btn primary" type="button" data-close>Done</button>`});
     } catch (e) { toast(e.message, "bad"); } };
+    if ($("#aExport")) $("#aExport").onclick = () => toast("Preparing the export…");
     if ($("#aMax")) $("#aMax").onclick = () => maximize($("#simWrap"), true);
     if ($("#aStop")) $("#aStop").onclick = async () => { if (await ask("Stop this simulator?", "The device is released. Its activity, logs and files stay in the history.", "Stop")) act(() => api(`/api/sessions/${encodeURIComponent(id)}/down`, {method: "POST"}), "Stopping…"); };
   };
@@ -581,6 +583,8 @@ async function simOne(id, tab0) {
   draw(); pane();
   S.timers.push(setInterval(() => refresh().then(() => conn(null), conn), R()));
 }
+// exportURL downloads one session's activity and logs as a zip (secrets masked on the server): every role that sees it.
+const exportURL = id => `/api/sessions/${encodeURIComponent(id)}/export`;
 // paneEvery polls for the open tab only
 const paneEvery = (ms, fn) => { const safe = () => Promise.resolve(fn()).catch(() => {}); safe(); (S.paneTimers = S.paneTimers || []).push(setInterval(safe, ms)); };
 

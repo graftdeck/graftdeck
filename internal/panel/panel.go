@@ -238,6 +238,7 @@ func (s *Server) Handler() http.Handler {
 	sess(mux, "GET /api/sessions/{id}", false, s.session)
 	sess(mux, "GET /api/sessions/{id}/events", false, s.events)
 	sess(mux, "GET /api/sessions/{id}/timeline", false, s.timeline)
+	sess(mux, "GET /api/sessions/{id}/export", false, s.exportSession)
 	sess(mux, "GET /api/sessions/{id}/files/{kind}/{name}", false, s.file)
 	sess(mux, "POST /api/sessions/{id}/run", true, s.run)
 	sess(mux, "POST /api/sessions/{id}/state", true, s.saveState)
@@ -291,6 +292,7 @@ func (s *Server) Handler() http.Handler {
 	h("PUT /api/config", identity.PermInstance, s.putConfig)
 	h("POST /api/restart", identity.PermInstance, s.restart)
 	h("GET /api/logs", identity.PermInstance, s.graftdeckLog)
+	h("GET /api/logs/export", identity.PermInstance, s.exportLogs)
 	// MCP sign-in (OAuth 2.1): public discovery and token endpoints, the consent page's API for signed-in users
 	h("GET /.well-known/oauth-protected-resource", pub, s.resourceMetadata)
 	h("GET /.well-known/oauth-protected-resource/mcp", pub, s.resourceMetadata)
