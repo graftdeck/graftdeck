@@ -677,8 +677,7 @@ func (x *X86Sim) Toolchain(ctx context.Context) (ToolchainInfo, error) {
 	return ti, nil
 }
 
-// The tools real apps' builds and tests need beyond x86sim's own checks (seen 12 Dec with an app using RevenueCat:
-// its asset catalog has SVG and HEIC images; and every XCTest run needs XCTest's platform files).
+// App builds and tests need host tools and XCTest platform files beyond x86sim's own checks.
 const x86BuildTools = `
 if command -v rsvg-convert >/dev/null; then echo "svg ok"; else echo "svg missing"; fi
 # x86sim's actool decodes HEIC with heif-convert. libheif 1.17 and newer (Ubuntu 24.04) decode HEVC only with the
@@ -689,6 +688,26 @@ if ! command -v heif-convert >/dev/null; then echo "heic missing"
 elif found "$lib"/*/libheif/plugins/libheif-libde265.so "$lib"/libheif/plugins/libheif-libde265.so; then echo "heic ok"
 elif found "$lib"/*/libheif/plugins "$lib"/libheif/plugins; then echo "heic missing"
 else echo "heic ok"; fi
+
+react_native_status=optional
+if command -v npm >/dev/null && command -v ninja >/dev/null && node_version=$(node --version 2>/dev/null); then
+  node_major=${node_version#v}
+  if [ "${node_major%%.*}" -ge 22 ] 2>/dev/null; then react_native_status=ok; fi
+fi
+echo "react-native $react_native_status"
+
+flutter_status=optional
+if { command -v flutter >/dev/null || [ -n "${FLUTTER:-}" ]; } && command -v rsync >/dev/null; then
+  flutter_status=ok
+  # Ubuntu 24.04 ships some LLVM tools under -18 names; x86sim expects unversioned names.
+  for tool in llvm-strip llvm-otool llvm-install-name-tool llvm-ar; do
+    if command -v "$tool" >/dev/null; then continue
+    elif command -v "$tool-18" >/dev/null; then flutter_status=versioned
+    else flutter_status=optional; break; fi
+  done
+fi
+echo "flutter $flutter_status"
+
 x=iPhoneSimulator.platform/Developer/Library/Frameworks/XCTest.framework
 for d in "${X86SIM_XCTEST_PLATFORMS:-}" "$HOME/.local/share/x86sim/sdks" "$HOME/.swiftpm/swift-sdks/darwin.artifactbundle/Developer/Platforms" "$HOME/.config/swiftpm/swift-sdks/darwin.artifactbundle/Developer/Platforms"; do
   [ -n "$d" ] && [ -d "$d/$x" ] && { echo "xctest ok"; exit 0; }
@@ -705,6 +724,7 @@ func (x *X86Sim) buildToolChecks(ctx context.Context) []Check {
 }
 
 func parseBuildTools(out string) []Check {
+	const llvmLinkFix = "Link any -18 LLVM tools to their unversioned names in ~/.local/bin (see docs/INSTALL.md)."
 	var checks []Check
 	for _, line := range strings.Split(out, "\n") {
 		switch strings.TrimSpace(line) {
@@ -718,6 +738,18 @@ func parseBuildTools(out string) []Check {
 		case "heic missing":
 			checks = append(checks, Check{Status: "missing", Name: "HEIC assets", Detail: "libheif has no HEVC decoder: asset catalogs with HEIC images fail to build (\"Unsupported codec\")",
 				Fix: "sudo apt install libheif-examples libheif-plugin-libde265"})
+		case "react-native ok":
+			checks = append(checks, Check{Status: "ok", Name: "React Native and Expo apps", Detail: "Node.js 22 or newer, npm and ninja"})
+		case "react-native optional":
+			checks = append(checks, Check{Status: "optional", Name: "React Native and Expo apps", Detail: "Source builds need Node.js 22 or newer, npm and ninja",
+				Fix: "Put Node.js 22 or newer and its npm on PATH, then run sudo apt install ninja-build."})
+		case "flutter ok":
+			checks = append(checks, Check{Status: "ok", Name: "Flutter apps", Detail: "Flutter SDK, LLVM tools and rsync"})
+		case "flutter versioned":
+			checks = append(checks, Check{Status: "ok", Name: "Flutter apps", Detail: "Flutter SDK, LLVM tools (some with -18 names) and rsync", Fix: llvmLinkFix})
+		case "flutter optional":
+			checks = append(checks, Check{Status: "optional", Name: "Flutter apps", Detail: "Source builds need the Flutter SDK, LLVM tools and rsync",
+				Fix: "Put flutter on PATH or set FLUTTER, then run sudo apt install llvm rsync. " + llvmLinkFix})
 		case "xctest ok":
 			checks = append(checks, Check{Status: "ok", Name: "XCTest", Detail: "XCTest's platform files"})
 		case "xctest missing":

@@ -39,7 +39,8 @@ param(
   [switch]$NoBrowser,
   [switch]$NoPackages,
   [switch]$NoAutostart,
-  [string]$Packages = "binutils git unzip gnupg2 build-essential libcurl4-openssl-dev libedit2 libpython3-dev libsqlite3-0 libxml2-dev libncurses-dev libz3-dev pkg-config tzdata zlib1g-dev libncurses6 libssl-dev liblzma-dev zip poppler-utils libheif-examples libheif-plugin-libde265 librsvg2-bin python3-venv python3-pip libbz2-dev libsqlite3-dev libusb-1.0-0-dev uuid-dev ffmpeg curl bzip2 fuse3 python3 iproute2",
+  # xcbuild needs ninja for React Native and Expo CocoaPods workspaces.
+  [string]$Packages = "binutils git unzip gnupg2 build-essential libcurl4-openssl-dev libedit2 libpython3-dev libsqlite3-0 libxml2-dev libncurses-dev libz3-dev pkg-config tzdata zlib1g-dev libncurses6 libssl-dev liblzma-dev zip poppler-utils libheif-examples libheif-plugin-libde265 librsvg2-bin python3-venv python3-pip libbz2-dev libsqlite3-dev libusb-1.0-0-dev uuid-dev ffmpeg ninja-build curl bzip2 fuse3 python3 iproute2",
   [switch]$DryRun,
   [switch]$Uninstall
 )

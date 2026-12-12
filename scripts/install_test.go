@@ -1272,19 +1272,20 @@ func fakeLinuxHost(t *testing.T) string {
 // x86sim's asset compiler converts SVG assets with rsvg-convert and HEIC assets with heif-convert, whose HEVC decoder
 // Ubuntu 24.04 ships apart (libheif-plugin-libde265). A Windows 11 test PC (12 Dec 2026) had neither, and RevenueCatUI's
 // own Media.xcassets failed: "rsvg-convert exited 127", then "heif-convert exited 1: ... Unsupported codec".
-// install.sh names them when they are missing; install.ps1 installs its own list, which has all of install.sh's.
+// React Native builds also need ninja. install.sh names missing packages and install.ps1 installs them.
 func TestInstallersListTheAssetConverters(t *testing.T) {
 	fakes := fakeLinuxHost(t)
 	fakeCommand(t, fakes, "dpkg-query", "exit 1") // nothing is installed
 	t.Setenv("GRAFTDECK_X86SIM_PACKAGES", "")
 	app := filepath.Join(fakes, "x86sim.AppImage")
 	must(t, os.WriteFile(app, []byte(appImage), 0o700))
-	in := runInstall(t, "--backend", "x86sim", "--x86sim", "yes", "--x86sim-from", app, "--no-check")
+	// A dry run still prints package advice and avoids writing an install log.
+	in := runInstall(t, "--backend", "x86sim", "--x86sim", "yes", "--x86sim-from", app, "--no-check", "--dry-run")
 	line := regexp.MustCompile(`install them with: sudo apt install( [^\n]*)`).FindStringSubmatch(in.out)
 	if in.err != nil || line == nil {
 		t.Fatalf("no apt line for the missing packages: %v\n%s", in.err, in.out)
 	}
-	for _, p := range []string{"librsvg2-bin", "libheif-examples", "libheif-plugin-libde265"} {
+	for _, p := range []string{"librsvg2-bin", "libheif-examples", "libheif-plugin-libde265", "ninja-build"} {
 		if !strings.Contains(line[1]+" ", " "+p+" ") {
 			t.Errorf("install.sh does not name %s:%s", p, line[1])
 		}

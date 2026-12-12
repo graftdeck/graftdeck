@@ -327,6 +327,44 @@ built from source and ran on Windows 11 under WSL2 (12 Dec 2026).
 Ubuntu 26.04 is not usable yet: x86sim 0.12.9 installs Swift's Ubuntu 24.04 toolchain, which needs `libxml2.so.2` and
 Python 3.12 that 26.04 no longer has (reported to x86sim).
 
+### React Native, Expo and Flutter apps
+
+Install these tools on the x86sim engine host, inside Ubuntu under WSL2 on Windows. **Engines › x86sim** shows the
+optional checks for React Native and Expo apps and for Flutter apps.
+
+- **React Native and Expo** need Node.js 22 or newer and `npm` on `PATH`. Use the version your app's `package.json`
+  requires (for example, Node.js 22.11 or newer). x86sim's `xcbuild` uses `ninja` for CocoaPods workspaces, and
+  `x86sim dev setup` installs CocoaPods. Both installers include `ninja-build` in their default packages.
+- **Flutter** needs `flutter` on `PATH` or `FLUTTER` set to the executable, plus `llvm-strip`, `llvm-otool`,
+  `llvm-install-name-tool`, `llvm-ar` and `rsync` on `PATH`. It also needs `llvm-lipo` when the iOS SDK lacks `lipo`.
+  Flutter plugins that ship only a podspec also use CocoaPods. [x86sim's build guide][x86sim-build-apps]
+
+On Ubuntu 24.04, install the packages and link the LLVM tools that ship with `-18` names so x86sim can call them.
+
+```bash
+sudo apt install ninja-build llvm rsync xz-utils
+mkdir -p "$HOME/.local/bin"
+for tool in llvm-otool llvm-install-name-tool llvm-lipo; do
+  ln -s "/usr/bin/$tool-18" "$HOME/.local/bin/$tool"
+done
+```
+
+Download the latest Node.js 22 Linux x64 `.tar.xz` archive and extract it into `~/.local` with
+`tar -xf /path/to/node-archive.tar.xz --strip-components=1 -C "$HOME/.local"` to put `node` and `npm` in `~/.local/bin`.
+[Node.js 22 downloads][node-22-downloads]
+
+Download the stable Flutter SDK for Linux x64 and extract it with `tar -xf /path/to/flutter-archive.tar.xz -C "$HOME/.local"`.
+[Flutter SDK archive][flutter-sdk-archive]
+
+For a Graftdeck systemd user service, check its `PATH` with `systemctl --user cat graftdeck`. If needed, use
+`systemctl --user edit graftdeck` to set `Environment="PATH=..."` under `[Service]`, prepending the absolute paths
+to `~/.local/bin` and `~/.local/flutter/bin` to the existing value. Restart with `systemctl --user restart graftdeck`.
+If you run Graftdeck from a shell, prepend those directories to `PATH` in that shell before starting it.
+
+[x86sim-build-apps]: https://github.com/x86sim/x86sim/blob/main/docs/BUILDING-APPS.md#what-a-project-can-be
+[node-22-downloads]: https://nodejs.org/en/download/archive/v22
+[flutter-sdk-archive]: https://docs.flutter.dev/install/archive
+
 ### iOS ready devices
 
 Set `backend.x86sim.pool.size` to the number of booted iPhones to keep ready (default 0) and restart Graftdeck. Keep

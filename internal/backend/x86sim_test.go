@@ -760,34 +760,40 @@ func TestX86SimUsesAndPrunesOnlyItsProjectsDerivedData(t *testing.T) {
 	}
 }
 
-// The Engines page names the packages a real app's build needs (SVG and HEIC asset catalogs) and whether XCTest's
-// platform files are there, so a missing one shows before a build or a test fails on it.
+// Engines should show build prerequisites before a build fails and keep app-specific tools optional.
 func TestX86SimToolchainChecksBuildTools(t *testing.T) {
+	const reactNative = "React Native and Expo apps"
+	const flutter = "Flutter apps"
 	tools, home, lib := t.TempDir(), t.TempDir(), t.TempDir()
-	check := func() map[string]string {
+	t.Setenv("FLUTTER", "")
+	check := func() map[string]Check {
 		t.Helper()
-		// only the fake tools on PATH: the check needs nothing but the shell's builtins
-		x := NewX86Sim(nil, []string{"env", "PATH=" + tools, "HOME=" + home, "GRAFTDECK_CHECK_LIBDIR=" + lib, "X86SIM_XCTEST_PLATFORMS=", "/bin/sh", "-c"}, t.TempDir(), time.Minute)
-		got := map[string]string{}
+		// Only fake tools on PATH keep the probe independent of the host's tools.
+		x := NewX86Sim(nil, []string{"env", "PATH=" + tools, "HOME=" + home, "GRAFTDECK_CHECK_LIBDIR=" + lib, "X86SIM_XCTEST_PLATFORMS=", "/bin/sh", "-c"}, home, time.Minute)
+		got := map[string]Check{}
 		for _, c := range x.buildToolChecks(t.Context()) {
-			got[c.Name] = c.Status
-			if c.Status == "missing" && c.Fix == "" {
-				t.Errorf("%s is missing without a fix", c.Name)
+			got[c.Name] = c
+			if (c.Status == "missing" || c.Status == "optional") && (c.Fix == "" || strings.ContainsAny(c.Fix, "\r\n")) {
+				t.Errorf("%s (%s) needs a one-line fix, got %q", c.Name, c.Status, c.Fix)
 			}
 		}
 		return got
 	}
-	if got := check(); got["SVG assets"] != "missing" || got["HEIC assets"] != "missing" || got["XCTest"] != "missing" {
+	if got := check(); got["SVG assets"].Status != "missing" || got["HEIC assets"].Status != "missing" || got["XCTest"].Status != "missing" ||
+		got[reactNative].Status != "optional" || got[flutter].Status != "optional" {
 		t.Fatalf("nothing installed: %v", got)
 	}
-	for _, tool := range []string{"rsvg-convert", "heif-convert"} {
-		writeAndroidFile(t, filepath.Join(tools, tool), []byte("#!/bin/sh\n"), 0o755)
+	addTool := func(name, body string) {
+		t.Helper()
+		writeAndroidFile(t, filepath.Join(tools, name), []byte("#!/bin/sh\n"+body+"\n"), 0o755)
 	}
+	addTool("rsvg-convert", "")
+	addTool("heif-convert", "")
 	// libheif with plugins but without the HEVC decoder (Ubuntu 24.04's default) cannot decode HEIC
 	if err := os.MkdirAll(filepath.Join(lib, "x86_64-linux-gnu/libheif/plugins"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if got := check(); got["SVG assets"] != "ok" || got["HEIC assets"] != "missing" {
+	if got := check(); got["SVG assets"].Status != "ok" || got["HEIC assets"].Status != "missing" {
 		t.Fatalf("libheif without libde265: %v", got)
 	}
 	writeAndroidFile(t, filepath.Join(lib, "x86_64-linux-gnu/libheif/plugins/libheif-libde265.so"), nil, 0o644)
@@ -795,8 +801,64 @@ func TestX86SimToolchainChecksBuildTools(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(home, ".swiftpm/swift-sdks/darwin.artifactbundle/Developer/Platforms/iPhoneSimulator.platform/Developer/Library/Frameworks/XCTest.framework"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if got := check(); got["SVG assets"] != "ok" || got["HEIC assets"] != "ok" || got["XCTest"] != "ok" {
-		t.Fatalf("everything installed: %v", got)
+	if got := check(); got["SVG assets"].Status != "ok" || got["HEIC assets"].Status != "ok" || got["XCTest"].Status != "ok" {
+		t.Fatalf("asset and XCTest tools installed: %v", got)
+	}
+
+	addTool("node", "echo v22.0.0")
+	addTool("npm", "")
+	if got := check()[reactNative]; got.Status != "optional" || !strings.Contains(got.Fix, "ninja-build") {
+		t.Fatalf("ninja missing: %+v", got)
+	}
+	addTool("ninja", "")
+	for _, tc := range []struct{ version, want string }{
+		{"v21.9.0", "optional"}, {"v22.0.0", "ok"}, {"v24.1.0", "ok"},
+	} {
+		addTool("node", "echo "+tc.version)
+		if got := check()[reactNative]; got.Status != tc.want {
+			t.Errorf("Node.js %s with npm and ninja: got %+v, want %s", tc.version, got, tc.want)
+		}
+	}
+	if err := os.Remove(filepath.Join(tools, "npm")); err != nil {
+		t.Fatal(err)
+	}
+	if got := check()[reactNative]; got.Status != "optional" {
+		t.Errorf("npm missing: %+v", got)
+	}
+
+	addTool("llvm-strip", "")
+	addTool("llvm-ar", "")
+	addTool("llvm-otool-18", "")
+	addTool("llvm-install-name-tool-18", "")
+	addTool("rsync", "")
+	if got := check()[flutter]; got.Status != "optional" || !strings.Contains(got.Fix, "FLUTTER") {
+		t.Fatalf("Flutter SDK missing: %+v", got)
+	}
+	flutterPath := filepath.Join(home, "flutter sdk/bin/flutter")
+	writeAndroidFile(t, flutterPath, []byte("#!/bin/sh\n"), 0o755)
+	t.Setenv("FLUTTER", flutterPath)
+	if got := check()[flutter]; got.Status != "ok" || !strings.Contains(got.Fix, "unversioned names") {
+		t.Fatalf("FLUTTER with Ubuntu's LLVM tools: %+v", got)
+	}
+	t.Setenv("FLUTTER", "")
+	addTool("flutter", "")
+	addTool("llvm-otool", "")
+	addTool("llvm-install-name-tool", "")
+	if got := check()[flutter]; got.Status != "ok" || got.Fix != "" {
+		t.Errorf("Flutter on PATH with unversioned tools: %+v", got)
+	}
+	if err := os.Remove(filepath.Join(tools, "llvm-strip")); err != nil {
+		t.Fatal(err)
+	}
+	if got := check()[flutter]; got.Status != "optional" {
+		t.Errorf("llvm-strip missing: %+v", got)
+	}
+	addTool("llvm-strip-18", "")
+	if err := os.Remove(filepath.Join(tools, "rsync")); err != nil {
+		t.Fatal(err)
+	}
+	if got := check()[flutter]; got.Status != "optional" {
+		t.Errorf("rsync missing: %+v", got)
 	}
 }
 
