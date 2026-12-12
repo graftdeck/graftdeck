@@ -15,6 +15,7 @@
 #   - labels: the type, area and community labels the workflows and templates use
 #   - a ruleset on main: pull requests with one approving review (code owners), the CI and PR title checks green,
 #     resolved conversations, linear history, no force pushes or deletion. Repository admins may bypass it.
+#   - a ruleset on v* tags: only repository admins create, move or delete release tags; immutable releases
 # Some of these GitHub offers free only to public repositories; while the repository is private those steps warn and
 # the script goes on. Run it again after making the repository public. Uploading the social preview image
 # (docs/brand/graftdeck-social.png) and the organization picture has no API: the script prints where to do it.
@@ -128,17 +129,36 @@ ruleset=$(cat <<'EOF'
 }
 EOF
 )
-existing=""
-if [ -z "$DRY_RUN" ]; then
-  existing=$(gh api "repos/$REPO/rulesets" --jq '.[] | select(.name == "main") | .id' 2>/dev/null | head -n 1 || true)
-  # an error answer (private repository on a free plan) is not an id
-  [[ $existing =~ ^[0-9]+$ ]] || existing=""
-fi
-if [ -n "$existing" ]; then
-  call "ruleset main (update)" api --method PUT "repos/$REPO/rulesets/$existing" --input - <<<"$ruleset"
-else
-  call "ruleset main" api --method POST "repos/$REPO/rulesets" --input - <<<"$ruleset"
-fi
+upsert_ruleset() { # upsert_ruleset NAME JSON
+  local id=""
+  if [ -z "$DRY_RUN" ]; then
+    id=$(gh api "repos/$REPO/rulesets" --jq ".[] | select(.name == \"$1\") | .id" 2>/dev/null | head -n 1 || true)
+    # an error answer (private repository on a free plan) is not an id
+    [[ $id =~ ^[0-9]+$ ]] || id=""
+  fi
+  if [ -n "$id" ]; then
+    call "ruleset $1 (update)" api --method PUT "repos/$REPO/rulesets/$id" --input - <<<"$2"
+  else
+    call "ruleset $1" api --method POST "repos/$REPO/rulesets" --input - <<<"$2"
+  fi
+}
+upsert_ruleset main "$ruleset"
+
+# Release tags (v*) are created, moved or deleted only by repository admins: a tag push publishes a release.
+upsert_ruleset "release tags" "$(cat <<'EOF'
+{
+  "name": "release tags",
+  "target": "tag",
+  "enforcement": "active",
+  "conditions": {"ref_name": {"include": ["refs/tags/v*"], "exclude": []}},
+  "bypass_actors": [{"actor_id": 5, "actor_type": "RepositoryRole", "bypass_mode": "always"}],
+  "rules": [{"type": "creation"}, {"type": "update"}, {"type": "deletion"}]
+}
+EOF
+)"
+
+# A published release's files and tag cannot be changed afterwards.
+call "immutable releases" api --method PUT "repos/$REPO/immutable-releases"
 
 cat <<EOF
 

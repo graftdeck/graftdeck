@@ -68,7 +68,7 @@ installation defaults and remembers the last successful platform, engine and mod
 
 ### A device session
 ```
-←  WUW TV                          ● running      [Run again] [Screenshot] [Record] [Share] [Stop]
+←  HelloWorld                      ● running      [Run again] [Screenshot] [Record] [Share] [Stop]
    iPhone 17 Pro · You · 9 min ago
 ┌──────────────────────────────┬──────────────────────────────────────────┐
 │                              │  Activity | Logs | Apps | Files | Info   │
