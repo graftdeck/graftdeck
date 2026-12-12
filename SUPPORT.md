@@ -9,3 +9,5 @@
 
 Graftdeck is maintained by volunteers; there is no paid support. The [documentation](README.md#documentation) covers
 installation, engines, agents and the panel API.
+
+<!-- temporary line from a test pull request that checks the CI comment; never merged -->
