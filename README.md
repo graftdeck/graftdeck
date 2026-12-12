@@ -110,7 +110,7 @@ Installer options:
   `.sha256`), or `--repo OWNER/NAME [--version latest|vX.Y.Z]` (GitHub releases).
 - **x86sim:** `--x86sim auto|yes|no` (`auto` installs it when this host's engine is x86sim and no x86sim is found).
   Source options: `--x86sim-repo OWNER/NAME` (default `x86sim/x86sim`, GitHub releases),
-  `--x86sim-version latest|vX.Y.Z` (default: the tested release, now v0.12.9), `--x86sim-url BASE` (a mirror folder holding `SHA256SUMS` and the
+  `--x86sim-version latest|vX.Y.Z` (default: the tested release, now v0.13.0), `--x86sim-url BASE` (a mirror folder holding `SHA256SUMS` and the
   AppImage), `--x86sim-from FILE` (a local AppImage), and `--x86sim-dir DIR` (default
   `~/.local/share/graftdeck/x86sim`).
 - **Windows:** `install.ps1 -Xcode PATH -IOS latest -Android ask -Distro Graftdeck` sets the Xcode archive, iOS
