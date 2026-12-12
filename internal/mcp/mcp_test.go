@@ -95,7 +95,11 @@ func toolText(t *testing.T, r map[string]any) (string, bool) {
 func toolNames(t *testing.T, s *Server, c *Caller) map[string]map[string]any {
 	r := call(t, s, c, "tools/list", map[string]any{})
 	out := map[string]map[string]any{}
-	for _, x := range r["result"].(map[string]any)["tools"].([]any) {
+	list := r["result"].(map[string]any)["tools"]
+	if list == nil {
+		return out
+	}
+	for _, x := range list.([]any) {
 		m := x.(map[string]any)
 		out[m["name"].(string)] = m
 	}

@@ -551,14 +551,18 @@ func Register(s *Server, d Deps) {
 			if err != nil {
 				return nil, err
 			}
-			if Str(a, "action") == "start" {
+			switch action := Str(a, "action"); action {
+			case "start":
 				return nil, m.RecordStart(ctx, who(c), id, clamp(Int(a, "max_secs", 300), 1, 300))
+			case "stop":
+				p, err := m.RecordStop(ctx, who(c), id)
+				if err != nil {
+					return nil, err
+				}
+				return []Content{Text("saved: " + p)}, nil
+			default:
+				return nil, fmt.Errorf("unknown recording action %q (start, stop)", action)
 			}
-			p, err := m.RecordStop(ctx, who(c), id)
-			if err != nil {
-				return nil, err
-			}
-			return []Content{Text("saved: " + p)}, nil
 		}})
 
 	s.Add(Tool{Name: "session_close", Destructive: true, Description: "Close a session: its simulator is released and the session archived (its timeline, logs and media stay readable).",
@@ -634,10 +638,14 @@ func Register(s *Server, d Deps) {
 			if !ok {
 				return nil, fmt.Errorf("%s cannot start or stop devices", b.Name())
 			}
-			if Str(a, "action") == "start" {
+			switch action := Str(a, "action"); action {
+			case "start":
 				return nil, dc.StartDevice(ctx, Str(a, "device"))
+			case "stop":
+				return nil, dc.StopDevice(ctx, Str(a, "device"))
+			default:
+				return nil, fmt.Errorf("unknown device power action %q (start, stop)", action)
 			}
-			return nil, dc.StopDevice(ctx, Str(a, "device"))
 		}})
 
 	s.Add(Tool{Name: "hosted_screen", Admin: true, ReadOnly: true, Description: "The screen of the system a backend hosts (xnulinux: its macOS), as a picture. The pointer's image is not in it. The picture is renewed about once a second: after hosted_input, wait a second before looking.",
@@ -730,7 +738,10 @@ func Register(s *Server, d Deps) {
 	s.Add(Tool{Name: "config_set", Admin: true, Destructive: true, Description: "Replace Graftdeck's configuration file with text (JSON, // comment lines allowed). It is validated first and the old file kept as .bak; it takes effect after restart. dry_run only validates.",
 		Schema: Object(map[string]any{"text": P("string", "the whole file"), "dry_run": P("boolean", "only check it")}, "text"),
 		Run: func(ctx context.Context, c Caller, a map[string]any) ([]Content, error) {
-			text := Str(a, "text")
+			text, err := Need(a, "text")
+			if err != nil {
+				return nil, err
+			}
 			if Bool(a, "dry_run") {
 				if _, err := config.Parse([]byte(text)); err != nil {
 					return nil, err

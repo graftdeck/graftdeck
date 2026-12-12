@@ -20,4 +20,8 @@ request. [docs/RELEASING.md](docs/RELEASING.md) explains how this file is used.
 - One-command installers for Windows (WSL2) and Linux that size the pools from memory.
 - Google's Android Emulator as an optional engine (tested with fake SDK tools only).
 
+### Fixed
+
+- MCP rejects invalid recording and power actions and config updates without text before changing the device or configuration.
+
 [Unreleased]: https://github.com/graftdeck/graftdeck/commits/main
