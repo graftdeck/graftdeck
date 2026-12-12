@@ -13,6 +13,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"graftdeck/internal/logx"
 )
 
 type unitSink struct {
@@ -216,5 +218,47 @@ func TestAndroidLiveStreamSendsPicturesAndEndsOnRevoke(t *testing.T) {
 	case <-ended:
 	case <-time.After(8 * time.Second):
 		t.Fatal("the stream went on after its link was revoked")
+	}
+}
+
+// Every end of a live stream is logged with its pictures and reason, so a stream that ends without a picture can be
+// explained afterwards.
+func TestAndroidLiveStreamEndIsLogged(t *testing.T) {
+	logs := t.TempDir()
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(logx.Init(logs, "info", "json"))
+	t.Cleanup(func() { _ = logx.Init("", "info", "text") })
+	a, root := androidFixture(t)
+	d := startFakeAndroid(t, a, "logged", "")
+	writeAndroidFile(t, filepath.Join(root, "stream.h264"), joined(sps, pps, idr, slice), 0o600)
+	link, err := a.LiveLink(t.Context(), d, "session-share", time.Hour, false)
+	must(err)
+	srv := httptest.NewServer(NewAndroid(a.cfg, a.state, false, 4096).LiveRelay(nil))
+	defer srv.Close()
+	u, _ := url.Parse(link.Path)
+	u.Path += "stream"
+	r, err := http.Get(srv.URL + u.String())
+	must(err)
+	_, _ = io.Copy(io.Discard, r.Body)
+	r.Body.Close()
+	var line string
+	for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		b, _ := os.ReadFile(filepath.Join(logs, "graftdeck.jsonl"))
+		for _, l := range strings.Split(string(b), "\n") {
+			if strings.Contains(l, `"event":"android.stream"`) {
+				line = l
+			}
+		}
+		if line != "" {
+			break
+		}
+	}
+	if !strings.Contains(line, `"pictures":2`) || !strings.Contains(line, `"reason":"screenrecord ended"`) {
+		t.Fatalf("stream end log = %q", line)
 	}
 }

@@ -326,12 +326,22 @@ func (a *Android) liveRelay(ancestors []string, writeTimeout time.Duration) http
 		if err := writer.flush(); err != nil {
 			return
 		}
-		// after the header an error can only end the stream; the viewer opens the next one. It is logged: right after
-		// a device booted, its first streams ended without a picture (12 Dec 2026) and the reason was not kept.
-		if err := a.screenStream(ctx, d, writer, func() { _ = writer.flush() }); err != nil && ctx.Err() == nil {
-			logx.For("android").Warn("live stream ended with an error", "event", "android.stream", "device", d.ID,
-				"err", err.Error())
+		// after the header an error can only end the stream; the viewer opens the next one. Every end is logged:
+		// right after a device booted, its first streams ended without a picture and without an error (12 Dec 2026),
+		// and the reason was not kept.
+		began := time.Now()
+		pictures, err := a.screenStream(ctx, d, writer, func() { _ = writer.flush() })
+		reason, level := "", logx.For("android").Info
+		switch {
+		case err != nil && ctx.Err() == nil:
+			reason, level = err.Error(), logx.For("android").Warn
+		case ctx.Err() != nil:
+			reason = "closed by the viewer or the link: " + ctx.Err().Error()
+		default:
+			reason = "screenrecord ended"
 		}
+		level("live stream ended", "event", "android.stream", "device", d.ID, "pictures", pictures,
+			"seconds", int(time.Since(began).Seconds()), "reason", reason)
 	}))
 	inputs := androidLiveSlots{active: make(map[string]int), limit: androidInputsPerDevice}
 	mux.HandleFunc("POST "+androidRelayPath+"input", a.withLiveGrant(true, func(w http.ResponseWriter, r *http.Request, d Device, _ androidLiveGrant) {

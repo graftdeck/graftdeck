@@ -61,11 +61,11 @@ func parseWMSize(out string) (int, int, error) {
 
 // screenStream writes the device's screen until ctx ends or screenrecord stops (after androidStreamSeconds), as
 // access units: each a 4-byte big-endian length and the Annex B bytes of one picture with the parameter sets before
-// it. flush is called after each unit.
-func (a *Android) screenStream(ctx context.Context, d Device, w io.Writer, flush func()) error {
+// it. flush is called after each unit. It answers how many pictures went out.
+func (a *Android) screenStream(ctx context.Context, d Device, w io.Writer, flush func()) (int, error) {
 	t, err := a.transport(ctx, d)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	f := newAnnexBFramer(w, flush, a.cfg.MaxFrameBytes, androidStreamIdle)
 	defer f.Close()
@@ -74,7 +74,9 @@ func (a *Android) screenStream(ctx context.Context, d Device, w io.Writer, flush
 	if ferr := f.Close(); err == nil {
 		err = ferr
 	}
-	return err
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.units, err
 }
 
 // annexBFramer cuts an H.264 Annex B byte stream into access units. A unit is sent when the next start code comes,
@@ -89,6 +91,7 @@ type annexBFramer struct {
 	pending []byte // parameter sets and other NAL units waiting for their picture
 	gen     uint64
 	timer   *time.Timer
+	units   int // pictures sent
 	err     error
 	closed  bool
 }
@@ -211,6 +214,7 @@ func (f *annexBFramer) nal(b []byte) error {
 		}
 	}
 	f.pending = f.pending[:0]
+	f.units++
 	f.flush()
 	return nil
 }
