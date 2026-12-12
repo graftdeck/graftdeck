@@ -952,3 +952,27 @@ func TestX86SimPoolIsMadeAgainWhenTheEngineLostIt(t *testing.T) {
 		t.Fatalf("pool not back: %+v, %v", p, err)
 	}
 }
+
+// A member whose device folder is gone is listed by x86sim under its folder id with phase "missing" (seen on the
+// Windows test PC after a failed save). The pool stays readable, the member is never handed out.
+func TestX86SimPoolReadsAMissingMemberListedByItsID(t *testing.T) {
+	f := fakeX86SimPool(t)
+	ctx := t.Context()
+	if state, diagnostic, _ := f.refillPool(ctx); state != "refill completed" || diagnostic != "" {
+		t.Fatalf("up: %s %s", state, diagnostic)
+	}
+	missing := strings.Replace(freeProbePool, `"phone":"gdprobe-1"`, `"phone":"device-a64-gdprobe-1"`, 1)
+	missing = strings.Replace(missing, `"ready":true,"hung":false,"phase":"running"`, `"ready":false,"hung":false,"phase":"missing"`, 1)
+	missing = strings.Replace(missing, `"free":1,`, `"free":0,`, 1)
+	if missing == freeProbePool {
+		t.Fatal("fixture did not change; update the replacement strings")
+	}
+	f.write(t, "status", missing)
+	p, err := f.PoolStatus(ctx)
+	if err != nil || p.Ready != 0 {
+		t.Fatalf("status with a missing member: %+v, %v", p, err)
+	}
+	if d, err := f.Create(WithLeaseSession(ctx, "s-miss"), "s-miss", Target{Device: "iPhone 17 Pro", Runtime: "27.2"}); err != nil || d.ID == "gdprobe-1" {
+		t.Fatalf("a missing member was handed out: %+v, %v", d, err)
+	}
+}

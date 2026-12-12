@@ -213,7 +213,15 @@ func (x *X86Sim) readPool(ctx context.Context) (x86simPoolStatus, error) {
 		return s, errors.New("x86sim returned an invalid pool template")
 	}
 	seen := make(map[string]bool, len(s.Members))
-	for _, m := range s.Members {
+	for i, m := range s.Members {
+		// A member whose device folder is gone (its name file too) is listed by its folder id ("device-a64-<pool>-1",
+		// phase "missing"): seen on the Windows test PC after a failed save, and it made the whole pool unreadable.
+		// Name it from its id; it is never free, so it is never handed out, and `pool up` can repair it.
+		if strings.HasPrefix(m.Phone, "device-a64-") && m.Phone == m.ID && m.Phase == "missing" {
+			s.Members[i].Phone = strings.TrimPrefix(m.Phone, "device-a64-")
+			s.Members[i].Ready = false
+			m = s.Members[i]
+		}
 		if phone, ok := x.pooledPhone(m.Phone); !ok || phone != m.Phone || m.ID != "device-a64-"+phone || seen[phone] {
 			return s, errors.New("x86sim returned an invalid pool member")
 		}
