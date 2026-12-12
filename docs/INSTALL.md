@@ -278,7 +278,10 @@ The android engine runs AOSP's Cuttlefish virtual device with KVM on the same ho
 1. **System parts, once, as root:** `sudo bash scripts/install-android.sh "$USER"` (the Windows installer does this
    itself). It adds Google's apt repository for Cuttlefish with its key trusted for that repository only, installs
    `cuttlefish-base`, `cuttlefish-user` and `adb`, and adds you to `kvm`, `cvdnetwork` and `render`. Log in again
-   afterwards (WSL: `wsl --shutdown`) so your session and Graftdeck's service get the groups.
+   afterwards (WSL: `wsl --shutdown`) so your session and Graftdeck's service get the groups. The repository key must
+   have the pinned fingerprint `35BAA0B33E9EB396F59CA838C0BA5CE6DC6315A3` (Google's Artifact Registry signer); for a
+   mirror, `GRAFTDECK_CUTTLEFISH_APT` and `GRAFTDECK_CUTTLEFISH_KEY` set the addresses, and a different key needs its
+   fingerprints in `GRAFTDECK_CUTTLEFISH_KEY_FPR`.
 2. **Enable the engine:** `install.sh --android`, or add `"android"` to `backend.enabled` in the panel's Settings.
 3. **Fetch the image** (from Google's ci.android.com; when it downloads, Google states that using the Android Virtual
    Device means agreeing to the [Google Terms of Service](https://policies.google.com/terms)): **Engines › android › Android image › Fetch or update**, or `graftdeck android-image fetch` (about 3 GB; the
