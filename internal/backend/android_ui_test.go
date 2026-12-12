@@ -230,3 +230,20 @@ func TestAndroidOpenURLQuotesAndRedacts(t *testing.T) {
 		t.Fatalf("activity manager failure did not return a safe error: %v", err)
 	}
 }
+
+// Agents tap Android elements the way they tap iOS ones, {target: "@e3"}; the snapshot prints "e3". Both forms work
+// (the first real agent run sent target "@e…" and got "needs integer pixel coordinates").
+func TestAndroidTapAcceptsTheIOSTargetForm(t *testing.T) {
+	a, _ := androidUIFixture(t)
+	phone := startFakeAndroid(t, a, "phone", "")
+	for _, form := range []func(string) map[string]any{
+		func(r string) map[string]any { return map[string]any{"target": "@" + r} },
+		func(r string) map[string]any { return map[string]any{"target": r} },
+		func(r string) map[string]any { return map[string]any{"ref": "@" + r} },
+	} {
+		ref := strings.Fields(androidSnapshotText(t, a, phone))[0]
+		if _, err := a.CallDeviceTool(t.Context(), phone, "tap", form(ref)); err != nil {
+			t.Fatalf("tap %v: %v", form(ref), err)
+		}
+	}
+}

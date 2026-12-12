@@ -93,7 +93,7 @@ func (a *Android) input(ctx context.Context, d Device, event androidInput) error
 func (*Android) DeviceTools(context.Context) ([]ToolDef, error) {
 	return []ToolDef{
 		{Name: "snapshot", Description: "Read the Android screen as text with element references. Take a snapshot, tap a ref, then take a new snapshot to see the result.", InputSchema: json.RawMessage(`{"type":"object","properties":{}}`)},
-		{Name: "tap", Description: "Touch an Android element by ref from the latest snapshot, or touch pixel coordinates x and y. Take another snapshot after tapping.", InputSchema: json.RawMessage(`{"type":"object","properties":{"ref":{"type":"string"},"x":{"type":"integer"},"y":{"type":"integer"}},"oneOf":[{"required":["ref"],"not":{"anyOf":[{"required":["x"]},{"required":["y"]}]}},{"required":["x","y"],"not":{"required":["ref"]}}]}`)},
+		{Name: "tap", Description: "Touch an Android element by ref from the latest snapshot, or touch pixel coordinates x and y. Take another snapshot after tapping.", InputSchema: json.RawMessage(`{"type":"object","properties":{"ref":{"type":"string"},"target":{"type":"string","description":"the same as ref, @e3 or e3"},"x":{"type":"integer"},"y":{"type":"integer"}},"oneOf":[{"required":["ref"],"not":{"anyOf":[{"required":["x"]},{"required":["y"]}]}},{"required":["target"],"not":{"anyOf":[{"required":["x"]},{"required":["y"]}]}},{"required":["x","y"],"not":{"anyOf":[{"required":["ref"]},{"required":["target"]}]}}]}`)},
 		{Name: "swipe", Description: "Swipe the Android screen from x1,y1 to x2,y2 in duration_ms.", InputSchema: json.RawMessage(`{"type":"object","properties":{"x1":{"type":"integer"},"y1":{"type":"integer"},"x2":{"type":"integer"},"y2":{"type":"integer"},"duration_ms":{"type":"integer"}},"required":["x1","y1","x2","y2"]}`)},
 		{Name: "key", Description: "Send an Android key such as Home, Back or Enter, or an Android keycode as a string.", InputSchema: json.RawMessage(`{"type":"object","properties":{"key":{"type":"string"}},"required":["key"]}`)},
 		{Name: "type", Description: "Type printable ASCII text into the focused Android field.", InputSchema: json.RawMessage(`{"type":"object","properties":{"text":{"type":"string"}},"required":["text"]}`)},
@@ -131,6 +131,14 @@ func (a *Android) CallDeviceTool(ctx context.Context, d Device, name string, arg
 		return nil, err
 	}
 	e.Type = name
+	// Agents tap an element as on iOS, {target: "@e3"} (x86sim's form, what Graftdeck's device_tap passes on): the
+	// first real agent run failed here with "needs integer pixel coordinates" (Codex CLI, 12 Dec 2026).
+	if target, ok := args["target"].(string); name == "tap" && ok {
+		if _, hasRef := args["ref"]; !hasRef {
+			args["ref"] = target
+		}
+		delete(args, "target")
+	}
 	if ref, exists := args["ref"]; name == "tap" && exists {
 		if _, hasX := args["x"]; hasX {
 			return nil, errAndroidTapArguments

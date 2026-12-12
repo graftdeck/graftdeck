@@ -43,6 +43,7 @@ func (a *Android) uiTimeout(ctx context.Context) (context.Context, context.Cance
 
 func (a *Android) lookupUIRef(id string, value any) (androidUITap, error) {
 	ref, _ := value.(string)
+	ref = strings.TrimPrefix(ref, "@") // "@e3" as agents write it on iOS, "e3" as the snapshot prints it
 	a.uiMu.Lock()
 	defer a.uiMu.Unlock()
 	if tap, ok := a.uiRefs[id][ref]; ok {

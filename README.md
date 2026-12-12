@@ -41,8 +41,14 @@ its live screen. Every build, tap, log line and actor is recorded.
 - **Simple to operate.** One installer sets up Graftdeck and x86sim. Maintenance uses `graftdeck update` (with
   checksum and rollback) and `graftdeck backup`.
 - **iOS and Android side by side.** Engines plug in behind one backend interface: an Android phone or tablet
-  (Cuttlefish) opens from the same New simulator dialog, takes an `.apk`, and has the same live screen, logs and
-  MCP tools as an iPhone.
+  (Cuttlefish, or Google's Android Emulator that you install yourself) opens from the same New simulator dialog,
+  takes an `.apk`, and has the same live screen, logs and MCP tools as an iPhone, including the screen as text
+  (`device_snapshot`) and taps by element reference.
+- **Ready devices.** Engines keep devices booted (`backend.x86sim.pool`, `backend.android.pool`, off by default), so a
+  session starts in about a second. Measured on a Ryzen 9 5900X under WSL2 (12 Dec 2026), session open to ready
+  through MCP by an agent (Codex CLI): Android 0.27 s from a ready spare (39–46 s cold), iPhone 0.54 s from x86sim's
+  pool (110 s cold). A
+  device is never handed to another organization without a full reset (Android: a new device; iOS: `erase`).
 - **No Apple software included.** Graftdeck ships nothing from Apple and asks for no Apple account. Android images
   are AOSP builds that Cuttlefish downloads from ci.android.com.
 
@@ -418,7 +424,10 @@ Releases: `REPO=OWNER/graftdeck scripts/release.sh VERSION` builds every OS/CPU 
 - **Android builds from source** need an Android SDK on the engine host whose licences you accepted yourself
   (`sdkmanager --licenses`); Graftdeck never accepts them.
 - **xnulinux** and **x86sim on arm64 through FEX-Emu** are experimental as described under [Engines](#engines).
-- **Warm simulators**: x86sim's pools (devices kept booted so a session starts in seconds) are not used yet.
+- **The iOS screen under WSL2 is drawn on the CPU**: x86sim needs Vulkan 1.3, and the only GPU path in WSL2 (Mesa's
+  Dozen on Direct3D 12) offers 1.2 (measured on an RTX 4070, 12 Dec 2026). About 24 frames/s while paging on a
+  Ryzen 9 5900X; Linux on the hardware itself (with a GPU) is faster.
+- **The Android Emulator engine** has not been run with a real SDK yet (its tests use fake tools).
 - **Sign-in with OpenID Connect** (Google, Microsoft, Keycloak) and two-factor codes are not there yet.
 
 ## Apple's software and terms
