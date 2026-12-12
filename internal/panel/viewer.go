@@ -1,8 +1,8 @@
 package panel
 
 import (
-	"graftdeck/internal/backend"
-	"graftdeck/internal/relay"
+	"github.com/graftdeck/graftdeck/internal/backend"
+	"github.com/graftdeck/graftdeck/internal/relay"
 )
 
 // SetDeviceViewer tells the panel where the relay serves the device viewer ("" = nowhere: a session's live screen

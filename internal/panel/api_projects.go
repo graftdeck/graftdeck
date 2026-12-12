@@ -11,9 +11,9 @@ import (
 	"strings"
 	"time"
 
-	"graftdeck/internal/config"
-	"graftdeck/internal/identity"
-	"graftdeck/internal/projects"
+	"github.com/graftdeck/graftdeck/internal/config"
+	"github.com/graftdeck/graftdeck/internal/identity"
+	"github.com/graftdeck/graftdeck/internal/projects"
 )
 
 // Uploads: a browser or an agent sends a file in chunks (resumable, like tus): POST /api/uploads {name, size} gives

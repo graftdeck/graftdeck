@@ -7,8 +7,8 @@ import (
 	"net/http"
 	"strings"
 
-	"graftdeck/internal/backend"
-	"graftdeck/internal/identity"
+	"github.com/graftdeck/graftdeck/internal/backend"
+	"github.com/graftdeck/graftdeck/internal/identity"
 )
 
 func (s *Server) savedStates(w http.ResponseWriter, r *http.Request) {

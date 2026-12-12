@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"graftdeck/internal/store"
+	"github.com/graftdeck/graftdeck/internal/store"
 )
 
 // Put each run's output in a fresh directory. A build or engine log can name any

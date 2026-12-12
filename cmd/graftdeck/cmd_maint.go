@@ -21,7 +21,7 @@ import (
 	"strings"
 	"time"
 
-	"graftdeck/internal/config"
+	"github.com/graftdeck/graftdeck/internal/config"
 )
 
 // ---------- update ----------

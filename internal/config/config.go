@@ -18,8 +18,8 @@ import (
 	"strings"
 	"time"
 
-	"graftdeck/internal/logx"
-	"graftdeck/internal/relay"
+	"github.com/graftdeck/graftdeck/internal/logx"
+	"github.com/graftdeck/graftdeck/internal/relay"
 )
 
 // Component pins one piece of the toolchain image: its version, where it comes from and its checksum.

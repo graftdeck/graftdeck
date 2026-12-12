@@ -12,10 +12,10 @@ import (
 	"testing"
 	"time"
 
-	"graftdeck/internal/backend"
-	"graftdeck/internal/config"
-	"graftdeck/internal/identity"
-	"graftdeck/internal/projects"
+	"github.com/graftdeck/graftdeck/internal/backend"
+	"github.com/graftdeck/graftdeck/internal/config"
+	"github.com/graftdeck/graftdeck/internal/identity"
+	"github.com/graftdeck/graftdeck/internal/projects"
 )
 
 func TestAndroidMCPUploaderSessionAndInput(t *testing.T) {

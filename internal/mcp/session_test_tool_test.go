@@ -7,10 +7,10 @@ import (
 	"io"
 	"testing"
 
-	"graftdeck/internal/backend"
-	"graftdeck/internal/identity"
-	"graftdeck/internal/session"
-	"graftdeck/internal/store"
+	"github.com/graftdeck/graftdeck/internal/backend"
+	"github.com/graftdeck/graftdeck/internal/identity"
+	"github.com/graftdeck/graftdeck/internal/session"
+	"github.com/graftdeck/graftdeck/internal/store"
 )
 
 type testToolBackend struct{ fake }

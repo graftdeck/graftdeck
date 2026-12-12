@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"graftdeck/internal/logx"
+	"github.com/graftdeck/graftdeck/internal/logx"
 )
 
 // Cuttlefish and Android command lines are kept here. Shell prefixes take one

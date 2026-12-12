@@ -16,9 +16,9 @@ import (
 	"sync"
 	"time"
 
-	"graftdeck/internal/audit"
-	"graftdeck/internal/config"
-	"graftdeck/internal/identity"
+	"github.com/graftdeck/graftdeck/internal/audit"
+	"github.com/graftdeck/graftdeck/internal/config"
+	"github.com/graftdeck/graftdeck/internal/identity"
 )
 
 // Who may call what. Every API route is registered through s.handle with the permission it needs; a route that acts

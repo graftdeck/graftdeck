@@ -11,10 +11,10 @@ import (
 	"testing"
 	"time"
 
-	"graftdeck/internal/backend"
-	"graftdeck/internal/identity"
-	"graftdeck/internal/session"
-	"graftdeck/internal/store"
+	"github.com/graftdeck/graftdeck/internal/backend"
+	"github.com/graftdeck/graftdeck/internal/identity"
+	"github.com/graftdeck/graftdeck/internal/session"
+	"github.com/graftdeck/graftdeck/internal/store"
 )
 
 // fake is a backend with device tools (like x86sim's MCP): it records the device each call went to.

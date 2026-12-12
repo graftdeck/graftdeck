@@ -29,7 +29,7 @@ import (
 	"sync"
 	"time"
 
-	"graftdeck/internal/config"
+	"github.com/graftdeck/graftdeck/internal/config"
 )
 
 // Limits bound what one upload may be and become.

@@ -12,9 +12,9 @@ import (
 	"strings"
 	"testing"
 
-	"graftdeck/internal/backend"
-	"graftdeck/internal/config"
-	"graftdeck/internal/store"
+	"github.com/graftdeck/graftdeck/internal/backend"
+	"github.com/graftdeck/graftdeck/internal/config"
+	"github.com/graftdeck/graftdeck/internal/store"
 )
 
 func commandOutput(t *testing.T, cfg config.Config, run func(config.Config, []string) error, args ...string) string {

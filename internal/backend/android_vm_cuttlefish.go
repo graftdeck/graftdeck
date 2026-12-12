@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"graftdeck/internal/config"
+	"github.com/graftdeck/graftdeck/internal/config"
 )
 
 type cuttlefishVM struct{ a *Android }

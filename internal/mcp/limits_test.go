@@ -6,7 +6,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"graftdeck/internal/identity"
+	"github.com/graftdeck/graftdeck/internal/identity"
 )
 
 // The installation's log and every engine's devices span all organizations: a team admin's agent does not get them.

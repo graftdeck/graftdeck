@@ -16,9 +16,9 @@ import (
 	"testing/synctest"
 	"time"
 
-	"graftdeck/internal/backend"
-	"graftdeck/internal/identity"
-	"graftdeck/internal/store"
+	"github.com/graftdeck/graftdeck/internal/backend"
+	"github.com/graftdeck/graftdeck/internal/identity"
+	"github.com/graftdeck/graftdeck/internal/store"
 )
 
 func TestInitializeBoundsClientInfo(t *testing.T) {

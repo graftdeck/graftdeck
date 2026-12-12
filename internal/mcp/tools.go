@@ -15,17 +15,17 @@ import (
 	"sync"
 	"time"
 
-	"graftdeck/internal/audit"
-	"graftdeck/internal/backend"
-	"graftdeck/internal/config"
-	"graftdeck/internal/hoststat"
-	"graftdeck/internal/identity"
-	"graftdeck/internal/logx"
-	"graftdeck/internal/projects"
-	"graftdeck/internal/relay"
-	"graftdeck/internal/session"
-	"graftdeck/internal/store"
-	"graftdeck/internal/xcodes"
+	"github.com/graftdeck/graftdeck/internal/audit"
+	"github.com/graftdeck/graftdeck/internal/backend"
+	"github.com/graftdeck/graftdeck/internal/config"
+	"github.com/graftdeck/graftdeck/internal/hoststat"
+	"github.com/graftdeck/graftdeck/internal/identity"
+	"github.com/graftdeck/graftdeck/internal/logx"
+	"github.com/graftdeck/graftdeck/internal/projects"
+	"github.com/graftdeck/graftdeck/internal/relay"
+	"github.com/graftdeck/graftdeck/internal/session"
+	"github.com/graftdeck/graftdeck/internal/store"
+	"github.com/graftdeck/graftdeck/internal/xcodes"
 )
 
 // Deps is what the tools act on. Everything comes from the running Graftdeck (serve) or the CLI's config.

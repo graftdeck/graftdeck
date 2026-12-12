@@ -5,7 +5,7 @@ package backend
 import (
 	"os/exec"
 
-	"graftdeck/internal/store"
+	"github.com/graftdeck/graftdeck/internal/store"
 )
 
 func lockX86SimPoolDevice(path string, _ bool) (func(), error) {

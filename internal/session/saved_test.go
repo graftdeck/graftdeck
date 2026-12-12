@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"graftdeck/internal/backend"
-	"graftdeck/internal/store"
+	"github.com/graftdeck/graftdeck/internal/backend"
+	"github.com/graftdeck/graftdeck/internal/store"
 )
 
 type savingBackend struct {

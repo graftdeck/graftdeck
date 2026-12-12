@@ -17,7 +17,7 @@ import (
 	"testing"
 	"time"
 
-	"graftdeck/internal/config"
+	"github.com/graftdeck/graftdeck/internal/config"
 )
 
 const testPackage = "com.example.graftdeck"

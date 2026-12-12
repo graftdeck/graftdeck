@@ -17,8 +17,8 @@ import (
 	"sync"
 	"time"
 
-	"graftdeck/internal/config"
-	"graftdeck/internal/logx"
+	"github.com/graftdeck/graftdeck/internal/config"
+	"github.com/graftdeck/graftdeck/internal/logx"
 )
 
 // X86Sim drives x86sim (Apple's iOS simulator on x86-64 Linux) through its CLI. Command is the argv prefix that runs

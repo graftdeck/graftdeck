@@ -11,7 +11,7 @@ import (
 	"strings"
 	"sync"
 
-	"graftdeck/internal/store"
+	"github.com/graftdeck/graftdeck/internal/store"
 )
 
 // PoolMemory is the installer's planning estimate for warm devices on one host, in MiB.

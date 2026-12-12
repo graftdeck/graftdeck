@@ -4,9 +4,9 @@ import (
 	"context"
 	"fmt"
 
-	"graftdeck/internal/backend"
-	"graftdeck/internal/projects"
-	"graftdeck/internal/store"
+	"github.com/graftdeck/graftdeck/internal/backend"
+	"github.com/graftdeck/graftdeck/internal/projects"
+	"github.com/graftdeck/graftdeck/internal/store"
 )
 
 const statSavedState = "saved_state"

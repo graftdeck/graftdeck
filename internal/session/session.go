@@ -24,11 +24,11 @@ import (
 	"sync"
 	"time"
 
-	"graftdeck/internal/backend"
-	"graftdeck/internal/config"
-	"graftdeck/internal/logx"
-	"graftdeck/internal/projects"
-	"graftdeck/internal/store"
+	"github.com/graftdeck/graftdeck/internal/backend"
+	"github.com/graftdeck/graftdeck/internal/config"
+	"github.com/graftdeck/graftdeck/internal/logx"
+	"github.com/graftdeck/graftdeck/internal/projects"
+	"github.com/graftdeck/graftdeck/internal/store"
 )
 
 // Timeouts bounds each step; zero means no deadline for that step.

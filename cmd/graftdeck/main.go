@@ -13,10 +13,10 @@ import (
 	"text/tabwriter"
 	"time"
 
-	"graftdeck/internal/backend"
-	"graftdeck/internal/config"
-	"graftdeck/internal/logx"
-	"graftdeck/internal/xcodes"
+	"github.com/graftdeck/graftdeck/internal/backend"
+	"github.com/graftdeck/graftdeck/internal/config"
+	"github.com/graftdeck/graftdeck/internal/logx"
+	"github.com/graftdeck/graftdeck/internal/xcodes"
 )
 
 var version = "0.2.0-dev" // set with -ldflags "-X main.version=..."

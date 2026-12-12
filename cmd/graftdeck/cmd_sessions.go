@@ -15,11 +15,11 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"graftdeck/internal/backend"
-	"graftdeck/internal/config"
-	"graftdeck/internal/panel"
-	"graftdeck/internal/relay"
-	"graftdeck/internal/store"
+	"github.com/graftdeck/graftdeck/internal/backend"
+	"github.com/graftdeck/graftdeck/internal/config"
+	"github.com/graftdeck/graftdeck/internal/panel"
+	"github.com/graftdeck/graftdeck/internal/relay"
+	"github.com/graftdeck/graftdeck/internal/store"
 )
 
 // sessionArgs splits "SESSION [flags]" (the id first, as agents write it) and parses the flags.

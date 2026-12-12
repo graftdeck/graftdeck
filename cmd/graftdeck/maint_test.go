@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"graftdeck/internal/config"
+	"github.com/graftdeck/graftdeck/internal/config"
 )
 
 func TestBackupRoundTripLeavesOutDownloads(t *testing.T) {

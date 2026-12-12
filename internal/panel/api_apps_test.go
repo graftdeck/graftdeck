@@ -15,10 +15,10 @@ import (
 	"testing"
 	"time"
 
-	"graftdeck/internal/backend"
-	"graftdeck/internal/identity"
-	"graftdeck/internal/projects"
-	"graftdeck/internal/store"
+	"github.com/graftdeck/graftdeck/internal/backend"
+	"github.com/graftdeck/graftdeck/internal/identity"
+	"github.com/graftdeck/graftdeck/internal/projects"
+	"github.com/graftdeck/graftdeck/internal/store"
 )
 
 type gitRetryEngine struct {

@@ -20,7 +20,7 @@ import (
 	"sync"
 	"time"
 
-	"graftdeck/internal/logx"
+	"github.com/graftdeck/graftdeck/internal/logx"
 )
 
 // Option changes what New builds.

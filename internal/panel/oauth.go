@@ -18,7 +18,7 @@ import (
 	"syscall"
 	"time"
 
-	"graftdeck/internal/identity"
+	"github.com/graftdeck/graftdeck/internal/identity"
 )
 
 // MCP sign-in through the browser (MCP authorization, protocol revision 2026-07-28): Graftdeck is both the protected

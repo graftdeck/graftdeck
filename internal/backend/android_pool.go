@@ -15,8 +15,8 @@ import (
 	"strings"
 	"time"
 
-	"graftdeck/internal/config"
-	"graftdeck/internal/logx"
+	"github.com/graftdeck/graftdeck/internal/config"
+	"github.com/graftdeck/graftdeck/internal/logx"
 )
 
 type androidSpare struct {

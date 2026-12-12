@@ -6,7 +6,7 @@ import (
 	"net/url"
 	"strings"
 
-	"graftdeck/internal/relay"
+	"github.com/graftdeck/graftdeck/internal/relay"
 )
 
 var loopbackHosts = []string{"localhost", "127.0.0.1", "::1"}

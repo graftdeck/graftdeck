@@ -14,7 +14,7 @@ import (
 	"strings"
 	"time"
 
-	"graftdeck/internal/projects"
+	"github.com/graftdeck/graftdeck/internal/projects"
 )
 
 func (a *Android) transport(ctx context.Context, d Device) (string, error) {

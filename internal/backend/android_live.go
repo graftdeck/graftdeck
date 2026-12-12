@@ -19,8 +19,8 @@ import (
 	"sync"
 	"time"
 
-	"graftdeck/internal/config"
-	"graftdeck/internal/relay"
+	"github.com/graftdeck/graftdeck/internal/config"
+	"github.com/graftdeck/graftdeck/internal/relay"
 )
 
 //go:embed android_viewer/*

@@ -16,10 +16,10 @@ import (
 	"sync/atomic"
 	"time"
 
-	"graftdeck/internal/config"
-	"graftdeck/internal/logx"
-	"graftdeck/internal/projects"
-	"graftdeck/internal/store"
+	"github.com/graftdeck/graftdeck/internal/config"
+	"github.com/graftdeck/graftdeck/internal/logx"
+	"github.com/graftdeck/graftdeck/internal/projects"
+	"github.com/graftdeck/graftdeck/internal/store"
 )
 
 type Android struct {

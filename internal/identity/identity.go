@@ -22,8 +22,8 @@ import (
 	"sync"
 	"time"
 
-	"graftdeck/internal/config"
-	"graftdeck/internal/logx"
+	"github.com/graftdeck/graftdeck/internal/config"
+	"github.com/graftdeck/graftdeck/internal/logx"
 )
 
 // Role is a member's role in an organization. Higher roles include everything lower ones may do.

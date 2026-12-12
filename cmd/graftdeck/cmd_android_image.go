@@ -8,8 +8,8 @@ import (
 	"slices"
 	"syscall"
 
-	"graftdeck/internal/backend"
-	"graftdeck/internal/config"
+	"github.com/graftdeck/graftdeck/internal/backend"
+	"github.com/graftdeck/graftdeck/internal/config"
 )
 
 func cmdAndroidImage(cfg config.Config, args []string) error {

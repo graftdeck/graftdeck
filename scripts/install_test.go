@@ -20,7 +20,7 @@ import (
 	"testing"
 	"time"
 
-	"graftdeck/internal/config"
+	"github.com/graftdeck/graftdeck/internal/config"
 )
 
 const appImage = "#!/bin/sh\necho x86sim test build\n"

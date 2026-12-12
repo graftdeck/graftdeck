@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"graftdeck/internal/logx"
+	"github.com/graftdeck/graftdeck/internal/logx"
 )
 
 type Engine struct {

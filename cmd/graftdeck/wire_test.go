@@ -1,12 +1,12 @@
 package main
 
 import (
-	"graftdeck/internal/backend"
+	"github.com/graftdeck/graftdeck/internal/backend"
 	"path/filepath"
 	"testing"
 	"time"
 
-	"graftdeck/internal/config"
+	"github.com/graftdeck/graftdeck/internal/config"
 )
 
 // The x86sim backend gets its pool settings when it is built: without them backend.x86sim.pool did nothing (the

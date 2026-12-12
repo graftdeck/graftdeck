@@ -8,7 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"graftdeck/internal/logx"
+	"github.com/graftdeck/graftdeck/internal/logx"
 	"math"
 	"os"
 	"os/exec"
@@ -21,8 +21,8 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"graftdeck/internal/config"
-	"graftdeck/internal/store"
+	"github.com/graftdeck/graftdeck/internal/config"
+	"github.com/graftdeck/graftdeck/internal/store"
 )
 
 var (

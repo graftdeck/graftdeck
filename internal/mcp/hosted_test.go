@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"graftdeck/internal/backend"
-	"graftdeck/internal/identity"
+	"github.com/graftdeck/graftdeck/internal/backend"
+	"github.com/graftdeck/graftdeck/internal/identity"
 )
 
 // hostedFake is a backend that hosts a system: it keeps the input it was given and serves a fixed picture.

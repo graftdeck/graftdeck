@@ -14,11 +14,11 @@ import (
 	"testing"
 	"time"
 
-	"graftdeck/internal/backend"
-	"graftdeck/internal/identity"
-	"graftdeck/internal/logx"
-	"graftdeck/internal/session"
-	"graftdeck/internal/store"
+	"github.com/graftdeck/graftdeck/internal/backend"
+	"github.com/graftdeck/graftdeck/internal/identity"
+	"github.com/graftdeck/graftdeck/internal/logx"
+	"github.com/graftdeck/graftdeck/internal/session"
+	"github.com/graftdeck/graftdeck/internal/store"
 )
 
 // engine is the fake backend with what x86sim has beyond devices and apps.

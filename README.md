@@ -4,6 +4,10 @@
 
 **iOS and Android devices for teams and AI agents. No Mac required.**
 
+[![CI](https://github.com/graftdeck/graftdeck/actions/workflows/ci.yml/badge.svg)](https://github.com/graftdeck/graftdeck/actions/workflows/ci.yml)
+[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+![Go 1.27](https://img.shields.io/badge/go-1.27-00ADD8.svg)
+
 [Quick start](#quick-start) · [Connect your agent](#connect-your-agent) · [Engines](#engines-and-requirements) · [Documentation](#documentation)
 
 </div>
@@ -24,10 +28,11 @@ Graftdeck is a self-hosted layer over x86sim and Android Cuttlefish. Its browser
 
 | Area | What you can do |
 | --- | --- |
-| Devices | Keep booted devices in ready pools, use touch and keyboard input in the live viewer, and save and restore x86sim device states. A state is saved from a session that does not use the pool (`pool=false`). |
+| Devices | Keep booted devices in ready pools, use touch and keyboard input in the live viewer, and save and restore x86sim device states. A state is saved from a session that does not use the pool (`pool=false`). Android devices come in four screen sizes on one AOSP image, and **New device** names the image's release (for example Android 17 with its security patch date). |
 | Develop | Run a source project or install a prebuilt app. x86sim and Android source builds can reuse work across sessions, and **Run again** can skip an unchanged install. Run XCTest or Android instrumentation tests, export JUnit XML, and use the included [GitHub Action](.github/actions/graftdeck-test/action.yml) in CI. |
 | Agents | Use MCP with about 100 device tools from x86sim, subject to role and device capabilities. Read the screen as text on iOS and Android, connect with browser OAuth or an expiring token, and let a teammate take over the live session. |
 | Teams | Manage organizations and roles, invite teammates by link, share watch-only device links, and review session activity and the organization audit log. |
+| Engines | **Engines › Add engine** shows each engine with what it needs and whether it fits this machine, checks the host before saving, switches the Android engine between Cuttlefish and the Emulator, and removes engines. Changes apply after a restart from the panel. |
 | Operations | Install with one command on Windows or Linux. Use `graftdeck update` with a configured release source, `graftdeck update --rollback` to restore the previous binary, and `graftdeck backup` to archive Graftdeck state. |
 
 ## Quick start
@@ -150,6 +155,7 @@ Bring your own Xcode and review the terms that apply to your host. The operator 
 
 - **Pre-release.** Install from a checkout. End-to-end Windows validation covered one Windows 11 WSL2 host. On that host, Codex CLI opened sessions, read the screen as text, and tapped elements by reference on both platforms.
 - **Android Emulator.** Automated tests use fake SDK tools. A run with a real SDK is pending.
+- **Engine switch and removal.** Covered by automated tests; a first run on a real host is pending.
 - **Device isolation testing.** Real-host verification that an already-open iOS stream loses access before the next session is pending.
 - **Saved device states.** Verified on the WSL2 host (save 109 s with a 1.5 GB copy; a session from the state 146 s with the app installed). Opening from a state is a cold boot; one earlier save failed for a reason the logs did not yet capture.
 - **Experimental hosts.** xnulinux and x86sim on arm64 through FEX are experimental.

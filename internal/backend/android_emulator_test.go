@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"graftdeck/internal/config"
+	"github.com/graftdeck/graftdeck/internal/config"
 )
 
 func androidEmulatorFixture(t *testing.T) (*Android, string) {

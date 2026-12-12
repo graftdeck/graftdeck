@@ -18,11 +18,11 @@ import (
 	"sync"
 	"time"
 
-	"graftdeck/internal/backend"
-	"graftdeck/internal/config"
-	"graftdeck/internal/projects"
-	"graftdeck/internal/session"
-	"graftdeck/internal/store"
+	"github.com/graftdeck/graftdeck/internal/backend"
+	"github.com/graftdeck/graftdeck/internal/config"
+	"github.com/graftdeck/graftdeck/internal/projects"
+	"github.com/graftdeck/graftdeck/internal/session"
+	"github.com/graftdeck/graftdeck/internal/store"
 )
 
 // caps says which features a backend has, so the page shows only what works there and says why for the rest.

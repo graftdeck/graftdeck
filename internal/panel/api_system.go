@@ -15,12 +15,12 @@ import (
 	"sync"
 	"time"
 
-	"graftdeck/internal/backend"
-	"graftdeck/internal/config"
-	"graftdeck/internal/identity"
-	"graftdeck/internal/logx"
-	"graftdeck/internal/store"
-	"graftdeck/internal/xcodes"
+	"github.com/graftdeck/graftdeck/internal/backend"
+	"github.com/graftdeck/graftdeck/internal/config"
+	"github.com/graftdeck/graftdeck/internal/identity"
+	"github.com/graftdeck/graftdeck/internal/logx"
+	"github.com/graftdeck/graftdeck/internal/store"
+	"github.com/graftdeck/graftdeck/internal/xcodes"
 )
 
 // cache keeps the last answer of a slow backend query (health, toolchain) and refreshes it in the background, so a

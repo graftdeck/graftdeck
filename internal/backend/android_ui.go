@@ -17,7 +17,7 @@ import (
 	"strings"
 	"sync/atomic"
 
-	"graftdeck/internal/config"
+	"github.com/graftdeck/graftdeck/internal/config"
 )
 
 type androidUITap struct{ x, y int }

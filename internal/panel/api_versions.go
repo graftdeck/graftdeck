@@ -13,9 +13,9 @@ import (
 	"strings"
 	"time"
 
-	"graftdeck/internal/backend"
-	"graftdeck/internal/projects"
-	"graftdeck/internal/xcodes"
+	"github.com/graftdeck/graftdeck/internal/backend"
+	"github.com/graftdeck/graftdeck/internal/projects"
+	"github.com/graftdeck/graftdeck/internal/xcodes"
 )
 
 // Xcode versions and simulator runtimes, managed from the panel by the installation's admins.

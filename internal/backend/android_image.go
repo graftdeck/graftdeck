@@ -8,8 +8,8 @@ import (
 	"strings"
 	"time"
 
-	"graftdeck/internal/config"
-	"graftdeck/internal/logx"
+	"github.com/graftdeck/graftdeck/internal/config"
+	"github.com/graftdeck/graftdeck/internal/logx"
 )
 
 const androidKVMRefresh = "\nPlan a session refresh after you drain active work. Restarting the user manager interrupts Graftdeck, running devices and other services under this account."

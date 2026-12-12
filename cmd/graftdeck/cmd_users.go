@@ -6,7 +6,7 @@ import (
 	"strings"
 	"text/tabwriter"
 
-	"graftdeck/internal/config"
+	"github.com/graftdeck/graftdeck/internal/config"
 )
 
 // cmdUsers manages accounts from the machine Graftdeck runs on: the way back in when nobody can sign in (a forgotten

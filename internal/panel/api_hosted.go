@@ -7,8 +7,8 @@ import (
 	"strconv"
 	"time"
 
-	"graftdeck/internal/backend"
-	"graftdeck/internal/identity"
+	"github.com/graftdeck/graftdeck/internal/backend"
+	"github.com/graftdeck/graftdeck/internal/identity"
 )
 
 // Watching and driving the system an engine hosts (xnulinux's macOS): what it can do, its screen as a JPEG, and

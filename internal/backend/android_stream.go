@@ -12,7 +12,7 @@ import (
 	"sync"
 	"time"
 
-	"graftdeck/internal/logx"
+	"github.com/graftdeck/graftdeck/internal/logx"
 )
 
 // The live screen as H.264 from the device's own encoder (screenrecord): adb screencap takes about 2 s a frame on a

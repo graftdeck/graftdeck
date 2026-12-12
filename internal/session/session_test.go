@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"graftdeck/internal/backend"
-	"graftdeck/internal/store"
+	"github.com/graftdeck/graftdeck/internal/backend"
+	"github.com/graftdeck/graftdeck/internal/store"
 )
 
 // fakeBackend records which lifecycle calls a session made; hooks let a test hold a step open.

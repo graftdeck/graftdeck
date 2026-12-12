@@ -5,9 +5,9 @@ import (
 	"sync"
 	"time"
 
-	"graftdeck/internal/backend"
-	"graftdeck/internal/logx"
-	"graftdeck/internal/store"
+	"github.com/graftdeck/graftdeck/internal/backend"
+	"github.com/graftdeck/graftdeck/internal/logx"
+	"github.com/graftdeck/graftdeck/internal/store"
 )
 
 // Preparing reports image progress that any member can see. A zero total means the engine has not counted parts yet.

@@ -16,7 +16,7 @@ import (
 	"syscall"
 	"time"
 
-	"graftdeck/internal/config"
+	"github.com/graftdeck/graftdeck/internal/config"
 )
 
 type emulatorVM struct{ a *Android }

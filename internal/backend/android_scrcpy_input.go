@@ -10,8 +10,8 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"graftdeck/internal/config"
-	"graftdeck/internal/logx"
+	"github.com/graftdeck/graftdeck/internal/config"
+	"github.com/graftdeck/graftdeck/internal/logx"
 )
 
 var scrcpySwipeID atomic.Uint64

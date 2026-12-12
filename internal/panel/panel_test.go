@@ -20,14 +20,14 @@ import (
 	"testing"
 	"time"
 
-	"graftdeck/internal/audit"
-	"graftdeck/internal/backend"
-	"graftdeck/internal/identity"
-	"graftdeck/internal/logx"
-	"graftdeck/internal/mcp"
-	"graftdeck/internal/projects"
-	"graftdeck/internal/session"
-	"graftdeck/internal/store"
+	"github.com/graftdeck/graftdeck/internal/audit"
+	"github.com/graftdeck/graftdeck/internal/backend"
+	"github.com/graftdeck/graftdeck/internal/identity"
+	"github.com/graftdeck/graftdeck/internal/logx"
+	"github.com/graftdeck/graftdeck/internal/mcp"
+	"github.com/graftdeck/graftdeck/internal/projects"
+	"github.com/graftdeck/graftdeck/internal/session"
+	"github.com/graftdeck/graftdeck/internal/store"
 )
 
 // fake is a backend that answers instantly, so the panel can be tested without a simulator.

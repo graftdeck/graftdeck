@@ -16,7 +16,7 @@ import (
 	"sync"
 	"time"
 
-	"graftdeck/internal/store"
+	"github.com/graftdeck/graftdeck/internal/store"
 )
 
 // X86SimServe is x86sim's own server (`x86sim serve`): the device UI (live screen with touch, keys and buttons), the MCP

@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"graftdeck/internal/store"
+	"github.com/graftdeck/graftdeck/internal/store"
 )
 
 // Step is one stage of opening a simulator and running an app in it, for the screen that shows a person where things

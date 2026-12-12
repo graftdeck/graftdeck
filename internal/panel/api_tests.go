@@ -8,7 +8,7 @@ import (
 	"path"
 	"strconv"
 
-	"graftdeck/internal/session"
+	"github.com/graftdeck/graftdeck/internal/session"
 )
 
 func (s *Server) runTest(w http.ResponseWriter, r *http.Request) {

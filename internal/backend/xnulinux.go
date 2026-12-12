@@ -16,8 +16,8 @@ import (
 	"strings"
 	"time"
 
-	"graftdeck/internal/config"
-	"graftdeck/internal/logx"
+	"github.com/graftdeck/graftdeck/internal/config"
+	"github.com/graftdeck/graftdeck/internal/logx"
 )
 
 // XNULinux drives a hosted macOS (xnulinux) over SSH: real Xcode, real simctl.

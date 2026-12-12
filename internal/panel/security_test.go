@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"graftdeck/internal/identity"
-	"graftdeck/internal/store"
+	"github.com/graftdeck/graftdeck/internal/identity"
+	"github.com/graftdeck/graftdeck/internal/store"
 )
 
 // A session id is one name inside the sessions folder. A member must not make a file of their own pass for a session

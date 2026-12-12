@@ -6,8 +6,8 @@ import (
 	"strings"
 	"time"
 
-	"graftdeck/internal/identity"
-	"graftdeck/internal/projects"
+	"github.com/graftdeck/graftdeck/internal/identity"
+	"github.com/graftdeck/graftdeck/internal/projects"
 )
 
 // The library of what an organization uploaded (docs/UI.md "Apps"): every member who may open sessions sees it and

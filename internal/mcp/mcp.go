@@ -22,9 +22,9 @@ import (
 	"sync"
 	"time"
 
-	"graftdeck/internal/config"
-	"graftdeck/internal/identity"
-	"graftdeck/internal/logx"
+	"github.com/graftdeck/graftdeck/internal/config"
+	"github.com/graftdeck/graftdeck/internal/identity"
+	"github.com/graftdeck/graftdeck/internal/logx"
 )
 
 // ProtocolVersion is the MCP revision this server speaks (it answers the client's when it is one it knows).

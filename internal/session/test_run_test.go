@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"graftdeck/internal/backend"
-	"graftdeck/internal/store"
+	"github.com/graftdeck/graftdeck/internal/backend"
+	"github.com/graftdeck/graftdeck/internal/store"
 )
 
 const x86JUnit = `<?xml version="1.0" encoding="UTF-8"?>

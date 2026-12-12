@@ -6,9 +6,9 @@ import (
 	"testing"
 	"time"
 
-	"graftdeck/internal/backend"
-	"graftdeck/internal/identity"
-	"graftdeck/internal/store"
+	"github.com/graftdeck/graftdeck/internal/backend"
+	"github.com/graftdeck/graftdeck/internal/identity"
+	"github.com/graftdeck/graftdeck/internal/store"
 )
 
 // liveFake is the fake backend with a device UI: its share links look like x86sim's ("/?t=<token>&phone=<device>").

@@ -8,9 +8,9 @@ import (
 	"strconv"
 	"time"
 
-	"graftdeck/internal/identity"
-	"graftdeck/internal/mcp"
-	"graftdeck/internal/store"
+	"github.com/graftdeck/graftdeck/internal/identity"
+	"github.com/graftdeck/graftdeck/internal/mcp"
+	"github.com/graftdeck/graftdeck/internal/store"
 )
 
 // ---------- me ----------

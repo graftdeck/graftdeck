@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"graftdeck/internal/config"
+	"github.com/graftdeck/graftdeck/internal/config"
 )
 
 // Sync copies a project with tar through the backend's shell; when the local tar fails, the error must carry tar's

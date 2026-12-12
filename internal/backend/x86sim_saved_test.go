@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"graftdeck/internal/config"
+	"github.com/graftdeck/graftdeck/internal/config"
 )
 
 func fakeSavedX86Sim(t *testing.T, dir string, cfg config.Config) *X86Sim {
