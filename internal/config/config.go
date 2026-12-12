@@ -201,10 +201,13 @@ type Config struct {
 			// watchdog stops a boot that stalls): opening fails at once with that reason instead of waiting out
 			// boot_wait. "0" turns the check off.
 			BootOffGrace string `json:"boot_off_grace"`
-			// Fidelity of the devices Graftdeck creates: "fast" draws a 3x iPhone at 2x with Reduce Transparency and
-			// Reduce Motion, "high" at its native scale, "auto" picks fast when the engine renders on the CPU only (no
-			// GPU, e.g. WSL2). Measured on a Windows 11 PC under WSL2, 12 Dec 2026: iPhone 17 Pro paging its home
-			// screen at 8.9 frames/s at native scale against 19.9 at 2x (x86sim fps).
+			// Fidelity of the devices Graftdeck creates: "high" (x86sim's own default, native scale), "fast" (a 3x iPhone
+			// drawn at 2x with Reduce Transparency and Reduce Motion), "auto" (fast when the engine renders on the CPU
+			// only). Measured on a Windows 11 PC under WSL2 (CPU rendering), 12 Dec 2026, iPhone 17 Pro paging its home
+			// screen, each after a restart and 90 s of rest, three runs each: high 17.5/25.0/24.2, fast 19.8/23.2/24.7,
+			// high again 19.0/23.2/23.3 frames/s; a frame's copy 2.0-3.6 ms at high, 1.8-2.2 ms at fast. Same frame rate,
+			// less work per frame: fast helps a host with many devices, not one device's smoothness. (A first single
+			// run that showed 8.9 against 19.9 was taken 30 s after a cold boot with the boot's own work still running.)
 			Fidelity string `json:"fidelity"`
 			// ShellBin: x86sim as the shell (above) finds it. Boot and Build run through the shell with their output in a
 			// file, so a process left running (under FEX: a FEXServer holding the caller's pipes, issue #21) cannot keep
@@ -387,7 +390,7 @@ func Default() Config {
 	c.Backend.X86Sim.Workspace = "~/.local/state/graftdeck/sessions"
 	c.Backend.X86Sim.BootWait = "30m"
 	c.Backend.X86Sim.BootOffGrace = "90s"
-	c.Backend.X86Sim.Fidelity = "auto"
+	c.Backend.X86Sim.Fidelity = "high"
 	c.Backend.X86Sim.MCPEventBytes = DefaultMCPEventBytes
 	c.Backend.X86Sim.Pool = X86SimPool{
 		Name: "graftdeck", Reset: "erase", Lease: "15m", RefillEvery: "2m",
