@@ -451,9 +451,10 @@ while time.monotonic() < min(deadline, progress):
         complete = False
         if chunks:
             total, current, stale, missing = map(int, chunks.groups())
-            # x86sim refreshes a few chunks by itself after every simulator stops: up to 1% (at least 15) stale chunks
-            # count as prepared, missing ones never (an idle engine kept 1-6 of 1421 stale; a Windows 11 PC, 12 Dec 2026)
-            complete = total > 0 and missing == 0 and current + stale == total and stale <= max(15, total // 100)
+            # Every chunk there is prepared; stale ones are x86sim refreshing chunks its running phones grew (they work,
+            # and x86sim updates them by itself). With the pool's phones up, x86sim 0.13.2 kept 108-109 of 1730 stale
+            # for good and the wait ran into its deadline although both phones were ready (a Windows 11 PC, 13 Dec 2026).
+            complete = total > 0 and missing == 0 and current + stale == total
         if not complete:
             state = panel(aot_route)
             hub_total = state.get('total')

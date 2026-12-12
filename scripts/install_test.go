@@ -1230,16 +1230,22 @@ func TestAndroidHelperPinsTheRepositoryKey(t *testing.T) {
 	}
 }
 
-// An idle engine whose pre-translation keeps a few chunks stale is ready: x86sim refreshes them by itself after every
-// simulator stops, and on the Windows 11 test PC (12 Dec 2026) 1-6 of 1421 stayed stale until the wait gave up with
-// "Readiness wait made no progress" although both pools were up.
+// An engine whose pre-translation has every chunk is ready although some are stale: x86sim refreshes them by itself
+// (they grow while phones run). On the Windows 11 test PC 1-6 of 1421 stayed stale with 0.12.9 (12 Dec 2026) and
+// 108-109 of 1730 with 0.13.2 and both pool phones up (13 Dec), and the wait ran into its deadline both times.
 func TestInstallerTreatsAFewStaleChunksAsReady(t *testing.T) {
+	for _, counts := range []string{"1421 chunks: 1415 up to date, 6 stale, 0 missing", "1730 chunks: 1621 up to date, 109 stale, 0 missing"} {
+		t.Run(counts, func(t *testing.T) { staleChunksReady(t, counts) })
+	}
+}
+
+func staleChunksReady(t *testing.T, counts string) {
 	dir, cfg := fakeDeviceConfig(t)
 	cfg.Backend.X86Sim.Pool.Size = 1
 	cfg.Backend.Android.Pool.Size = 0
 	cfg.Backend.Android.Scrcpy.Enabled = "off"
 	writeEffectiveConfig(t, cfg)
-	fakeCommand(t, dir, "x86sim", `[ "$*" = 'aot status' ] && echo 'scope hot budget 1616 MB; 1421 chunks: 1415 up to date, 6 stale, 0 missing'`)
+	fakeCommand(t, dir, "x86sim", `[ "$*" = 'aot status' ] && echo 'scope hot budget 1616 MB; `+counts+`'`)
 	fakeCommand(t, dir, "curl", `
 [ "$(cat)" = 'Authorization: Bearer local-test-key' ] || exit 2
 case "$*" in

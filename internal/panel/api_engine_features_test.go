@@ -339,9 +339,11 @@ func TestMemberPreparationProgress(t *testing.T) {
 	g.set(backend.Pretranslation{State: "idle", UpToDate: 1415, Total: 1421, Stale: 6})
 	f.Manager.InvalidatePretranslation("fake")
 	check("", 3)
-	g.set(backend.Pretranslation{State: "idle", UpToDate: 577, Total: 597, Stale: 20})
+	// stale chunks are x86sim refreshing what its running phones grew, also while it updates them: no notice
+	// (x86sim 0.13.2 kept 108-109 of 1730 stale with two pool phones up, Windows 11 test PC, 13 Dec 2026)
+	g.set(backend.Pretranslation{State: "running", ChunksDone: 40, ChunksTotal: 109, UpToDate: 1621, Total: 1730, Stale: 109})
 	f.Manager.InvalidatePretranslation("fake")
-	check(`{"state":"idle","chunks_done":577,"chunks_total":597}`, 4)
+	check("", 4)
 	g.set(backend.Pretranslation{State: "idle", UpToDate: 596, Total: 597, Missing: 1})
 	f.Manager.InvalidatePretranslation("fake")
 	check(`{"state":"idle","chunks_done":596,"chunks_total":597}`, 5)
