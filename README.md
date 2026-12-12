@@ -19,7 +19,7 @@
 
 Graftdeck is a self-hosted layer over x86sim and Android Cuttlefish. Its browser panel and MCP server give teammates and agents a shared way to open devices, build and test apps, and control the same live screen.
 
-<img src="docs/screens/03-simulator.png" alt="Graftdeck showing a live iPhone simulator beside the session activity timeline" width="100%">
+<img src="docs/screens/device-ios.png" alt="Graftdeck showing a live iPhone running the HelloWorld sample beside the session activity timeline" width="100%">
 
 ## Why Graftdeck
 
@@ -39,6 +39,17 @@ Graftdeck is a self-hosted layer over x86sim and Android Cuttlefish. Its browser
 | Teams | Manage organizations and roles, invite teammates by link, share watch-only device links, and review session activity and the organization audit log. |
 | Engines | **Engines › Add engine** shows each engine with what it needs and whether it fits this machine, checks the host before saving, switches the Android engine between Cuttlefish and the Emulator, and removes engines. Changes apply after a restart from the panel. |
 | Operations | Install with one command on Windows or Linux. Use `graftdeck update` with a configured release source, `graftdeck update --rollback` to restore the previous binary, and `graftdeck backup` to archive Graftdeck state. |
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/screens/new-device-android.png" alt="The New device dialog with Android selected, a screen-size model and the image's Android release"></td>
+    <td width="50%"><img src="docs/screens/add-engine.png" alt="Add engine showing each engine as a card with its state and what it needs"></td>
+  </tr>
+  <tr>
+    <td><b>New device</b>: platform, model and version; a ready device opens in seconds.</td>
+    <td><b>Add engine</b>: what each engine needs and whether it fits this machine.</td>
+  </tr>
+</table>
 
 ## Quick start
 
