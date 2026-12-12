@@ -414,6 +414,41 @@ func (s *Server) runtimes(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]any{"supported": true, "catalog": c})
 }
 
+func runtimeHostMemory(ctx context.Context, b backend.Backend) backend.Host {
+	var host backend.Host
+	slow.mu.Lock()
+	if c := slow.vals["toolchain/"+b.Name()]; c != nil && c.Err == "" && time.Since(c.At) <= 15*time.Second {
+		info, _ := c.Val.(backend.ToolchainInfo)
+		host = info.Host
+	}
+	slow.mu.Unlock()
+	if host.FreeMB > 0 || host.MemoryMB > 0 {
+		return host
+	}
+	tc, ok := b.(backend.Toolchain)
+	if !ok {
+		return backend.Host{}
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	result := make(chan backend.Host, 1)
+	// Bound the request even if a remote process holds the toolchain probe's pipes open.
+	go func() {
+		info, err := tc.Toolchain(ctx)
+		if err != nil {
+			result <- backend.Host{}
+			return
+		}
+		result <- info.Host
+	}()
+	select {
+	case host := <-result:
+		return host
+	case <-ctx.Done():
+		return backend.Host{}
+	}
+}
+
 func (s *Server) runtimeAction(w http.ResponseWriter, r *http.Request) {
 	b, ok := s.engine(w, r)
 	if !ok {
@@ -431,8 +466,20 @@ func (s *Server) runtimeAction(w http.ResponseWriter, r *http.Request) {
 	}
 	var title string
 	var fn func(ctx context.Context, out io.Writer) error
+	var memoryUnknown bool
 	switch action {
 	case "fetch":
+		if minGB := s.activeConfig().Backend.X86Sim.RuntimeFetchMinFreeGB; b.Name() == "x86sim" && minGB > 0 {
+			host := runtimeHostMemory(r.Context(), b)
+			freeGB := host.FreeMB / 1024
+			// x86sim reports total and available memory together, so zero available can be a real reading.
+			memoryUnknown = host.FreeMB == 0 && host.MemoryMB == 0
+			if !memoryUnknown && freeGB < float64(minGB) {
+				http.Error(w, fmt.Sprintf("Preparing a runtime needs about %d GB of free memory on the engine (x86sim unpacks it in parallel); "+
+					"%.1f GB are free now. Close devices or set the pools to 0 in Settings and restart Graftdeck, then try again.", minGB, freeGB), http.StatusConflict)
+				return
+			}
+		}
 		title = "Download runtime " + build + " on " + b.Name()
 		fn = func(ctx context.Context, out io.Writer) error { return rm.FetchRuntime(ctx, build, out) }
 	case "check-delete":
@@ -446,7 +493,11 @@ func (s *Server) runtimeAction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	jb := s.jobs.start("runtime."+action, "", title, 12*time.Hour, func(ctx context.Context, jb *job) (any, error) {
-		err := fn(ctx, s.jobs.output(jb))
+		out := s.jobs.output(jb)
+		if memoryUnknown {
+			fmt.Fprintln(out, "Warning: could not read free memory on the x86sim engine. Continuing with the runtime download.")
+		}
+		err := fn(ctx, out)
 		slow.forget("runtimes/" + b.Name())
 		slow.forget("toolchain/")
 		return nil, err

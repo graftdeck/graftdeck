@@ -167,6 +167,25 @@ func TestX86SimFidelitySetting(t *testing.T) {
 	}
 }
 
+func TestX86SimRuntimeFetchMemoryConfig(t *testing.T) {
+	for _, tc := range []struct {
+		file string
+		want int
+	}{
+		{`{}`, 12},
+		{`{"backend":{"x86sim":{"runtime_fetch_min_free_gb":0}}}`, 0},
+		{`{"backend":{"x86sim":{"runtime_fetch_min_free_gb":16}}}`, 16},
+	} {
+		c, err := Parse([]byte(tc.file))
+		if got := c.Backend.X86Sim.RuntimeFetchMinFreeGB; err != nil || got != tc.want {
+			t.Errorf("%s: threshold %d GB, want %d GB (error: %v)", tc.file, got, tc.want, err)
+		}
+	}
+	if _, err := Parse([]byte(`{"backend":{"x86sim":{"runtime_fetch_min_free_gb":-1}}}`)); err == nil || !strings.Contains(err.Error(), "backend.x86sim.runtime_fetch_min_free_gb") {
+		t.Fatalf("negative threshold: %v", err)
+	}
+}
+
 func TestX86SimHomeReadinessConfig(t *testing.T) {
 	c, err := Parse(nil)
 	if err != nil || Dur(c.Backend.X86Sim.HomeReadyTimeout) != 20*time.Second || Dur(c.Backend.X86Sim.HomeReadyPoll) != 500*time.Millisecond {

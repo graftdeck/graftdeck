@@ -305,6 +305,8 @@ type Config struct {
 			// HomeReadyTimeout bounds the wait for labelled app icons after a cold device reaches its home screen.
 			HomeReadyTimeout string `json:"home_ready_timeout"`
 			HomeReadyPoll    string `json:"home_ready_poll"` // time between accessibility snapshots
+			// RuntimeFetchMinFreeGB leaves room for parallel runtime extraction (default 12 GB, 0 disables the check).
+			RuntimeFetchMinFreeGB int `json:"runtime_fetch_min_free_gb"`
 			// Fidelity of the devices Graftdeck creates: "high" (x86sim's own default, native scale), "fast" (a 3x iPhone
 			// drawn at 2x with Reduce Transparency and Reduce Motion), "auto" (fast when the engine renders on the CPU
 			// only). Measured on a Windows 11 PC under WSL2 (CPU rendering), 12 Dec 2026, iPhone 17 Pro paging its home
@@ -508,6 +510,7 @@ func Default() Config {
 	c.Backend.X86Sim.BootOffGrace = "90s"
 	c.Backend.X86Sim.HomeReadyTimeout = DefaultHomeReadyTimeout
 	c.Backend.X86Sim.HomeReadyPoll = DefaultHomeReadyPoll
+	c.Backend.X86Sim.RuntimeFetchMinFreeGB = 12
 	c.Backend.X86Sim.Fidelity = "high"
 	c.Backend.X86Sim.MCPEventBytes = DefaultMCPEventBytes
 	c.Backend.X86Sim.Pool = X86SimPool{
@@ -723,6 +726,9 @@ func (c Config) Validate() error {
 	case "auto", "fast", "high":
 	default:
 		errs = append(errs, fmt.Sprintf("backend.x86sim.fidelity %q: use auto, fast or high", c.Backend.X86Sim.Fidelity))
+	}
+	if c.Backend.X86Sim.RuntimeFetchMinFreeGB < 0 {
+		errs = append(errs, "backend.x86sim.runtime_fetch_min_free_gb must be non-negative")
 	}
 	kindOn := false
 	for _, b := range c.Backend.Enabled {
