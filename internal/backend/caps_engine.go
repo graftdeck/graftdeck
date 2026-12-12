@@ -115,3 +115,25 @@ type ImageFetcher interface {
 	ImageFetchTimeout() time.Duration
 	FetchImage(ctx context.Context, w io.Writer) error
 }
+
+// Pooler is an engine that keeps devices booted and ready, so a session takes one in seconds instead of booting it.
+// Create takes a ready device when one matches the target (and creates one as before when none does); Boot returns
+// at once for a device that is already up; Release gives a pooled device back, reset so that nothing of one session
+// (apps, data, accounts, settings, links) reaches the next, and the engine refills the pool in the background.
+type Pooler interface {
+	// StartPool keeps the configured number of devices ready until ctx ends. Serve runs it once, in the background.
+	StartPool(ctx context.Context)
+	// PoolStatus reports the pool for the panel and for agents.
+	PoolStatus(ctx context.Context) (PoolStatus, error)
+}
+
+// PoolStatus is one engine's pool of ready devices.
+type PoolStatus struct {
+	Size    int    `json:"size"`              // devices the pool keeps (0: no pool)
+	Ready   int    `json:"ready"`             // booted, free, can be taken now
+	Leased  int    `json:"leased"`            // in a session
+	Filling int    `json:"filling"`           // being made, booted or reset
+	Model   string `json:"model,omitempty"`   // the device model the pool keeps
+	Runtime string `json:"runtime,omitempty"` // the OS version or image build
+	Note    string `json:"note,omitempty"`    // why it is short of Size (memory, a failed boot), in one sentence
+}

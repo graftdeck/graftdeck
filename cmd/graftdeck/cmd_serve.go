@@ -84,6 +84,14 @@ func cmdServe(cfg config.Config, _ []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	go srv.Housekeeping(ctx, config.Dur(cfg.Session.IdleTimeout), time.Duration(cfg.Retention.ArchiveDays)*24*time.Hour)
+	// engines that keep devices ready fill their pools in the background (backend.Pooler)
+	for _, n := range m.Names() {
+		if b, _ := m.Backend(n); b != nil {
+			if p, ok := b.(backend.Pooler); ok {
+				go p.StartPool(ctx)
+			}
+		}
+	}
 
 	errc := make(chan error, 2)
 	servers := []*http.Server{{Addr: cfg.Panel.Listen, Handler: srv.Handler(), ReadHeaderTimeout: 10 * time.Second}}
