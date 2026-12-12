@@ -1,7 +1,7 @@
 // Package redact masks secrets in text before it leaves Graftdeck (an export a person shares when something goes
-// wrong): Graftdeck's own tokens and codes, credentials in headers, URLs, forms and JSON, private key blocks, and e-mail
-// addresses (their first letter and domain stay). It is pattern based and errs on the side of masking, while ordinary
-// log text (paths, error messages, session ids, digests, @2x asset names) stays as it was.
+// wrong): Graftdeck's own tokens and codes, credentials in headers, URLs, forms and JSON, private key blocks, e-mail
+// addresses, and the server's home directory. It is pattern based and errs on the side of masking, while ordinary
+// log text (error messages, session ids, digests, @2x asset names) stays as it was.
 package redact
 
 import (
@@ -33,12 +33,16 @@ func Rules() []string {
 		"private key blocks (BEGIN ... PRIVATE KEY)",
 		"user names and passwords inside URLs (scheme://user:password@host), live screen link tokens (?t=)",
 		"GitHub and GitLab tokens, AWS access key ids and JSON Web Tokens",
-		"e-mail addresses: only their first letter and domain stay (o***@example.com)",
+		"e-mail addresses are replaced with [email]",
+		"the server's home directory in paths is replaced with ~",
 	}
 }
 
-// Masker masks secrets. The zero value has no literal secrets; New adds the ones the caller knows exactly.
-type Masker struct{ literals [][]byte }
+// Masker masks secrets. The zero value applies the pattern rules.
+type Masker struct {
+	literals [][]byte
+	home     []byte
+}
 
 // New returns a masker that also masks each literal secret (shorter than 8 bytes: ignored, it would hit ordinary text).
 func New(literals ...string) *Masker {
@@ -49,6 +53,15 @@ func New(literals ...string) *Masker {
 		}
 	}
 	return m
+}
+
+// WithHomeDir adds the server's home directory to the rules. A root or missing home has no user path to mask.
+func (m Masker) WithHomeDir(home string) *Masker {
+	m.home = nil
+	if strings.HasPrefix(home, "/") {
+		m.home = []byte(strings.TrimRight(home, "/"))
+	}
+	return &m
 }
 
 // String masks a piece of text (any number of lines).
@@ -216,7 +229,7 @@ var (
 	plainKV     = kvRule(`"[^"\\\s,:{}\[\]]+"|'[^'\\\s]+'`)
 	plainKVText = kvRule(`"[^"\n]*"|'[^'\n]*'`)
 	prefixed    = regexp.MustCompile(`\b(?:gd[kosirx]_[0-9a-f]{8,}|tmp_[0-9a-f]{48}|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|glpat-[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}|eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})`)
-	email       = regexp.MustCompile(`([A-Za-z0-9._%+-])[A-Za-z0-9._%+-]*@((?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\.)+[A-Za-z]{2,})\b`)
+	email       = regexp.MustCompile(`[A-Za-z0-9._%+-]+@(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\.)+[A-Za-z]{2,}\b`)
 	scale       = regexp.MustCompile(`^\d+(?:\.\d+)?x\.`)
 	keyPress    = regexp.MustCompile(`^(?:[A-Za-z_]+|[0-9]{1,3})$`)
 )
@@ -233,7 +246,10 @@ var fileTLDs = map[string]bool{"png": true, "jpg": true, "jpeg": true, "gif": tr
 
 func (st *stream) mask(b []byte) []byte {
 	out := append([]byte(nil), b...)
-	st.lower = asciiLower(st.lower[:0], b)
+	if len(st.m.home) > 0 {
+		out = maskHome(out, st.m.home)
+	}
+	st.lower = asciiLower(st.lower[:0], out)
 	low := st.lower
 	has := func(s string) bool { return bytes.Contains(low, []byte(s)) }
 	if has("://") && has("@") {
@@ -264,16 +280,36 @@ func (st *stream) mask(b []byte) []byte {
 			out = replacePlainKV(re, out)
 		}
 	}
+	if has("@") {
+		out = email.ReplaceAllFunc(out, maskEmail)
+	}
 	if has("gd") || has("tmp_") || has("gh") || has("glpat-") || has("akia") || has("eyj") {
 		out = prefixed.ReplaceAll(out, []byte(Mask))
 	}
 	for _, l := range st.m.literals {
 		out = bytes.ReplaceAll(out, l, []byte(Mask))
 	}
-	if has("@") {
-		out = email.ReplaceAllFunc(out, maskEmail)
-	}
 	return out
+}
+
+// maskHome treats the home as a whole path prefix, so sibling directories and nested lookalikes stay intact.
+func maskHome(b, home []byte) []byte {
+	out := b[:0]
+	for start := 0; ; {
+		i := bytes.Index(b[start:], home)
+		if i < 0 {
+			return append(out, b[start:]...)
+		}
+		i += start
+		end := i + len(home)
+		if (i == 0 || strings.IndexByte(" \t\r\n\"'`=:([{<,;", b[i-1]) >= 0) &&
+			(end == len(b) || strings.IndexByte("/\r\n\"'`", b[end]) >= 0) {
+			out = append(append(out, b[start:i]...), '~')
+		} else {
+			out = append(out, b[start:end]...)
+		}
+		start = end
+	}
 }
 
 // replaceKV masks group val of each match of re, keeping group head and the closing quote.
@@ -340,9 +376,7 @@ func maskEmail(m []byte) []byte {
 	if scale.Match(domain) || fileTLDs[strings.ToLower(string(tld))] {
 		return m
 	}
-	out := append([]byte(nil), m[0])
-	out = append(out, "***@"...)
-	return append(out, domain...)
+	return []byte("[email]")
 }
 
 func asciiLower(dst, b []byte) []byte {

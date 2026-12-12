@@ -9,17 +9,21 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/graftdeck/graftdeck/internal/backend"
 	"github.com/graftdeck/graftdeck/internal/identity"
 	"github.com/graftdeck/graftdeck/internal/logx"
+	"github.com/graftdeck/graftdeck/internal/session"
 	"github.com/graftdeck/graftdeck/internal/store"
 )
 
@@ -59,6 +63,22 @@ func unzip(t *testing.T, b []byte) (map[string]string, []string) {
 	return files, names
 }
 
+func checkJSONLines(t *testing.T, name, content string) int {
+	t.Helper()
+	sc := bufio.NewScanner(strings.NewReader(content))
+	n := 0
+	for sc.Scan() {
+		n++
+		if !json.Valid(sc.Bytes()) {
+			t.Errorf("%s line %d is not JSON: %s", name, n, sc.Text())
+		}
+	}
+	if err := sc.Err(); err != nil {
+		t.Fatalf("reading %s: %v", name, err)
+	}
+	return n
+}
+
 func put(t *testing.T, path, content string, mod time.Time) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
@@ -94,6 +114,9 @@ const (
 // activity, the logs, test results and Graftdeck's own lines about it; screenshots and recordings only named; every
 // secret masked and ordinary log text kept.
 func TestSessionExportZip(t *testing.T) {
+	const home = "/home/agent"
+	const firstError = "/src/Hello/Hello.swift:3:1: error: cannot find 'Foo' in scope"
+	t.Setenv("HOME", home)
 	e := newEnv(t)
 	viewer := e.member(t, "viewer@example.com", identity.Viewer)
 	sess, err := e.m.Up(context.Background(), store.Actor{Kind: "human", Name: "dev@example.com", Org: e.org, Owner: "user:x"}, "", backend.Target{}, "")
@@ -104,14 +127,15 @@ func TestSessionExportZip(t *testing.T) {
 	at := func(d time.Duration) string { return now.Add(d).Format(time.RFC3339Nano) }
 	appendEvents(t, dir,
 		map[string]any{"ts": at(time.Second), "level": "ERROR", "msg": "build failed", "component": "session", "session_id": id, "actor": "human:dev@example.com",
-			"event": "build.end", "ok": false, "duration_ms": 12300, "err": "build: exit status 65", "first_error": "Hello.swift:3:1: error: cannot find 'Foo' in scope", "log": "build-101010.log"},
+			"event": "build.end", "ok": false, "duration_ms": 12300, "err": "build: exit status 65", "first_error": home + firstError, "log": "build-101010.log"},
 		map[string]any{"ts": at(2 * time.Second), "level": "INFO", "msg": "device tool", "component": "session", "session_id": id, "actor": "agent:claude",
 			"event": "tool.type", "ok": true, "args": `text="Authorization: Bearer ` + secretToken + `"`},
 		map[string]any{"ts": at(3 * time.Second), "level": "ERROR", "msg": "tests finished", "component": "session", "session_id": id, "actor": "agent:claude",
 			"event": "test.end", "run": "test-abc", "ok": false, "passed": 3, "failed": 1, "skipped": 0, "duration_ms": 40000, "err": "1 test failed"})
-	put(t, filepath.Join(dir, "logs", "build-101010.log"), "CompileSwift /Users/dev/src/Hello/Hello.swift\nCopyPNGFile AppIcon60x60@2x.png\n"+
+	put(t, filepath.Join(dir, "logs", "build-101010.log"), "CompileSwift "+home+"/Library/Developer/Hello.swift /home/agent2/src/Hello.swift /src/Hello.swift\n"+
+		"CopyPNGFile AppIcon60x60@2x.png\n"+
 		"export DB_PASSWORD=hunter2\ngit clone https://okan:s3cretpw@github.com/o/r.git\n-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEAu1SU1LfVLPHCozMxH2Mo4lgOEePzNm0t\n"+
-		"-----END RSA PRIVATE KEY-----\nsetup key "+token+"\nHello.swift:3:1: error: cannot find 'Foo' in scope\n** BUILD FAILED **\n", time.Time{})
+		"-----END RSA PRIVATE KEY-----\nsetup key "+token+"\n"+home+firstError+"\n** BUILD FAILED **\n", time.Time{})
 	put(t, filepath.Join(dir, "logs", "crash.bin"), "MDMP\x00\x00binary", time.Time{})
 	put(t, filepath.Join(dir, "terminal", "shell-1.cast"), "{\"version\":2}\n[0.1,\"o\",\"$ curl -H 'Cookie: graftdeck_session="+secretSess+"' /api/me\\r\\n\"]\n", time.Time{})
 	put(t, filepath.Join(dir, "tests", "test-abc", "junit.xml"), `<testsuite tests="4" failures="1"><testcase name="testLogin"/></testsuite>`, time.Time{})
@@ -138,28 +162,27 @@ func TestSessionExportZip(t *testing.T) {
 	}
 
 	readme := files["README.txt"]
-	for _, s := range []string{"Graftdeck          test", "Session            " + id, "Engine             fake", "Opened by          human: d***@example.com",
-		"Ended              not yet", "Last build         failed after 12.3 s", "first error      Hello.swift:3:1: error: cannot find 'Foo' in scope",
+	if !strings.HasPrefix(readme, "Graftdeck export of one device session\n======================================\n\n"+
+		"Masking is automatic and best-effort. Before you share this archive, look through it for credentials,\n"+
+		"personal data, local paths and private project details.\n") {
+		t.Errorf("README.txt does not open with the review advice:\n%s", readme)
+	}
+	for _, s := range []string{"Graftdeck          test", "Session            " + id, "Engine             fake", "Opened by          human: [email]",
+		"Ended              not yet", "Last build         failed after 12.3 s", "first error      ~" + firstError,
 		"error            build: exit status 65", "Last test run      3 passed, 1 failed, 0 skipped; failed after 40.0 s", "Project            none",
 		"screenshots/shot-1.png", "recordings/rec-1.mp4", "tests/test-abc/screenshot-1.png", "logs/crash.bin  12 bytes  (not a text file)",
-		fmt.Sprintf("%-22s %s", "logs/", "build, test and device logs (1)"), "Masked", "private key blocks"} {
+		fmt.Sprintf("%-22s %s", "logs/", "build, test and device logs (1)"), "Masked\n------", "private key blocks",
+		"e-mail addresses are replaced with [email]", "the server's home directory in paths is replaced with ~"} {
 		if !strings.Contains(readme, s) {
 			t.Errorf("README.txt lacks %q:\n%s", s, readme)
 		}
 	}
 	activity := files["activity.txt"]
-	if !regexp.MustCompile(`(?m)^\S+ \S+  build\.end\s+failed\s+12\.3 s  human:d\*\*\*@example\.com  Hello\.swift:3:1: error: cannot find 'Foo' in scope · build: exit status 65$`).MatchString(activity) {
+	if !regexp.MustCompile(`(?m)^\S+ \S+  build\.end\s+failed\s+12\.3 s  human:\[email\]  ` + regexp.QuoteMeta("~"+firstError) + ` · build: exit status 65$`).MatchString(activity) {
 		t.Errorf("activity.txt lacks the failed build row:\n%s", activity)
 	}
 	for _, name := range []string{"activity.jsonl", "graftdeck.jsonl"} {
-		sc := bufio.NewScanner(strings.NewReader(files[name]))
-		n := 0
-		for sc.Scan() {
-			if n++; !json.Valid(sc.Bytes()) {
-				t.Errorf("%s line %d is not JSON after masking: %s", name, n, sc.Text())
-			}
-		}
-		if n == 0 {
+		if checkJSONLines(t, name, files[name]) == 0 {
 			t.Errorf("%s is empty", name)
 		}
 	}
@@ -168,18 +191,18 @@ func TestSessionExportZip(t *testing.T) {
 	}
 	own := files["graftdeck.jsonl"]
 	if !strings.Contains(own, "for this session") || strings.Index(own, "rotated line") > strings.Index(own, "for this session") ||
-		strings.Contains(own, "other session") || strings.Contains(own, "ffffffff") || !strings.Contains(own, `"to":"d***@example.com"`) {
+		strings.Contains(own, "other session") || strings.Contains(own, "ffffffff") || !strings.Contains(own, `"to":"[email]"`) {
 		t.Errorf("graftdeck.jsonl: want this session's lines, oldest file first:\n%s", own)
 	}
 	build := files["logs/build-101010.log"]
-	for _, s := range []string{"/Users/dev/src/Hello/Hello.swift", "AppIcon60x60@2x.png", "DB_PASSWORD=[masked]", "https://[masked]@github.com/o/r.git",
-		"[masked private key]\nsetup key [masked]\nHello.swift:3:1: error: cannot find 'Foo' in scope\n** BUILD FAILED **"} {
+	for _, s := range []string{"CompileSwift ~/Library/Developer/Hello.swift /home/agent2/src/Hello.swift /src/Hello.swift", "AppIcon60x60@2x.png",
+		"DB_PASSWORD=[masked]", "https://[masked]@github.com/o/r.git", "[masked private key]\nsetup key [masked]\n~" + firstError + "\n** BUILD FAILED **"} {
 		if !strings.Contains(build, s) {
 			t.Errorf("build log lacks %q:\n%s", s, build)
 		}
 	}
 	for name, content := range files {
-		for _, secret := range []string{token, secretToken, secretSess, "hunter2", "s3cretpw", "MIIEow", "dev@example.com"} {
+		for _, secret := range []string{token, secretToken, secretSess, "hunter2", "s3cretpw", "MIIEow", "example.com", home + "/"} {
 			if strings.Contains(content, secret) {
 				t.Errorf("%s still holds %q", name, secret)
 			}
@@ -251,15 +274,73 @@ func TestSessionExportCapAndTimeLimit(t *testing.T) {
 	}
 }
 
+type exportPauseWriter struct {
+	*httptest.ResponseRecorder
+	entry string
+}
+
+func (w *exportPauseWriter) Write(p []byte) (int, error) {
+	// The ZIP header carries the entry's name, so the timer fires while its contents are being written.
+	if w.entry != "" && bytes.Contains(p, []byte(w.entry)) {
+		w.entry = ""
+		time.Sleep(exportTimeout + time.Second)
+	}
+	return w.ResponseRecorder.Write(p)
+}
+
+func TestSessionExportTimeLimitKeepsJSONLinesValid(t *testing.T) {
+	st, err := store.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	sess := &store.Session{ID: store.NewID(), Created: time.Now()}
+	if err := st.Create(sess); err != nil {
+		t.Fatal(err)
+	}
+	s := &Server{Manager: &session.Manager{Store: st}, log: logx.For("panel")}
+	const name = "logs/events.jsonl"
+	const lines = 4096
+	var log strings.Builder
+	// Data that does not compress away makes the ZIP flush before the entry ends.
+	random := rand.NewChaCha8([32]byte{})
+	var payload [64]byte
+	for range lines {
+		random.Read(payload[:])
+		fmt.Fprintf(&log, "{\"msg\":\"%x\"}\n", payload[:])
+	}
+	put(t, filepath.Join(st.Dir(sess.ID), name), log.String(), time.Time{})
+
+	synctest.Test(t, func(t *testing.T) {
+		r := httptest.NewRequest("GET", "/api/sessions/"+sess.ID+"/export", nil)
+		r.SetPathValue("id", sess.ID)
+		w := &exportPauseWriter{ResponseRecorder: httptest.NewRecorder(), entry: name}
+		s.exportSession(w, r)
+		files, names := unzip(t, w.Body.Bytes())
+		if w.Code != 200 || !strings.Contains(files["INCOMPLETE.txt"], name+" (from byte ") {
+			t.Fatalf("export did not stop partway through %s: %d %v\n%s", name, w.Code, names, files["INCOMPLETE.txt"])
+		}
+		for _, entry := range names {
+			if strings.HasSuffix(entry, ".jsonl") {
+				n := checkJSONLines(t, entry, files[entry])
+				if entry == name && (n == 0 || n >= lines) {
+					t.Errorf("%s has %d lines, want a partial entry", entry, n)
+				}
+			}
+		}
+	})
+}
+
 // Graftdeck's own log is exported to the installation's admins only, filtered like /api/logs plus a time window, oldest
 // first across rotated files, masked and gzipped.
 func TestLogExportForInstallationAdmins(t *testing.T) {
+	t.Setenv("HOME", "/home/agent")
 	e := newEnv(t)
 	viewer := e.member(t, "viewer@example.com", identity.Viewer)
 	orgAdmin := e.member(t, "admin@example.com", identity.Admin)
 	put(t, filepath.Join(e.s.LogsDir, "graftdeck.jsonl.1"), `{"ts":"2026-12-10T08:00:00Z","level":"INFO","msg":"older line","component":"relay","session_id":"sess-a"}`+"\n"+
 		`{"ts":"2026-12-10T08:00:01Z","level":"WARN","msg":"older b","component":"relay","session_id":"sess-b"}`+"\nnot json\n", time.Time{})
-	logx.For("relay").Warn("relay failed", "event", "relay.error", "session_id", "sess-a", "authorization", "Bearer "+secretToken, "user", "ops@example.com")
+	logx.For("relay").Warn("relay failed", "event", "relay.error", "session_id", "sess-a", "authorization", "Bearer "+secretToken,
+		"user", "ops@example.com", "file", "/home/agent/relay.log")
 	logx.For("panel").Info("for b", "event", "x", "session_id", "sess-b")
 
 	for _, c := range []*http.Cookie{viewer, orgAdmin} {
@@ -281,8 +362,12 @@ func TestLogExportForInstallationAdmins(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		raw, _ := io.ReadAll(zr)
-		if bytes.Contains(raw, []byte(secretToken)) || bytes.Contains(raw, []byte("ops@example.com")) {
+		defer zr.Close()
+		raw, err := io.ReadAll(zr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if bytes.Contains(raw, []byte(secretToken)) || bytes.Contains(raw, []byte("example.com")) {
 			t.Fatalf("%s: not masked: %s", query, raw)
 		}
 		var out []map[string]any
@@ -296,7 +381,8 @@ func TestLogExportForInstallationAdmins(t *testing.T) {
 		return out
 	}
 	got := lines("session=sess-a")
-	if len(got) != 2 || got[0]["msg"] != "older line" || got[1]["msg"] != "relay failed" || got[1]["authorization"] != "[masked]" || got[1]["user"] != "o***@example.com" {
+	if len(got) != 2 || got[0]["msg"] != "older line" || got[1]["msg"] != "relay failed" || got[1]["authorization"] != "[masked]" ||
+		got[1]["user"] != "[email]" || got[1]["file"] != "~/relay.log" {
 		t.Fatalf("session=sess-a: %v", got)
 	}
 	if got := lines("session=sess-a&since=2026-12-11"); len(got) != 1 || got[0]["msg"] != "relay failed" {
@@ -307,6 +393,12 @@ func TestLogExportForInstallationAdmins(t *testing.T) {
 	}
 	if code, b, _ := e.send(t, e.owner, "GET", "/api/logs/export?until=yesterday", nil); code != 400 || !strings.Contains(string(b), "until") {
 		t.Fatalf("a wrong time: %d %s", code, b)
+	}
+	defer func(d time.Duration) { exportTimeout = d }(exportTimeout)
+	exportTimeout = 0
+	if got := lines("session=sess-a"); len(got) != 1 || got[0]["event"] != "logs.export.cut" ||
+		!strings.Contains(fmt.Sprint(got[0]["msg"]), "stopped at its time limit") {
+		t.Fatalf("timed-out log export: %v", got)
 	}
 }
 

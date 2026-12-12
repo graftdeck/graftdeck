@@ -39,8 +39,9 @@ func TestMasksSecrets(t *testing.T) {
 		{`aws AKIAIOSFODNN7EXAMPLE`, `aws [masked]`},
 		{`jwt eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U`, `jwt [masked]`},
 		{`setup key 0123456789abcdef0123456789abcdef in panel.token`, `setup key [masked] in panel.token`},
-		{`opened by okan@example.com for dev.team+ci@mail.example.co.uk`, `opened by o***@example.com for d***@mail.example.co.uk`},
-		{`{"actor":"human:okan@example.com"}`, `{"actor":"human:o***@example.com"}`},
+		{`opened by okan@example.com for dev.team+ci@mail.example.co.uk`, `opened by [email] for [email]`},
+		{`opened by gdk_0123456789abcdef@example.com`, `opened by [email]`},
+		{`{"actor":"human:okan@example.com"}`, `{"actor":"human:[email]"}`},
 		{`key=4f3c2b1a0e9d8c7b6a5f`, `key=[masked]`},
 		{`key=abc123def`, `key=[masked]`},
 		{`{"key":"sk-12345"}`, `{"key":"[masked]"}`},
@@ -52,6 +53,22 @@ func TestMasksSecrets(t *testing.T) {
 	} {
 		if got := m.String(c.in); got != c.want {
 			t.Errorf("\n in: %s\ngot: %s\nwant %s", c.in, got, c.want)
+		}
+	}
+}
+
+func TestMasksHomeDirPaths(t *testing.T) {
+	m := New().WithHomeDir("/home/agent")
+	for _, c := range []struct{ in, want string }{
+		{"CompileSwift /home/agent/Library/Developer/Hello.swift\n", "CompileSwift ~/Library/Developer/Hello.swift\n"},
+		{"Home: /home/agent\n/home/agent", "Home: ~\n~"},
+		{`{"cwd":"/home/agent","file":"/home/agent/src/main.go"}`, `{"cwd":"~","file":"~/src/main.go"}`},
+		{`CompileSwift /home/agent2/src/main.go /src/main.go /mnt/home/agent/src/main.go`,
+			`CompileSwift /home/agent2/src/main.go /src/main.go /mnt/home/agent/src/main.go`},
+		{`{"cwd":"/home/agent files"}`, `{"cwd":"/home/agent files"}`},
+	} {
+		if got := m.String(c.in); got != c.want {
+			t.Errorf("masking %q: got %q, want %q", c.in, got, c.want)
 		}
 	}
 }

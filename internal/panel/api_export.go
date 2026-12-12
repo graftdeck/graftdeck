@@ -46,7 +46,10 @@ type exportFile struct {
 	why  string // why it was left out
 }
 
-func (s *Server) masker() *redact.Masker { return redact.New(s.SetupKey) }
+func (s *Server) masker() *redact.Masker {
+	home, _ := os.UserHomeDir()
+	return redact.New(s.SetupKey).WithHomeDir(home)
+}
 
 // ownLogFiles lists Graftdeck's log files oldest first, leaving out those last written before since (they hold only
 // older lines).
@@ -235,9 +238,9 @@ func (s *Server) exportSession(w http.ResponseWriter, r *http.Request) {
 		}
 		n, err := mask.CopyLines(ctx, zf, src, keep)
 		read += n
-		if err != nil && ctx.Err() != nil && r.Context().Err() == nil {
-			_, err = io.WriteString(zf, "\n[the export stopped here: it reached its time limit]\n")
+		if errors.Is(err, context.DeadlineExceeded) && r.Context().Err() == nil {
 			stopped = append(stopped, name+" (from byte "+strconv.FormatInt(n, 10)+")")
+			return nil
 		}
 		return err
 	}
@@ -302,8 +305,8 @@ func (s *Server) exportSession(w http.ResponseWriter, r *http.Request) {
 			if err != nil {
 				return err
 			}
-			_, err = fmt.Fprintf(zf, "The export reached its time limit (%s). Not in this archive, or only in part:\n  %s\n",
-				exportTimeout, strings.Join(stopped, "\n  "))
+			_, err = fmt.Fprintf(zf, "The export reached its time limit (%s). The entries below are missing in full or in part.\n  %s\n",
+				exportTimeout, mask.String(strings.Join(stopped, "\n  ")))
 			return err
 		}
 		return nil
@@ -480,6 +483,8 @@ func (s *Server) exportReadme(x *store.Session, p *sessionExport, tl []session.E
 		}
 	}
 	b.WriteString("Graftdeck export of one device session\n======================================\n\n")
+	b.WriteString("Masking is automatic and best-effort. Before you share this archive, look through it for credentials,\n" +
+		"personal data, local paths and private project details.\n\n")
 	b.WriteString("What Graftdeck recorded about one device session, to share when something went wrong. Secrets were\n" +
 		"masked before the archive was made (see Masked, at the end).\n\n")
 	row("Graftdeck", s.Version)
@@ -596,11 +601,10 @@ func (s *Server) exportReadme(x *store.Session, p *sessionExport, tl []session.E
 	list("Not included: screenshots and recordings (big, and they can show private screens)", p.media, false)
 	list("Left out", p.left, true)
 
-	b.WriteString("\nMasked\n------\nEvery text file above passed through Graftdeck's masking. Replaced with [masked]:\n")
+	b.WriteString("\nMasked\n------\nEvery text file above passed through Graftdeck's masking.\n")
 	for _, r := range redact.Rules() {
 		b.WriteString("  - " + r + "\n")
 	}
-	b.WriteString("Masking follows patterns, so look through the files before you share them widely.\n")
 	return b.Bytes()
 }
 
