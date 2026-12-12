@@ -273,7 +273,8 @@ The android engine runs AOSP's Cuttlefish virtual device with KVM on the same ho
    `cuttlefish-base`, `cuttlefish-user` and `adb`, and adds you to `kvm`, `cvdnetwork` and `render`. Log in again
    afterwards (WSL: `wsl --shutdown`) so your session and Graftdeck's service get the groups.
 2. **Enable the engine:** `install.sh --android`, or add `"android"` to `backend.enabled` in the panel's Settings.
-3. **Fetch the image:** **Engines › android › Android image › Fetch or update**, or `graftdeck android-image fetch` (about 3 GB; the
+3. **Fetch the image** (from Google's ci.android.com; when it downloads, Google states that using the Android Virtual
+   Device means agreeing to the [Google Terms of Service](https://policies.google.com/terms)): **Engines › android › Android image › Fetch or update**, or `graftdeck android-image fetch` (about 3 GB; the
    build is `backend.android.build`, an AOSP phone by default).
 4. **Run an app:** **New simulator**, engine `android`, model Phone or Tablet, upload an `.apk`.
 

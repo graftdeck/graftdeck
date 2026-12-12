@@ -385,6 +385,7 @@ PY
     warn "android engine: missing$missing; as root, then log in again (WSL: wsl --shutdown): sudo bash $helper $(id -un)"
   else
     say "android engine: cvd, adb and /dev/kvm are ready; fetch its image in the panel (Engines) or with: graftdeck android-image fetch"
+    say "the image comes from Google (ci.android.com); Google says that using this Android Virtual Device means agreeing to the Google Terms of Service (https://policies.google.com/terms)"
   fi
 fi
 

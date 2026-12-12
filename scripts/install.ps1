@@ -429,6 +429,8 @@ try {
       Say "$note Android skipped."
     } else {
       Say 'Installing Android (Cuttlefish and adb from Google''s apt repository).'
+      # cvd fetch prints this when it downloads the image; it is said before anything is installed (-Android no skips it)
+      Say 'Android images come from Google (ci.android.com). Google says: by using this Android Virtual Device you agree to the Google Terms of Service (https://policies.google.com/terms). Use -Android no to skip Android.'
       $helper = StageScript 'install-android.sh'
       Require (Wsl @('timeout', '--kill-after=15s', '1800s', 'bash', $helper, $user) -Root -Live) 'Installing Android' | Out-Null
       # a running user manager keeps the groups it started with, and the service gets them from it (seen on a Windows 11 test PC,
@@ -513,6 +515,23 @@ try {
     if ($stopServe.Code -ne 0) { Say "x86sim serve was not stopped (exit $($stopServe.Code)): $($stopServe.Out)" }
   }
   try {
+    # WSL's localhost forwarding keeps a Windows-side listener for a moment after the Linux one closed: a re-run
+    # that had just stopped its own x86sim serve saw its port still taken and moved on (a Windows 11 test PC,
+    # 12 Dec 2026). Wait up to 15 s for this install's own ports to be released on the Windows side.
+    $own = @()
+    if ($existing) {
+      foreach ($address in @($existing.panel.listen, $existing.panel.device_listen, $existing.backend.x86sim.serve.listen)) {
+        if ("$address" -match ':([0-9]+)$') { $own += [int]$Matches[1] }
+      }
+    }
+    $releasedBy = [DateTime]::UtcNow.AddSeconds(15)
+    while ($own.Count -gt 0 -and [DateTime]::UtcNow -lt $releasedBy) {
+      $linux = (Wsl @('ss', '-H', '-ltn')).Out
+      $held = [Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpListeners() |
+        Where-Object { $own -contains $_.Port -and $linux -notmatch ":$($_.Port)\s" }
+      if (-not $held) { break }
+      Start-Sleep -Seconds 1
+    }
     $used = @{}
     # This install's own x86sim serve outlives the stopped service and keeps its port: that port stays this
     # install's (a re-run on a Windows 11 test PC, 12 Dec 2026, moved it to the next port, which nothing then opened)

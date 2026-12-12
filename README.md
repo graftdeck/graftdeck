@@ -282,6 +282,9 @@ One installation can run several (`backend.enabled`); a session picks one.
 - **Measured on a Ryzen 9 5900X under WSL2 (12 Dec 2026, Android 17):** image download 91 s, a device boots in 46–65 s,
   an APK installs in 2.7 s and cold-starts in 5.3 s, a tap takes 140–264 ms. Two devices ran side by side and both
   outlived a restart of Graftdeck.
+- The image comes from Google's build server (ci.android.com). When it is downloaded, Google states that using the
+  Android Virtual Device means agreeing to the [Google Terms of Service](https://policies.google.com/terms); the
+  installers say so before they install Android, and `-Android no` (Windows) leaves it out.
 - In WSL2, crosvm's sandbox cannot start; `backend.android.crosvm_sandbox: auto` turns it off there only.
 - Devices boot without a lock screen and with the screen kept on (`keep_awake`). The image is AOSP: no Google Play.
 
