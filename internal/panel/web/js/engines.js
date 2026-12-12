@@ -98,9 +98,7 @@ function engOverview(name, b, el) {
     if ($("#enFetchImage", el)) $("#enFetchImage", el).onclick = async e => {
       e.currentTarget.disabled = true;
       try {
-        const job = await api(base + "/image/fetch", {method: "POST"});
-        toast("Fetching the Android image…");
-        await waitJob(job.id);
+        await fetchAndroidImage(name);
       } catch (err) { toast(err.message, "bad"); }
       finally { delete el.dataset.key; }
     };

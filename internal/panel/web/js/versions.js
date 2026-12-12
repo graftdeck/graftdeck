@@ -1,10 +1,14 @@
 "use strict";
-// Xcode & iOS (admins): one engine at a time. Its Xcode, its simulator versions (installed, then available), and the
-// Xcode files kept on this machine. Downloads and installs show as a strip at the top wherever they were started.
+// Platforms (admins): the selected engine's runtime and toolchain, with progress for downloads and installs.
 
 // waitJob polls a job until it ends
 async function waitJob(id, tick) {
   for (;;) { const j = await api("/api/jobs/" + encodeURIComponent(id)); if (tick) tick(j); if (j.state !== "running") return j; await new Promise(r => setTimeout(r, 1500)); }
+}
+async function fetchAndroidImage(engine) {
+  const job = await api(`/api/engines/${encodeURIComponent(engine)}/image/fetch`, {method: "POST"});
+  toast(job.title + "…");
+  return waitJob(job.id);
 }
 const jobPct = j => { const m = /(\d+(?:\.\d+)?)\s?%/.exec((j.log || []).slice(-1)[0] || ""); return m ? Math.min(100, +m[1]) : null; };
 // jobStrip shows the long jobs of the given kinds: running ones, and those that ended in the last minutes
@@ -156,18 +160,98 @@ async function removeRuntime(engine, r, done) {
   $("#rmGo", d.el).onclick = async () => { try { const j = await api(`/api/engines/${encodeURIComponent(engine)}/runtimes/${encodeURIComponent(r.build)}/delete`, {method: "POST"}); toast(j.title + "…"); d.close(); done(); } catch (e) { toast(e.message, "bad"); } };
 }
 
-page("versions", {title: "Xcode & iOS", perm: "instance", async render(parts) {
-  $("#page").innerHTML = `<div class="page">${phead("Xcode & iOS")}${skel(3)}</div>`;
-  let x = await api("/api/xcodes");
+// The overview reports an empty image_build for the Emulator, whose image is managed by the Android SDK.
+const androidEngineKind = o => o?.image_build ? "Cuttlefish" : o?.image_build === "" ? "Emulator" : "";
+
+function androidPlatform(engine, el, jobs, overview, showTabs) {
+  const url = `/api/engines/${encodeURIComponent(engine)}/overview`;
+  let last, fetching = false;
+  jobStrip(jobs, ["image.fetch"]);
+  every(R(), async () => {
+    let o;
+    try { o = overview || await api(url); } catch (err) {
+      if (el.isConnected && !last) el.innerHTML = empty("Could not read Android setup", esc(err.message));
+      throw err;
+    }
+    overview = null;
+    if (!el.isConnected) return;
+    const kind = androidEngineKind(o), emulator = kind === "Emulator";
+    const build = o.image_build || o.health?.facts?.build, t = o.toolchain || {};
+    const unavailable = t.error ? "check failed" : t.checking ? "checking…" : "not reported";
+    const key = JSON.stringify([kind, build, t.checks, t.error, !t.checks && unavailable]);
+    if (key === last) return;
+    last = key;
+    showTabs(kind);
+    const checks = new Map((t.checks || []).map(c => [c.name, c]));
+    const row = (label, c, {ready = "ready", missing = "missing", manual = "review", fix = false} = {}) => `<div class="row" style="--cols:minmax(0,1fr) auto;row-gap:6px">
+      <div style="min-width:0;overflow-wrap:anywhere"><b>${esc(label)}</b>${c?.detail ? `<div class="muted small" style="white-space:pre-line">${esc(c.detail)}</div>` : ""}</div>
+      ${c?.status === "ok" ? tag(ready, "ok") : c?.status === "missing" ? tag(missing, "warn") : tag(c ? manual : unavailable)}
+      ${fix && c?.fix ? `<div style="grid-column:1 / -1">${copyable(c.fix, true)}</div>` : ""}</div>`;
+    const scrcpy = `<div class="list">${row("scrcpy server", checks.get("scrcpy server"), {ready: "verified", missing: "unavailable", manual: "disabled"})}</div>`;
+    const action = label => `<button type="button" class="btn sm" id="vFetchImage" ${fetching ? "disabled" : ""}>${label}</button>`;
+    const sdkChecks = emulator ? `<div class="shead"><h2>Emulator SDK checks</h2></div><div class="list">
+      ${[["SDK root", "SDK root"], ["emulator", "Emulator"], ["platform-tools/adb", "Platform tools (ADB)"], ["Android SDK licences", "SDK licences"]]
+        .map(([name, label]) => row(label, checks.get(name), {fix: true})).join("")}</div>` : "";
+    el.innerHTML = `${t.error ? `<div class="banner bad">${ic("warn")}<span>${esc(t.error)}</span></div>` : ""}
+      <div class="shead"><h2>${emulator ? "Android system image" : "Android image"}</h2><span class="sp"></span>${kind === "Cuttlefish" ? action("Fetch or update") : ""}</div>
+      <div class="list">${row(build || (emulator ? "System image package" : "Image build"), checks.get("Android image"), {fix: emulator})}</div>
+      <div class="shead"><h2>Live screen</h2><span class="sp"></span>${emulator ? action("Verify or fetch scrcpy server") : ""}</div>${scrcpy}
+      ${sdkChecks}
+      <div class="shead"><h2>Android SDK for source builds</h2></div><div class="card"><div class="cbody muted small">
+          Install the SDK command-line tools, the platform and the build-tools your project needs. Set <code>backend.android.sdk_dir</code> on the Android host.
+          Review and accept the licences yourself. Graftdeck never accepts licences.
+          ${copyable("sdkmanager --licenses", true)}</div></div>`;
+    const button = $("#vFetchImage", el);
+    if (button) button.onclick = async () => {
+      fetching = button.disabled = true;
+      try { await fetchAndroidImage(engine); } catch (err) { toast(err.message, "bad"); }
+      finally {
+        fetching = false;
+        const current = $("#vFetchImage", el);
+        if (current) current.disabled = false;
+      }
+    };
+  });
+}
+
+const PLATFORMS_TITLE = "Platforms";
+page("versions", {title: PLATFORMS_TITLE, perm: "instance", async render(parts) {
+  $("#page").innerHTML = `<div class="page">${phead(PLATFORMS_TITLE)}${skel(3)}</div>`;
+  const route = S.route, active = () => S.route === route;
+  const x = await api("/api/xcodes");
+  if (!active()) return;
   const names = x.backends.map(b => b.backend);
   const dflt = (S.info?.backends || []).find(e => e.default)?.name;
   const cur = names.includes(parts[0]) ? parts[0] : (names.includes(dflt) ? dflt : names[0]);
-  if (!cur) { $("#page").innerHTML = `<div class="page">${phead("Xcode & iOS")}${empty("No engine is set up", "Add an engine in Settings first.")}</div>`; return; }
+  if (!cur) { $("#page").innerHTML = `<div class="page">${phead(PLATFORMS_TITLE)}${empty("No engine is set up", "Add an engine in Settings first.")}</div>`; return; }
+  const android = names.includes("android") ? await api("/api/engines/android/overview").catch(() => null) : null;
+  if (!active()) return;
+  const label = (name, kind) => {
+    if (name === "android") return kind ? "Android · " + kind : "Android";
+    if (name === "x86sim") return "iOS · x86sim";
+    if (name === "xnulinux") return "macOS · xnulinux";
+    return name;
+  };
+  $("#page").innerHTML = `<div class="page"><div id="vHead"></div><div id="vJobs"></div>${cur === "android" ?
+    `<div id="vAndroid">${skel(3)}</div>` : '<div id="vXcode"></div><div id="vRt"></div><div id="vFiles"></div>'}</div>`;
+  const head = $("#vHead");
+  let shownKind;
+  const showTabs = kind => {
+    if (kind === shownKind) return;
+    shownKind = kind;
+    head.innerHTML = names.length > 1 ? phead(PLATFORMS_TITLE) + tabsHTML("#/versions", names.map(n => [n, label(n, kind)]), cur) :
+      phead(PLATFORMS_TITLE, {sub: esc(label(cur, kind))});
+    $("[aria-selected=true]", head)?.scrollIntoView({block: "nearest", inline: "nearest"});
+  };
+  showTabs(androidEngineKind(android));
+  if (cur === "android") return androidPlatform(cur, $("#vAndroid"), $("#vJobs"), android, showTabs);
+  applePlatform(cur, x, active);
+}});
+
+function applePlatform(cur, x, active) {
   const st = {platform: "iOS", betas: false, catalog: null, error: ""};
-  $("#page").innerHTML = `<div class="page">${phead("Xcode & iOS", {actions: names.length > 1 ? `<div class="seg" role="tablist" aria-label="Engine">${names.map(n => `<a href="#/versions/${esc(encodeURIComponent(n))}" class="${n === cur ? "on" : ""}">${esc(n)}</a>`).join("")}</div>` : ""})}
-    <div id="vJobs"></div><div id="vXcode"></div><div id="vRt"></div><div id="vFiles"></div></div>`;
   const b = () => x.backends.find(e => e.backend === cur) || {};
-  const reload = async () => { x = await api("/api/xcodes"); drawXcode(); drawFiles(); };
+  const reload = async () => { x = await api("/api/xcodes"); if (active()) { drawXcode(); drawFiles(); } };
   const drawXcode = () => {
     const e = b(), tc = e.toolchain || {}, v = tc.value || {}, change = e.can?.install_xcode || e.can?.apple_account;
     $("#vXcode").innerHTML = `<div class="shead"><h2>Xcode</h2></div><div class="list"><div class="row" style="--cols:minmax(0,1fr) auto"><div class="main"><div class="t">
@@ -187,7 +271,7 @@ page("versions", {title: "Xcode & iOS", perm: "instance", async render(parts) {
   const drawRt = () => {
     const e = b(), el = $("#vRt"), v = (e.toolchain || {}).value || {};
     if (!e.can?.runtimes) { // an engine that cannot change its versions: show what it has
-      el.innerHTML = `<div class="shead"><h2>Simulator versions</h2></div><div class="list">${(v.runtimes || []).length ? v.runtimes.map(r => `<div class="row" style="--cols:minmax(0,1fr) auto"><div class="main"><div class="t"><b>${esc(r.name)}</b><span class="s">${esc(r.build || "")}${r.devices ? " · " + r.devices + " devices" : ""}</span></div></div><div class="act">${tag("installed", "ok")}</div></div>`).join("") : empty("None reported").replace('class="empty"', 'class="empty small"')}</div>`;
+      el.innerHTML = `<div class="shead"><h2>Simulator versions</h2></div><div class="list">${(v.runtimes || []).length ? v.runtimes.map(r => `<div class="row" style="--cols:minmax(0,1fr) auto"><div class="main"><div class="t"><b>${esc(r.name)}</b><span class="s">${esc(r.build || "")}${r.devices ? " · " + esc(r.devices) + " devices" : ""}</span></div></div><div class="act">${r.note === "not available" ? tag("unavailable", "warn") : tag("installed", "ok")}</div></div>`).join("") : empty("None reported").replace('class="empty"', 'class="empty small"')}</div>`;
       return;
     }
     const c = st.catalog, plats = c ? [...new Set(c.map(r => r.name.split(" ")[0]))] : [];
@@ -211,15 +295,15 @@ page("versions", {title: "Xcode & iOS", perm: "instance", async render(parts) {
     MENUS.rt = btn => [{label: "Remove", icon: "trash", danger: true, run: () => removeRuntime(cur, c.find(q => q.build === btn.dataset.build), () => {})}];
   };
   const loadRt = async fresh => {
-    if (!b().can?.runtimes) return;
+    if (!active() || !b().can?.runtimes) return;
     try {
       const r = (await api(`/api/engines/${encodeURIComponent(cur)}/runtimes${fresh ? "?fresh=1" : ""}`)).catalog || {};
-      if (r.value) { st.catalog = r.value; st.error = ""; } else if (r.error) st.error = r.error; else setTimeout(() => { if (S.route[0] === "versions") loadRt(false); }, 4000);
+      if (r.value) { st.catalog = r.value; st.error = ""; } else if (r.error) st.error = r.error; else if (active()) setTimeout(() => loadRt(false), 4000);
     } catch (e) { st.error = e.message; }
-    if (S.route[0] === "versions") drawRt();
+    if (active()) drawRt();
   };
   drawXcode(); drawRt(); drawFiles(); loadRt(false);
   // an engine still answering its first check: ask again until it has
-  S.timers.push(setInterval(() => { if (b().toolchain?.checking && !b().toolchain.value && !$(".overlay")) reload().then(drawRt).catch(() => {}); }, 2 * R()));
+  S.timers.push(setInterval(() => { if (b().toolchain?.checking && !b().toolchain.value && !$(".overlay")) reload().then(() => { if (active()) drawRt(); }).catch(() => {}); }, 2 * R()));
   jobStrip($("#vJobs"), ["xcode.", "runtime."], () => { reload(); loadRt(true); });
-}});
+}

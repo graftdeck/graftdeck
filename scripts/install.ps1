@@ -85,6 +85,10 @@ if (-not $Resuming) {
 }
 foreach ($name in $settings.Keys) { Set-Variable -Name $name -Value $settings[$name] }
 
+# Keep the script ASCII so Windows PowerShell can read it without a BOM.
+$iosPanelPage = "Platforms $([char]0x203A) iOS"
+$androidPanelPage = "Platforms $([char]0x203A) Android"
+
 function Step([int]$n, [string]$message) { Write-Host "`n[$n/8] $message" -ForegroundColor Cyan }
 function Say([string]$message) { Write-Host "  $message" }
 function Clean($lines) { (($lines -join "`n") -replace "`0", '').Trim() }
@@ -719,7 +723,7 @@ try {
           Say 'Extracting only the components needed to run simulators and built apps.'
           $parts = UserWsl ($limit + $engine + @('ctl', 'xip', 'applesim', $stagedXcode)) -Live
           $extractedParts = $parts.Code -eq 0
-          if (-not $extractedParts) { Write-Warning "Xcode simulator extraction failed (exit $($parts.Code)). Retry from Xcode & iOS." }
+          if (-not $extractedParts) { Write-Warning "Xcode simulator extraction failed (exit $($parts.Code)). Retry from $iosPanelPage." }
         }
       } catch {
         Write-Warning "Could not process the Xcode archive. $($_.Exception.Message)"
@@ -735,13 +739,13 @@ try {
     if ($xcodeStatus.complete -and -not $skipXcode) {
       $xcodeResult = "Xcode $($xcodeStatus.version) is set up."
       if ($xcodeStatus.archiveVersion -and -not $xcodeStatus.matchesArchive) {
-        $xcodeResult += ' Check the version of the requested archive in Xcode & iOS.'
+        $xcodeResult += " Check the version of the requested archive in $iosPanelPage."
       }
     } elseif (-not $xcodeStatus.complete) {
       if ($appleParts) {
-        $xcodeResult = 'Xcode simulator components are ready. Check the SDK, Swift Build and XcodeGen in Xcode & iOS before building from source.'
+        $xcodeResult = "Xcode simulator components are ready. Check the SDK, Swift Build and XcodeGen in $iosPanelPage before building from source."
       } else {
-        $xcodeResult = 'Check the Xcode toolchain in Xcode & iOS.'
+        $xcodeResult = "Check the Xcode toolchain in $iosPanelPage."
         if (-not $Xcode) { Say 'To install Xcode, download Xcode_<version>.xip from https://developer.apple.com/download/all/ and rerun with -Xcode PATH.' }
       }
     }
@@ -790,10 +794,10 @@ try {
     } while ([DateTime]::UtcNow -lt $by)
     $image = "$($overview.health.facts.'Android image')"
     if ($image.StartsWith('/')) { Say "The Android image is already in $image."; return $true }
-    Say "Downloading the Android image ($($overview.image_build), about 3 GB). Watch Engines > android in the panel."
+    Say "Downloading the Android image ($($overview.image_build), about 3 GB). Watch $androidPanelPage in the panel."
     $job = (Require (Panel 'POST' '/api/engines/android/image/fetch') 'Starting the Android image download') | ConvertFrom-Json
     if ($job.id -notmatch '^j[0-9]+-[0-9]+$') { throw 'The panel did not return an Android image job.' }
-    return Wait-PanelJob $job.id 'Android image download' 'Engines > android' 'The Android image is ready.'
+    return Wait-PanelJob $job.id 'Android image download' $androidPanelPage 'The Android image is ready.'
   }
   function Install-IOS {
     $route = '/api/engines/x86sim/runtimes'
@@ -822,21 +826,21 @@ try {
       throw "The catalogue did not return the requested iOS runtime ($IOS)."
     }
     if ($selected.installed) { Say "$($selected.name) ($($selected.build)) is already installed."; return $true }
-    Say "Downloading $($selected.name) ($($selected.build), $($selected.size)). Watch Xcode & iOS in the panel for progress."
+    Say "Downloading $($selected.name) ($($selected.build), $($selected.size)). Watch $iosPanelPage in the panel for progress."
     $job = (Require (Panel 'POST' "$route/$($selected.build)/fetch") 'Starting the iOS download') | ConvertFrom-Json
     if ($job.id -notmatch '^j[0-9]+-[0-9]+$') { throw 'The panel did not return an iOS download job.' }
-    return Wait-PanelJob $job.id 'iOS download' 'Xcode & iOS' "$($selected.name) is installed."
+    return Wait-PanelJob $job.id 'iOS download' $iosPanelPage "$($selected.name) is installed."
   }
   $androidReady = $false
   if ($androidOn) {
     try { $androidReady = Install-AndroidImage }
-    catch { Write-Warning "$($_.Exception.Message) Use Engines > android in the panel to retry." }
+    catch { Write-Warning "$($_.Exception.Message) Use $androidPanelPage in the panel to retry." }
   }
   $runtimeReady = $false
   if ($IOS -eq 'none' -or $X86Sim -eq 'no') { Say 'iOS download skipped.' }
   else {
     try { $runtimeReady = Install-IOS }
-    catch { Write-Warning "$($_.Exception.Message) Use Xcode & iOS in the panel to retry." }
+    catch { Write-Warning "$($_.Exception.Message) Use $iosPanelPage in the panel to retry." }
   }
 
   Step 7 'Finish x86sim Setup'
@@ -902,13 +906,13 @@ try {
   Write-Host "`nGraftdeck is running at $panelUrl/" -ForegroundColor Green
   Say $xcodeResult
   if ($runtimeReady -and $appleParts -and $setupReady -and $engineSocket) { Say 'iOS is installed. Choose New simulator in the panel.' }
-  elseif ($runtimeReady -and -not $appleParts) { Say 'iOS is installed. Check Xcode simulator components in Xcode & iOS.' }
+  elseif ($runtimeReady -and -not $appleParts) { Say "iOS is installed. Check Xcode simulator components in $iosPanelPage." }
   elseif ($runtimeReady -and -not $setupReady) { Say 'iOS is installed. Check x86sim Setup before starting a simulator.' }
   elseif ($runtimeReady) { Say 'iOS is installed. Check the x86sim live-screen service in Engines.' }
-  elseif ($IOS -eq 'none' -and $X86Sim -ne 'no') { Say 'The iOS download was skipped. Choose an iOS runtime in Xcode & iOS.' }
-  elseif ($IOS -ne 'none' -and $X86Sim -ne 'no') { Say 'Check the iOS runtime status in Xcode & iOS.' }
+  elseif ($IOS -eq 'none' -and $X86Sim -ne 'no') { Say "The iOS download was skipped. Choose an iOS runtime in $iosPanelPage." }
+  elseif ($IOS -ne 'none' -and $X86Sim -ne 'no') { Say "Check the iOS runtime status in $iosPanelPage." }
   if ($androidReady) { Say 'Android is ready: choose New simulator > android in the panel.' }
-  elseif ($androidOn) { Say 'Android is installed; fetch its image in Engines > android.' }
+  elseif ($androidOn) { Say "Android is installed; fetch its image in $androidPanelPage." }
   if ($code) {
     if ($opened) { Say 'The browser opened with the setup code filled in. Create your owner account and team.' }
     else { Say "On your first visit, create the owner account and team with this setup code: $code" }

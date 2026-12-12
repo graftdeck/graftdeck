@@ -37,7 +37,7 @@
 #      --no-check leaves the final checks and browser launch to a calling installer.
 # The service gets the PATH of the shell that ran the installer (launchd and systemd start services with a bare PATH,
 # and a backend's command may be a tool such as limactl or nerdctl).
-# Xcode and simulator runtimes are the user's own downloads (see the panel's Xcode page).
+# Xcode and simulator runtimes are the user's own downloads (see Platforms › iOS in the panel).
 # It never runs sudo; steps that need root are printed for the user.
 set -euo pipefail
 
@@ -268,10 +268,10 @@ if mode in ('xcode-status', 'xcode'):
         print(f"Setting up Xcode ({step[0]}).", flush=True)
         command = ['timeout', f'--kill-after={probe}s', f'{limit}s'] + ios['command'] + ['dev', 'setup'] + step
         if subprocess.run(command).returncode:
-            sys.exit("Xcode setup failed. Check Xcode & iOS in the panel.")
+            sys.exit("Xcode setup failed. Check Platforms › iOS in the panel.")
     status = xcode_status()
     if not status['complete'] or (expected and not status['matchesArchive']):
-        sys.exit("Could not confirm Xcode setup. Check Xcode & iOS in the panel.")
+        sys.exit("Could not confirm Xcode setup. Check Platforms › iOS in the panel.")
     print(f"Xcode {status['version']} is set up.", flush=True)
     sys.exit(0)
 
@@ -370,22 +370,22 @@ if mode == 'image':
                 job = panel('/api/engines/android/image/fetch', 'POST')
                 candidate = job.get('id')
                 if not isinstance(candidate, str) or not re.fullmatch(r'j[0-9]{1,20}-[0-9]{1,20}', candidate):
-                    sys.exit("Could not start the Android image download. Check Engines › android in the panel.")
+                    sys.exit("Could not start the Android image download. Check Platforms › Android in the panel.")
                 job_id = candidate
-                print("Downloading the Android image. Follow it in Engines › android.", flush=True)
+                print("Downloading the Android image. Follow it in Platforms › Android.", flush=True)
         else:
             job = panel('/api/jobs/' + job_id)
             if job.get('state') == 'done':
                 print("Android image ready.")
                 sys.exit(0)
             if job.get('state') == 'failed':
-                sys.exit("Android image download failed. Check Engines › android in the panel.")
+                sys.exit("Android image download failed. Check Platforms › Android in the panel.")
             lines = job.get('log')
             if isinstance(lines, list) and lines and lines[-1] != last:
                 last = lines[-1]
                 progress = time.monotonic() + stall
         pause(min(deadline, progress))
-    sys.exit("Android image preparation is still pending. Check Engines › android in the panel.")
+    sys.exit("Android image preparation is still pending. Check Platforms › Android in the panel.")
 
 want_ios = (ios['pool']['size'] or cfg['session']['warm_pool']) if 'x86sim' in enabled else 0
 want_android = android['pool']['size'] if 'android' in enabled else 0
@@ -957,7 +957,7 @@ if [ "$ANDROID" = 1 ] || { [ "$OS/$ARCH" = linux/amd64 ] && [ "$KEPT" = 1 ]; }; 
 fi
 
 if [ -n "$XCODE" ]; then
-  run install_devices xcode || warn "Check the Xcode toolchain in the panel under Xcode & iOS."
+  run install_devices xcode || warn "Check the Xcode toolchain in the panel under Platforms › iOS."
 fi
 PREPARATION_PENDING=0
 if [ "$DRY" = 0 ] && [ "$CHECK" = 1 ] && [ "$SERVICE_STARTED" = 1 ] && [ "$ANDROID_LOCAL" = 1 ]; then
@@ -978,7 +978,7 @@ if [ "$DRY" = 0 ] && [ "$CHECK" = 1 ]; then
     fi
   fi
   say "graftdeck doctor"
-  graftdeck doctor || warn "doctor found problems (above); the panel's Backends and Xcode pages show the same checks"
+  graftdeck doctor || warn "doctor found problems (above); check Engines and Platforms in the panel"
   # the address the service really uses (a kept configuration may differ from this run's --listen)
   EFF=$(graftdeck config 2>/dev/null || true)
   ADDR=$(python3 -c 'import json, sys; print(json.load(sys.stdin)["panel"]["listen"])' <<<"$EFF" 2>/dev/null || true)

@@ -49,8 +49,8 @@ const DEVICE_BUILD ="Built for a real iPhone. It may not start in a simulator: b
 
 function runtimeField(engine, admin) {
   if (engine.name === "android") {
-    const label = engine.runtime_note || (engine.runtime_checking ? "Checking…" : "Cuttlefish image required");
-    const hint = engine.runtime_missing && admin ? '<a href="#/engines/android">Fetch the image under Engines</a>' : esc(engine.runtime_error || "");
+    const label = engine.runtime_note || (engine.runtime_checking ? "Checking…" : "Android image required");
+    const hint = engine.runtime_missing && admin ? '<a href="#/versions/android">Open Platforms › Android</a>' : esc(engine.runtime_error || "");
     return field("Android image", `<input class="input" value="${esc(label)}" readonly>`, hint);
   }
   if (engine.runtimes?.length) {
@@ -60,7 +60,7 @@ function runtimeField(engine, admin) {
   }
   const label = engine.runtime_missing ? "Download an iOS runtime" : engine.runtime_note ||
     (engine.runtime_checking ? "Checking…" : "Could not read installed runtimes");
-  const hint = engine.runtime_missing && admin ? `<a href="#/versions/${esc(encodeURIComponent(engine.name))}">Open Xcode &amp; iOS</a>` :
+  const hint = engine.runtime_missing && admin ? `<a href="#/versions/${esc(encodeURIComponent(engine.name))}">${engine.name === "xnulinux" ? "Open Platforms › macOS" : "Open Platforms › iOS"}</a>` :
     engine.runtime_note ? "The engine chooses the version for new simulators." : esc(engine.runtime_error || "");
   return field("iOS version", `<input class="input" value="${esc(label)}" readonly>`, hint);
 }
@@ -287,7 +287,7 @@ async function setupStrip(el) {
   const suffix = engine ? "/" + encodeURIComponent(engine.name) : "";
   const android = engine?.name === "android";
   const steps = [[healthy.length > 0, "Check the engine host", "#/engines" + suffix],
-    [usable.length > 0, android ? "Fetch the Android image" : "Download an iOS runtime", (android ? "#/engines" : "#/versions") + suffix],
+    [usable.length > 0, android ? "Set up the Android image" : "Download an iOS runtime", "#/versions" + suffix],
     ...(android ? [] : [[engine && sdk(engine), "Install Xcode (every simulator needs its parts)", "#/versions" + suffix]]),
     [hist.some(s => s.stats?.app_launched === true || s.stats?.app && !s.stats.crash), "Run a first app", "#/simulators"],
     [(tok.agent || []).length + (tok.personal || []).length > 0, "Connect an agent", "#/agents"], [(org.members || []).length > 1, "Invite your team", "#/team"]];

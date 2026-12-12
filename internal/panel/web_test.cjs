@@ -96,7 +96,7 @@ test("New simulator offers the installed builds and links to downloads when miss
   assert.doesNotMatch(ready, /<select|name="runtime"/);
   const missing = run('runtimeField({name: "engine/test", runtime_missing: true}, true)');
   assert.match(missing, /Download an iOS runtime/);
-  assert.match(missing, /href="#\/versions\/engine%2Ftest"/);
+  assert.match(missing, /href="#\/versions\/engine%2Ftest">Open Platforms › iOS/);
 });
 
 test("New simulator follows inspected apps while keeping a manual engine choice for the current item", async () => {

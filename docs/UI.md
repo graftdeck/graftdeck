@@ -9,7 +9,7 @@ How the panel is laid out and why. The code follows this file: when a screen cha
 | Developer without a Mac | run their app on an iPhone simulator, use it, see why it failed |
 | Someone with an AI agent | connect the agent, watch what it does, take over |
 | Team owner | invite people, give them a role, see who did what |
-| Installation admin | add an Xcode or iOS version, keep the engines healthy, change settings |
+| Installation admin | manage platform versions and images, keep the engines healthy, change settings |
 
 ## Rules
 
@@ -31,7 +31,7 @@ Apps            what the team uploaded, run it again          members who may ru
 Agents          connect an AI agent, its tokens               everyone
 Team            members, invitations, activity                everyone (changes: admins)
 ── Admin ──                                                  admins of the installation
-Xcode & iOS     Xcode and simulator versions, one engine at a time
+Platforms       Xcode, simulator runtimes and Android images, one engine at a time
 Engines         health, capacity, devices, what only that engine has
 Settings        general · people · teams · activity · logs · advanced
 ```
@@ -39,7 +39,7 @@ Settings        general · people · teams · activity · logs · advanced
 - The account button (bottom of the side bar): your account, team switch (only with two or more), theme, sign out.
 - Phones: a bottom bar with Simulators, Apps, Agents, Team and "More" (Admin and the account menu).
 - The machine's CPU, memory and disk are on Engines, not in a top bar.
-- The earlier panel's addresses still work: `#/home` and `#/sessions` open Simulators, `#/xcodes` Xcode & iOS,
+- The earlier panel's addresses still work: `#/home` and `#/sessions` open Simulators, `#/xcodes` opens Platforms,
   `#/backends` and `#/devices` Engines, `#/users` and `#/logs` their Settings tabs.
 
 ## Screens
@@ -112,13 +112,20 @@ under Apps. A device build shows a note before it is run: built for a real iPhon
   removing them or revoking an invitation is in `⋯`. Activity reads as sentences. Settings holds the team's name and
   "Leave this team".
 
-### Xcode & iOS (admin)
-- With two or more engines: an engine switch at the top right. Everything below belongs to that one engine.
-- **Xcode**: the version in use · `[Change Xcode]`: upload an .xip and install it in one step, pick a file already
+### Platforms (admin)
+- Header **Platforms** at `#/versions`. With two or more engines, tabs below the header identify the configured engines.
+  The tab bar scrolls horizontally on phones when needed. A single engine is named below the header.
+- **iOS · x86sim** shows **Xcode**, **Simulator versions**, and **Xcode files on this machine**.
+- **Xcode** shows the version in use. `[Change Xcode]` can upload an .xip and install it in one step, pick a file already
   here, or let the engine download one with its Apple Account.
 - **Simulator versions**: installed first, then what Apple offers, with `[Download]`. iOS by default; other platforms
   and betas are filters. Removing a version first asks the engine what goes with it.
 - **Xcode files on this machine**: the .xip files kept here · `[+ Add file]` (upload, a link, a path on the server).
+- **Android · Cuttlefish** shows the configured build, image and scrcpy server states, and `[Fetch or update]`.
+  The source-build SDK note shows the licence command to run on the Android host.
+- **Android · Emulator** shows the configured system-image package, its state, and the SDK checks with commands
+  the admin can copy. `[Verify or fetch scrcpy server]` uses the image job. The admin runs SDK setup and licence commands.
+- **macOS · xnulinux** shows the hosted Xcode, reported simulator versions and the shared Xcode files.
 - Running downloads and installs show as a strip at the top, with progress and their log on request.
 
 ### Engines (admin)

@@ -484,7 +484,7 @@ esac`)
 				wantEvents, wantMessage = "status\n", "Xcode 27.2 is already set up"
 			}
 			if tc.fails {
-				wantEvents, wantMessage = "status\nsdk\n", "Xcode setup failed"
+				wantEvents, wantMessage = "status\nsdk\n", "Xcode setup failed. Check Platforms › iOS in the panel."
 			}
 			events, err := os.ReadFile(actions)
 			must(t, err)

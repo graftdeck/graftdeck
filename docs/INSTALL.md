@@ -58,7 +58,7 @@ irm https://github.com/OWNER/graftdeck/releases/latest/download/install.ps1 | ie
 
 If WSL2 needs to be enabled, approve the Windows elevation prompt, restart Windows, and sign in again with the same account. Setup resumes at sign-in. If WSL2 is already enabled, a standard Windows user can install over SSH too. The installer imports Ubuntu 24.04 as a dedicated distro named `Graftdeck`. Pass `-Distro NAME` to install into a distro of your choice.
 
-Download your own `Xcode_<version>.xip` from [Apple Developer Downloads](https://developer.apple.com/download/all/) with a free Apple ID. The installer picks the most recently modified `Xcode_*.xip` from Downloads. To choose a different file, set `$env:GRAFTDECK_XCODE = 'C:\path with spaces\Xcode_27.2.xip'` before running the one-line command. You can also rerun the installer after downloading Xcode, or use **Xcode & iOS** in the panel. If the SDK build fails, the installer prints the end of its log and tries extracting the Apple components for simulator input and built apps. Source builds require the full SDK. You handle any Apple licence prompts yourself.
+Download your own `Xcode_<version>.xip` from [Apple Developer Downloads](https://developer.apple.com/download/all/) with a free Apple ID. The installer picks the most recently modified `Xcode_*.xip` from Downloads. To choose a different file, set `$env:GRAFTDECK_XCODE = 'C:\path with spaces\Xcode_27.2.xip'` before running the one-line command. You can also rerun the installer after downloading Xcode, or use **Platforms › iOS** in the panel. If the SDK build fails, the installer prints the end of its log and tries extracting the Apple components for simulator input and built apps. Source builds require the full SDK. You handle any Apple licence prompts yourself.
 Both installers skip an already complete matching Xcode version. Use `-Xcode PATH -RebuildXcode` on Windows or `--xcode PATH --rebuild-xcode` on x86-64 Linux to rebuild it.
 
 **Android.** By default (`-Android ask`) the installer shows Google's terms for the Android image (from
@@ -70,7 +70,7 @@ the distro (Cuttlefish from Google's apt repository, adb, the `kvm`, `cvdnetwork
 Linux user's service manager so the service gets those groups, enables the android engine and downloads the phone
 image (about 3 GB) through the panel. It also fetches and checks the configured scrcpy server independently of the image.
 
-The installer fetches the newest stable iOS runtime (about 8 GB) by default. `-IOS BUILD` selects a specific iOS build, and `-IOS none` skips the download. Follow an ongoing download in **Xcode & iOS**. Once Setup, the runtime and the Apple components are ready, choose **New simulator** in the panel.
+The installer fetches the newest stable iOS runtime (about 8 GB) by default. `-IOS BUILD` selects a specific iOS build, and `-IOS none` skips the download. Follow an ongoing download in **Platforms › iOS**. Once Setup, the runtime and the Apple components are ready, choose **New simulator** in the panel.
 
 Use the panel address printed at the end. It normally starts at `http://127.0.0.1:7390/` and chooses another port if occupied. The installer also chooses free ports for the live-screen relay and x86sim. It opens the panel on the Windows desktop. Over SSH, forward the panel and relay ports shown by the installer. On the first visit, use the setup code to create your owner account and team.
 
@@ -236,7 +236,7 @@ x86sim aot setup check
 x86sim aot setup install-darling
 ```
 
-Then download iOS on x86sim's page (Setup, "Get iOS") or from the panel's **Xcode & iOS** page. Simulator runtimes come
+Then download iOS on x86sim's page (Setup, "Get iOS") or from the panel's **Platforms › iOS** page. Simulator runtimes come
 from Apple's public catalogue; no Apple Account is needed for them.
 
 ### If the AppImage cannot mount (no FUSE)
@@ -280,14 +280,14 @@ SDK for building from source. Graftdeck and x86sim never ship it: you bring your
 
 1. Download your own `Xcode_<version>.xip` file from `developer.apple.com`.
 2. Make sure the host has free disk space for both the `.xip` file and its unpacked copy.
-3. In the panel, go to **Xcode & iOS > Change Xcode > Upload and install** and upload the `.xip` file.
+3. In the panel, go to **Platforms › iOS › Change Xcode › Upload and install** and upload the `.xip` file.
 
 The same dialog offers two alternatives:
 
 - A direct download link that works without signing in.
 - A path on the server: a Linux path (on Windows, a file inside WSL or under `/mnt/c/...`).
 
-You can also manage simulator runtimes from **Xcode & iOS**. After signing in to your Apple Account on x86sim's browser page, x86sim can download Xcode itself.
+You can also manage simulator runtimes from **Platforms › iOS**. After signing in to your Apple Account on x86sim's browser page, x86sim can download Xcode itself.
 
 Installing Xcode through the panel builds the SDK (`x86sim dev setup sdk`, 7–14 minutes the first time) and then sets
 up Swift Build and XcodeGen, which Xcode projects and `project.yml` projects need.
@@ -344,7 +344,7 @@ because the app on that session's device has the same fingerprint.
 2. **Enable the engine:** `install.sh --android`, or add `"android"` to `backend.enabled` in the panel's Settings.
 3. **Fetch the image** (from Google's ci.android.com; when it downloads, Google states that using the Android Virtual
    Device means agreeing to the [Google Terms of Service](https://policies.google.com/terms)). If you enabled Android
-   manually, use **Engines › android › Android image › Fetch or update**, or `graftdeck android-image fetch` (about 3 GB; the
+   manually, use **Platforms › Android · Cuttlefish › Fetch or update**, or `graftdeck android-image fetch` (about 3 GB; the
    build is `backend.android.build`, an AOSP phone by default).
 4. **Run an app:** **New simulator**, engine `android`, model Phone or Tablet, upload an `.apk`.
 
@@ -444,13 +444,14 @@ merge these fields into `backend.android` in your configuration.
   [Graphics and KVM](https://developer.android.com/studio/run/emulator-acceleration) ·
   [Snapshot requirements](https://developer.android.com/studio/run/emulator-snapshots)
 
-Restart Graftdeck and run `graftdeck doctor` or open **Engines › android** to see local package
-and KVM checks with commands you can run yourself. For Gradle source builds, also install the SDK
-platforms and build-tools your project specifies, then set `backend.android.sdk_dir`. APK uploads
-work with the Emulator packages above.
+Restart Graftdeck and open **Platforms › Android · Emulator** to see the SDK and system-image checks
+with commands you can run yourself. For KVM and other host checks, use **Engines › android** or run
+`graftdeck doctor`. For Gradle source builds, also install the SDK platforms and build-tools your project
+specifies, then set `backend.android.sdk_dir`. APK uploads work with the Emulator packages above.
 
-On the Emulator engine, `graftdeck android-image fetch` verifies or downloads the scrcpy server and
-prints the separate manual SDK instructions. A failed server download returns an error even in `auto` mode.
+To verify or download the scrcpy server, use **Platforms › Android · Emulator › Verify or fetch scrcpy server**
+or run `graftdeck android-image fetch`. The job also prints the manual SDK instructions.
+A failed server download returns an error even in `auto` mode.
 To install it manually with the example scrcpy settings, download the
 [scrcpy v5.0.1 device server](https://github.com/Genymobile/scrcpy/releases/download/v5.0.1/scrcpy-server-v5.0.1)
 and verify it before copying it to the default state path.

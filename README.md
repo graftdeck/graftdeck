@@ -57,7 +57,7 @@ The installer starts the user service and prints the remaining x86sim setup step
 **Open your first device**
 
 1. Open the panel address printed by the installer. Use the setup code to create the first account and name your organization.
-2. For iOS, finish x86sim Setup if prompted and supply your own Xcode archive under **Xcode & iOS** if the installer has yet to find it. For Android, enable the engine and make sure its device image is ready.
+2. For iOS, finish x86sim Setup if prompted and supply your own Xcode archive under **Platforms › iOS** if the installer has yet to find it. For Android, enable the engine and check its device image under **Platforms › Android**.
 3. Select **New simulator**, choose a device, and optionally attach an app or source project. Try the [HelloWorld sample](examples/HelloWorld/README.md) once the iOS SDK is ready.
 
 [Installation and remote access guide](docs/INSTALL.md)

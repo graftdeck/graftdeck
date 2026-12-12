@@ -6,6 +6,109 @@ const vm = require("node:vm");
 const script = name => fs.readFileSync(`${__dirname}/web/js/${name}.js`, "utf8");
 const flush = () => new Promise(resolve => setImmediate(resolve));
 
+function platformsPage(backends, responses) {
+  const nodes = Object.fromEntries(["page", "nav", "tabbar", "moreTab", "meBtn", "vHead", "vJobs",
+    "vXcode", "vRt", "vFiles", "vChange", "vAdd", "vBeta", "vFresh", "vAndroid", "vFetchImage"].map(id => ["#" + id, {isConnected: true, querySelectorAll: () => []}]));
+  nodes["#vAndroid"].querySelector = sel => nodes["#vAndroid"].innerHTML.includes('id="vFetchImage"') ? nodes[sel] : null;
+  nodes["#vHead"].querySelector = () => null;
+  const calls = [], updates = [];
+  const ui = {
+    document: {addEventListener() {}, documentElement: {dataset: {}}, querySelector: sel => nodes[sel], querySelectorAll: () => []},
+    addEventListener() {}, URLSearchParams, setTimeout() {}, setInterval() {},
+    request(url, opts) {
+      calls.push(`${opts?.method || "GET"} ${url}`);
+      if (url === "/api/xcodes") return {backends, xips: []};
+      assert.ok(Object.hasOwn(responses, url), `unexpected API call: ${url}`);
+      return structuredClone(responses[url]);
+    },
+    recordUpdate(fn) { updates.push(fn); },
+  };
+  vm.createContext(ui);
+  for (const name of ["core", "versions"]) vm.runInContext(script(name), ui, {filename: `${name}.js`});
+  vm.runInContext("api = async (url, opts) => request(url, opts); every = (_, fn) => recordUpdate(fn); toast = () => {};", ui);
+  return {nodes, calls, updates, async render(engine) {
+    await vm.runInContext(`S.me = {perms: ["instance"]}; S.route = ["versions", ${JSON.stringify(engine)}]; renderNav(); PAGES.versions.render(S.route.slice(1));`, ui);
+    for (const update of updates) await update();
+  }};
+}
+
+test("Platforms navigation and the Cuttlefish tab show Android status and use the image job", async () => {
+  const path = "/api/engines/android/overview";
+  const responses = {
+    "/api/jobs": [],
+    [path]: {image_build: "aosp-test-build", toolchain: {checking: true}},
+    "/api/engines/android/image/fetch": {id: "android-fetch", title: "Fetch Android image"},
+    "/api/jobs/android-fetch": {state: "done"},
+  };
+  const {nodes, calls, updates, render} = platformsPage([{backend: "x86sim"}, {backend: "android"}, {backend: "xnulinux"}], responses);
+  await render("android");
+  assert.match(nodes["#nav"].innerHTML, /<a href="#\/versions"[^>]*>.*<\/svg>Platforms<\/a>/);
+  const tabs = nodes["#vHead"].innerHTML;
+  assert.match(tabs, /<h1>Platforms<\/h1>/);
+  assert.match(tabs, /href="#\/versions\/x86sim"[^>]*>iOS · x86sim<\/a>/);
+  assert.match(tabs, /href="#\/versions\/android"[^>]*aria-selected="true">Android · Cuttlefish<\/a>/);
+  assert.match(tabs, /href="#\/versions\/xnulinux"[^>]*>macOS · xnulinux<\/a>/);
+  assert.doesNotMatch(nodes["#page"].innerHTML, /vXcode|vRt|vFiles/);
+  let html = nodes["#vAndroid"].innerHTML;
+  assert.match(html, /<b>aosp-test-build<\/b>[\s\S]*checking…/);
+  responses[path].toolchain = {checks: [
+    {name: "Android image", status: "missing", detail: "Image <missing>"},
+    {name: "scrcpy server", status: "ok", detail: "test-version"},
+  ]};
+  await updates.at(-1)();
+  html = nodes["#vAndroid"].innerHTML;
+  assert.match(html, /<h2>Android image<\/h2>[\s\S]*Fetch or update[\s\S]*<b>aosp-test-build<\/b>[\s\S]*Image &lt;missing&gt;[\s\S]*>missing<\/span>/);
+  assert.match(html, /<b>scrcpy server<\/b>[\s\S]*test-version[\s\S]*>verified<\/span>/);
+  assert.match(html, /Graftdeck never accepts licences\.[\s\S]*<pre>sdkmanager --licenses<\/pre>/);
+  assert.doesNotMatch(html, /Xcode|Simulator versions|Emulator SDK checks/);
+  await nodes["#vFetchImage"].onclick();
+  assert.deepEqual(calls.slice(-2), ["POST /api/engines/android/image/fetch", "GET /api/jobs/android-fetch"]);
+  assert.equal(nodes["#vFetchImage"].disabled, false);
+});
+
+test("Platforms shows the Emulator package and read-only SDK fixes", async () => {
+  const build = "system-images;android-36;google_apis_playstore;x86_64";
+  const sdk = "sdkmanager --sdk_root='/home/test/Android SDK'";
+  const {nodes, calls, render} = platformsPage([{backend: "android"}], {
+    "/api/jobs": [],
+    "/api/engines/android/overview": {image_build: "", health: {facts: {build, engine: "emulator"}}, toolchain: {checks: [
+      {name: "SDK root", status: "ok", detail: "/home/test/Android SDK"},
+      {name: "emulator", status: "missing", fix: `${sdk} --install 'emulator'`},
+      {name: "platform-tools/adb", status: "ok"},
+      {name: "Android image", status: "missing", fix: `${sdk} --install '${build}'`},
+      {name: "Android SDK licences", status: "check", fix: `${sdk} --licenses`},
+      {name: "scrcpy server", status: "check", detail: "Disabled in backend.android.scrcpy"},
+    ]}},
+  });
+  await render("android");
+  assert.match(nodes["#vHead"].innerHTML, /Android · Emulator/);
+  const html = nodes["#vAndroid"].innerHTML;
+  assert.match(html, /<h2>Android system image<\/h2>[\s\S]*<b>system-images;android-36;google_apis_playstore;x86_64<\/b>/);
+  assert.match(html, /<pre>sdkmanager --sdk_root=&#39;\/home\/test\/Android SDK&#39; --install &#39;system-images;/);
+  assert.match(html, /<h2>Emulator SDK checks<\/h2>[\s\S]*<b>SDK root<\/b>[\s\S]*--install &#39;emulator&#39;[\s\S]*Platform tools \(ADB\)[\s\S]*<pre>sdkmanager --sdk_root=[^<]+ --licenses<\/pre>/);
+  assert.match(html, /Verify or fetch scrcpy server[\s\S]*<b>scrcpy server<\/b>[\s\S]*>disabled<\/span>/);
+  assert.doesNotMatch(html, /Xcode|Fetch or update/);
+  assert.ok(calls.every(call => call.startsWith("GET ")));
+});
+
+test("Platforms keeps iOS runtime management and displays xnulinux runtimes as reported", async () => {
+  const xcode = {xcode: "Xcode 27.2", sdk_ready: true};
+  const backends = [
+    {backend: "x86sim", can: {runtimes: true, install_xcode: true}, toolchain: {value: xcode}},
+    {backend: "xnulinux", toolchain: {value: {...xcode, runtimes: [{name: "iOS 27.1", build: "unavailable-build", note: "not available"}]}}},
+  ];
+  const ios = platformsPage(backends, {"/api/jobs": [], "/api/engines/x86sim/runtimes": {catalog: {value: [{name: "iOS 27.2", build: "ios-build"}]}}});
+  await ios.render("x86sim");
+  assert.match(ios.nodes["#vXcode"].innerHTML, /<h2>Xcode<\/h2>[\s\S]*Xcode 27\.2[\s\S]*Change Xcode/);
+  assert.match(ios.nodes["#vRt"].innerHTML, /<h2>Simulator versions<\/h2>[\s\S]*iOS 27\.2[\s\S]*data-get="ios-build"/);
+  assert.match(ios.nodes["#vFiles"].innerHTML, /<h2>Xcode files on this machine<\/h2>/);
+  const xnu = platformsPage(backends, {"/api/jobs": []});
+  await xnu.render("xnulinux");
+  assert.match(xnu.nodes["#vXcode"].innerHTML, /Xcode 27\.2/);
+  assert.doesNotMatch(xnu.nodes["#vXcode"].innerHTML, /Change Xcode/);
+  assert.match(xnu.nodes["#vRt"].innerHTML, /iOS 27\.1[\s\S]*unavailable-build[\s\S]*>unavailable<\/span>/);
+});
+
 test("the session page updates and clears preparation progress without reconnecting a viewer's screen", async () => {
   const response = {session: {state: "ready", backend: "x86sim", device: "iPhone"}, can_drive: false, caps: {live: true}};
   const nodes = Object.fromEntries(["page", "simHead", "simPreparing", "simStage", "simUnmax", "simPane"].map(id => ["#" + id, {}]));
@@ -153,11 +256,11 @@ test("new simulator matches APKs and iOS apps to compatible engines", () => {
   const model = ui.runtimeField(android, true);
   assert.match(model, /Android image/);
   assert.match(model, /&lt;Cuttlefish>/);
-  assert.match(model, /engines\/android/);
+  assert.match(model, /href="#\/versions\/android">Open Platforms › Android/);
   assert.doesNotMatch(model, /iOS/);
 });
 
-test("Android-only onboarding links to the Cuttlefish image", async () => {
+test("Android-only onboarding links to the Android platform", async () => {
   const ui = {page() {}, esc: x => x, ic: () => "", engState: () => "failed",
     api: async path => ({
       "/api/backends": [{name: "android", default: true}], "/api/tokens": {}, "/api/org": {}, "/api/sessions": [],
@@ -166,7 +269,7 @@ test("Android-only onboarding links to the Cuttlefish image", async () => {
   vm.runInNewContext(script("simulators"), ui);
   const el = {isConnected: true};
   await ui.setupStrip(el);
-  assert.match(el.innerHTML, /href="#\/engines\/android">Fetch the Android image/);
+  assert.match(el.innerHTML, /href="#\/versions\/android">Set up the Android image/);
   assert.doesNotMatch(el.innerHTML, /Xcode|iOS/);
 });
 

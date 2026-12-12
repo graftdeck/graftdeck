@@ -84,7 +84,7 @@ session_close {session}
 Use `devices_models {backend:"android"}` to list models, then upload the original APK with
 `upload_start {name:"MyApp.apk", size}`. Open with `session_open {backend:"android", device:"Phone", upload}`
 and call `session_wait` until ready, then `session_run`. You can also set `run:true` to install and launch after
-boot. An administrator fetches the AOSP image under Engines › android or with `graftdeck android-image fetch`.
+boot. An administrator fetches the AOSP image under Platforms › Android · Cuttlefish or with `graftdeck android-image fetch`.
 
 Call `device_snapshot {session}` to read the Android screen as text, then `device_tap {session,ref}` with an
 element reference from that snapshot. Take another snapshot after each action. The output shows labels,

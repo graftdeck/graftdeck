@@ -189,9 +189,9 @@ artifacts remain readable after the session closes. Download the log from
 ### Android sessions
 
 Enable `android` in `backend.enabled` and optionally set `backend.kind` to `android`. The Android host needs
-Cuttlefish, ADB and read/write access to `/dev/kvm` as the engine user. Engines › android reports each check and
-its remediation, the device models and the configured image build. Fetch it explicitly from that page or run
-`graftdeck android-image fetch`. A fetch job streams progress and publishes the new image after Cuttlefish
+Cuttlefish, ADB and read/write access to `/dev/kvm` as the engine user. Engines › android reports host checks and
+device models. Platforms › Android · Cuttlefish shows the configured image build and its state. Fetch it there or
+run `graftdeck android-image fetch`. A fetch job streams progress and publishes the new image after Cuttlefish
 finishes successfully. Close this installation's Android sessions before fetching or updating. Use a dedicated
 `image_dir` per installation.
 
