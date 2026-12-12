@@ -788,19 +788,91 @@ def receipt(slot, name):
 // is built as Xcode's Run builds it: the scheme's own build configuration (x86sim's `dev build` always passes Debug,
 // which projects with their own configuration names, such as Development, do not have), in the DerivedData folder
 // x86sim uses, under `x86sim dev env` (Swift Build's toolchain). Every other kind of project, and a host where
-// `dev env` fails, goes to `x86sim dev build`. The .app's path is the last line, after "product: ".
+// `dev env` fails, goes to `x86sim dev build`. The .app's path is printed after "product: ".
 const buildX86Project = projectDerivedData + `
 import json, subprocess
-binary, project, platform = sys.argv[1:4]
+binary, project, platform, metro_project = sys.argv[1:5]
 SIMULATORS = {"ios": "iOS Simulator", "tvos": "tvOS Simulator", "watchos": "watchOS Simulator", "xros": "visionOS Simulator"}
 if platform not in SIMULATORS:
     sys.exit("unknown platform " + platform)
 project = os.path.realpath(project)
 
+def needs_metro():
+    try:
+        with open(os.path.join(project, "package.json"), encoding="utf-8") as f:
+            package = json.load(f)
+    except (OSError, ValueError):
+        return False
+    if not isinstance(package, dict):
+        return False
+    return any(isinstance(deps, dict) and ("react-native" in deps or "expo" in deps)
+               for deps in (package.get("dependencies"), package.get("devDependencies")))
+
+def metro(action, directory, timeout, *flags):
+    import tempfile
+    failure = "Metro %s failed for %s" % (action, directory)
+    try:
+        # A detached packager can keep its output open after the CLI returns.
+        with tempfile.TemporaryFile() as log:
+            try:
+                result = subprocess.run([binary, "dev", "metro", directory, *flags], stdin=subprocess.DEVNULL,
+                                        stdout=log, stderr=subprocess.STDOUT, timeout=timeout)
+            finally:
+                log.seek(0)
+                output = log.read().decode(errors="replace")
+                if output:
+                    print(output.rstrip())
+    except subprocess.TimeoutExpired:
+        sys.exit("%s: timed out after %d seconds" % (failure, timeout))
+    except OSError as e:
+        sys.exit("%s: %s" % (failure, e))
+    if result.returncode != 0:
+        sys.exit("%s (x86sim exited %d)" % (failure, result.returncode))
+    return output
+
+def start_metro():
+    import fcntl, time
+    marker = pathlib.Path(metro_project)
+    # Metro has one port per engine, so keep concurrent builds from interleaving switches.
+    with marker.with_suffix(".lock").open("a") as lock:
+        deadline = time.monotonic() + 190
+        while True:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    sys.exit("Metro start failed for %s: timed out waiting for another build's Metro command" % project)
+                time.sleep(0.2)
+        try:
+            previous = os.fsdecode(marker.read_bytes())
+        except FileNotFoundError:
+            previous = ""
+        if previous and previous != project and os.path.isdir(previous):
+            metro("stop", previous, 30, "--stop")
+            marker.unlink()
+            print("== Switching Metro from %s to %s; apps in other sessions on this engine will load this project's JavaScript on reload"
+                  % (previous, project))
+        output = metro("start", project, 150)
+        if previous != project and "Metro already answers on localhost:8081" in output:
+            sys.exit("Metro start failed for %s: port 8081 is already serving an unverified project" % project)
+        pending = marker.with_suffix(".tmp")
+        pending.write_bytes(os.fsencode(project))
+        pending.replace(marker)
+
 def dev_build(note=""):
     if note:
         print("== " + note, flush=True)
-    os.execvp(binary, [binary, "dev", "build", "--platform", platform, project])
+    args = [binary, "dev", "build", "--platform", platform, project]
+    if not needs_metro():
+        os.execvp(binary, args)
+    rc = subprocess.run(args).returncode
+    if rc != 0:
+        sys.exit(rc if rc > 0 else 128 - rc)
+    # Graftdeck installs the Debug app itself, so dev run never starts its packager.
+    print()
+    start_metro()
+    sys.exit(0)
 
 # x86sim's other project kinds (xtool, Flutter, Godot, Unity, JavaScript, Rust, Bazel, Tuist, XcodeGen, Carthage,
 # .NET): their builders prepare the project first
@@ -955,7 +1027,9 @@ func (x *X86Sim) Build(ctx context.Context, sessionID string, d Device, remoteDi
 	_, code, err := x.sh(ctx, "mkdir -p "+shellQuote(dir)+" && : > "+logWord, nil, &tail)
 	if err == nil && code == 0 {
 		// A build service can inherit the log file without holding the caller's pipe open.
-		cmd := fmt.Sprintf("%sexec python3 -u -c %s %s %s %s >> %s 2>&1 < /dev/null", env, shellQuote(buildX86Project), shellQuote(x.shellBin()), shellQuote(remoteDir), devicePlatform(d), logWord)
+		metroProject := filepath.Join(ws, ".metro-project")
+		cmd := fmt.Sprintf("%sexec python3 -u -c %s %s %s %s %s >> %s 2>&1 < /dev/null",
+			env, shellQuote(buildX86Project), shellQuote(x.shellBin()), shellQuote(remoteDir), devicePlatform(d), shellQuote(metroProject), logWord)
 		var diagnostic string
 		diagnostic, code, err = x.runBuildWithLog(ctx, cmd, logf, io.MultiWriter(w, &tail, &scan))
 		io.WriteString(&tail, diagnostic)

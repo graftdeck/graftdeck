@@ -542,7 +542,8 @@ try {
     # Xcode runs "#!/bin/sh" script phases with macOS's /bin/sh, which is bash; Ubuntu's is dash, and CocoaPods'
     # scripts (every React Native app) stop at "set: Illegal option -o pipefail" (a Windows 11 PC, 13 Dec 2026).
     # This distro is Graftdeck's own, so its /bin/sh becomes bash (a dpkg diversion, which package updates keep).
-    $sh = 'if [ "$(readlink -f /bin/sh)" != /usr/bin/bash ]; then dpkg-divert --local --rename --divert /usr/bin/sh.distrib --add /usr/bin/sh >/dev/null && ln -sf bash /usr/bin/sh; fi; sh -c "set -o pipefail"'
+    # (no double quotes: Native refuses them in arguments for wsl.exe)
+    $sh = 'if [ $(readlink -f /bin/sh) != /usr/bin/bash ]; then dpkg-divert --local --rename --divert /usr/bin/sh.distrib --add /usr/bin/sh >/dev/null && ln -sf bash /usr/bin/sh; fi; sh -c ''set -o pipefail'''
     Require (Wsl @('sh', '-c', $sh) -Root) 'Making /bin/sh bash, as on a Mac' | Out-Null
   }
 

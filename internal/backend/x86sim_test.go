@@ -281,6 +281,110 @@ func TestX86SimBuildStreamsTheLogWhileBuilding(t *testing.T) {
 	}
 }
 
+func TestX86SimBuildMetro(t *testing.T) {
+	ws, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(ws, "x86sim")
+	calls := filepath.Join(ws, "calls")
+	active := filepath.Join(ws, "active-metro")
+	marker := filepath.Join(ws, ".metro-project")
+	script := `#!/bin/sh
+printf '%s\n' "$*" >> "$CALLS"
+case "$1 $2" in
+"dev build")
+  [ ! -f "$5/build-fails" ] || { echo 'native build failed' >&2; exit 2; }
+  printf 'product: %s/App.app' "${5%/*}";;
+"dev metro")
+  if [ "$4" = --stop ]; then
+    [ "$(cat "$ACTIVE")" = "$3" ] || exit 3
+    rm "$ACTIVE"
+  elif [ -f "$ACTIVE" ]; then
+    echo 'Metro already answers on localhost:8081'
+  else
+    [ ! -f "$3/metro-fails" ] || { echo 'packager failed to start' >&2; exit 4; }
+    printf '%s' "$3" > "$ACTIVE"
+    echo 'Metro: http://localhost:8081'
+  fi;;
+*) exit 5;;
+esac
+`
+	writeAndroidFile(t, bin, []byte(script), 0o700)
+	x := NewX86Sim(nil, []string{"env", "CALLS=" + calls, "ACTIVE=" + active, "sh", "-c"}, ws, time.Minute)
+	x.ShellBin = bin
+	newProject := func(session, manifest string) string {
+		t.Helper()
+		dir := filepath.Join(ws, session, "John's app")
+		writeAndroidFile(t, filepath.Join(dir, "package.json"), []byte(manifest), 0o600)
+		writeAndroidFile(t, filepath.Join(ws, session, "App.app", "Info.plist"),
+			[]byte("<plist><dict><key>CFBundleIdentifier</key><string>dev.app</string></dict></plist>"), 0o600)
+		return dir
+	}
+	const rn = `{"dependencies":{"react-native":"0.89.0"}}`
+	first, second := newProject("s1", rn), newProject("s2", rn)
+	expo := newProject("s3", `{"devDependencies":{"expo":"*"}}`)
+	android := newProject("s4", `{"dependencies":{"react":"*"}}`)
+	writeAndroidFile(t, filepath.Join(android, "build.gradle"), nil, 0o600)
+	broken := newProject("s5", rn)
+	writeAndroidFile(t, filepath.Join(broken, "build-fails"), nil, 0o600)
+	failingMetro := newProject("s6", rn)
+	writeAndroidFile(t, filepath.Join(failingMetro, "metro-fails"), nil, 0o600)
+	for _, tc := range []struct {
+		name, project, metroCalls, owner, wantErr string
+		logLines                                  []string
+		untrackedMetro                            bool
+	}{
+		{name: "React Native", project: first, metroCalls: "dev metro " + first + "\n", owner: first,
+			logLines: []string{"Metro: http://localhost:8081"}},
+		{name: "reuse the same project", project: first, metroCalls: "dev metro " + first + "\n", owner: first,
+			logLines: []string{"Metro already answers on localhost:8081"}},
+		{name: "switch React Native projects", project: second, metroCalls: "dev metro " + first + " --stop\ndev metro " + second + "\n", owner: second,
+			logLines: []string{"Switching Metro from " + first + " to " + second, "other sessions on this engine", "Metro: http://localhost:8081"}},
+		{name: "Expo dev dependency", project: expo, metroCalls: "dev metro " + second + " --stop\ndev metro " + expo + "\n", owner: expo},
+		{name: "Android only", project: android, owner: expo},
+		{name: "native build failure", project: broken, wantErr: "native build failed", owner: expo},
+		{name: "Metro start failure", project: failingMetro, metroCalls: "dev metro " + expo + " --stop\ndev metro " + failingMetro + "\n",
+			wantErr: "Metro start failed for " + failingMetro, logLines: []string{"packager failed to start"}},
+		{name: "untracked Metro", project: first, metroCalls: "dev metro " + first + "\n",
+			wantErr: "port 8081 is already serving an unverified project", untrackedMetro: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			writeAndroidFile(t, calls, nil, 0o600)
+			if tc.untrackedMetro {
+				writeAndroidFile(t, active, []byte("another project"), 0o600)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			sessionDir := filepath.Dir(tc.project)
+			var log strings.Builder
+			res, err := x.Build(ctx, filepath.Base(sessionDir), Device{}, tc.project, "", &log)
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) || res.App != "" {
+					t.Fatalf("Build = %+v, %v, want failure containing %q\n%s", res, err, tc.wantErr, log.String())
+				}
+			} else if err != nil || res.App != filepath.Join(sessionDir, "App.app") || res.BundleID != "dev.app" {
+				t.Fatalf("Build = %+v, %v\n%s", res, err, log.String())
+			}
+			for _, line := range tc.logLines {
+				if !strings.Contains(log.String(), line) {
+					t.Errorf("build log missing %q\n%s", line, log.String())
+				}
+			}
+			if got, err := os.ReadFile(calls); err != nil || string(got) != "dev build --platform ios "+tc.project+"\n"+tc.metroCalls {
+				t.Errorf("x86sim calls = %q, %v, want dev build followed by %q", got, err, tc.metroCalls)
+			}
+			if got, err := os.ReadFile(marker); tc.owner == "" {
+				if !errors.Is(err, os.ErrNotExist) {
+					t.Errorf("Metro record = %q, %v, want no record", got, err)
+				}
+			} else if err != nil || string(got) != tc.owner {
+				t.Errorf("Metro record = %q, %v, want %q", got, err, tc.owner)
+			}
+		})
+	}
+}
+
 type timedBuildLog struct {
 	buf       strings.Builder
 	firstLine time.Time
@@ -362,7 +466,7 @@ esac
 
 	res, log, err := build("")
 	if err != nil || res.App != app || res.BundleID != "dev.app" || !strings.Contains(log, "the scheme's build configuration") ||
-		strings.Contains(log, "dev build") {
+		strings.Contains(log, "dev build") || strings.Contains(log, "dev metro") {
 		t.Fatalf("plain Xcode project: %+v, %v\n%s", res, err, log)
 	}
 	// a named scheme is confirmed without listing the project's schemes
