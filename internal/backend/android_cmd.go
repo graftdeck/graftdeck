@@ -73,6 +73,9 @@ func (a *Android) cvdStart(group, model string) string {
 func (a *Android) fleetCommand() string         { return "exec " + a.cvdArgs("fleet") }
 func (a *Android) connect(serial string) string { return "exec " + a.adbArgs("connect", serial) }
 func (a *Android) transports() string           { return "exec " + a.adbArgs("devices", "-l") }
+func (a *Android) meminfoCommand() string {
+	return "exec " + androidWords("cat", a.cfg.Pool.MeminfoPath)
+}
 
 func (a *Android) guest(transport, verb string, args ...string) string {
 	return "exec " + a.adbArgs("-t", transport, "shell", androidWords(append([]string{verb}, args...)...))
@@ -129,6 +132,23 @@ func (a *Android) screenCommand(transport string) string {
 
 func (a *Android) inputCommand(transport string, args []string) string {
 	return a.guest(transport, "input", args...)
+}
+
+func (a *Android) uiDumpCommand(transport, file string) string {
+	return a.guest(transport, "uiautomator", "dump", file)
+}
+
+func (a *Android) uiReadCommand(transport, file string) string {
+	// ADB's exec-out escapes the arguments after the command before passing them to the guest shell.
+	return "exec " + a.adbArgs("-t", transport, "exec-out", "cat", file)
+}
+
+func (a *Android) uiRemoveCommand(transport, file string) string {
+	return a.guest(transport, "rm", "-f", "--", file)
+}
+
+func (a *Android) openURLCommand(transport, url string) string {
+	return a.guest(transport, "am", "start", "-a", "android.intent.action.VIEW", "-d", url) + " 2>&1"
 }
 
 func (a *Android) imagePath() string {
@@ -216,7 +236,7 @@ func (a *Android) runCommand(ctx context.Context, op, line string, stdin io.Read
 	cmd.Stdin, cmd.Stderr = stdin, stderr
 	err := cmd.Run()
 	if limit.exceeded {
-		return fmt.Errorf("android %s: engine output exceeds %d bytes", op, max)
+		return androidOutputLimitError{op: op, max: max}
 	}
 	if err != nil {
 		if ctx.Err() != nil {
@@ -225,6 +245,15 @@ func (a *Android) runCommand(ctx context.Context, op, line string, stdin io.Read
 		return fmt.Errorf("android %s: %w: %s", op, err, strings.TrimSpace(stderr.String()))
 	}
 	return nil
+}
+
+type androidOutputLimitError struct {
+	op  string
+	max int64
+}
+
+func (e androidOutputLimitError) Error() string {
+	return fmt.Sprintf("android %s: engine output exceeds %d bytes", e.op, e.max)
 }
 
 func (a *Android) capture(ctx context.Context, op, line string, max int64) ([]byte, error) {

@@ -86,7 +86,12 @@ Use `devices_models {backend:"android"}` to list models, then upload the origina
 and call `session_wait` until ready, then `session_run`. You can also set `run:true` to install and launch after
 boot. An administrator fetches the AOSP image under Engines › android or with `graftdeck android-image fetch`.
 
-Use `session_screenshot` to get the Android screen in pixels. Android input tools take
+Call `device_snapshot {session}` to read the Android screen as text, then `device_tap {session,ref}` with an
+element reference from that snapshot. Take another snapshot after each action. The output shows labels,
+resource IDs, state and pixel bounds. If Android reports a stale reference, take a new snapshot. Use
+`device_open_url {session,url}` for an HTTP(S) link or app deep link.
+
+Use `session_screenshot` to get the Android screen in pixels. Android input tools also accept
 `device_tap {session,x,y}`, `device_swipe {session,x1,y1,x2,y2,duration_ms}`,
 `device_key {session,key}` (for example `"Back"`, `"Enter"` or `"66"`), and `device_type {session,text}`
 (printable ASCII). `session_live_link` gives a person a browser link with touch and keys.

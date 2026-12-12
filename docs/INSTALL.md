@@ -297,6 +297,12 @@ cannot start), `systemd_scope` (`auto`: each device in its own systemd scope, so
 and `keep_awake` (no lock screen, screen kept on). Run one Graftdeck with Android per WSL machine: all WSL distros
 share one network, so two would compete for the same ADB ports.
 
+**Android ready devices.** Set `backend.android.pool.size` to `1` or more and restart Graftdeck to keep booted
+spares of `pool.model` (the default model when empty). Each spare uses a `max_instances` slot. Graftdeck checks
+every `pool.check_every` (30s by default) and fills when the host can still keep `pool.reserve_mb` (3072 MiB by
+default) after allocating the device. Released devices are destroyed, and the pool boots fresh ones. Before
+updating the image, set the pool size to zero, restart to drain free spares, and close Android sessions.
+
 Building an Android app from source needs an Android SDK on the engine host whose licences you accepted yourself
 (`sdkmanager --licenses`); set `backend.android.sdk_dir` to it. Graftdeck never accepts a licence.
 

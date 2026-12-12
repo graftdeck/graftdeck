@@ -104,7 +104,18 @@
       "systemd_scope": "auto",
       "keep_awake": true,
       "models": {"Phone": "", "Tablet": "width=1600,height=1000,dpi=240"},
-      "default_model": "Phone"
+      "default_model": "Phone",
+      "pool": {
+        "size": 0,
+        "model": "",
+        "reserve_mb": 3072,
+        "check_every": "30s",
+        "meminfo_path": "/proc/meminfo"
+      },
+      "snapshot_dir": "/data/local/tmp",
+      "snapshot_max_bytes": 4194304,
+      "snapshot_max_refs": 2048,
+      "snapshot_timeout": "20s"
     },
     "xnulinux": {
       "host": "192.168.77.37",

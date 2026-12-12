@@ -36,6 +36,26 @@ type Android struct {
 	KeepAwake     bool              `json:"keep_awake"`     // after boot: no lock screen, the screen always on
 	Models        map[string]string `json:"models"`         // model name → Cuttlefish --display0, or "" for image defaults
 	DefaultModel  string            `json:"default_model"`
+	Pool          AndroidPool       `json:"pool"`
+	SnapshotDir   string            `json:"snapshot_dir"`
+	SnapshotBytes int               `json:"snapshot_max_bytes"`
+	SnapshotRefs  int               `json:"snapshot_max_refs"`
+	SnapshotWait  string            `json:"snapshot_timeout"`
+}
+
+type AndroidPool struct {
+	Size        int    `json:"size"`
+	Model       string `json:"model"` // empty uses the engine's default model
+	ReserveMB   int    `json:"reserve_mb"`
+	CheckEvery  string `json:"check_every"`
+	MeminfoPath string `json:"meminfo_path"`
+}
+
+func (a Android) PoolModel() string {
+	if a.Pool.Model == "" {
+		return a.DefaultModel
+	}
+	return a.Pool.Model
 }
 
 func defaultAndroid() Android {
@@ -46,6 +66,8 @@ func defaultAndroid() Android {
 		BootTimeout: "10m", FetchTimeout: "2h", CPUs: 2, MemoryMB: 4096,
 		ADBHost: "localhost", ADBPortBase: DefaultAndroidADBPort, MaxFrameBytes: 16 << 20, LiveBitRate: 4000000, CrosvmSandbox: "auto", SystemdScope: "auto", KeepAwake: true,
 		Models: map[string]string{"Phone": "", "Tablet": "width=1600,height=1000,dpi=240"}, DefaultModel: "Phone",
+		Pool:        AndroidPool{ReserveMB: 3072, CheckEvery: "30s", MeminfoPath: "/proc/meminfo"},
+		SnapshotDir: "/data/local/tmp", SnapshotBytes: 4 << 20, SnapshotRefs: 2048, SnapshotWait: "20s",
 	}
 }
 
@@ -74,8 +96,35 @@ func (a Android) validate() []string {
 			add(key, "must be a positive Go duration")
 		}
 	}
+	for key, value := range map[string]string{"pool.check_every": a.Pool.CheckEvery, "snapshot_timeout": a.SnapshotWait} {
+		if d, err := time.ParseDuration(value); err != nil || d <= 0 {
+			add(key, "must be a positive Go duration")
+		}
+	}
+	for key, value := range map[string]string{"pool.meminfo_path": a.Pool.MeminfoPath, "snapshot_dir": a.SnapshotDir} {
+		if !path.IsAbs(value) || path.Clean(value) != value || value == "/" || strings.ContainsAny(value, "\x00\r\n") {
+			add(key, "must be a clean absolute path below /")
+		}
+	}
 	if a.MaxInstances < 1 || a.MaxInstances > 64 {
 		add("max_instances", "must be between 1 and 64")
+	}
+	if a.Pool.Size < 0 || a.Pool.Size > a.MaxInstances {
+		add("pool.size", "must be between 0 and max_instances")
+	}
+	if a.Pool.ReserveMB < 0 {
+		add("pool.reserve_mb", "must be nonnegative")
+	}
+	if a.Pool.Model != "" {
+		if _, ok := a.Models[a.Pool.Model]; !ok {
+			add("pool.model", "must name a model from models")
+		}
+	}
+	if a.SnapshotBytes < 1 || a.SnapshotBytes > 64<<20 {
+		add("snapshot_max_bytes", "must be between 1 and 67108864")
+	}
+	if a.SnapshotRefs < 1 || a.SnapshotRefs > 65536 {
+		add("snapshot_max_refs", "must be between 1 and 65536")
 	}
 	if a.InstanceBase < 1 || a.InstanceBase > 65535 {
 		add("instance_base", "must be between 1 and 65535")

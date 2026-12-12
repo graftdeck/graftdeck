@@ -93,14 +93,36 @@ func (a *Android) input(ctx context.Context, d Device, event androidInput) error
 
 func (*Android) DeviceTools(context.Context) ([]ToolDef, error) {
 	return []ToolDef{
-		{Name: "tap", Description: "Touch the Android screen at pixel coordinates x and y.", InputSchema: json.RawMessage(`{"type":"object","properties":{"x":{"type":"integer"},"y":{"type":"integer"}},"required":["x","y"]}`)},
+		{Name: "snapshot", Description: "Read the Android screen as text with element references. Take a snapshot, tap a ref, then take a new snapshot to see the result.", InputSchema: json.RawMessage(`{"type":"object","properties":{}}`)},
+		{Name: "tap", Description: "Touch an Android element by ref from the latest snapshot, or touch pixel coordinates x and y. Take another snapshot after tapping.", InputSchema: json.RawMessage(`{"type":"object","properties":{"ref":{"type":"string"},"x":{"type":"integer"},"y":{"type":"integer"}},"oneOf":[{"required":["ref"],"not":{"anyOf":[{"required":["x"]},{"required":["y"]}]}},{"required":["x","y"],"not":{"required":["ref"]}}]}`)},
 		{Name: "swipe", Description: "Swipe the Android screen from x1,y1 to x2,y2 in duration_ms.", InputSchema: json.RawMessage(`{"type":"object","properties":{"x1":{"type":"integer"},"y1":{"type":"integer"},"x2":{"type":"integer"},"y2":{"type":"integer"},"duration_ms":{"type":"integer"}},"required":["x1","y1","x2","y2"]}`)},
 		{Name: "key", Description: "Send an Android key such as Home, Back or Enter, or an Android keycode as a string.", InputSchema: json.RawMessage(`{"type":"object","properties":{"key":{"type":"string"}},"required":["key"]}`)},
 		{Name: "type", Description: "Type printable ASCII text into the focused Android field.", InputSchema: json.RawMessage(`{"type":"object","properties":{"text":{"type":"string"}},"required":["text"]}`)},
+		{Name: "open_url", Description: "Open an HTTP(S) link or app deep link on Android, then take a snapshot to see the result.", InputSchema: json.RawMessage(`{"type":"object","properties":{"url":{"type":"string"}},"required":["url"]}`)},
 	}, nil
 }
 
 func (a *Android) CallDeviceTool(ctx context.Context, d Device, name string, args map[string]any) (json.RawMessage, error) {
+	var rawURL any
+	if name == "open_url" {
+		rawURL = androidURLArgument(args)
+	}
+	if !a.owns(d.ID) {
+		return nil, errors.New("invalid Android session device ID")
+	}
+	ctx, cancel := a.uiTimeout(ctx)
+	defer cancel()
+	unlock, err := a.lock(ctx, d.ID, true)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	if name == "snapshot" {
+		return a.androidSnapshot(ctx, d)
+	}
+	if name == "open_url" {
+		return a.openAndroidURL(ctx, d, rawURL)
+	}
 	b, err := json.Marshal(args)
 	if err != nil {
 		return nil, err
@@ -110,6 +132,23 @@ func (a *Android) CallDeviceTool(ctx context.Context, d Device, name string, arg
 		return nil, err
 	}
 	e.Type = name
+	if ref, exists := args["ref"]; name == "tap" && exists {
+		if _, hasX := args["x"]; hasX {
+			return nil, errAndroidTapArguments
+		}
+		if _, hasY := args["y"]; hasY {
+			return nil, errAndroidTapArguments
+		}
+		tap, err := a.lookupUIRef(d.ID, ref)
+		if err != nil {
+			return nil, err
+		}
+		e.X, e.Y = &tap.x, &tap.y
+	}
+	if _, err := e.args(); err != nil {
+		return nil, err
+	}
+	a.forgetUIRefs(d.ID)
 	if err := a.input(ctx, d, e); err != nil {
 		return nil, err
 	}

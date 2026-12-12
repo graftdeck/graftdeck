@@ -16,6 +16,27 @@ func TestAndroidConfigDefaultsAndOverrides(t *testing.T) {
 		a.LiveBitRate != 4000000 || a.CrosvmSandbox != "auto" || a.SystemdScope != "auto" || !a.KeepAwake {
 		t.Fatalf("Android defaults and overrides: %+v", a)
 	}
+	if a.Pool.Size != 0 || a.PoolModel() != "Tablet" || a.Pool.ReserveMB != 3072 || a.Pool.CheckEvery != "30s" ||
+		a.Pool.MeminfoPath != "/proc/meminfo" || a.SnapshotDir != "/data/local/tmp" || a.SnapshotBytes != 4<<20 ||
+		a.SnapshotRefs != 2048 || a.SnapshotWait != "20s" {
+		t.Fatalf("Android pool and snapshot defaults: %+v", a)
+	}
+}
+
+func TestAndroidPoolAndSnapshotOverrides(t *testing.T) {
+	c, err := Parse([]byte(`{"backend":{"kind":"android","android":{
+		"pool":{"size":2,"model":"Tablet","reserve_mb":0,"check_every":"2m","meminfo_path":"/host/proc/meminfo"},
+		"snapshot_dir":"/data/local/test","snapshot_max_bytes":8192,"snapshot_max_refs":42,"snapshot_timeout":"10s"
+	}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := c.Backend.Android
+	if a.Pool.Size != 2 || a.PoolModel() != "Tablet" || a.Pool.ReserveMB != 0 || a.Pool.CheckEvery != "2m" ||
+		a.Pool.MeminfoPath != "/host/proc/meminfo" || a.SnapshotDir != "/data/local/test" || a.SnapshotBytes != 8192 ||
+		a.SnapshotRefs != 42 || a.SnapshotWait != "10s" {
+		t.Fatalf("Android pool and snapshot overrides: %+v", a)
+	}
 }
 
 func TestAndroidConfigRejectsInvalidValues(t *testing.T) {
@@ -28,6 +49,11 @@ func TestAndroidConfigRejectsInvalidValues(t *testing.T) {
 		"adb_port_base": `"adb_port_base":65535`, "live_screen_url": `"live_screen_url":"https://user:password@relay.example"`,
 		"default_model": `"default_model":"none"`, "max_frame_bytes": `"max_frame_bytes":-1`,
 		"live_bit_rate": `"live_bit_rate":5000`, "crosvm_sandbox": `"crosvm_sandbox":"maybe"`, "systemd_scope": `"systemd_scope":"always"`,
+		"pool.size": `"pool":{"size":3}`, "pool.model": `"pool":{"model":"unknown"}`,
+		"pool.reserve_mb": `"pool":{"reserve_mb":-1}`, "pool.check_every": `"pool":{"check_every":"0s"}`,
+		"pool.meminfo_path": `"pool":{"meminfo_path":"proc/meminfo"}`, "snapshot_dir": `"snapshot_dir":"/data/../data"`,
+		"snapshot_max_bytes": `"snapshot_max_bytes":0`, "snapshot_max_refs": `"snapshot_max_refs":65537`,
+		"snapshot_timeout": `"snapshot_timeout":"later"`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := Parse([]byte(`{"backend":{"kind":"android","android":{` + field + `}}}`))

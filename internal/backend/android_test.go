@@ -488,11 +488,23 @@ func TestAndroidBootKeepsTheDeviceAwake(t *testing.T) {
 	for _, on := range []bool{true, false} {
 		a, root := androidFixture(t)
 		a.cfg.KeepAwake = on
-		startFakeAndroid(t, a, fmt.Sprint("awake-", on), "")
-		b, _ := os.ReadFile(filepath.Join(root, "awake"))
+		d := startFakeAndroid(t, a, fmt.Sprint("awake-", on), "")
+		awake := filepath.Join(root, "awake")
+		b, _ := os.ReadFile(awake)
 		got := strings.Contains(string(b), "locksettings set-disabled true") && strings.Contains(string(b), "svc power stayon true")
 		if got != on {
 			t.Errorf("keep_awake=%v: guest commands %q", on, b)
+		}
+		restarted := NewAndroid(a.cfg, a.state, false, 4096)
+		if err := restarted.Boot(t.Context(), Device{ID: d.ID}); err != nil {
+			t.Fatal(err)
+		}
+		after, _ := os.ReadFile(awake)
+		if !bytes.Equal(b, after) {
+			t.Errorf("Boot repeated guest configuration on an already booted device: %q", after)
+		}
+		if _, ok := restarted.addresses.Load(d.ID); !ok {
+			t.Error("Boot did not record the ADB address")
 		}
 	}
 }

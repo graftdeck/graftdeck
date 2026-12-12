@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"graftdeck/internal/config"
@@ -31,6 +32,9 @@ type Android struct {
 	syncGit      bool
 	inspectBytes int64
 	addresses    sync.Map // group ID to ADB address
+	poolNote     atomic.Pointer[string]
+	uiMu         sync.Mutex
+	uiRefs       map[string]map[string]androidUITap
 }
 
 func NewAndroid(cfg config.Android, state string, syncGit bool, inspectBytes int64) *Android {
@@ -134,15 +138,8 @@ func cvdFind(groups []cvdGroup, group string) *cvdGroup {
 }
 
 func (a *Android) lock(ctx context.Context, name string, wait bool) (func(), error) {
-	if err := os.MkdirAll(a.state, 0o700); err != nil {
-		return nil, err
-	}
-	p := filepath.Join(a.state, name+".lock")
 	for {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		unlock, busy, err := store.TryLockFile(p)
+		unlock, busy, err := a.tryLock(ctx, name)
 		if err != nil || !busy {
 			return unlock, err
 		}
@@ -157,6 +154,16 @@ func (a *Android) lock(ctx context.Context, name string, wait bool) (func(), err
 	}
 }
 
+func (a *Android) tryLock(ctx context.Context, name string) (func(), bool, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, false, err
+	}
+	if err := os.MkdirAll(a.state, 0o700); err != nil {
+		return nil, false, err
+	}
+	return store.TryLockFile(filepath.Join(a.state, name+".lock"))
+}
+
 func (a *Android) Create(ctx context.Context, sessionID string, t Target) (Device, error) {
 	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
@@ -169,22 +176,56 @@ func (a *Android) Create(ctx context.Context, sessionID string, t Target) (Devic
 	if t.Runtime != "" && t.Runtime != a.cfg.Build {
 		return Device{}, fmt.Errorf("android uses the configured image build %s", a.cfg.Build)
 	}
+	// Tell the pool a session is waiting even if this Create came from a separate CLI process.
+	sessionUnlock, err := a.lock(ctx, "session-create", true)
+	if err != nil {
+		return Device{}, err
+	}
+	defer sessionUnlock()
 	unlock, err := a.lock(ctx, "engine", true)
 	if err != nil {
 		return Device{}, err
 	}
 	defer unlock()
-	if _, err := a.output(ctx, "image check", a.imageProbe()); err != nil {
-		return Device{}, fmt.Errorf("Android image missing or inaccessible in %s; run graftdeck android-image fetch: %w", a.cfg.ImageDir, err)
+	spares, err := a.readSpareRecords()
+	if err != nil {
+		return Device{}, err
 	}
 	groups, err := a.fleet(ctx)
 	if err != nil {
 		return Device{}, err
 	}
 	id := a.group(sessionID)
-	if cvdFind(groups, id) != nil {
+	if _, recorded := spares[id]; recorded || cvdFind(groups, id) != nil || spares.leasedDevice(id) != "" {
 		return Device{}, fmt.Errorf("android session group %s already exists", id)
 	}
+	if d, err := a.takeSpare(ctx, groups, spares, id, t.Device); d.ID != "" || err != nil {
+		return d, err
+	}
+	if _, err := a.output(ctx, "image check", a.imageProbe()); err != nil {
+		return Device{}, fmt.Errorf("Android image missing or inaccessible in %s; run graftdeck android-image fetch: %w", a.cfg.ImageDir, err)
+	}
+	num := a.freeSlot(groups)
+	if num == 0 {
+		num, err = a.evictSpare(ctx, groups, spares)
+		if err != nil {
+			return Device{}, err
+		}
+	}
+	if num == 0 {
+		return Device{}, fmt.Errorf("android instance limit reached (%d slots); release a device or configure an available instance range", a.cfg.MaxInstances)
+	}
+	return a.createGroup(ctx, id, t.Device, num)
+}
+
+func (a *Android) createGroup(ctx context.Context, id, model string, num int) (Device, error) {
+	d := Device{ID: id, Name: model, Runtime: a.cfg.Build, State: "stopped"}
+	_, err := a.output(ctx, "cvd create", a.cvdCreate(id, model, num))
+	// The caller records this ID even on failure, so a partial create can be released.
+	return d, err
+}
+
+func (a *Android) freeSlot(groups []cvdGroup) int {
 	used := map[int]bool{}
 	owned := 0
 	for _, group := range groups {
@@ -204,17 +245,15 @@ func (a *Android) Create(ctx context.Context, sessionID string, t Target) (Devic
 	}
 	if owned < a.cfg.MaxInstances {
 		for num := a.cfg.InstanceBase; num < a.cfg.InstanceBase+a.cfg.MaxInstances; num++ {
-			if used[num] {
-				continue
+			if !used[num] {
+				return num
 			}
-			d := Device{ID: id, Name: t.Device, Runtime: a.cfg.Build, State: "stopped"}
-			_, err := a.output(ctx, "cvd create", a.cvdCreate(id, t.Device, num))
-			// The caller records this ID even on failure, so a partial create can be released.
-			return d, err
 		}
 	}
-	return Device{}, fmt.Errorf("android instance limit reached (%d slots); release a device or configure an available instance range", a.cfg.MaxInstances)
+	return 0
 }
+
+const androidBootPoll = time.Second
 
 func (a *Android) Boot(ctx context.Context, d Device) error {
 	ctx, cancel := context.WithTimeout(ctx, config.Dur(a.cfg.BootTimeout))
@@ -237,10 +276,11 @@ func (a *Android) Boot(ctx context.Context, d Device) error {
 	}
 	inst := g.Instances[0]
 	num := inst.number()
-	if num <= 0 || a.cfg.ADBPortBase+num-1 > 65535 {
+	if num <= 0 || num > 65536-a.cfg.ADBPortBase {
 		return errors.New("invalid Android instance number in cvd fleet")
 	}
-	if !strings.EqualFold(inst.Status, "running") {
+	started := !strings.EqualFold(inst.Status, "running")
+	if started {
 		model := a.model(inst)
 		if _, ok := a.cfg.Models[model]; !ok {
 			return fmt.Errorf("Android device model for %s is missing from configuration", d.ID)
@@ -250,33 +290,43 @@ func (a *Android) Boot(ctx context.Context, d Device) error {
 		}
 	}
 	serial := a.serial(num)
+	needsAwake := started
 	var last error
 	for {
-		probe, stop := context.WithTimeout(ctx, 5*time.Second)
-		_, last = a.output(probe, "adb connect", a.connect(serial))
+		var transport string
+		transport, last = a.bootedTransport(ctx, d.ID, serial)
 		if last == nil {
-			var transport string
-			transport, last = a.deviceTransport(probe, d.ID, serial)
-			if last == nil {
-				var out string
-				out, last = a.output(probe, "Android boot property", a.bootProperty(transport))
-				if last == nil && out == "1" {
-					stop()
-					a.addresses.Store(d.ID, serial)
-					if a.cfg.KeepAwake {
-						a.keepAwake(ctx, d, transport)
-					}
-					return nil
-				}
+			a.addresses.Store(d.ID, serial)
+			if a.cfg.KeepAwake && needsAwake {
+				a.keepAwake(ctx, d, transport)
 			}
+			return nil
 		}
-		stop()
+		// A device reaching Android boot during this call still needs the session's awake settings.
+		needsAwake = true
 		select {
 		case <-ctx.Done():
 			return fmt.Errorf("waiting for Android sys.boot_completed on %s: %w", serial, errors.Join(ctx.Err(), last))
-		case <-time.After(time.Second):
+		case <-time.After(androidBootPoll):
 		}
 	}
+}
+
+func (a *Android) bootedTransport(ctx context.Context, group, serial string) (string, error) {
+	probe, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if _, err := a.output(probe, "adb connect", a.connect(serial)); err != nil {
+		return "", err
+	}
+	t, err := a.deviceTransport(probe, group, serial)
+	if err != nil {
+		return "", err
+	}
+	out, err := a.output(probe, "Android boot property", a.bootProperty(t))
+	if err == nil && out != "1" {
+		err = errors.New("Android boot property is incomplete")
+	}
+	return t, err
 }
 
 // androidAwake keeps a test device usable from the panel: no lock screen (a still device locked itself and a swipe
@@ -298,11 +348,33 @@ func (a *Android) Release(ctx context.Context, d Device) error {
 	if !a.owns(d.ID) {
 		return errors.New("invalid Android session device ID")
 	}
+	if err := a.releaseGroup(ctx, d); err != nil {
+		return err
+	}
+	spares, err := a.readSpareRecords()
+	if _, ok := spares[d.ID]; err != nil || !ok {
+		return err
+	}
+	unlock, err := a.lock(ctx, "engine", true)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	spares, err = a.readSpareRecords()
+	if err != nil {
+		return err
+	}
+	delete(spares, d.ID)
+	return a.writeSpareRecords(spares)
+}
+
+func (a *Android) releaseGroup(ctx context.Context, d Device) error {
 	unlock, err := a.lock(ctx, d.ID, true)
 	if err != nil {
 		return err
 	}
 	defer unlock()
+	a.forgetUIRefs(d.ID)
 	groups, err := a.fleet(ctx)
 	if err != nil {
 		return err
@@ -360,6 +432,14 @@ func (a *Android) Devices(ctx context.Context) ([]DeviceState, error) {
 }
 
 func (a *Android) Sync(ctx context.Context, sessionID, localDir string) (string, error) {
+	group := a.group(sessionID)
+	spares, err := a.readSpareRecords()
+	if err != nil {
+		return "", err
+	}
+	if leased := spares.leasedDevice(group); leased != "" {
+		group = leased
+	}
 	base := filepath.Base(localDir)
 	tar := projectTar(ctx, filepath.Dir(localDir), "./"+base, a.syncGit)
 	tar.Env = append(os.Environ(), "COPYFILE_DISABLE=1")
@@ -374,7 +454,7 @@ func (a *Android) Sync(ctx context.Context, sessionID, localDir string) (string,
 		return "", err
 	}
 	var out bytes.Buffer
-	err = a.runCommand(ctx, "sync Android project", a.syncCommand(a.group(sessionID)), r, &out, 4096)
+	err = a.runCommand(ctx, "sync Android project", a.syncCommand(group), r, &out, 4096)
 	r.Close()
 	if tarErrCode := tar.Wait(); tarErrCode != nil {
 		err = errors.Join(err, fmt.Errorf("tar project: %w: %s", tarErrCode, strings.TrimSpace(tarErr.String())))
