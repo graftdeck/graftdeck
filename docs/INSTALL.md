@@ -1,8 +1,8 @@
 # Installing Graftdeck
 
-Graftdeck is a self-hosted control panel and MCP server over x86sim (which runs Apple's iOS simulator on x86-64 Linux) and the experimental xnulinux engine. Graftdeck itself is one Go binary (`graftdeck`) with no dependencies.
+Graftdeck is a self-hosted control panel and MCP server over x86sim (which runs Apple's iOS simulator on x86-64 Linux), Android's Cuttlefish (AOSP's virtual device, with KVM) and the experimental xnulinux engine. Graftdeck itself is one Go binary (`graftdeck`) with no dependencies.
 
-The installer puts `graftdeck` and x86sim in place, writes a configuration, starts Graftdeck as a user service, and prints the panel address and a setup code. It never runs `sudo` and installs no Apple software. Any step that needs root is printed for you.
+The installer puts `graftdeck` and x86sim in place, writes a configuration, starts Graftdeck as a user service, and prints the panel address and a setup code. On Linux it never runs `sudo` and installs no Apple software: any step that needs root is printed for you. On Windows it installs into its own WSL distro and runs the root steps there itself.
 
 ## 1. Pick a host
 
@@ -10,6 +10,7 @@ Choose one of the supported hosts:
 
 - **x86-64 Linux:** Ubuntu 24.04 or later, Debian 13, or Fedora 39 or later (glibc 2.39 or newer; kernel 6.11 or newer recommended). No KVM or nested virtualization is needed because x86sim translates rather than virtualizing.
 - **Windows:** Windows 11, or Windows 10 version 2004 or later, with WSL2.
+- **Android** (either host) also needs read/write `/dev/kvm`: virtualization on in the firmware, and on Windows the nested virtualization that Windows 11 gives WSL2.
 
 See [Requirements](#requirements) for RAM and disk space. For arm64 Linux, see [xnulinux (experimental)](#xnulinux-experimental). For Apple Silicon Macs, see [macOS (lab)](#macos-lab).
 
@@ -59,13 +60,15 @@ If WSL2 needs to be enabled, approve the Windows elevation prompt, restart Windo
 
 Download your own `Xcode_<version>.xip` from [Apple Developer Downloads](https://developer.apple.com/download/all/) with a free Apple ID. The installer picks the most recently modified `Xcode_*.xip` from Downloads. To choose a different file, set `$env:GRAFTDECK_XCODE = 'C:\path with spaces\Xcode_27.2.xip'` before running the one-line command. You can also rerun the installer after downloading Xcode, or use **Xcode & iOS** in the panel. If the SDK build fails, the installer prints the end of its log and tries extracting the Apple components for simulator input and built apps. Source builds require the full SDK. You handle any Apple licence prompts yourself.
 
+**Android.** With `-Android auto` (the default) the installer checks for `/dev/kvm` in WSL. When it is there, it runs `install-android.sh` as root in the distro (Cuttlefish from Google's apt repository, adb, the `kvm`, `cvdnetwork` and `render` groups), restarts the Linux user's service manager so the service gets those groups, enables the android engine and downloads the phone image (about 3 GB) through the panel. `-Android yes` stops with the reason when KVM is missing; `-Android no` skips Android.
+
 The installer fetches the newest stable iOS runtime (about 8 GB) by default. `-IOS BUILD` selects a specific iOS build, and `-IOS none` skips the download. Follow an ongoing download in **Xcode & iOS**. Once Setup, the runtime and the Apple components are ready, choose **New simulator** in the panel.
 
 Use the panel address printed at the end. It normally starts at `http://127.0.0.1:7390/` and chooses another port if occupied. The installer also chooses free ports for the live-screen relay and x86sim. It opens the panel on the Windows desktop. Over SSH, forward the panel and relay ports shown by the installer. On the first visit, use the setup code to create your owner account and team.
 
 Graftdeck starts when you sign in to Windows. Use `-NoAutostart` to disable that Startup entry. On a machine where the installing Windows account never signs in, run the scheduled-task command printed by the installer from an administrator PowerShell and enter that account's password. `-NoKeepRunning` skips the idle-timeout changes in `%USERPROFILE%\.wslconfig`. Applying those changes restarts WSL, which briefly stops all running distros for this Windows user.
 
-**Running from a file.** Keep `install.ps1`, `install.sh` and `build-libimobiledevice.sh` together, or use `-Repo OWNER/NAME` to get the shell scripts from a release. Pass Windows paths in quotes.
+**Running from a file.** Keep `install.ps1`, `install.sh`, `build-libimobiledevice.sh` and `install-android.sh` together, or use `-Repo OWNER/NAME` to get the shell scripts from a release. Pass Windows paths in quotes.
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File '.\install.ps1' -Repo OWNER/graftdeck -Xcode 'C:\path with spaces\Xcode_27.2.xip'
@@ -82,6 +85,7 @@ Use `-NoPackages` if you manage the Linux dependencies yourself. `-Packages` rep
 | `-From`, `-Url`, `-Repo`, `-Version` | `GRAFTDECK_FROM`, `GRAFTDECK_BASE_URL`, `GRAFTDECK_REPO`, `GRAFTDECK_VERSION` |
 | `-X86Sim`, `-X86SimFrom`, `-X86SimUrl`, `-X86SimRepo`, `-X86SimVersion`, `-X86SimDir` | `GRAFTDECK_X86SIM`, `GRAFTDECK_X86SIM_FROM`, `GRAFTDECK_X86SIM_URL`, `GRAFTDECK_X86SIM_REPO`, `GRAFTDECK_X86SIM_VERSION`, `GRAFTDECK_X86SIM_DIR` |
 | `-Xcode`, `-IOS`, `-IOSWaitSeconds`, `-XcodeTimeoutSeconds` | `GRAFTDECK_XCODE`, `GRAFTDECK_IOS`, `GRAFTDECK_IOS_WAIT_SECONDS`, `GRAFTDECK_XCODE_TIMEOUT_SECONDS` |
+| `-Android` | `GRAFTDECK_ANDROID` (`auto`, `yes` or `no`) |
 | `-PanelPort`, `-DevicePort`, `-ServePort` | `GRAFTDECK_PANEL_PORT`, `GRAFTDECK_DEVICE_PORT`, `GRAFTDECK_SERVE_PORT` |
 | `-Packages`, `-LibimobiledeviceBase`, `-NoPackages` | `GRAFTDECK_X86SIM_PACKAGES`, `GRAFTDECK_LIBIMOBILEDEVICE_BASE`, `GRAFTDECK_NO_PACKAGES` |
 | `-NoKeepRunning`, `-NoAutostart`, `-NoBrowser`, `-DryRun`, `-Uninstall` | `GRAFTDECK_NO_KEEP_RUNNING`, `GRAFTDECK_NO_AUTOSTART`, `GRAFTDECK_NO_BROWSER`, `GRAFTDECK_DRY_RUN`, `GRAFTDECK_UNINSTALL` |
@@ -109,6 +113,7 @@ Other `install.sh` options:
 - `--listen ADDR`: panel listen address (default `127.0.0.1:7390`).
 - `--device-listen ADDR`: live-screen relay listen address (default `127.0.0.1:7391`).
 - `--x86sim-serve-port PORT`: loopback port for x86sim serve (default `7380`). `--update-ports` applies the listen settings to an existing x86sim configuration and saves the previous file as `.bak`.
+- `--android` (or `GRAFTDECK_ANDROID=1`): enable the android engine, in a kept configuration too. It checks for `cvd`, `adb` and access to `/dev/kvm`, and prints the root command when one is missing: `sudo bash install-android.sh "$USER"` (from `scripts/` or the release), then log in again (on WSL, `wsl --shutdown`) so your session and service get the new groups. Fetch the image in **Engines › android** or with `graftdeck android-image fetch`.
 - `--no-service`: skip installing the user service.
 - `--dry-run`: print every step without making changes.
 
@@ -243,13 +248,45 @@ The same dialog offers two alternatives:
 
 You can also manage simulator runtimes from **Xcode & iOS**. After signing in to your Apple Account on x86sim's browser page, x86sim can download Xcode itself.
 
-### Building from source on Ubuntu (known limit)
+Installing Xcode through the panel builds the SDK (`x86sim dev setup sdk`, 7–14 minutes the first time) and then sets
+up Swift Build and XcodeGen, which Xcode projects and `project.yml` projects need.
 
-x86sim builds its `xtool` helper with your system's libimobiledevice, and that build needs version 1.4 or newer.
-Ubuntu 24.04 (also the default under WSL2) offers 1.3.0, so the SDK step and source builds stop there; running built
-apps (`.app`, `.ipa`) works. Ubuntu 26.04 has 1.4.0, but x86sim 0.12.9 still installs Swift's Ubuntu 24.04 toolchain,
-which needs `libxml2.so.2` and Python 3.12 that 26.04 no longer has. Both were seen on 12 Dec 2026 and are reported
-to x86sim; until then, build on a Mac or with a newer libimobiledevice built from source on 24.04.
+### Building from source on Ubuntu 24.04
+
+x86sim builds its `xtool` helper with your system's libimobiledevice, and that build needs version 1.4 or newer;
+Ubuntu 24.04 (also the default under WSL2) offers 1.3.0. `scripts/build-libimobiledevice.sh` builds 1.4.0 and the
+libraries it needs into `/usr/local` from their release tarballs (pinned SHA-256, about 30 s): `install.ps1` runs it,
+`install.sh` prints the `sudo bash` command. Do not install Ubuntu's `libimobiledevice-dev`: its 1.3.0 headers break the
+xtool build. The SDK step also needs a few packages beyond Swift's own list (`libncurses6`, `libssl-dev`,
+`liblzma-dev`, `python3-venv`; the installers' package lists have them all). With these, `examples/HelloWorld` was
+built from source and ran on Windows 11 under WSL2 (12 Dec 2026).
+
+Ubuntu 26.04 is not usable yet: x86sim 0.12.9 installs Swift's Ubuntu 24.04 toolchain, which needs `libxml2.so.2` and
+Python 3.12 that 26.04 no longer has (reported to x86sim).
+
+## 6b. Android (Cuttlefish)
+
+The android engine runs AOSP's Cuttlefish virtual device with KVM on the same host.
+
+1. **System parts, once, as root:** `sudo bash scripts/install-android.sh "$USER"` (the Windows installer does this
+   itself). It adds Google's apt repository for Cuttlefish with its key trusted for that repository only, installs
+   `cuttlefish-base`, `cuttlefish-user` and `adb`, and adds you to `kvm`, `cvdnetwork` and `render`. Log in again
+   afterwards (WSL: `wsl --shutdown`) so your session and Graftdeck's service get the groups.
+2. **Enable the engine:** `install.sh --android`, or add `"android"` to `backend.enabled` in the panel's Settings.
+3. **Fetch the image:** **Engines › android › Android image › Fetch or update**, or `graftdeck android-image fetch` (about 3 GB; the
+   build is `backend.android.build`, an AOSP phone by default).
+4. **Run an app:** **New simulator**, engine `android`, model Phone or Tablet, upload an `.apk`.
+
+**Engines › android** checks each part and names the fix: `cvd`, `adb`, `/dev/kvm` access, the image. The live screen
+is the device's own H.264 stream decoded by the browser (WebCodecs: current Chrome, Edge, Firefox and Safari), with
+screenshots as the fallback. Settings are under `backend.android` in [config/graftdeck.example.json](../config/graftdeck.example.json):
+for example `max_instances` (2), `cpus` (2), `memory_mb` (4096), `crosvm_sandbox` (`auto`: off in WSL2, where it
+cannot start), `systemd_scope` (`auto`: each device in its own systemd scope, so it outlives a restart of Graftdeck)
+and `keep_awake` (no lock screen, screen kept on). Run one Graftdeck with Android per WSL machine: all WSL distros
+share one network, so two would compete for the same ADB ports.
+
+Building an Android app from source needs an Android SDK on the engine host whose licences you accepted yourself
+(`sdkmanager --licenses`); set `backend.android.sdk_dir` to it. Graftdeck never accepts a licence.
 
 ## 7. Run a first app
 
@@ -399,6 +436,7 @@ graftdeck users enable EMAIL
 
 - **x86sim (x86-64 Linux):** Ubuntu 24.04 or later, Debian 13, or Fedora 39 or later (glibc 2.39 or newer), kernel 6.11 or newer recommended, dedicated vCPUs, 16 GB RAM or more recommended (about 6 GB idle, 2.5–3 GB per running simulator; a session peaks near 14 GB under FEX), 60 GB or more free disk space (about 45 GB free while a runtime unpacks and about 27 GB per runtime, plus room for an Xcode `.xip` and its unpacked copy if building from source). A GPU with Vulkan is optional; without one, the simulator draws on the CPU. No KVM or nested virtualization is needed.
 - **Windows:** Windows 11, or Windows 10 version 2004 or later, with WSL2 and systemd (`install.ps1` turns systemd on).
+- **Android (Cuttlefish):** x86-64 Linux or WSL2 with read/write `/dev/kvm`, Debian or Ubuntu, 4 GB RAM and 2 CPUs per device (configurable), about 3 GB of disk for the image.
 - **xnulinux (experimental):** arm64 Linux with pointer authentication (PAC), 4K pages, and the kernel at EL1; at least 16 GB RAM (24 GB for the hosted macOS with a simulator and a build); a macOS system disk made on a Mac.
 
 ## xnulinux (experimental)

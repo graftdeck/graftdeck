@@ -2,11 +2,11 @@
 
 # Graftdeck
 
-### iOS development for people and AI agents without a Mac.
+### iOS and Android app development for people and AI agents, without a Mac.
 
-One control panel and one MCP server over the open-source engines that run Apple's simulator and tools on Linux.
-Install it on a server or a PC, invite your team, and build, run, watch, touch and test iOS apps, by hand or through
-AI agents, from any browser.
+One control panel and one MCP server over the open-source engines that run Apple's simulator and tools, and Android's
+virtual device, on Linux. Install it on a server or a PC, invite your team, and build, run, watch, touch and test iOS
+and Android apps, by hand or through AI agents, from any browser.
 
 [Quick start](#quick-start) · [The panel](#the-panel) · [Teams and access](#teams-and-access) ·
 [For AI agents](#for-ai-agents) · [Engines](#engines) · [How it works](#how-it-works) ·
@@ -20,8 +20,9 @@ AI agents, from any browser.
 
 Apple ships Xcode and its device simulators for Macs only. Two open-source projects run them on Linux:
 [x86sim](https://github.com/x86sim/x86sim) runs Apple's iOS simulator on x86-64 Linux, and
-[xnulinux](#engines) runs real macOS and Xcode on an arm64 Linux kernel. Each has its own setup, commands and
-interface.
+[xnulinux](#engines) runs real macOS and Xcode on an arm64 Linux kernel, and
+[Cuttlefish](https://github.com/google/android-cuttlefish), AOSP's virtual device, runs Android with KVM. Each has its
+own setup, commands and interface.
 
 **Graftdeck puts one product on top of them.** Pick an app and a device, then press Run. A fresh simulator starts on
 the engine your host runs, the app is built (or installed directly if you uploaded a built app) and opens, and you get
@@ -38,9 +39,11 @@ its live screen. Every build, tap, log line and actor is recorded.
   engine's own console, manage members and tokens, and read logs.
 - **Simple to operate.** One installer sets up Graftdeck and x86sim. Maintenance uses `graftdeck update` (with
   checksum and rollback) and `graftdeck backup`.
-- **Not tied to one platform.** Engines plug in behind one backend interface. Apple platforms run today; another
-  platform (such as Android) can use the same panel, sessions and MCP tools.
-- **No Apple software included.** Graftdeck ships nothing from Apple and asks for no Apple account.
+- **iOS and Android side by side.** Engines plug in behind one backend interface: an Android phone or tablet
+  (Cuttlefish) opens from the same New simulator dialog, takes an `.apk`, and has the same live screen, logs and
+  MCP tools as an iPhone.
+- **No Apple software included.** Graftdeck ships nothing from Apple and asks for no Apple account. Android images
+  are AOSP builds that Cuttlefish downloads from ci.android.com.
 
 ## Quick start
 
@@ -65,7 +68,8 @@ irm https://github.com/OWNER/graftdeck/releases/latest/download/install.ps1 | ie
 
 On Windows, the installer creates a dedicated `Graftdeck` Ubuntu 24.04 distro and starts it at Windows sign-in. If
 WSL2 needs to be enabled, approve the Windows prompt, restart, and sign in again so setup can resume. It prepares
-x86sim and downloads the latest stable iOS runtime. For simulator input and the SDK, download your own
+x86sim, downloads the latest stable iOS runtime and, when WSL has KVM (Windows 11 with virtualization on), installs
+Android (Cuttlefish) and its phone image (`-Android auto|yes|no`). For simulator input and the SDK, download your own
 `Xcode_<version>.xip` from [Apple Developer Downloads](https://developer.apple.com/download/all/) with a free Apple ID.
 Run the command again after the download, or select the file in the panel's **Xcode & iOS** page. The installer checks
 Downloads by default. Set `$env:GRAFTDECK_XCODE` to choose a different file and `$env:GRAFTDECK_IOS` to choose a build
@@ -80,7 +84,11 @@ Installer options:
   `--x86sim-version latest|vX.Y.Z` (default `latest`), `--x86sim-url BASE` (a mirror folder holding `SHA256SUMS` and the
   AppImage), `--x86sim-from FILE` (a local AppImage), and `--x86sim-dir DIR` (default
   `~/.local/share/graftdeck/x86sim`).
-- **Windows:** `install.ps1 -Xcode PATH -IOS latest -Distro Graftdeck` sets the Xcode archive, iOS runtime and distro. Use `-Uninstall` to remove the distro and its sign-in entry.
+- **Windows:** `install.ps1 -Xcode PATH -IOS latest -Android auto -Distro Graftdeck` sets the Xcode archive, iOS
+  runtime, Android and distro. Use `-Uninstall` to remove the distro and its sign-in entry.
+- **Android on Linux:** `--android` enables the engine; its system parts need root once:
+  `sudo bash scripts/install-android.sh "$USER"` (Cuttlefish from Google's apt repository, adb, the `kvm`,
+  `cvdnetwork` and `render` groups), then log in again and fetch the image in **Engines › android** (Fetch or update).
 
 The Linux installer checks downloaded binaries and x86sim AppImages against the release checksums. x86sim is installed as `DIR/x86sim.AppImage`, linked as
 `PREFIX/x86sim`, and written to the configuration (`backend.x86sim.command` and `shell_bin`). x86sim updates itself
@@ -107,8 +115,8 @@ After the install, the installer prints the panel's address and a **setup code**
 3. **Add Xcode if it is still needed** (**Xcode & iOS › Change Xcode**: upload your own `Xcode_<version>.xip`, give a link or a path on the
    machine). Every simulator needs it: x86sim takes Apple's simulator parts (touch and keyboard input) from it, and
    source builds use its SDK. Graftdeck and x86sim never ship Apple software.
-4. **Open a New simulator.** Pick the app (upload a project as `.zip`, a built `.app` or an `.ipa`; a git repository; a
-   folder on the server; or none), a device and an iOS version. The screen opens when the simulator is ready, and the
+4. **Open a New simulator.** Pick the app (upload a project as `.zip`, a built `.app`, an `.ipa` or an Android `.apk`;
+   a git repository; a folder on the server; or none), a device and an iOS version (or an Android Phone or Tablet). The screen opens when the simulator is ready, and the
    page shows each step while you wait.
 5. **Connect an AI agent** (**Agents › Connect an agent**): the dialog ends with the command for your client.
 6. **Invite your team** (**Team › Invite**): send the link; each person chooses their own password.
@@ -247,15 +255,15 @@ Details: [docs/AGENTS.md](docs/AGENTS.md).
 
 ## Engines
 
-| | x86sim | xnulinux |
-|---|---|---|
-| Status | Supported | Experimental |
-| What runs | Apple's iOS, iPadOS, tvOS, watchOS, visionOS simulators on Darling, translated to x86-64 | Real macOS and Xcode with its Simulator, as a module of the Linux kernel |
-| Host | x86-64 Linux (bare metal, a VM, WSL2) | arm64 Linux with pointer authentication (PAC), 4K pages, kernel at EL1 |
-| Build | Xcode-compatible (Swift Build, the Xcode SDK) | `xcodebuild` |
-| In the panel | live screen with touch, device tools for agents, app logs, recordings, Xcode installs, runtimes, its console | macOS screen, apps, app logs, Xcode and runtimes, its console |
+| | x86sim | android | xnulinux |
+|---|---|---|---|
+| Status | Supported | Supported | Experimental |
+| What runs | Apple's iOS, iPadOS, tvOS, watchOS, visionOS simulators on Darling, translated to x86-64 | Android (AOSP) on Cuttlefish, a KVM virtual device | Real macOS and Xcode with its Simulator, as a module of the Linux kernel |
+| Host | x86-64 Linux (bare metal, a VM, WSL2) | x86-64 Linux or WSL2 with `/dev/kvm` | arm64 Linux with pointer authentication (PAC), 4K pages, kernel at EL1 |
+| Build | Xcode-compatible (Swift Build, the Xcode SDK) | Gradle, with an Android SDK whose licences you accepted (`backend.android.sdk_dir`) | `xcodebuild` |
+| In the panel | live screen with touch, device tools for agents, app logs, recordings, Xcode installs, runtimes, its console | live screen (H.264) with touch, keys and text, APK install and launch, app list, logcat, screenshots, image fetch | macOS screen, apps, app logs, Xcode and runtimes, its console |
 
-One installation can run both (`backend.enabled`); a session picks one.
+One installation can run several (`backend.enabled`); a session picks one.
 
 ### Supported: x86sim on x86-64 Linux and WSL2
 
@@ -265,6 +273,17 @@ One installation can run both (`backend.enabled`); a session picks one.
   `ffmpeg` is needed for recordings, and `git` for sessions from a repository.
 - **Windows:** Windows 11 or Windows 10 2004+ through WSL2 (Ubuntu 24.04).
 - **Graftdeck itself** also runs on macOS and arm64 Linux, but the supported engine host is x86-64 Linux or WSL2.
+
+### Supported: android (Cuttlefish) on x86-64 Linux and WSL2
+
+- **Host:** x86-64 Linux or WSL2 with read/write `/dev/kvm` (Windows 11 gives WSL2 nested virtualization), Debian or
+  Ubuntu for Cuttlefish's packages; 4 GB RAM and 2 CPUs per device by default (`backend.android.memory_mb`, `cpus`);
+  about 3 GB for the phone image.
+- **Measured on a Ryzen 9 5900X under WSL2 (12 Dec 2026, Android 17):** image download 91 s, a device boots in 46–65 s,
+  an APK installs in 2.7 s and cold-starts in 5.3 s, a tap takes 140–264 ms. Two devices ran side by side and both
+  outlived a restart of Graftdeck.
+- In WSL2, crosvm's sandbox cannot start; `backend.android.crosvm_sandbox: auto` turns it off there only.
+- Devices boot without a lock screen and with the screen kept on (`keep_awake`). The image is AOSP: no Google Play.
 
 ### Experimental: xnulinux on arm64 Linux
 
@@ -357,7 +376,10 @@ Releases: `REPO=OWNER/graftdeck scripts/release.sh VERSION` builds every OS/CPU 
 ## What doesn't work yet
 
 - **Published releases and a container image** do not exist yet.
-- **Windows (WSL2)** is being tested now.
+- **Windows (WSL2)** was tested end to end on one Windows 11 PC (12 Dec 2026): the one-command installer, iOS
+  simulators, an iOS app built from source, and Android. Other Windows machines are untested.
+- **Android builds from source** need an Android SDK on the engine host whose licences you accepted yourself
+  (`sdkmanager --licenses`); Graftdeck never accepts them.
 - **xnulinux** and **x86sim on arm64 through FEX-Emu** are experimental as described under [Engines](#engines).
 - **Warm simulators**: x86sim's pools (devices kept booted so a session starts in seconds) are not used yet.
 - **Sign-in with OpenID Connect** (Google, Microsoft, Keycloak) and two-factor codes are not there yet.
@@ -415,5 +437,6 @@ go test -race ./...                      # fake engines cover accounts, roles, s
 Licence: to be decided before the first release.
 
 Graftdeck drives, and depends on the work of: [x86sim](https://github.com/x86sim/x86sim) (GPL-3.0-or-later, run as a
-separate program), xnulinux, [FEX-Emu](https://github.com/FEX-Emu/FEX) (the lab's arm64 path),
+separate program), [Android Cuttlefish](https://github.com/google/android-cuttlefish) (Apache-2.0, run as separate
+programs) and AOSP, xnulinux, [FEX-Emu](https://github.com/FEX-Emu/FEX) (the lab's arm64 path),
 [Darling](https://github.com/darlinghq/darling) and [Lima](https://github.com/lima-vm/lima) (the lab's VMs).
