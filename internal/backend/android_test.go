@@ -496,3 +496,23 @@ func TestAndroidBootKeepsTheDeviceAwake(t *testing.T) {
 		}
 	}
 }
+
+// Health names Cuttlefish's tap devices: without them every start fails ("Failed to validate tap interface").
+func TestAndroidHealthChecksTheTapDevices(t *testing.T) {
+	for _, taps := range []bool{true, false} {
+		a, root := androidFixture(t)
+		bin := filepath.Join(root, "bin")
+		out := ""
+		if taps {
+			out = "109: cvd-wtap-01: <NO-CARRIER,BROADCAST,MULTICAST,UP> mtu 1500"
+		}
+		writeAndroidFile(t, filepath.Join(bin, "ip"), []byte("#!/bin/sh\necho '"+out+"'\n"), 0o700)
+		t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+		facts, err := a.Health(t.Context())
+		missing := err != nil && strings.Contains(err.Error(), "Cuttlefish network") &&
+			strings.Contains(err.Error(), "sudo systemctl restart cuttlefish-host-resources")
+		if taps == missing || (taps && facts["Cuttlefish network"] != "tap devices ready") {
+			t.Errorf("taps=%v: facts %q, err %v", taps, facts["Cuttlefish network"], err)
+		}
+	}
+}

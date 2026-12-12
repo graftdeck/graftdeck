@@ -46,6 +46,11 @@ func (a *Android) checks(ctx context.Context) ([]Check, bool) {
 		// was restarted
 		`sudo modprobe kvm_amd || sudo modprobe kvm_intel; sudo usermod -aG kvm,cvdnetwork,render "$(id -un)" && `+
 			`sudo systemctl restart "user@$(id -u)" (or restart WSL with wsl --shutdown) so the service gets the groups`)
+	// cuttlefish-host-resources makes the tap devices every device needs; when another WSL distro's copy of it
+	// stopped, it took them away from all distros (one network for all), and cvd start failed with "Failed to
+	// validate tap interface: cvd-wtap-01" (a Windows 11 test PC, 12 Dec 2026)
+	probe("Cuttlefish network", `ip -o link show type tun | grep -q 'cvd-' && printf 'tap devices ready\n'`,
+		"Cuttlefish's tap devices are missing", "sudo systemctl restart cuttlefish-host-resources")
 	probe("Android image", a.imageProbe(), "could not use the configured Cuttlefish image in "+a.cfg.ImageDir, "graftdeck android-image fetch")
 	pctx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
@@ -74,11 +79,14 @@ func (a *Android) Health(ctx context.Context) (map[string]string, error) {
 func (a *Android) Toolchain(ctx context.Context) (ToolchainInfo, error) {
 	checks, sdk := a.checks(ctx)
 	t := ToolchainInfo{SDKReady: sdk, Checks: checks, Runtimes: []Runtime{}}
-	if checks[0].Status == "ok" {
-		t.Version = strings.SplitN(checks[0].Detail, "\n", 2)[0]
-	}
-	if checks[3].Status == "ok" {
-		t.Runtimes = append(t.Runtimes, Runtime{Name: "Android", Build: a.cfg.Build, Note: checks[3].Detail})
+	for _, c := range checks {
+		switch {
+		case c.Status != "ok":
+		case c.Name == "cvd":
+			t.Version = strings.SplitN(c.Detail, "\n", 2)[0]
+		case c.Name == "Android image":
+			t.Runtimes = append(t.Runtimes, Runtime{Name: "Android", Build: a.cfg.Build, Note: c.Detail})
+		}
 	}
 	return t, nil
 }

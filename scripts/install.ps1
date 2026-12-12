@@ -730,15 +730,15 @@ try {
     if ($catalogue.checking -or $catalogue.catalog.checking) { throw 'The runtime catalogue did not finish loading within two minutes.' }
     if ($catalogue.catalog.error) { throw $catalogue.catalog.error }
     if ($IOS -eq 'latest') {
-      $selected = $catalogue.catalog.value | Where-Object { -not $_.beta -and $_.name -match '^iOS\s+\d' -and $_.name -notmatch '\b(beta|RC|release candidate)\b' } |
-        Sort-Object -Descending -Property @{ Expression = {
-          if ($_.name -match '^iOS\s+(\d+(?:\.\d+){0,3})') {
-            $parts = ($Matches[1] -split '\.') + @(0, 0, 0)
-            [version]($parts[0..3] -join '.')
-          }
-        } }, @{ Expression = {
-          if ($_.build -cmatch '^(\d+[A-Z])(\d+)(.*)$') { $Matches[1] + $Matches[2].PadLeft(10, '0') + $Matches[3] }
-        } } | Select-Object -First 1
+      $stable = @($catalogue.catalog.value | Where-Object { -not $_.beta -and $_.name -match '^iOS\s+\d' -and $_.name -notmatch '\b(beta|RC|release candidate)\b' })
+      $versionOf = { if ($_.name -match '^iOS\s+(\d+(?:\.\d+){0,3})') { $parts = ($Matches[1] -split '\.') + @(0, 0, 0); [version]($parts[0..3] -join '.') } }
+      $newest = $stable | Sort-Object -Descending -Property @{ Expression = $versionOf } | Select-Object -First 1
+      # A version can have two builds: the general one and a later one for newly released devices only (iOS 27.2:
+      # 24B8117 and 24B91016s; the second could not create an iPhone 17 Pro on the test PC, 12 Dec 2026). Take the
+      # general one: no trailing letter, then the lowest number.
+      $selected = $stable | Where-Object { (& $versionOf) -eq ($newest | ForEach-Object $versionOf) } |
+        Sort-Object -Property @{ Expression = { if ($_.build -cmatch '[a-z]$') { 1 } else { 0 } } }, @{ Expression = {
+          if ($_.build -cmatch '^(\d+[A-Z])(\d+)') { $Matches[1] + $Matches[2].PadLeft(10, '0') } } } | Select-Object -First 1
     } else {
       $selected = $catalogue.catalog.value | Where-Object { $_.build -ceq $IOS -and $_.name -match '^iOS\s' } | Select-Object -First 1
     }
