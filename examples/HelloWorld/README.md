@@ -10,7 +10,7 @@ cd examples
 zip -r HelloWorld.zip HelloWorld
 ```
 
-In Graftdeck, open **Simulators → New simulator**, select **Upload**, choose `HelloWorld.zip`, and click **Open**.
+In Graftdeck, open **Devices › New device**, select **Upload**, choose `HelloWorld.zip`, and click **Open**.
 Graftdeck builds, installs and launches the app. The live screen shows the label after the launch step completes.
 
 From the command line on the Graftdeck machine, run this from the repository root.
@@ -20,4 +20,4 @@ graftdeck up -project "$PWD/examples/HelloWorld"
 graftdeck run SESSION_ID
 ```
 
-Replace `SESSION_ID` with the ID printed by `graftdeck up`. Open that session under **Simulators** to see the app.
+Replace `SESSION_ID` with the ID printed by `graftdeck up`. Open that session under **Devices** to see the app.

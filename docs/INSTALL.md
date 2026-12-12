@@ -70,7 +70,7 @@ the distro (Cuttlefish from Google's apt repository, adb, the `kvm`, `cvdnetwork
 Linux user's service manager so the service gets those groups, enables the android engine and downloads the phone
 image (about 3 GB) through the panel. It also fetches and checks the configured scrcpy server independently of the image.
 
-The installer fetches the newest stable iOS runtime (about 8 GB) by default. `-IOS BUILD` selects a specific iOS build, and `-IOS none` skips the download. Follow an ongoing download in **Platforms › iOS**. Once Setup, the runtime and the Apple components are ready, choose **New simulator** in the panel.
+The installer fetches the newest stable iOS runtime (about 8 GB) by default. `-IOS BUILD` selects a specific iOS build, and `-IOS none` skips the download. Follow an ongoing download in **Platforms › iOS**. Once Setup, the runtime and the Apple components are ready, choose **Devices › New device** in the panel.
 
 Use the panel address printed at the end. It normally starts at `http://127.0.0.1:7390/` and chooses another port if occupied. The installer also chooses free ports for the live-screen relay and x86sim. It opens the panel on the Windows desktop. Over SSH, forward the panel and relay ports shown by the installer. On the first visit, use the setup code to create your owner account and team.
 
@@ -474,7 +474,7 @@ To verify the setup with the sample app in this repository ([examples/HelloWorld
 It is a source project, so it needs the SDK from step 6:
 
 1. Zip the `examples/HelloWorld` folder.
-2. In the panel, open **New simulator > Upload** and upload the zip file.
+2. In the panel, open **Devices › New device**, choose **Upload**, and upload the zip file.
 3. Choose a device and an iOS version, then wait for the simulator to boot. The screen shows `"Hello, World!"`.
 
 You can also upload a zipped `.app` bundle or an `.ipa` file on the same screen.

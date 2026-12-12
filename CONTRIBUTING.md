@@ -17,7 +17,7 @@ By taking part you agree to the [Code of Conduct](CODE_OF_CONDUCT.md). Report se
 
 ## Set up
 
-You need Go (the version in `go.mod`), Node.js 22 or newer, `bash`, `curl`, `python3` and `shellcheck`;
+You need Go 1.27.5 or newer (`go.mod` names the toolchain), Node.js 22 or newer, `bash`, `curl`, `python3` and `shellcheck`;
 `actionlint` is optional (it checks the GitHub workflows).
 
 ```sh

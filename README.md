@@ -11,7 +11,7 @@
 
 [![CI](https://github.com/graftdeck/graftdeck/actions/workflows/ci.yml/badge.svg)](https://github.com/graftdeck/graftdeck/actions/workflows/ci.yml)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
-![Go 1.27](https://img.shields.io/badge/go-1.27-00ADD8.svg)
+![Go 1.27.5+](https://img.shields.io/badge/go-1.27.5%2B-00ADD8.svg)
 
 [Quick start](#quick-start) · [Connect your agent](#connect-your-agent) · [Engines](#engines-and-requirements) · [Documentation](#documentation)
 
@@ -42,9 +42,11 @@ Graftdeck is a self-hosted layer over x86sim and Android Cuttlefish. Its browser
 
 ## Quick start
 
-Use the installers from this checkout. Build a `graftdeck-linux-amd64` binary first with Go 1.27. From a Bash shell at the repository root, run:
+Until the first release, install from a checkout. Clone the repository and build a `graftdeck-linux-amd64` binary with Go 1.27.5 or newer:
 
 ```bash
+git clone https://github.com/graftdeck/graftdeck.git
+cd graftdeck
 CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o graftdeck-linux-amd64 ./cmd/graftdeck
 ```
 
