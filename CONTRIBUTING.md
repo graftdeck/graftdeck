@@ -1,6 +1,6 @@
 # Contributing to Graftdeck
 
-Graftdeck is an open-source, self-hosted control panel and MCP server that runs iOS simulators (through the x86sim engine) on Linux and Windows (WSL2), with an Android engine being added.
+Graftdeck is an open-source, self-hosted control panel and MCP server that runs iOS simulators (through the x86sim engine) and Android devices (through Cuttlefish) on Linux and Windows (WSL2).
 
 ## Prerequisites
 
