@@ -47,7 +47,12 @@ func (s androidSpares) hasUnleased() bool {
 	return false
 }
 
-func (a *Android) spareRecordsPath() string { return filepath.Join(a.state, "spares.json") }
+func (a *Android) spareRecordsPath() string {
+	if a.cfg.IsEmulator() {
+		return filepath.Join(a.state, "emulator-spares.json")
+	}
+	return filepath.Join(a.state, "spares.json")
+}
 
 func (a *Android) readSpareRecords() (androidSpares, error) {
 	spares := make(androidSpares)
@@ -94,7 +99,7 @@ func (a *Android) writeSpareRecords(spares androidSpares) error {
 	if err := os.Rename(f.Name(), a.spareRecordsPath()); err != nil {
 		return err
 	}
-	// The lease must survive a local crash even when the Cuttlefish host stays up.
+	// The lease must survive a local crash even when the Android device stays up.
 	dir, err := os.Open(a.state)
 	if err != nil {
 		return err
@@ -102,7 +107,7 @@ func (a *Android) writeSpareRecords(spares androidSpares) error {
 	return errors.Join(dir.Sync(), dir.Close())
 }
 
-func (a *Android) takeSpare(ctx context.Context, groups []cvdGroup, spares androidSpares, session, model string) (Device, error) {
+func (a *Android) takeSpare(ctx context.Context, groups []androidVMGroup, spares androidSpares, session, model string) (Device, error) {
 	log := logx.For("android")
 	reason := "no ready spare"
 	switch {
@@ -113,15 +118,15 @@ func (a *Android) takeSpare(ctx context.Context, groups []cvdGroup, spares andro
 	default:
 		for _, id := range slices.Sorted(maps.Keys(spares)) {
 			s := spares[id]
-			if s.Session != "" || s.Discard || !s.Ready || s.Model != model || s.Runtime != a.cfg.Build {
+			if s.Session != "" || s.Discard || !s.Ready || s.Model != model || s.Runtime != a.runtime() {
 				continue
 			}
-			num := a.runningSpare(cvdFind(groups, id), s.Model)
-			if num == 0 {
+			serial := a.runningSpare(findAndroidVM(groups, id), s.Model)
+			if serial == "" {
 				reason = "spare group is gone or stopped"
 				continue
 			}
-			if _, err := a.bootedTransport(ctx, id, a.serial(num)); err != nil {
+			if _, err := a.bootedTransport(ctx, id, serial); err != nil {
 				if ctx.Err() != nil {
 					return Device{}, ctx.Err()
 				}
@@ -146,20 +151,21 @@ func (a *Android) takeSpare(ctx context.Context, groups []cvdGroup, spares andro
 	return Device{}, nil
 }
 
-func (a *Android) runningSpare(g *cvdGroup, model string) int {
+func (a *Android) runningSpare(g *androidVMGroup, model string) string {
 	if g == nil || len(g.Instances) != 1 {
-		return 0
+		return ""
 	}
 	inst := g.Instances[0]
 	num := inst.number()
 	if !strings.EqualFold(inst.Status, "running") || inst.modelID() != androidModelID(model) ||
 		num < a.cfg.InstanceBase || num >= a.cfg.InstanceBase+a.cfg.MaxInstances {
-		return 0
+		return ""
 	}
-	return num
+	serial, _ := a.vm().serial(inst)
+	return serial
 }
 
-func (a *Android) evictSpare(ctx context.Context, groups []cvdGroup, spares androidSpares) (int, error) {
+func (a *Android) evictSpare(ctx context.Context, groups []androidVMGroup, spares androidSpares) (int, error) {
 	// Prefer a group already through boot, since stopping it does not have to wait for an in-flight start to exit.
 	for _, ready := range []bool{true, false} {
 		for i, g := range groups {
@@ -197,7 +203,7 @@ func (a *Android) retireSpare(ctx context.Context, spares androidSpares, id stri
 }
 
 func (a *Android) PoolStatus(ctx context.Context) (PoolStatus, error) {
-	status := PoolStatus{Size: a.cfg.Pool.Size, Model: a.cfg.PoolModel(), Runtime: a.cfg.Build}
+	status := PoolStatus{Size: a.cfg.Pool.Size, Model: a.cfg.PoolModel(), Runtime: a.runtime()}
 	if err := ctx.Err(); err != nil {
 		return status, err
 	}
@@ -259,7 +265,7 @@ func (a *Android) StartPool(ctx context.Context) {
 			}
 		}
 		if err != nil {
-			ceiling := max(every, config.Dur(a.cfg.BootTimeout))
+			ceiling := max(every, a.bootTimeout())
 			delay += min(delay, ceiling-delay)
 		} else {
 			delay = every
@@ -320,7 +326,7 @@ func (a *Android) poolTick(ctx context.Context) (string, error) {
 }
 
 func (a *Android) prepareSpare(ctx context.Context) (Device, string, error) {
-	ctx, cancel := context.WithTimeout(ctx, config.Dur(a.cfg.BootTimeout))
+	ctx, cancel := context.WithTimeout(ctx, a.bootTimeout())
 	defer cancel()
 	unlock, busy, err := a.tryLock(ctx, "engine")
 	if err != nil {
@@ -342,7 +348,7 @@ func (a *Android) prepareSpare(ctx context.Context) (Device, string, error) {
 	}
 	groups, err := a.fleet(ctx)
 	if err != nil {
-		return Device{}, "cannot read Cuttlefish fleet", err
+		return Device{}, "cannot read " + a.engineName() + " fleet", err
 	}
 	ready, groups, err := a.reconcileSpares(ctx, groups, spares)
 	if err != nil {
@@ -353,7 +359,7 @@ func (a *Android) prepareSpare(ctx context.Context) (Device, string, error) {
 	}
 	num := a.freeSlot(groups)
 	if num == 0 {
-		return Device{}, "no free Cuttlefish instance slot", nil
+		return Device{}, "no free " + a.engineName() + " instance slot", nil
 	}
 	out, err := a.output(ctx, "Android host memory", a.meminfoCommand())
 	if err != nil {
@@ -366,8 +372,12 @@ func (a *Android) prepareSpare(ctx context.Context) (Device, string, error) {
 	if available < uint64(a.cfg.MemoryMB)+uint64(a.cfg.Pool.ReserveMB) {
 		return Device{}, "host memory would fall below the Android reserve", nil
 	}
-	if _, err := a.output(ctx, "image check", a.imageProbe()); err != nil {
-		return Device{}, "Android image missing or inaccessible; run graftdeck android-image fetch", err
+	if err := a.vm().image(ctx); err != nil {
+		note := "Android image missing or inaccessible"
+		if !a.cfg.IsEmulator() {
+			note += "; run graftdeck android-image fetch"
+		}
+		return Device{}, note, err
 	}
 	if note, err := a.spareSessionPriority(ctx); note != "" {
 		return Device{}, note, err
@@ -375,11 +385,11 @@ func (a *Android) prepareSpare(ctx context.Context) (Device, string, error) {
 	var random [10]byte
 	rand.Read(random[:])
 	id := fmt.Sprintf("%s%x", a.groupPrefix, random)
-	if _, exists := spares[id]; exists || cvdFind(groups, id) != nil {
+	if _, exists := spares[id]; exists || findAndroidVM(groups, id) != nil {
 		return Device{}, "generated an existing spare ID", errors.New("Android spare ID collision")
 	}
 	model := a.cfg.PoolModel()
-	spares[id] = androidSpare{Model: model, Runtime: a.cfg.Build}
+	spares[id] = androidSpare{Model: model, Runtime: a.runtime()}
 	// Record first so that a partial create can be found after a crash.
 	if err := a.writeSpareRecords(spares); err != nil {
 		return Device{}, "cannot record spare reservation", err
@@ -407,18 +417,17 @@ func (a *Android) spareSessionPriority(ctx context.Context) (string, error) {
 	return "", nil
 }
 
-func (a *Android) reconcileSpares(ctx context.Context, groups []cvdGroup, spares androidSpares) (int, []cvdGroup, error) {
+func (a *Android) reconcileSpares(ctx context.Context, groups []androidVMGroup, spares androidSpares) (int, []androidVMGroup, error) {
 	ready := 0
 	for _, id := range slices.Sorted(maps.Keys(spares)) {
 		s := spares[id]
 		if s.Session != "" {
 			continue
 		}
-		num := a.runningSpare(cvdFind(groups, id), s.Model)
-		if !s.Discard && num != 0 && ready < a.cfg.Pool.Size && s.Model == a.cfg.PoolModel() && s.Runtime == a.cfg.Build {
+		serial := a.runningSpare(findAndroidVM(groups, id), s.Model)
+		if !s.Discard && serial != "" && ready < a.cfg.Pool.Size && s.Model == a.cfg.PoolModel() && s.Runtime == a.runtime() {
 			// A fresh process repeats the boot check before adopting a recorded group.
 			if _, known := a.addresses.Load(id); !s.Ready || !known {
-				serial := a.serial(num)
 				t, err := a.bootedTransport(ctx, id, serial)
 				if err == nil {
 					if a.cfg.KeepAwake && !s.Ready {
@@ -433,10 +442,10 @@ func (a *Android) reconcileSpares(ctx context.Context, groups []cvdGroup, spares
 						}
 					}
 				} else {
-					num = 0
+					serial = ""
 				}
 			}
-			if num != 0 {
+			if serial != "" {
 				ready++
 				continue
 			}
@@ -444,7 +453,7 @@ func (a *Android) reconcileSpares(ctx context.Context, groups []cvdGroup, spares
 		if err := a.retireSpare(ctx, spares, id); err != nil {
 			return 0, nil, err
 		}
-		groups = slices.DeleteFunc(groups, func(g cvdGroup) bool { return g.Name == id })
+		groups = slices.DeleteFunc(groups, func(g androidVMGroup) bool { return g.Name == id })
 	}
 	return ready, groups, nil
 }
@@ -471,7 +480,7 @@ func (a *Android) bootSpare(ctx context.Context, d Device) error {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		ticker := time.NewTicker(androidBootPoll)
+		ticker := time.NewTicker(a.bootPoll())
 		defer ticker.Stop()
 		for {
 			spares, err := a.readSpareRecords()
@@ -494,7 +503,7 @@ func (a *Android) bootSpare(ctx context.Context, d Device) error {
 }
 
 func (a *Android) finishSpare(ctx context.Context, id string, booted bool) (discarded bool, err error) {
-	ctx, cancel := context.WithTimeout(ctx, config.Dur(a.cfg.BootTimeout))
+	ctx, cancel := context.WithTimeout(ctx, a.bootTimeout())
 	defer cancel()
 	unlock, err := a.lock(ctx, "engine", true)
 	if err != nil {

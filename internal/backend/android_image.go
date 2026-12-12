@@ -12,11 +12,19 @@ import (
 	"graftdeck/internal/logx"
 )
 
+const androidKVMProbe = `[ -c /dev/kvm ] && ( : <> /dev/kvm ) && printf 'read/write access\n'`
+
 const androidSDKInstructions = "install the Android SDK command-line tools and the project's SDK platform and build-tools, accept the SDK licences yourself with sdkmanager --licenses, then set backend.android.sdk_dir (on the Android host)"
 
 func (a *Android) CheckBuildSource(ctx context.Context) error {
 	if a.cfg.SDKDir == "" {
 		return ErrUnsupported{"android", "build from source", androidSDKInstructions}
+	}
+	if a.cfg.IsEmulator() {
+		if _, err := a.output(ctx, "SDK platforms check", "sdk="+shellPath(a.cfg.SDKDir)+` && [ -d "$sdk/platforms" ]`); err != nil {
+			return fmt.Errorf("Android SDK platforms missing in %s; %s: %w", a.cfg.SDKDir, androidSDKInstructions, err)
+		}
+		return nil
 	}
 	if _, err := a.output(ctx, "SDK check", a.sdkProbe()); err != nil {
 		return fmt.Errorf("Android SDK platforms or accepted licences missing in %s; %s: %w", a.cfg.SDKDir, androidSDKInstructions, err)
@@ -27,7 +35,11 @@ func (a *Android) CheckBuildSource(ctx context.Context) error {
 func (a *Android) checks(ctx context.Context) ([]Check, bool) {
 	var checks []Check
 	probe := func(name, line, missing, fix string) {
-		pctx, cancel := context.WithTimeout(ctx, 4*time.Second)
+		timeout := 4 * time.Second
+		if a.cfg.IsEmulator() {
+			timeout = a.probeTimeout()
+		}
+		pctx, cancel := context.WithTimeout(ctx, timeout)
 		defer cancel()
 		detail, err := a.output(pctx, name, line)
 		c := Check{Name: name, Status: "ok", Detail: detail}
@@ -36,12 +48,48 @@ func (a *Android) checks(ctx context.Context) ([]Check, bool) {
 		}
 		checks = append(checks, c)
 	}
+	if a.cfg.IsEmulator() {
+		v := emulatorVM{a}
+		checks = v.sdkChecks(ctx)
+		probe("/dev/kvm", androidKVMProbe,
+			"/dev/kvm is missing or cannot be opened read/write. WSL2 needs nested virtualization and may need wsl --shutdown after configuration.",
+			`(sudo modprobe kvm_amd || sudo modprobe kvm_intel) && sudo usermod -aG kvm "$(id -un)" && `+
+				`sudo systemctl restart "user@$(id -u)"`)
+	} else {
+		a.cuttlefishChecks(probe)
+	}
+	scrcpy := Check{Name: "scrcpy server", Status: "ok", Detail: a.cfg.Scrcpy.Version}
+	if a.cfg.Scrcpy.Enabled == "off" {
+		scrcpy.Status, scrcpy.Detail = "check", "Disabled in backend.android.scrcpy"
+	} else if _, err := a.verifiedScrcpyServer(); err != nil {
+		scrcpy.Status, scrcpy.Detail, scrcpy.Fix = "missing", err.Error(), androidScrcpyFetchFix
+		if a.cfg.IsEmulator() {
+			scrcpy.Fix = "install the verified scrcpy server using the instructions in docs/INSTALL.md"
+		}
+	}
+	checks = append(checks, scrcpy)
+	sdkCheck, timeout := "Android SDK", 4*time.Second
+	if a.cfg.IsEmulator() {
+		sdkCheck, timeout = "Android SDK for builds", a.probeTimeout()
+	}
+	pctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	sdkErr := a.CheckBuildSource(pctx)
+	if sdkErr == nil {
+		checks = append(checks, Check{Name: sdkCheck, Status: "ok", Detail: a.cfg.SDKDir})
+	} else {
+		checks = append(checks, Check{Name: sdkCheck, Status: "check", Detail: sdkErr.Error()})
+	}
+	return checks, sdkErr == nil
+}
+
+func (a *Android) cuttlefishChecks(probe func(name, line, missing, fix string)) {
 	// Cuttlefish's packages come from Google's own apt repository, which install-android.sh adds (Graftdeck's
 	// scripts folder and every release carry it)
 	helper := `sudo bash install-android.sh "$(id -un)"`
 	probe("cvd", a.cvdArgs("version"), "cvd version command failed", helper)
 	probe("adb", a.adbArgs("version"), "adb version command failed", helper)
-	probe("/dev/kvm", `[ -c /dev/kvm ] && ( : <> /dev/kvm ) && printf 'read/write access\n'`,
+	probe("/dev/kvm", androidKVMProbe,
 		"/dev/kvm is missing or cannot be opened read/write",
 		// a running service keeps the groups it started with: seen on a Windows 11 test PC (12 Dec 2026) until its user manager
 		// was restarted
@@ -53,33 +101,23 @@ func (a *Android) checks(ctx context.Context) ([]Check, bool) {
 	probe("Cuttlefish network", `ip -o link show type tun | grep -q 'cvd-' && printf 'tap devices ready\n'`,
 		"Cuttlefish's tap devices are missing", "sudo systemctl restart cuttlefish-host-resources")
 	probe("Android image", a.imageProbe(), "could not use the configured Cuttlefish image in "+a.cfg.ImageDir, "graftdeck android-image fetch")
-	scrcpy := Check{Name: "scrcpy server", Status: "ok", Detail: a.cfg.Scrcpy.Version}
-	if a.cfg.Scrcpy.Enabled == "off" {
-		scrcpy.Status, scrcpy.Detail = "check", "Disabled in backend.android.scrcpy"
-	} else if _, err := a.verifiedScrcpyServer(); err != nil {
-		scrcpy.Status, scrcpy.Detail, scrcpy.Fix = "missing", err.Error(), androidScrcpyFetchFix
-	}
-	checks = append(checks, scrcpy)
-	pctx, cancel := context.WithTimeout(ctx, 4*time.Second)
-	defer cancel()
-	sdkErr := a.CheckBuildSource(pctx)
-	if sdkErr == nil {
-		checks = append(checks, Check{Name: "Android SDK", Status: "ok", Detail: a.cfg.SDKDir})
-	} else {
-		checks = append(checks, Check{Name: "Android SDK", Status: "check", Detail: sdkErr.Error()})
-	}
-	return checks, sdkErr == nil
 }
 
 func (a *Android) Health(ctx context.Context) (map[string]string, error) {
 	checks, _ := a.checks(ctx)
-	facts := map[string]string{"backend": a.Name(), "build": a.cfg.Build}
+	facts := map[string]string{"backend": a.Name(), "build": a.runtime()}
+	if a.cfg.IsEmulator() {
+		facts["engine"] = config.AndroidEmulatorEngine
+	}
 	var problems []error
 	for _, c := range checks {
 		facts[c.Name] = c.Detail
 		if c.Status == "missing" && c.Name != "scrcpy server" {
 			problems = append(problems, fmt.Errorf("%s: %s; fix: %s", c.Name, c.Detail, c.Fix))
 		}
+	}
+	if len(problems) > 0 && a.cfg.IsEmulator() {
+		problems = append(problems, errors.New(facts["Android SDK licences"]))
 	}
 	return facts, errors.Join(problems...)
 }
@@ -93,16 +131,26 @@ func (a *Android) Toolchain(ctx context.Context) (ToolchainInfo, error) {
 		case c.Name == "cvd":
 			t.Version = strings.SplitN(c.Detail, "\n", 2)[0]
 		case c.Name == "Android image":
-			t.Runtimes = append(t.Runtimes, Runtime{Name: "Android", Build: a.cfg.Build, Note: c.Detail})
+			t.Runtimes = append(t.Runtimes, Runtime{Name: "Android", Build: a.runtime(), Note: c.Detail})
 		}
 	}
 	return t, nil
 }
 
-func (a *Android) ImageBuild() string               { return a.cfg.Build }
+func (a *Android) ImageBuild() string {
+	if a.cfg.IsEmulator() {
+		return ""
+	}
+	return a.cfg.Build
+}
 func (a *Android) ImageFetchTimeout() time.Duration { return config.Dur(a.cfg.FetchTimeout) }
 
 func (a *Android) FetchImage(ctx context.Context, w io.Writer) error {
+	if a.cfg.IsEmulator() {
+		v := emulatorVM{a}
+		return fmt.Errorf("install the Android Emulator SDK packages yourself: run %s, then %s",
+			v.licensesFix(), v.installFix("emulator", "platform-tools", a.runtime()))
+	}
 	ctx, cancel := context.WithTimeout(ctx, a.ImageFetchTimeout())
 	defer cancel()
 	unlock, err := a.lock(ctx, "engine", false)

@@ -13,38 +13,39 @@ const DefaultAndroidADBPort = 6520
 const DefaultAndroidBuild = "aosp-android-latest-release/aosp_cf_x86_64_only_phone-userdebug"
 
 type Android struct {
-	Scrcpy        AndroidScrcpy `json:"scrcpy"`
-	CVD           []string      `json:"cvd"`
-	ADB           []string      `json:"adb"`
-	Shell         []string      `json:"shell"`
-	ImageDir      string        `json:"image_dir"`
-	Build         string        `json:"build"`
-	Workspace     string        `json:"workspace"`
-	SDKDir        string        `json:"sdk_dir"`
-	MaxInstances  int           `json:"max_instances"`
-	InstanceBase  int           `json:"instance_base"`
-	BootTimeout   string        `json:"boot_timeout"`
-	FetchTimeout  string        `json:"fetch_timeout"`
-	CPUs          int           `json:"cpus"`
-	MemoryMB      int           `json:"memory_mb"`
-	ADBHost       string        `json:"adb_host"`
-	ADBPortBase   int           `json:"adb_port_base"`
-	LiveScreenURL string        `json:"live_screen_url"`
-	MaxFrameBytes int           `json:"max_frame_bytes"`
+	Engine        string          `json:"engine"`
+	Emulator      AndroidEmulator `json:"emulator"`
+	Scrcpy        AndroidScrcpy   `json:"scrcpy"`
+	CVD           []string        `json:"cvd"`
+	ADB           []string        `json:"adb"`
+	Shell         []string        `json:"shell"`
+	ImageDir      string          `json:"image_dir"`
+	Build         string          `json:"build"`
+	Workspace     string          `json:"workspace"`
+	SDKDir        string          `json:"sdk_dir"`
+	MaxInstances  int             `json:"max_instances"`
+	InstanceBase  int             `json:"instance_base"`
+	BootTimeout   string          `json:"boot_timeout"`
+	FetchTimeout  string          `json:"fetch_timeout"`
+	CPUs          int             `json:"cpus"`
+	MemoryMB      int             `json:"memory_mb"`
+	ADBHost       string          `json:"adb_host"`
+	ADBPortBase   int             `json:"adb_port_base"`
+	LiveScreenURL string          `json:"live_screen_url"`
+	MaxFrameBytes int             `json:"max_frame_bytes"`
 
-	LiveStreamsPerDevice int `json:"live_streams_per_device"`
-
-	LiveBitRate   int               `json:"live_bit_rate"`  // the live screen's H.264 bits per second (screenrecord)
-	CrosvmSandbox string            `json:"crosvm_sandbox"` // auto (off in WSL, where it cannot start), on or off
-	SystemdScope  string            `json:"systemd_scope"`  // auto: devices start in a user systemd scope of their own (they outlive a restart of Graftdeck), or off
-	KeepAwake     bool              `json:"keep_awake"`     // after boot: no lock screen, the screen always on
-	Models        map[string]string `json:"models"`         // model name → Cuttlefish --display0, or "" for image defaults
-	DefaultModel  string            `json:"default_model"`
-	Pool          AndroidPool       `json:"pool"`
-	SnapshotDir   string            `json:"snapshot_dir"`
-	SnapshotBytes int               `json:"snapshot_max_bytes"`
-	SnapshotRefs  int               `json:"snapshot_max_refs"`
-	SnapshotWait  string            `json:"snapshot_timeout"`
+	LiveStreamsPerDevice int               `json:"live_streams_per_device"`
+	LiveBitRate          int               `json:"live_bit_rate"`  // the live screen's H.264 bits per second (screenrecord)
+	CrosvmSandbox        string            `json:"crosvm_sandbox"` // auto (off in WSL, where it cannot start), on or off
+	SystemdScope         string            `json:"systemd_scope"`  // auto: devices start in a user systemd scope of their own (they outlive a restart of Graftdeck), or off
+	KeepAwake            bool              `json:"keep_awake"`     // after boot: no lock screen, the screen always on
+	Models               map[string]string `json:"models"`         // model name → Cuttlefish --display0, or "" for image defaults
+	DefaultModel         string            `json:"default_model"`
+	Pool                 AndroidPool       `json:"pool"`
+	SnapshotDir          string            `json:"snapshot_dir"`
+	SnapshotBytes        int               `json:"snapshot_max_bytes"`
+	SnapshotRefs         int               `json:"snapshot_max_refs"`
+	SnapshotWait         string            `json:"snapshot_timeout"`
 }
 
 type AndroidPool struct {
@@ -64,6 +65,7 @@ func (a Android) PoolModel() string {
 
 func defaultAndroid() Android {
 	return Android{
+		Engine: AndroidCuttlefish, Emulator: defaultAndroidEmulator(),
 		Scrcpy: defaultAndroidScrcpy(),
 		CVD:    []string{"cvd"}, ADB: []string{"adb"}, Shell: []string{"sh", "-c"},
 		ImageDir: "~/.local/share/graftdeck/android", Build: DefaultAndroidBuild,
@@ -79,6 +81,10 @@ func defaultAndroid() Android {
 func (a Android) validate() []string {
 	var errs []string
 	add := func(key, problem string) { errs = append(errs, "backend.android."+key+" "+problem) }
+	if a.Engine != AndroidCuttlefish && a.Engine != AndroidEmulatorEngine {
+		add("engine", "must be cuttlefish or emulator")
+	}
+	a.androidEmulatorValidate(add)
 	for key, value := range map[string][]string{"cvd": a.CVD, "adb": a.ADB, "shell": a.Shell} {
 		if len(value) == 0 || strings.TrimSpace(value[0]) == "" || strings.ContainsRune(strings.Join(value, ""), 0) {
 			add(key, "must be a command argv array")

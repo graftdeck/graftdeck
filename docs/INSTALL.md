@@ -331,6 +331,90 @@ printable ASCII through adb in fallback mode.
 Building an Android app from source needs an Android SDK on the engine host whose licences you accepted yourself
 (`sdkmanager --licenses`); set `backend.android.sdk_dir` to it. Graftdeck never accepts a licence.
 
+### Android Emulator (optional engine)
+
+Use Google's Android Emulator on the Graftdeck Linux host for standard AVDs, including Google Play
+images. Maestro and Appium can discover the same devices through the local ADB server. Use an
+Emulator with the `adb emu avd path` console command, which Graftdeck uses to verify device
+ownership. Install Google's SDK command-line tools yourself, review and accept the SDK licence,
+and install the SDK packages. Graftdeck uses the packages already present on the host.
+[SDK command-line tools](https://developer.android.com/tools/sdkmanager) ·
+[Android SDK licence](https://developer.android.com/studio/terms)
+
+Run these commands under the Graftdeck service account, using your own `sdkmanager`. Adjust the SDK
+path and image package to match your installation and host architecture.
+
+```sh
+export ANDROID_SDK_ROOT="$HOME/Android/Sdk"
+sdkmanager --sdk_root="$ANDROID_SDK_ROOT" --licenses
+sdkmanager --sdk_root="$ANDROID_SDK_ROOT" --install "emulator" "platform-tools" "system-images;android-36;google_apis_playstore;x86_64"
+```
+
+Enable `android` in `backend.enabled` and set `backend.android.engine` to `emulator`. For example,
+merge these fields into `backend.android` in your configuration.
+
+```json
+{
+  "engine": "emulator",
+  "emulator": {
+    "sdk_root": "~/Android/Sdk",
+    "system_image": "system-images;android-36;google_apis_playstore;x86_64",
+    "gpu": "lavapipe",
+    "console_port_base": 5554,
+    "profiles": {
+      "Phone": {"device_name": "pixel_7", "width": 1080, "height": 2400, "density": 420},
+      "Tablet": {"device_name": "pixel_tablet", "width": 1600, "height": 1000, "density": 240}
+    }
+  }
+}
+```
+
+- With an empty `sdk_root`, Graftdeck uses `ANDROID_SDK_ROOT`, then `ANDROID_HOME`, then
+  `~/Android/Sdk`. Graftdeck writes its own AVDs under `<paths.home>/android/avd` by default.
+  An explicit `avd_home` must be a dedicated directory owned by the service account.
+  Give every entry in `backend.android.models` a matching Emulator profile.
+- Each slot uses console port `console_port_base + 2 × (slot - 1)` and the next port for ADB.
+  Set `instance_base`, `max_instances`, and `console_port_base` so the range leaves room for other
+  emulators on the host. With the defaults, the serials are `emulator-5554` and `emulator-5556`.
+- `emulator.boot_timeout` bounds Android boot. `boot_poll` and `probe_timeout` control ADB
+  polling. `stop_grace` gives the console time to stop before Graftdeck kills a lingering scope.
+  With `systemd_scope: "auto"`, the scope belongs to the service account's user manager. If
+  that manager is unavailable and the console stops responding, the AVD stays reserved until
+  the Emulator process exits.
+  Startup diagnostics are capped by `log_max_bytes` in `<avd_home>/.graftdeck/<device-id>/startup.log`.
+  `extra_args` supports `-verbose`, `-no-skin`, `-feature -Vulkan`, and `-netdelay` or
+  `-netspeed` with a value. Graftdeck controls device storage and port flags.
+- On **WSL2**, enable nested virtualization in WSL Settings or set `nestedVirtualization=true`
+  under `[wsl2]` in `%UserProfile%\.wslconfig`. After changing it, run `wsl --shutdown` from
+  PowerShell and reopen the distro. Check that the service account can open `/dev/kvm` read/write.
+  Run `"$ANDROID_SDK_ROOT/emulator/emulator" -accel-check` in the distro. A software renderer works without host GPU passthrough: the default `gpu` is `lavapipe`
+  (Mesa's CPU Vulkan, the Emulator's default software renderer since 36.4.9, which deprecated
+  `swiftshader_indirect`); set `host` on a host with working accelerated graphics. Each reservation owns a writable
+  AVD, and every launch starts from clean user data with snapshots disabled. Google documents
+  snapshot reliability issues with software rendering.
+  [WSL settings](https://learn.microsoft.com/en-us/windows/wsl/wsl-config) ·
+  [Graphics and KVM](https://developer.android.com/studio/run/emulator-acceleration) ·
+  [Snapshot requirements](https://developer.android.com/studio/run/emulator-snapshots)
+
+Restart Graftdeck and run `graftdeck doctor` or open **Engines › android** to see local package
+and KVM checks with commands you can run yourself. For Gradle source builds, also install the SDK
+platforms and build-tools your project specifies, then set `backend.android.sdk_dir`. APK uploads
+work with the Emulator packages above.
+
+For scrcpy, a server already verified by Graftdeck works with either engine. To install it on an
+Emulator-only host with the example scrcpy settings, download the
+[scrcpy v5.0.1 device server](https://github.com/Genymobile/scrcpy/releases/download/v5.0.1/scrcpy-server-v5.0.1)
+and verify it before copying it to the default state path.
+
+```sh
+printf '%s  %s\n' '764eb6f79811d5211fe9df341120882ba9994c7a61b897d7bf3fb662e53bc536' scrcpy-server-v5.0.1 | sha256sum -c - &&
+  install -D -m 600 scrcpy-server-v5.0.1 "$HOME/.graftdeck/android/scrcpy/scrcpy-server-v5.0.1"
+```
+
+Before switching engines, set `pool.size` to zero, restart to drain the old engine's spares,
+and close its Android sessions. Select `emulator` or `cuttlefish` and restart again. When
+switching to Cuttlefish, follow the Cuttlefish setup above if its image is missing.
+
 ## 7. Run a first app
 
 To verify the setup with the sample app in this repository ([examples/HelloWorld](../examples/HelloWorld/README.md)).

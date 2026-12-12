@@ -25,52 +25,13 @@ func androidWords(args ...string) string {
 	return strings.Join(words, " ")
 }
 
-func (a *Android) cvdArgs(args ...string) string {
-	return androidWords(append(append([]string{}, a.cfg.CVD...), args...)...)
-}
-
 func (a *Android) adbArgs(args ...string) string {
+	if a.cfg.IsEmulator() {
+		return androidWords(append([]string{(emulatorVM{a}).adbPath(), "-H", "localhost"}, args...)...)
+	}
 	return androidWords(append(append([]string{}, a.cfg.ADB...), args...)...)
 }
 
-func (a *Android) groupCommand(group, action string, args ...string) string {
-	return a.cvdArgs(append([]string{"--group_name=" + group, action}, args...)...)
-}
-
-func (a *Android) cvdCreate(group, model string, num int) string {
-	return "image=" + a.imagePath() + " && " +
-		"exec " + a.cvdArgs("--group_name="+group, "--instance_name="+androidModelID(model)+"n"+strconv.Itoa(num),
-		"create", "--nostart", "--num_instances=1", "--base_instance_num="+strconv.Itoa(num)) +
-		` --host_path="$image" --product_path="$image"`
-}
-
-func (a *Android) cvdStart(group, model string) string {
-	args := []string{"--daemon=true", fmt.Sprintf("--cpus=%d", a.cfg.CPUs), fmt.Sprintf("--memory_mb=%d", a.cfg.MemoryMB),
-		"--serial_number=" + group, "--start_webrtc=false", "--report_anonymous_usage_stats=n"}
-	if display := a.cfg.Models[model]; display != "" {
-		args = append(args, "--display0="+display)
-	}
-	// The device's processes stay in the cgroup of whatever starts them: under Graftdeck's own service a restart of
-	// the service killed the device (a Windows 11 test PC, 12 Dec 2026: crosvm gone, cvd fleet "Unreachable"). With a user
-	// systemd, the start runs in a scope of its own instead, as x86sim's devices do.
-	line := `scope=; `
-	if a.cfg.SystemdScope == "auto" {
-		line += `if command -v systemd-run >/dev/null 2>&1 && systemctl --user show-environment >/dev/null 2>&1; then ` +
-			`scope="systemd-run --user --scope --quiet --collect --unit=graftdeck-android-` + group + `"; fi; `
-	}
-	switch a.cfg.CrosvmSandbox {
-	case "off":
-		args = append(args, "--enable_sandbox=false")
-	case "auto":
-		// crosvm's minijail cannot bind-mount /usr/lib in WSL2 ("cannot mount '/usr/lib' as '/var/empty/usr/lib' with
-		// flags 0x1001: Invalid argument", then VIRTUAL_DEVICE_BOOT_FAILED; a Windows 11 test PC, 12 Dec 2026); elsewhere it stays on
-		line += `case "$(uname -r)" in *[Mm]icrosoft*|*WSL*) set -- --enable_sandbox=false;; *) set --;; esac; `
-		return line + `exec $scope ` + a.groupCommand(group, "start", args...) + ` "$@"`
-	}
-	return line + `exec $scope ` + a.groupCommand(group, "start", args...)
-}
-
-func (a *Android) fleetCommand() string         { return "exec " + a.cvdArgs("fleet") }
 func (a *Android) connect(serial string) string { return "exec " + a.adbArgs("connect", serial) }
 func (a *Android) transports() string           { return "exec " + a.adbArgs("devices", "-l") }
 func (a *Android) meminfoCommand() string {
@@ -199,8 +160,13 @@ func (a *Android) sdkProbe() string {
 }
 
 func (a *Android) buildCommand(dir string) string {
-	return "cd " + shellQuote(dir) + " && export ANDROID_HOME=" + shellPath(a.cfg.SDKDir) +
-		` ANDROID_SDK_ROOT=` + shellPath(a.cfg.SDKDir) + ` && exec ./gradlew --no-daemon assembleDebug`
+	line := "cd " + shellQuote(dir) + " && export ANDROID_HOME=" + shellPath(a.cfg.SDKDir) +
+		` ANDROID_SDK_ROOT=` + shellPath(a.cfg.SDKDir) + ` && exec ./gradlew --no-daemon`
+	if a.cfg.IsEmulator() {
+		// The Android Gradle plugin can otherwise install missing SDK packages while building.
+		line += " -Pandroid.builder.sdkDownload=false"
+	}
+	return line + " assembleDebug"
 }
 
 func (a *Android) buildProducts(dir string) string {

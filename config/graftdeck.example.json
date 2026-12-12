@@ -83,6 +83,24 @@
       "xnulinux"
     ],
     "android": {
+      "engine": "cuttlefish",
+      "emulator": {
+        "sdk_root": "",
+        "system_image": "system-images;android-36;google_apis_playstore;x86_64",
+        "profiles": {
+          "Phone": {"device_name": "pixel_7", "width": 1080, "height": 2400, "density": 420},
+          "Tablet": {"device_name": "pixel_tablet", "width": 1600, "height": 1000, "density": 240}
+        },
+        "gpu": "lavapipe",
+        "boot_timeout": "10m",
+        "boot_poll": "1s",
+        "probe_timeout": "5s",
+        "stop_grace": "10s",
+        "console_port_base": 5554,
+        "extra_args": [],
+        "avd_home": "",
+        "log_max_bytes": 32768
+      },
       "cvd": ["cvd"],
       "adb": ["adb"],
       "shell": ["sh", "-c"],

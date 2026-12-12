@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"image/png"
 	"io"
-	"net"
 	"path"
 	"regexp"
 	"sort"
@@ -17,10 +16,6 @@ import (
 
 	"graftdeck/internal/projects"
 )
-
-func (a *Android) serial(num int) string {
-	return net.JoinHostPort(a.cfg.ADBHost, strconv.Itoa(a.cfg.ADBPortBase+num-1))
-}
 
 func (a *Android) transport(ctx context.Context, d Device) (string, error) {
 	if !a.owns(d.ID) {
@@ -32,21 +27,20 @@ func (a *Android) transport(ctx context.Context, d Device) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		group := cvdFind(groups, d.ID)
+		group := findAndroidVM(groups, d.ID)
 		if group == nil || len(group.Instances) != 1 {
 			return "", errors.New("Android session device is missing")
 		}
-		num := group.Instances[0].number()
-		if num <= 0 || num > 65536-a.cfg.ADBPortBase {
-			return "", errors.New("invalid Android instance number")
+		addr, err = a.vm().serial(group.Instances[0])
+		if err != nil {
+			return "", err
 		}
-		addr = a.serial(num)
 		a.addresses.Store(d.ID, addr)
 	}
 	serial := addr.(string)
 	t, err := a.deviceTransport(ctx, d.ID, serial)
 	if errors.Is(err, errADBOffline) {
-		if _, e := a.output(ctx, "adb reconnect", a.connect(serial)); e != nil {
+		if e := a.vm().connect(ctx, serial); e != nil {
 			return "", errors.Join(err, e)
 		}
 		return a.deviceTransport(ctx, d.ID, serial)
@@ -56,8 +50,7 @@ func (a *Android) transport(ctx context.Context, d Device) (string, error) {
 
 var errADBOffline = errors.New("Android ADB device is offline")
 
-// Use a transport ID after checking the guest serial so reusing a Cuttlefish
-// port for a different group cannot retarget a command already in flight.
+// Use a transport ID after checking ownership so a reused port cannot retarget a command already in flight.
 func (a *Android) deviceTransport(ctx context.Context, group, serial string) (string, error) {
 	devices, err := a.output(ctx, "adb devices", a.transports())
 	if err != nil {
@@ -73,12 +66,8 @@ func (a *Android) deviceTransport(ctx context.Context, group, serial string) (st
 			if !ok || !positiveAndroidNumber(id) {
 				continue
 			}
-			guest, err := a.output(ctx, "ADB guest serial", a.serialProperty(id))
-			if err != nil {
+			if err := a.vm().verifyTransport(ctx, group, serial, id); err != nil {
 				return "", err
-			}
-			if guest != group {
-				return "", fmt.Errorf("ADB endpoint %s does not belong to Android session device %s", serial, group)
 			}
 			return id, nil
 		}

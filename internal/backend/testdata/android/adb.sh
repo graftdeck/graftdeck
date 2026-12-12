@@ -2,6 +2,7 @@
 set -eu
 root=$1
 shift
+if [ "$1" = -H ]; then test "$2" = localhost; shift 2; fi
 printf '%s\n' "adb $*" >> "$root/calls"
 case "$1" in
 version) echo 'Android Debug Bridge version 1.0.41'; exit;;
@@ -18,6 +19,23 @@ devices)
             printf 'localhost:%s device product:fake transport_id:%s\n' "$((6519+num))" "$num"
         fi
     done
+    for f in "$root"/emu-[0-9]*; do
+        [ -f "$f" ] || continue
+        port=${f##*-}
+        printf 'emulator-%s device product:fake transport_id:%s\n' "$port" "$port"
+    done
+    exit;;
+-s)
+    port=${2#emulator-}
+    test "$port" != "$2"
+    file="$root/emu-$port"
+    test -f "$file"
+    shift 2
+    case "$*" in
+        'emu avd path') printf '%s\r\nOK\r\n' "$(cat "$file")";;
+        'emu kill') if [ ! -e "$root/linger" ]; then rm "$file"; fi;;
+        *) exit 26;;
+    esac
     exit;;
 esac
 [ "$1" = -t ]
@@ -28,6 +46,7 @@ for f in "$root"/group-*; do
     read -r id model state n < "$f"
     if [ "$n" = "$num" ] && [ "$state" = Running ]; then group=$id; break; fi
 done
+if [ -f "$root/emu-$num" ]; then group=emulator; fi
 test -n "${group:-}"
 case "$1" in
 shell)

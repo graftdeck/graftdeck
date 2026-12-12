@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -13,7 +12,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -39,7 +37,11 @@ type Android struct {
 
 func NewAndroid(cfg config.Android, state string, syncGit bool, inspectBytes int64) *Android {
 	state, _ = filepath.Abs(state)
-	sum := sha256.Sum256([]byte(state))
+	identity := state
+	if cfg.IsEmulator() {
+		identity += "\x00" + config.AndroidEmulatorEngine
+	}
+	sum := sha256.Sum256([]byte(identity))
 	return &Android{cfg: cfg, state: state, groupPrefix: fmt.Sprintf("gd%x", sum[:6]), syncGit: syncGit, inspectBytes: inspectBytes}
 }
 
@@ -71,70 +73,6 @@ var androidGroupSuffix = regexp.MustCompile(`^[a-f0-9]{20}$`)
 func (a *Android) owns(group string) bool {
 	suffix, ok := strings.CutPrefix(group, a.groupPrefix)
 	return ok && androidGroupSuffix.MatchString(suffix)
-}
-
-type cvdInstance struct {
-	Name   string `json:"instance_name"`
-	Status string `json:"status"`
-	Port   int    `json:"adb_port"`
-}
-
-type cvdGroup struct {
-	Name      string        `json:"group_name"`
-	Instances []cvdInstance `json:"instances"`
-}
-
-func (i cvdInstance) modelID() string {
-	id, _, _ := strings.Cut(i.Name, "n")
-	return id
-}
-
-func (i cvdInstance) number() int {
-	_, text, _ := strings.Cut(i.Name, "n")
-	n, _ := strconv.Atoi(text)
-	return n
-}
-
-func (a *Android) model(i cvdInstance) string {
-	for name := range a.cfg.Models {
-		if androidModelID(name) == i.modelID() {
-			return name
-		}
-	}
-	return "Cuttlefish"
-}
-
-func (a *Android) fleet(ctx context.Context) ([]cvdGroup, error) {
-	ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
-	defer cancel()
-	out, err := a.output(ctx, "cvd fleet", a.fleetCommand())
-	if err != nil {
-		return nil, err
-	}
-	var fleet struct {
-		Groups []cvdGroup `json:"groups"`
-	}
-	if err := json.Unmarshal([]byte(out), &fleet); err != nil {
-		return nil, fmt.Errorf("android cvd fleet JSON: %w", err)
-	}
-	if fleet.Groups == nil {
-		return nil, errors.New("android cvd fleet returned no groups array")
-	}
-	for _, g := range fleet.Groups {
-		if g.Name == "" || len(g.Instances) == 0 {
-			return nil, errors.New("android cvd fleet returned an invalid group")
-		}
-	}
-	return fleet.Groups, nil
-}
-
-func cvdFind(groups []cvdGroup, group string) *cvdGroup {
-	for i := range groups {
-		if groups[i].Name == group {
-			return &groups[i]
-		}
-	}
-	return nil
 }
 
 func (a *Android) lock(ctx context.Context, name string, wait bool) (func(), error) {
@@ -173,8 +111,8 @@ func (a *Android) Create(ctx context.Context, sessionID string, t Target) (Devic
 	if _, ok := a.cfg.Models[t.Device]; !ok {
 		return Device{}, fmt.Errorf("android device model %q is unknown; list Android models", t.Device)
 	}
-	if t.Runtime != "" && t.Runtime != a.cfg.Build {
-		return Device{}, fmt.Errorf("android uses the configured image build %s", a.cfg.Build)
+	if t.Runtime != "" && t.Runtime != a.runtime() {
+		return Device{}, fmt.Errorf("android uses the configured image build %s", a.runtime())
 	}
 	// Tell the pool a session is waiting even if this Create came from a separate CLI process.
 	sessionUnlock, err := a.lock(ctx, "session-create", true)
@@ -196,14 +134,14 @@ func (a *Android) Create(ctx context.Context, sessionID string, t Target) (Devic
 		return Device{}, err
 	}
 	id := a.group(sessionID)
-	if _, recorded := spares[id]; recorded || cvdFind(groups, id) != nil || spares.leasedDevice(id) != "" {
+	if _, recorded := spares[id]; recorded || findAndroidVM(groups, id) != nil || spares.leasedDevice(id) != "" {
 		return Device{}, fmt.Errorf("android session group %s already exists", id)
 	}
 	if d, err := a.takeSpare(ctx, groups, spares, id, t.Device); d.ID != "" || err != nil {
 		return d, err
 	}
-	if _, err := a.output(ctx, "image check", a.imageProbe()); err != nil {
-		return Device{}, fmt.Errorf("Android image missing or inaccessible in %s; run graftdeck android-image fetch: %w", a.cfg.ImageDir, err)
+	if err := a.vm().image(ctx); err != nil {
+		return Device{}, err
 	}
 	num := a.freeSlot(groups)
 	if num == 0 {
@@ -219,14 +157,15 @@ func (a *Android) Create(ctx context.Context, sessionID string, t Target) (Devic
 }
 
 func (a *Android) createGroup(ctx context.Context, id, model string, num int) (Device, error) {
-	d := Device{ID: id, Name: model, Runtime: a.cfg.Build, State: "stopped"}
-	_, err := a.output(ctx, "cvd create", a.cvdCreate(id, model, num))
+	d := Device{ID: id, Name: model, Runtime: a.runtime(), State: "stopped"}
+	err := a.vm().create(ctx, id, model, num)
 	// The caller records this ID even on failure, so a partial create can be released.
 	return d, err
 }
 
-func (a *Android) freeSlot(groups []cvdGroup) int {
+func (a *Android) freeSlot(groups []androidVMGroup) int {
 	used := map[int]bool{}
+	vm := a.vm()
 	owned := 0
 	for _, group := range groups {
 		if a.owns(group.Name) {
@@ -236,11 +175,7 @@ func (a *Android) freeSlot(groups []cvdGroup) int {
 			if a.owns(group.Name) {
 				used[inst.number()] = true
 			}
-			if inst.Port > 0 {
-				// Cuttlefish reports its native port even when ADB is reached through a forwarded port.
-				used[inst.Port-config.DefaultAndroidADBPort+1] = true
-				used[inst.Port-a.cfg.ADBPortBase+1] = true
-			}
+			vm.reservePorts(used, inst.Port)
 		}
 	}
 	if owned < a.cfg.MaxInstances {
@@ -256,7 +191,7 @@ func (a *Android) freeSlot(groups []cvdGroup) int {
 const androidBootPoll = time.Second
 
 func (a *Android) Boot(ctx context.Context, d Device) error {
-	ctx, cancel := context.WithTimeout(ctx, config.Dur(a.cfg.BootTimeout))
+	ctx, cancel := context.WithTimeout(ctx, a.bootTimeout())
 	defer cancel()
 	if !a.owns(d.ID) {
 		return errors.New("invalid Android session device ID")
@@ -270,14 +205,15 @@ func (a *Android) Boot(ctx context.Context, d Device) error {
 	if err != nil {
 		return err
 	}
-	g := cvdFind(groups, d.ID)
+	g := findAndroidVM(groups, d.ID)
 	if g == nil || len(g.Instances) != 1 {
-		return errors.New("Android session must own exactly one Cuttlefish instance")
+		return errors.New("Android session must own exactly one " + a.engineName() + " instance")
 	}
+	vm := a.vm()
 	inst := g.Instances[0]
-	num := inst.number()
-	if num <= 0 || num > 65536-a.cfg.ADBPortBase {
-		return errors.New("invalid Android instance number in cvd fleet")
+	serial, err := vm.serial(inst)
+	if err != nil {
+		return err
 	}
 	started := !strings.EqualFold(inst.Status, "running")
 	if started {
@@ -285,11 +221,10 @@ func (a *Android) Boot(ctx context.Context, d Device) error {
 		if _, ok := a.cfg.Models[model]; !ok {
 			return fmt.Errorf("Android device model for %s is missing from configuration", d.ID)
 		}
-		if _, err := a.output(ctx, "cvd start", a.cvdStart(d.ID, model)); err != nil {
+		if err := vm.start(ctx, d.ID, model, inst); err != nil {
 			return err
 		}
 	}
-	serial := a.serial(num)
 	needsAwake := started
 	var last error
 	for {
@@ -304,18 +239,21 @@ func (a *Android) Boot(ctx context.Context, d Device) error {
 		}
 		// A device reaching Android boot during this call still needs the session's awake settings.
 		needsAwake = true
+		if err := vm.bootFailure(d.ID); err != nil {
+			return err
+		}
 		select {
 		case <-ctx.Done():
 			return fmt.Errorf("waiting for Android sys.boot_completed on %s: %w", serial, errors.Join(ctx.Err(), last))
-		case <-time.After(androidBootPoll):
+		case <-time.After(a.bootPoll()):
 		}
 	}
 }
 
 func (a *Android) bootedTransport(ctx context.Context, group, serial string) (string, error) {
-	probe, cancel := context.WithTimeout(ctx, 5*time.Second)
+	probe, cancel := context.WithTimeout(ctx, a.probeTimeout())
 	defer cancel()
-	if _, err := a.output(probe, "adb connect", a.connect(serial)); err != nil {
+	if err := a.vm().connect(probe, serial); err != nil {
 		return "", err
 	}
 	t, err := a.deviceTransport(probe, group, serial)
@@ -386,30 +324,18 @@ func (a *Android) releaseGroup(ctx context.Context, d Device) error {
 	if err != nil {
 		return err
 	}
-	if g := cvdFind(groups, d.ID); g != nil {
+	vm := a.vm()
+	g := findAndroidVM(groups, d.ID)
+	if g != nil {
 		if len(g.Instances) != 1 {
 			return errors.New("refusing to remove an Android group with multiple instances")
 		}
-		switch strings.ToLower(g.Instances[0].Status) {
-		case "stopped", "boot failed", "prepare failed", "cancelled":
-			// CVD stop requires an active instance.
-		default:
-			// an unreachable device (its launcher gone, e.g. killed with the service that started it) takes cvd stop
-			// longer than 25 s to give up on and clean up (a Windows 11 test PC, 12 Dec 2026), so it gets most of the budget
-			limit := 25 * time.Second
-			if strings.EqualFold(g.Instances[0].Status, "unreachable") {
-				limit = 90 * time.Second
-			}
-			stopCtx, stop := context.WithTimeout(ctx, limit)
-			_, err := a.output(stopCtx, "cvd stop", a.groupCommand(d.ID, "stop"))
-			stop()
-			if err != nil {
-				return err
-			}
-		}
-		if _, err := a.output(ctx, "cvd remove", a.groupCommand(d.ID, "remove")); err != nil {
+		if err := vm.stop(ctx, d.ID, g.Instances[0]); err != nil {
 			return err
 		}
+	}
+	if err := vm.remove(ctx, d.ID, g != nil); err != nil {
+		return err
 	}
 	_, err = a.output(ctx, "remove Android workspace", "rm -rf -- "+a.workspacePath(d.ID))
 	if err != nil {

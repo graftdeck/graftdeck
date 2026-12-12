@@ -1,0 +1,387 @@
+package backend
+
+import (
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"graftdeck/internal/config"
+)
+
+func androidEmulatorFixture(t *testing.T) (*Android, string) {
+	t.Helper()
+	root := t.TempDir()
+	t.Setenv("FAKE_ANDROID_ROOT", root)
+	sdk := filepath.Join(root, "sdk ' local")
+	cfg := config.Default().Backend.Android
+	cfg.Engine = config.AndroidEmulatorEngine
+	cfg.Workspace = filepath.Join(root, "workspace")
+	cfg.Emulator.SDKRoot = sdk
+	cfg.Emulator.BootTimeout = "4s"
+	cfg.Emulator.BootPoll = "25ms"
+	cfg.Emulator.StopGrace = "200ms"
+	cfg.Emulator.ProbeTimeout = "1s"
+	cfg.Scrcpy.Enabled = "off"
+	cfg.SystemdScope = "off"
+	source, err := os.ReadFile("testdata/android/emulator.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeAndroidFile(t, filepath.Join(sdk, "emulator", "emulator"), source, 0o700)
+	adb, err := filepath.Abs("testdata/android/adb.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeAndroidFile(t, filepath.Join(sdk, "platform-tools", "adb"),
+		[]byte("#!/bin/sh\nexec sh "+shellQuote(adb)+" "+shellQuote(root)+" \"$@\"\n"), 0o700)
+	a := NewAndroid(cfg, filepath.Join(root, "state"), true, 0)
+	image := emulatorTestImageDir(a)
+	for _, file := range []string{"userdata.img", "system.img", "ramdisk.img", "kernel-ranchu"} {
+		writeAndroidFile(t, filepath.Join(image, file), []byte("fake disk"), 0o600)
+	}
+	writeAndroidFile(t, filepath.Join(image, "source.properties"),
+		[]byte("SystemImage.Abi=x86_64\nAndroidVersion.ApiLevel=36\nSystemImage.TagId=google_apis_playstore\nSystemImage.TagDisplay=Google Play\n"), 0o600)
+	return a, root
+}
+
+func emulatorTestImageDir(a *Android) string {
+	return filepath.Join(a.cfg.Emulator.SDKRoot, strings.ReplaceAll(a.cfg.Emulator.SystemImage, ";", "/"))
+}
+
+func emulatorTestRead(t *testing.T, file string) string {
+	t.Helper()
+	data, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
+func TestAndroidEmulatorLifecycleUsesPrivateAVDs(t *testing.T) {
+	a, root := androidEmulatorFixture(t)
+	a.cfg.InstanceBase, a.cfg.Emulator.ConsolePortBase = 2, 5560
+	a.cfg.Emulator.ExtraArgs = []string{"-feature", "-Vulkan"}
+	d, err := a.Create(t.Context(), "emulator-one", Target{Device: "Tablet"})
+	if err != nil || d.Runtime != a.cfg.Emulator.SystemImage || d.State != "stopped" {
+		t.Fatalf("Create = %+v, %v", d, err)
+	}
+	home, err := filepath.EvalSymlinks(filepath.Join(a.state, "avd"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	avd := filepath.Join(home, d.ID+".avd")
+	ini := emulatorTestRead(t, filepath.Join(home, d.ID+".ini"))
+	if want := "avd.ini.encoding=UTF-8\npath=" + avd + "\ntarget=android-36\n"; ini != want {
+		t.Fatalf("AVD registration = %q, want %q", ini, want)
+	}
+	avdConfig := emulatorTestRead(t, filepath.Join(avd, "config.ini"))
+	for _, line := range []string{"abi.type=x86_64", "hw.cpu.arch=x86_64", "hw.cpu.ncore=2", "hw.ramSize=4096",
+		"hw.device.name=pixel_tablet", "hw.lcd.density=240", "hw.sdCard=no", "skin.name=1600x1000",
+		"image.sysdir.1=system-images/android-36/google_apis_playstore/x86_64/", "PlayStore.enabled=true"} {
+		if !strings.Contains("\n"+avdConfig, "\n"+line+"\n") {
+			t.Errorf("AVD config is missing %q", line)
+		}
+	}
+	if err := a.Boot(t.Context(), d); err != nil {
+		t.Fatal(err)
+	}
+	d2 := startFakeAndroid(t, a, "emulator-two", "Phone")
+	// A new backend process resolves the reservation from disk before using the shared ADB path.
+	reopened := NewAndroid(a.cfg, a.state, a.syncGit, a.inspectBytes)
+	apps, err := reopened.ListApps(t.Context(), d)
+	if err != nil || len(apps) != 2 {
+		t.Fatalf("ListApps after reopening = %+v, %v", apps, err)
+	}
+	devices, err := reopened.Devices(t.Context())
+	if err != nil || len(devices) != 2 || !devices[0].Running || !devices[1].Running {
+		t.Fatalf("Devices = %+v, %v", devices, err)
+	}
+	writeAndroidFile(t, filepath.Join(avd, "userdata-qemu.img"), []byte("tenant data"), 0o600)
+	if err := reopened.Release(t.Context(), d); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []string{avd, filepath.Join(home, d.ID+".ini"), filepath.Join(root, "emu-5562")} {
+		if _, err := os.Stat(f); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%s survived release: %v", f, err)
+		}
+	}
+	if err := reopened.Release(t.Context(), d2); err != nil {
+		t.Fatal(err)
+	}
+	if err := reopened.Release(t.Context(), d); err != nil {
+		t.Fatalf("retry release: %v", err)
+	}
+	calls := emulatorTestRead(t, filepath.Join(root, "calls"))
+	for _, want := range []string{
+		"emulator -avd " + d.ID + " -no-window -no-audio -no-boot-anim -no-snapshot -wipe-data -gpu lavapipe -port 5562 -feature -Vulkan",
+		"emulator -avd " + d2.ID + " -no-window -no-audio -no-boot-anim -no-snapshot -wipe-data -gpu lavapipe -port 5564 -feature -Vulkan",
+		"adb -s emulator-5562 emu kill", "adb -s emulator-5564 emu kill",
+		"adb -t 5562 shell 'getprop' 'sys.boot_completed'",
+	} {
+		if !strings.Contains(calls, want+"\n") {
+			t.Errorf("missing command %q in %s", want, calls)
+		}
+	}
+	for _, unexpected := range []string{"adb connect ", "cvd ", "-read-only", "ro.serialno"} {
+		if strings.Contains(calls, unexpected) {
+			t.Errorf("unexpected command or argument %q in %s", unexpected, calls)
+		}
+	}
+}
+
+func TestAndroidEmulatorChecksAreManual(t *testing.T) {
+	a, root := androidEmulatorFixture(t)
+	v := emulatorVM{a}
+	if err := os.Rename(v.sdkPath(), filepath.Join(root, "sdk.saved")); err != nil {
+		t.Fatal(err)
+	}
+	writeAndroidFile(t, filepath.Join(root, "bin", "sdkmanager"), []byte("#!/bin/sh\ntouch \"$FAKE_ANDROID_ROOT/sdkmanager-ran\"\n"), 0o700)
+	t.Setenv("PATH", filepath.Join(root, "bin")+":"+os.Getenv("PATH"))
+	t.Run("packages", func(t *testing.T) {
+		info, err := a.Toolchain(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		checks := map[string]Check{}
+		for _, check := range info.Checks {
+			checks[check.Name] = check
+		}
+		sdk := "sdkmanager --sdk_root=" + shellQuote(v.sdkPath())
+		for name, expected := range map[string]string{
+			"SDK root":           "mkdir -p -- " + shellQuote(v.sdkPath()),
+			"emulator":           sdk + " --install 'emulator'",
+			"platform-tools/adb": sdk + " --install 'platform-tools'",
+			"Android image":      sdk + " --install '" + a.runtime() + "'",
+		} {
+			if got := checks[name]; got.Status != "missing" || got.Fix != expected {
+				t.Errorf("%s = %+v, want missing and %q", name, got, expected)
+			}
+		}
+		if got := checks["Android SDK licences"]; got.Status != "check" || got.Fix != sdk+" --licenses" {
+			t.Fatalf("licence check = %+v", got)
+		}
+		if checks["cvd"].Name != "" || checks["/dev/kvm"].Name == "" {
+			t.Fatalf("unexpected engine checks: %+v", checks)
+		}
+		_, healthErr := a.Health(t.Context())
+		if healthErr == nil || !strings.Contains(healthErr.Error(), sdk+" --licenses") {
+			t.Fatalf("doctor health = %v", healthErr)
+		}
+		if err := a.FetchImage(t.Context(), io.Discard); err == nil || !strings.Contains(err.Error(), "--install 'emulator' 'platform-tools'") {
+			t.Fatalf("FetchImage = %v", err)
+		}
+		if a.ImageBuild() != "" {
+			t.Fatal("Emulator advertises an image fetch in the panel")
+		}
+		if _, err := os.Stat(filepath.Join(root, "sdkmanager-ran")); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("sdkmanager was invoked: %v", err)
+		}
+	})
+	if err := os.Rename(filepath.Join(root, "sdk.saved"), v.sdkPath()); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(v.sdkPath(), "platforms"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	a.cfg.SDKDir = v.sdkPath()
+	if err := a.CheckBuildSource(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if command := a.buildCommand(root); !strings.Contains(command, "-Pandroid.builder.sdkDownload=false") {
+		t.Fatalf("Gradle SDK auto-download is not disabled: %q", command)
+	}
+	if _, err := os.Stat(filepath.Join(v.sdkPath(), "licenses")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a licences folder was created: %v", err)
+	}
+	info, err := a.Toolchain(t.Context())
+	if err != nil || !info.SDKReady || len(info.Runtimes) != 1 || info.Runtimes[0].Build != a.runtime() {
+		t.Fatalf("installed image toolchain = %+v, %v", info, err)
+	}
+	if err := os.Remove(filepath.Join(emulatorTestImageDir(a), "kernel-ranchu")); err != nil {
+		t.Fatal(err)
+	}
+	info, err = a.Toolchain(t.Context())
+	if err != nil || len(info.Runtimes) != 0 {
+		t.Fatalf("image with missing kernel = %+v, %v", info.Runtimes, err)
+	}
+	for _, check := range info.Checks {
+		if check.Name == "Android image" && check.Status == "missing" && strings.Contains(check.Fix, "--install '"+a.runtime()+"'") {
+			return
+		}
+	}
+	t.Fatalf("missing image kernel check = %+v", info.Checks)
+}
+
+func TestAndroidEmulatorNeverUsesOrKillsForeignPort(t *testing.T) {
+	a, root := androidEmulatorFixture(t)
+	foreign := filepath.Join(root, "emu-5554")
+	writeAndroidFile(t, foreign, []byte("/foreign/avd\n"), 0o600)
+	d := startFakeAndroid(t, a, "uses-other-port", "Phone")
+	file := filepath.Join(root, "emu-5556")
+	original := emulatorTestRead(t, file)
+	writeAndroidFile(t, file, []byte("/foreign/same-port.avd\n"), 0o600)
+	if _, err := a.ListApps(t.Context(), d); err == nil || !strings.Contains(err.Error(), "does not belong") {
+		t.Fatalf("foreign ADB transport was not refused: %v", err)
+	}
+	if err := a.Release(t.Context(), d); err == nil {
+		t.Fatal("release removed an AVD whose launcher is still active")
+	}
+	if calls := emulatorTestRead(t, filepath.Join(root, "calls")); strings.Contains(calls, "emu kill") {
+		t.Fatalf("foreign emulator received a kill: %s", calls)
+	}
+	writeAndroidFile(t, file, []byte(original), 0o600)
+	if err := a.Release(t.Context(), d); err != nil {
+		t.Fatal(err)
+	}
+	if data := emulatorTestRead(t, foreign); data != "/foreign/avd\n" {
+		t.Fatalf("external emulator port changed: %q", data)
+	}
+}
+
+func TestAndroidEmulatorScopeStopsLingeringDevice(t *testing.T) {
+	a, root := androidEmulatorFixture(t)
+	a.cfg.SystemdScope = "auto"
+	path := filepath.Join(root, "bin")
+	t.Setenv("PATH", path+":"+os.Getenv("PATH"))
+	writeAndroidFile(t, filepath.Join(path, "systemd-run"), []byte(`#!/bin/sh
+set -eu
+printf '%s\n' "systemd-run $*" >> "$FAKE_ANDROID_ROOT/calls"
+test "$1 $2 $3 $4" = '--user --scope --quiet --collect'
+shift 6
+exec "$@"
+`), 0o700)
+	writeAndroidFile(t, filepath.Join(path, "systemctl"), []byte(`#!/bin/sh
+set -eu
+printf '%s\n' "systemctl $*" >> "$FAKE_ANDROID_ROOT/calls"
+case "$2" in
+    show-environment) exit 0;;
+    kill)
+        test "$1" = --user
+        test "$3" = --signal=KILL
+        name=${4%.scope}
+        name=${name#graftdeck-android-}
+        case "$(cat "$FAKE_ANDROID_ROOT/emu-5554")" in */"$name".avd) rm "$FAKE_ANDROID_ROOT/emu-5554";; *) exit 32;; esac;;
+    *) exit 33;;
+esac
+`), 0o700)
+	writeAndroidFile(t, filepath.Join(root, "linger"), nil, 0o600)
+	d := startFakeAndroid(t, a, "scoped", "Phone")
+	if err := a.Release(t.Context(), d); err != nil {
+		t.Fatal(err)
+	}
+	calls := emulatorTestRead(t, filepath.Join(root, "calls"))
+	for _, want := range []string{"systemd-run --user --scope --quiet --collect --unit=" + emulatorScope(d.ID),
+		"adb -s emulator-5554 emu kill", "systemctl --user kill --signal=KILL " + emulatorScope(d.ID)} {
+		if !strings.Contains(calls, want) {
+			t.Errorf("missing %q in %s", want, calls)
+		}
+	}
+}
+
+func TestAndroidEmulatorPoolLeasesAndDestroysSpare(t *testing.T) {
+	a, root := androidEmulatorFixture(t)
+	a.cfg.Pool.Size = 1
+	a.cfg.Pool.MeminfoPath = filepath.Join(root, "meminfo")
+	setAndroidMemAvailable(t, a, 10000000)
+	checkAndroidPool(t, a)
+	ids := androidFleetIDs(t, a)
+	if len(ids) != 1 {
+		t.Fatalf("spare fleet = %v", ids)
+	}
+	d, err := a.Create(t.Context(), "lease", Target{})
+	if err != nil || d.ID != ids[0] {
+		t.Fatalf("lease = %+v, %v, want %s", d, err, ids[0])
+	}
+	if err := a.Release(t.Context(), d); err != nil {
+		t.Fatal(err)
+	}
+	checkAndroidPool(t, a)
+	newIDs := androidFleetIDs(t, a)
+	if len(newIDs) != 1 || newIDs[0] == d.ID {
+		t.Fatalf("replacement fleet = %v", newIDs)
+	}
+	if err := a.Release(t.Context(), Device{ID: newIDs[0]}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAndroidEmulatorBuildMetadataAndLaunchFailure(t *testing.T) {
+	a, root := androidEmulatorFixture(t)
+	image := emulatorTestImageDir(a)
+	a.cfg.Emulator.SystemImage = "system-images;android-35;google_apis;arm64-v8a"
+	old := filepath.Join(image, "source.properties")
+	if err := os.Remove(old); err != nil {
+		t.Fatal(err)
+	}
+	newDir := emulatorTestImageDir(a)
+	if err := os.MkdirAll(filepath.Dir(newDir), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(image, newDir); err != nil {
+		t.Fatal(err)
+	}
+	writeAndroidFile(t, filepath.Join(newDir, "build.prop"), []byte("ro.product.cpu.abi=arm64-v8a\nro.build.version.sdk=35\n"), 0o600)
+	writeAndroidFile(t, filepath.Join(root, "fail-start"), nil, 0o600)
+	d, err := a.Create(t.Context(), "partial-boot", Target{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	home := filepath.Join(a.state, "avd")
+	if out := emulatorTestRead(t, filepath.Join(home, d.ID+".ini")); !strings.Contains(out, "target=android-35") {
+		t.Fatalf("API not read from build.prop: %s", out)
+	}
+	if out := emulatorTestRead(t, filepath.Join(home, d.ID+".avd", "config.ini")); !strings.Contains(out, "hw.cpu.arch=arm64\n") {
+		t.Fatalf("ABI not read from build.prop: %s", out)
+	}
+	err = a.Boot(t.Context(), d)
+	startup := filepath.Join(home, ".graftdeck", d.ID, "startup.log")
+	if err == nil || !strings.Contains(err.Error(), "exited before completing boot") ||
+		!strings.Contains(emulatorTestRead(t, startup), "fake emulator cannot start") {
+		t.Fatalf("launcher failure = %v (log %s)", err, startup)
+	}
+	if err := a.Release(t.Context(), d); err != nil {
+		t.Fatalf("release after failed launch: %v", err)
+	}
+}
+
+func TestAndroidEmulatorRejectsAliasOfPersonalAVDHome(t *testing.T) {
+	a, root := androidEmulatorFixture(t)
+	t.Setenv("HOME", root)
+	personal := filepath.Join(root, ".android", "avd")
+	if err := os.MkdirAll(personal, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	a.cfg.Emulator.AVDHome = filepath.Join(root, "alias")
+	if err := os.Symlink(personal, a.cfg.Emulator.AVDHome); err != nil {
+		t.Fatal(err)
+	}
+	_, err := a.Create(t.Context(), "personal-home-alias", Target{})
+	if err == nil || !strings.Contains(err.Error(), "must be separate") {
+		t.Fatalf("Create with alias of personal AVD home = %v", err)
+	}
+	if files, err := os.ReadDir(personal); err != nil || len(files) != 0 {
+		t.Fatalf("personal AVD directory changed: %v, %v", files, err)
+	}
+}
+
+func TestAndroidEmulatorRefusesRedirectedRegistration(t *testing.T) {
+	a, root := androidEmulatorFixture(t)
+	d, err := a.Create(t.Context(), "redirected-registration", Target{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeAndroidFile(t, filepath.Join(a.state, "avd", d.ID+".ini"), []byte("path=/other/avd\n"), 0o600)
+	if err := a.Boot(t.Context(), d); err == nil || !strings.Contains(err.Error(), "does not point to its private AVD") {
+		t.Fatalf("boot with redirected registration failed to refuse it: %v", err)
+	}
+	calls := emulatorTestRead(t, filepath.Join(root, "calls"))
+	if strings.Contains(calls, "emulator -avd") {
+		t.Fatalf("emulator was launched with a redirected registration: %s", calls)
+	}
+	if err := a.Release(t.Context(), d); err != nil {
+		t.Fatal(err)
+	}
+}
