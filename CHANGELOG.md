@@ -49,7 +49,8 @@ with guidance. Graftdeck is experimental: settings, the panel API and the MCP to
   PC): tests get Swift Build's environment (`'swift' not found on PATH`) and XCTest's platform files; a test plan's
   StoreKit configuration is left out with a note instead of stopping the run; a hosted test bundle's dSYM no longer
   breaks the app's signing; builds started by Graftdeck get the hard open-file limit instead of 1024, at which Xcode's
-  build service crashed.
+  build service crashed; and a build whose build system crashed and left a broken module cache is cleaned (keeping the
+  fetched packages) and built once more instead of failing on every later run.
 - **The installers** add the packages SVG and HEIC asset catalogs need (`librsvg2-bin`, `libheif-plugin-libde265`),
   raise the service's open-file limit, set up XCTest's platform files after the Xcode step, and keep a log of every
   run (a dropped SSH connection took all output with it). **Engines** shows whether SVG, HEIC and XCTest support are

@@ -335,6 +335,50 @@ esac
 	}
 }
 
+// A build whose build system crashed and left a broken module cache (12 Dec 2026: "Build again" failed on a
+// half-written module) is cleaned like Xcode's Clean Build Folder, keeping the fetched packages, and built once more.
+func TestX86SimBuildRecoversFromABrokenModuleCache(t *testing.T) {
+	home, ws := t.TempDir(), t.TempDir()
+	project := filepath.Join(ws, "s1", "src")
+	if err := os.MkdirAll(filepath.Join(project, "App.xcodeproj"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	project, err := filepath.EvalSymlinks(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dd := x86DerivedData(home, filepath.Join(project, "App.xcodeproj"))
+	app := filepath.Join(dd, "Build/Products/Development-iphonesimulator/App.app")
+	fake := filepath.Join(t.TempDir(), "x86sim")
+	script := `#!/bin/bash
+case "$1 $2" in
+"dev env") echo "export GD_DEV_ENV=1";;
+"tool xcodebuild")
+  if [ ! -e "$HOME/crashed" ]; then
+    touch "$HOME/crashed"; mkdir -p "$DD/Build/Intermediates.noindex" "$DD/ModuleCache.noindex/X" "$DD/SourcePackages/checkouts"
+    echo "fatal error: file '$DD/ModuleCache.noindex/X/ObjectiveC.pcm' is not a valid module file: file too small to contain precompiled file magic"
+    exit 65
+  fi
+  [ -e "$DD/Build" ] || [ -e "$DD/ModuleCache.noindex" ] && { echo "not cleaned"; exit 7; }
+  [ -d "$DD/SourcePackages/checkouts" ] || { echo "the fetched packages went too"; exit 8; }
+  mkdir -p "$APP" && printf '<plist><dict><key>CFBundleIdentifier</key><string>dev.app</string></dict></plist>' > "$APP/Info.plist"
+  echo "product: $APP";;
+*) exit 2;;
+esac
+`
+	if err := os.WriteFile(fake, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	x := NewX86Sim(nil, []string{"env", "HOME=" + home, "APP=" + app, "DD=" + dd, "bash", "-c"}, ws, time.Minute)
+	x.ShellBin = fake
+	var log strings.Builder
+	res, err := x.Build(t.Context(), "s1", Device{}, project, "App", &log)
+	if err != nil || res.App != app || res.BundleID != "dev.app" ||
+		!strings.Contains(log.String(), "graftdeck: the build system crashed or left a broken module cache; cleared Build, ModuleCache.noindex") {
+		t.Fatalf("recovery: %+v, %v\n%s", res, err, log.String())
+	}
+}
+
 // x86DerivedData is Xcode's (and x86sim's) DerivedData folder of a project or workspace: <Name>-<MD5 of its path,
 // each half as 14 letters>.
 func x86DerivedData(home, container string) string {

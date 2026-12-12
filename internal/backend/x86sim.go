@@ -840,17 +840,39 @@ if not scheme:
 dd = os.path.join(os.path.expanduser("~"), "Library/Developer/Xcode/DerivedData", derived_name(container))
 dest = "generic/platform=iOS Simulator"
 print("== build %s (%s, the scheme's build configuration)" % (scheme, dest), flush=True)
-build = subprocess.Popen([binary, "tool", "xcodebuild", flag, container, "-scheme", scheme, "-destination", dest,
-                          "-derivedDataPath", dd, "build"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                         stderr=subprocess.STDOUT, cwd=project, env=env)
-product = ""
-for raw in build.stdout:
-    line = raw.decode(errors="replace")
-    sys.stdout.write(line)
-    if line.startswith("product: "):
-        product = line[len("product: "):].strip()
-sys.stdout.flush()
-rc = build.wait()
+# What a crashed build system leaves behind (12 Dec 2026: a crash at the open-file limit left a half-written module,
+# "is not a valid module file: file too small to contain precompiled file magic", and "Build again" failed on it; a
+# partial clean then left the build database pointing at deleted files, "Failed to query serialized dependencies").
+BROKEN = ("The Xcode build system has crashed", "is not a valid module file",
+          "file too small to contain precompiled file magic", "Failed to query serialized dependencies")
+
+def run_build():
+    build = subprocess.Popen([binary, "tool", "xcodebuild", flag, container, "-scheme", scheme, "-destination", dest,
+                              "-derivedDataPath", dd, "build"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                             stderr=subprocess.STDOUT, cwd=project, env=env)
+    product, broken = "", False
+    for raw in build.stdout:
+        line = raw.decode(errors="replace")
+        sys.stdout.write(line)
+        if line.startswith("product: "):
+            product = line[len("product: "):].strip()
+        broken = broken or any(b in line for b in BROKEN)
+    sys.stdout.flush()
+    rc = build.wait()
+    return rc, product, broken
+
+rc, product, broken = run_build()
+if rc != 0 and broken:
+    # As "Clean Build Folder" in Xcode, keeping the fetched packages (SourcePackages): the build products, the module
+    # caches and the build database go, so the next build starts from consistent state; once.
+    import shutil
+    cleared = [n for n in ("Build", "ModuleCache.noindex", "SDKExplicitPrecompiledModules", "SwiftExplicitPrecompiledModules")
+               if os.path.isdir(os.path.join(dd, n)) and not os.path.islink(os.path.join(dd, n))]
+    for n in cleared:
+        shutil.rmtree(os.path.join(dd, n), ignore_errors=True)
+    print("== graftdeck: the build system crashed or left a broken module cache; cleared %s in %s and building again"
+          % (", ".join(cleared) or "nothing", dd), flush=True)
+    rc, product, broken = run_build()
 if rc != 0:
     sys.exit(rc if rc > 0 else 128 - rc)
 if not product.endswith(".app"):
