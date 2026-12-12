@@ -47,8 +47,9 @@ its live screen. Every build, tap, log line and actor is recorded.
 - **Ready devices.** Engines keep devices booted (`backend.x86sim.pool`, `backend.android.pool`, off by default), so a
   session starts in about a second. Measured on a Ryzen 9 5900X under WSL2 (12 Dec 2026), session open to ready
   through MCP by an agent (Codex CLI): Android 0.27 s from a ready spare (39–46 s cold), iPhone 0.54 s from x86sim's
-  pool (110 s cold). A
-  device is never handed to another organization without a full reset (Android: a new device; iOS: `erase`).
+  pool (110 s cold). Between
+  sessions a device is reset by design (Android: a new device; iOS: `erase`, or `apps` only when the installation has a
+  single organization); that a stream left open cannot see the next session's device is not yet tested on a real host.
 - **No Apple software included.** Graftdeck ships nothing from Apple and asks for no Apple account. Android images
   are AOSP builds that Cuttlefish downloads from ci.android.com.
 
@@ -110,7 +111,7 @@ Installer options:
   `.sha256`), or `--repo OWNER/NAME [--version latest|vX.Y.Z]` (GitHub releases).
 - **x86sim:** `--x86sim auto|yes|no` (`auto` installs it when this host's engine is x86sim and no x86sim is found).
   Source options: `--x86sim-repo OWNER/NAME` (default `x86sim/x86sim`, GitHub releases),
-  `--x86sim-version latest|vX.Y.Z` (default: the tested release, now v0.13.0), `--x86sim-url BASE` (a mirror folder holding `SHA256SUMS` and the
+  `--x86sim-version latest|vX.Y.Z` (default: the tested release, now v0.12.9), `--x86sim-url BASE` (a mirror folder holding `SHA256SUMS` and the
   AppImage), `--x86sim-from FILE` (a local AppImage), and `--x86sim-dir DIR` (default
   `~/.local/share/graftdeck/x86sim`).
 - **Windows:** `install.ps1 -Xcode PATH -IOS latest -Android ask -Distro Graftdeck` sets the Xcode archive, iOS

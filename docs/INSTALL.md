@@ -106,7 +106,7 @@ The Linux installer (`install.sh`) accepts these x86sim options:
 - `--x86sim auto|yes|no`: `auto` (default) installs x86sim on x86-64 Linux when none is found; `yes` reinstalls it; `no` skips it.
 - `--x86sim-repo OWNER/NAME`: GitHub repository for x86sim releases (default `x86sim/x86sim`).
 - `--x86sim-version latest|vX.Y.Z`: x86sim release tag (default: the release this Graftdeck was tested with,
-  `X86SIM_TESTED` in install.sh, now v0.13.0; `latest` takes the newest, which may not have been tested).
+  `X86SIM_TESTED` in install.sh, now v0.12.9; `latest` takes the newest, which may not have been tested).
 - `--x86sim-url BASE`: mirror folder holding `SHA256SUMS` and the AppImage.
 - `--x86sim-from FILE`: local x86sim AppImage file.
 - `--x86sim-dir DIR`: install directory (default `~/.local/share/graftdeck/x86sim`).
