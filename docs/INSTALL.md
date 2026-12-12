@@ -59,6 +59,7 @@ irm https://github.com/OWNER/graftdeck/releases/latest/download/install.ps1 | ie
 If WSL2 needs to be enabled, approve the Windows elevation prompt, restart Windows, and sign in again with the same account. Setup resumes at sign-in. If WSL2 is already enabled, a standard Windows user can install over SSH too. The installer imports Ubuntu 24.04 as a dedicated distro named `Graftdeck`. Pass `-Distro NAME` to install into a distro of your choice.
 
 Download your own `Xcode_<version>.xip` from [Apple Developer Downloads](https://developer.apple.com/download/all/) with a free Apple ID. The installer picks the most recently modified `Xcode_*.xip` from Downloads. To choose a different file, set `$env:GRAFTDECK_XCODE = 'C:\path with spaces\Xcode_27.2.xip'` before running the one-line command. You can also rerun the installer after downloading Xcode, or use **Xcode & iOS** in the panel. If the SDK build fails, the installer prints the end of its log and tries extracting the Apple components for simulator input and built apps. Source builds require the full SDK. You handle any Apple licence prompts yourself.
+Both installers skip an already complete matching Xcode version. Use `-Xcode PATH -RebuildXcode` on Windows or `--xcode PATH --rebuild-xcode` on x86-64 Linux to rebuild it.
 
 **Android.** By default (`-Android ask`) the installer shows Google's terms for the Android image (from
 ci.android.com: using the Android Virtual Device means agreeing to the Google Terms of Service) and asks whether to

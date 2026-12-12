@@ -119,7 +119,7 @@ func TestInstallerInstallsX86SimFromAMirror(t *testing.T) {
 		!strings.Contains(in.out, "its panel answers") {
 		t.Errorf("maintenance commands without this home, or panel state missing:\n%s", in.out)
 	}
-	if !strings.Contains(in.out, "finish x86sim's Setup") || !strings.Contains(in.out, "http://127.0.0.1:7380/") || !strings.Contains(in.out, "Apple-branded") {
+	if !strings.Contains(in.out, "Check x86sim's Setup") || !strings.Contains(in.out, "http://127.0.0.1:7380/") || !strings.Contains(in.out, "Apple-branded") {
 		t.Errorf("no next step or Apple terms note:\n%s", in.out)
 	}
 }
@@ -215,7 +215,7 @@ func TestInstallerUpdatesPortsOnlyWhenAsked(t *testing.T) {
 	}{
 		{name: "keep by default"},
 		{name: "keep in dry run", flags: []string{"--update-ports", "--dry-run"}},
-		{name: "update ports", flags: []string{"--update-ports"}, update: true},
+		{name: "update ports and pools", flags: []string{"--update-ports", "--pools", "off"}, update: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			in := runInstallWithConfig(t, previous, append(args, tc.flags...)...)
@@ -415,6 +415,105 @@ func writeEffectiveConfig(t *testing.T, cfg config.Config) {
 	must(t, os.WriteFile(os.Getenv("EFFECTIVE_CONFIG"), data, 0o600))
 }
 
+const xcodeDevStatus = `ok      iOS SDK  iPhoneSimulator27.2
+ok      Swift Build  installed
+ok      XcodeGen  xcodegen 2.49.0
+ok      Apple's xcresulttool (from Xcode.xip, in a phone) Xcode 27.2 (27B52): xcresulttool
+`
+
+func TestInstallerSkipsOnlyMatchingCompleteXcode(t *testing.T) {
+	const status = xcodeDevStatus
+	for _, tc := range []struct {
+		name, before, archive string
+		force, skip, fails    bool
+	}{
+		{name: "matching", before: status, skip: true},
+		{name: "forced", before: status, force: true},
+		{name: "other version", before: strings.ReplaceAll(status, "Xcode 27.2", "Xcode 27.20")},
+		{name: "simulator parts missing", before: status + "missing Apple's simulator parts\n"},
+		{name: "xcresulttool missing", before: strings.Replace(status, "ok      Apple's xcresulttool", "missing Apple's xcresulttool", 1)},
+		{name: "SDK missing", before: strings.Replace(status, "ok      iOS SDK", "missing iOS SDK", 1)},
+		{name: "Swift Build missing", before: strings.Replace(status, "ok      Swift Build", "missing Swift Build", 1)},
+		{name: "XcodeGen missing", before: strings.Replace(status, "ok      XcodeGen", "missing XcodeGen", 1)},
+		{name: "renamed archive", before: status, archive: "my Xcode.xip"},
+		{name: "build fails", before: status, force: true, fails: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir, cfg := fakeDeviceConfig(t)
+			writeEffectiveConfig(t, cfg)
+			archive := tc.archive
+			if archive == "" {
+				archive = "Xcode_27.2.xip"
+			}
+			archive = filepath.Join(dir, "archive with spaces", archive)
+			must(t, os.MkdirAll(filepath.Dir(archive), 0o700))
+			must(t, os.WriteFile(archive, nil, 0o600))
+			fixture := filepath.Join(dir, "dev-status")
+			must(t, os.WriteFile(fixture, []byte(tc.before), 0o600))
+			must(t, os.WriteFile(fixture+".complete", []byte(status), 0o600))
+			t.Setenv("XCODE_FIXTURE", fixture)
+			t.Setenv("XCODE_ARCHIVE", archive)
+			t.Setenv("XCODE_FAIL", fmt.Sprint(tc.fails))
+			actions := filepath.Join(dir, "actions")
+			t.Setenv("XCODE_ACTIONS", actions)
+			fakeCommand(t, dir, "timeout", `shift 2; exec "$@"`)
+			fakeCommand(t, dir, "x86sim", `
+case "$*" in
+  'dev status') echo status >> "$XCODE_ACTIONS"; cat "$XCODE_FIXTURE" ;;
+  'dev setup sdk --xip '*)
+    [ "$#" -eq 5 ] && [ "$5" = "$XCODE_ARCHIVE" ] || exit 1
+    echo sdk >> "$XCODE_ACTIONS"
+    [ "$XCODE_FAIL" = false ] ;;
+  'dev setup swiftbuild') echo swiftbuild >> "$XCODE_ACTIONS" ;;
+  'dev setup xcodegen') echo xcodegen >> "$XCODE_ACTIONS"; cp "$XCODE_FIXTURE.complete" "$XCODE_FIXTURE" ;;
+  *) exit 1 ;;
+esac`)
+			args := []string{"install.sh", "--from", filepath.Join(dir, "graftdeck"), "--prefix", filepath.Join(dir, "bin"),
+				"--home", dir, "--xcode", archive, "--no-service", "--no-check", "--pools", "off"}
+			if tc.force {
+				args = append(args, "--rebuild-xcode")
+			}
+			cmd := exec.CommandContext(t.Context(), "bash", args...)
+			cmd.Env = append(os.Environ(), "HOME="+dir)
+			out, err := cmd.CombinedOutput()
+			if err != nil {
+				t.Fatalf("installation: %v\n%s", err, out)
+			}
+			wantEvents, wantMessage := "status\nsdk\nswiftbuild\nxcodegen\nstatus\n", "Xcode 27.2 is set up."
+			if tc.skip {
+				wantEvents, wantMessage = "status\n", "Xcode 27.2 is already set up"
+			}
+			if tc.fails {
+				wantEvents, wantMessage = "status\nsdk\n", "Xcode setup failed"
+			}
+			events, err := os.ReadFile(actions)
+			must(t, err)
+			if string(events) != wantEvents || !strings.Contains(string(out), wantMessage) {
+				t.Fatalf("want %q and %q, got %q\n%s", wantEvents, wantMessage, events, out)
+			}
+		})
+	}
+}
+
+func TestInstallerReportsXcodeStatusToWindows(t *testing.T) {
+	dir, cfg := fakeDeviceConfig(t)
+	writeEffectiveConfig(t, cfg)
+	t.Setenv("XCODE_STATUS_REPORT", xcodeDevStatus)
+	fakeCommand(t, dir, "x86sim", `[ "$*" = 'dev status' ] && printf '%s' "$XCODE_STATUS_REPORT"`)
+	cmd := exec.CommandContext(t.Context(), "bash", "install.sh", "--home", dir, "--prefix", dir,
+		"--xcode-status", "--xcode", "Xcode_27.2.xip")
+	out, err := cmd.CombinedOutput()
+	must(t, err)
+	var status struct {
+		Version                              string
+		AppleParts, Complete, MatchesArchive bool
+	}
+	must(t, json.Unmarshal(out, &status))
+	if status.Version != "27.2" || !status.AppleParts || !status.Complete || !status.MatchesArchive {
+		t.Fatalf("unexpected Xcode status for Windows: %s", out)
+	}
+}
+
 func waitForDevices(t *testing.T, dir string, flags ...string) string {
 	t.Helper()
 	base := []string{"install.sh", "--wait-ready", "--prefix", dir, "--home", dir}
@@ -554,53 +653,91 @@ func TestInstallerVerifiesScrcpyForAnInstalledImage(t *testing.T) {
 	}
 }
 
-func TestInstallerFetchesAndroidImageAndWaitsAfterRestart(t *testing.T) {
-	dir, cfg := fakeDeviceConfig(t)
-	cfg.Backend.Android.Pool.Size = 1
-	cfg.Backend.Android.Scrcpy.SHA256 = sum("verified server")
-	writeEffectiveConfig(t, cfg)
-	meminfo := filepath.Join(dir, "meminfo")
-	must(t, os.WriteFile(meminfo, []byte("MemTotal: 16777216 kB\n"), 0o600))
-	t.Setenv("GRAFTDECK_POOL_MEMINFO_PATH", meminfo)
-	t.Setenv("DEVICE_ACTIONS", filepath.Join(dir, "actions"))
-	// Fake access to the device node so the native install can run without real KVM on the test host.
-	bashEnv := filepath.Join(dir, "bash-env")
-	must(t, os.WriteFile(bashEnv, []byte(`function [ {
-  case "$*" in "-r /dev/kvm ]"|"-w /dev/kvm ]") return 0 ;; esac
-  builtin [ "$@"
-}
-`), 0o600))
-	t.Setenv("BASH_ENV", bashEnv)
-	for _, name := range []string{"cvd", "adb", "loginctl"} {
-		fakeCommand(t, dir, name, "exit 0")
-	}
-	fakeCommand(t, dir, "systemctl", `
-if [ "$*" = '--user restart graftdeck.service' ]; then echo restart >> "$DEVICE_ACTIONS"; fi
-exit 0`)
-	fakeCommand(t, dir, "curl", `
+func TestInstallerAppliesPoolsAfterAndroidImageAndWaitsAfterRestart(t *testing.T) {
+	for _, tc := range []struct {
+		imageState, message, events string
+	}{
+		{"done", "Ready: 0 iPhone(s) and 1 Android device(s) waiting.", "start\nscrcpy\nsdk\nfetch\nimage-result\nrestart\npool\n"},
+		{"failed", "Device pools remain paused", "start\nscrcpy\nsdk\nfetch\nimage-result\n"},
+	} {
+		t.Run(tc.imageState, func(t *testing.T) {
+			dir, cfg := fakeDeviceConfig(t)
+			cfg.Backend.Android.Pool.Size = 1
+			cfg.Backend.Android.Scrcpy.SHA256 = sum("verified server")
+			writeEffectiveConfig(t, cfg)
+			must(t, os.WriteFile(filepath.Join(dir, "graftdeck.json"), []byte(`{"backend":{"kind":"x86sim","enabled":["x86sim","android"],"android":{"pool":{"size":2}}},"session":{"warm_pool":1}}`), 0o600))
+			t.Setenv("IMAGE_STATE", tc.imageState)
+			meminfo := filepath.Join(dir, "meminfo")
+			must(t, os.WriteFile(meminfo, []byte("MemTotal: 16777216 kB\n"), 0o600))
+			t.Setenv("GRAFTDECK_POOL_MEMINFO_PATH", meminfo)
+			t.Setenv("DEVICE_ACTIONS", filepath.Join(dir, "actions"))
+			t.Setenv("POOL_HOLD", filepath.Join(dir, ".config/systemd/user/graftdeck.service.d/99-graftdeck-installer-pools.conf"))
+			archive := filepath.Join(dir, "Xcode_27.2.xip")
+			must(t, os.WriteFile(archive, nil, 0o600))
+			t.Setenv("XCODE_STATUS_REPORT", xcodeDevStatus)
+			fakeCommand(t, dir, "timeout", `shift 2; exec "$@"`)
+			fakeCommand(t, dir, "x86sim", `
 case "$*" in
-  *scrcpy-server*) echo scrcpy >> "$DEVICE_ACTIONS"; printf 'verified server' ;;
-  *POST*image/fetch) echo fetch >> "$DEVICE_ACTIONS"; echo '{"id":"j12-34"}' ;;
-  *GET*jobs/j12-34) echo image-ready >> "$DEVICE_ACTIONS"; echo '{"state":"done"}' ;;
-  *GET*android/overview)
-    if [ "$(tail -1 "$DEVICE_ACTIONS")" = image-ready ]; then
-      echo pool >> "$DEVICE_ACTIONS"
-      echo '{"pool":{"size":1,"ready":1}}'
-    else echo '{"health":{"facts":{"Android image":"missing"}}}'; fi ;;
-  */healthz) exit 0 ;;
+  'dev status') printf '%s' "$XCODE_STATUS_REPORT" ;;
+  'dev setup sdk --xip '*) [ -f "$POOL_HOLD" ] && echo sdk >> "$DEVICE_ACTIONS" ;;
+  'dev setup swiftbuild'|'dev setup xcodegen') exit 0 ;;
   *) exit 1 ;;
 esac`)
-	cmd := exec.CommandContext(t.Context(), "bash", "install.sh", "--from", filepath.Join(dir, "graftdeck"), "--x86sim", "no",
-		"--android", "--prefix", filepath.Join(dir, "bin"), "--home", dir, "--no-browser", "--ready-timeout-seconds", "5")
-	cmd.Env = append(os.Environ(), "HOME="+dir)
-	out, err := cmd.CombinedOutput()
-	if err != nil || !strings.Contains(string(out), "Ready: 0 iPhone(s) and 1 Android device(s) waiting.") {
-		t.Fatalf("installation: %v\n%s", err, out)
-	}
-	events, err := os.ReadFile(os.Getenv("DEVICE_ACTIONS"))
-	must(t, err)
-	if string(events) != "scrcpy\nrestart\nfetch\nimage-ready\npool\n" {
-		t.Fatalf("installation order: %q", events)
+			// Fake access to the device node so the native install can run without real KVM on the test host.
+			bashEnv := filepath.Join(dir, "bash-env")
+			must(t, os.WriteFile(bashEnv, []byte(`function [ {
+		  case "$*" in "-r /dev/kvm ]"|"-w /dev/kvm ]") return 0 ;; esac
+		  builtin [ "$@"
+		}
+		`), 0o600))
+			t.Setenv("BASH_ENV", bashEnv)
+			for _, name := range []string{"cvd", "adb", "loginctl"} {
+				fakeCommand(t, dir, name, "exit 0")
+			}
+			fakeCommand(t, dir, "systemctl", `
+		case "$*" in
+		  '--user start graftdeck.service')
+		    grep -qx 'Environment=GRAFTDECK_BACKEND_X86SIM_POOL_SIZE=0' "$POOL_HOLD" &&
+		    grep -qx 'Environment=GRAFTDECK_BACKEND_ANDROID_POOL_SIZE=0' "$POOL_HOLD" &&
+		    grep -qx 'Environment=GRAFTDECK_SESSION_WARM_POOL=0' "$POOL_HOLD" || exit 1
+		    grep -q '"size":2' "$HOME/graftdeck.json" || exit 1
+		    echo start >> "$DEVICE_ACTIONS" ;;
+		  '--user restart graftdeck.service')
+		    [ ! -e "$POOL_HOLD" ] && grep -q '"size": 1' "$HOME/graftdeck.json" || exit 1
+		    echo restart >> "$DEVICE_ACTIONS" ;;
+		esac
+		exit 0`)
+			fakeCommand(t, dir, "curl", `
+		case "$*" in
+		  *scrcpy-server*) echo scrcpy >> "$DEVICE_ACTIONS"; printf 'verified server' ;;
+		  *POST*image/fetch) echo fetch >> "$DEVICE_ACTIONS"; echo '{"id":"j12-34"}' ;;
+		  *GET*jobs/j12-34) echo image-result >> "$DEVICE_ACTIONS"; printf '{"state":"%s"}\n' "$IMAGE_STATE" ;;
+		  *GET*android/overview)
+		    if [ "$(tail -1 "$DEVICE_ACTIONS")" = restart ]; then
+		      echo pool >> "$DEVICE_ACTIONS"
+		      echo '{"pool":{"size":1,"ready":1}}'
+		    else echo '{"health":{"facts":{"Android image":"missing"}}}'; fi ;;
+		  */healthz) exit 0 ;;
+		  *) exit 1 ;;
+		esac`)
+			cmd := exec.CommandContext(t.Context(), "bash", "install.sh", "--from", filepath.Join(dir, "graftdeck"), "--skip-ios-ready",
+				"--xcode", archive, "--rebuild-xcode", "--android", "--pools", "ios=0,android=1",
+				"--prefix", filepath.Join(dir, "bin"), "--home", dir, "--no-browser", "--ready-timeout-seconds", "5")
+			cmd.Env = append(os.Environ(), "HOME="+dir)
+			out, err := cmd.CombinedOutput()
+			if err != nil || !strings.Contains(string(out), tc.message) {
+				t.Fatalf("installation: %v\n%s", err, out)
+			}
+			events, err := os.ReadFile(os.Getenv("DEVICE_ACTIONS"))
+			must(t, err)
+			if string(events) != tc.events {
+				t.Fatalf("installation order: %q", events)
+			}
+			_, err = os.Stat(os.Getenv("POOL_HOLD"))
+			if tc.imageState == "done" && !os.IsNotExist(err) || tc.imageState == "failed" && err != nil {
+				t.Fatalf("pool hold after image %s: %v", tc.imageState, err)
+			}
+		})
 	}
 }
 

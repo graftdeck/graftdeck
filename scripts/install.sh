@@ -6,6 +6,7 @@
 #                   [--backend auto|x86sim|xnulinux|none] [--x86sim auto|yes|no] [--x86sim-dir DIR]
 #                   [--x86sim-from FILE | --x86sim-url BASE | --x86sim-repo OWNER/NAME [--x86sim-version latest|vX.Y.Z]]
 #                   [--listen ADDR] [--device-listen ADDR] [--x86sim-serve-port PORT] [--update-ports]
+#                   [--xcode PATH [--rebuild-xcode]]
 #                   [--android] [--pools auto|off|ios=N,android=M] [--ready-timeout-seconds SECONDS]
 #                   [--pool-reserve-mib MIB] [--pool-ios-mib MIB] [--pool-android-mib MIB]
 #                   [--no-service] [--no-browser] [--no-check] [--dry-run]
@@ -28,7 +29,7 @@
 #      android engine (Cuttlefish), in a kept configuration too, and checks what it needs: cvd, adb and /dev/kvm,
 #      which scripts/install-android.sh installs as root (the exact command is printed when something is missing). --update-ports also updates the three listen settings
 #      and x86sim's serve URL in an existing x86sim configuration, saving the old file as .bak.
-#   5. installs or restarts the user service and waits for pre-translation and enabled device pools (25 minutes by default).
+#   5. prepares the requested Xcode archive and the Android image, then starts the device pools and waits for readiness (25 minutes by default).
 #      --pools and GRAFTDECK_POOLS choose the pool sizes; --wait-ready repeats the wait for an existing installation.
 #   6. runs `graftdeck doctor`, prints the panel's address and, on a first install, opens the setup page in this
 #      machine's browser with the setup code filled in (Windows' browser under WSL; not in an SSH session, without
@@ -36,8 +37,8 @@
 #      --no-check leaves the final checks and browser launch to a calling installer.
 # The service gets the PATH of the shell that ran the installer (launchd and systemd start services with a bare PATH,
 # and a backend's command may be a tool such as limactl or nerdctl).
-# It installs no Apple software and asks for no Apple account: Xcode and simulator runtimes are the user's own
-# downloads (see the panel's Xcode page). It never runs sudo; steps that need root are printed for the user.
+# Xcode and simulator runtimes are the user's own downloads (see the panel's Xcode page).
+# It never runs sudo; steps that need root are printed for the user.
 set -euo pipefail
 
 FROM="" URL="${GRAFTDECK_BASE_URL:-}" PREFIX="$HOME/.local/bin" HOME_DIR="${GRAFTDECK_HOME:-$HOME/.graftdeck}"
@@ -60,6 +61,7 @@ X86SIM_PACKAGES="${GRAFTDECK_X86SIM_PACKAGES:-binutils git unzip gnupg2 build-es
 BACKEND=auto LISTEN="127.0.0.1:7390" DEVICE_LISTEN="127.0.0.1:7391" X86SIM_SERVE_PORT=7380
 SERVICE=1 DRY=0 BROWSER=1 CHECK=1 UPDATE_PORTS=0 ANDROID="${GRAFTDECK_ANDROID:-0}"
 POOLS=${GRAFTDECK_POOLS:-} WAIT_ONLY=0 SKIP_IOS_READY=0
+XCODE="" REBUILD_XCODE=0 XCODE_STATUS=0 POOL_PHASE=""
 # WSL measurements: 3.4 GiB per iPhone, about 3 GiB per Android spare. An iPhone takes 1.5–1.8 min to erase and return.
 POOL_RESERVE_MIB=${GRAFTDECK_POOL_RESERVE_MIB:-6144} POOL_IOS_MIB=${GRAFTDECK_POOL_IOS_MIB:-3584}
 POOL_ANDROID_MIB=${GRAFTDECK_POOL_ANDROID_MIB:-3072}
@@ -86,6 +88,10 @@ while [ $# -gt 0 ]; do
     --x86sim-serve-port) X86SIM_SERVE_PORT=$2; shift ;;
     --update-ports) UPDATE_PORTS=1 ;;
     --android) ANDROID=1 ;;
+    --xcode) [ $# -ge 2 ] && [ -n "$2" ] || { echo "--xcode requires a path" >&2; exit 2; }; XCODE=$2; shift ;;
+    --rebuild-xcode) REBUILD_XCODE=1 ;;
+    --xcode-status) XCODE_STATUS=1 ;; # Shared status probe for the Windows installer.
+    --pause-pools|--defer-pools|--start-pools) POOL_PHASE=${1#--} ;; # Windows calls each phase around setup.
     --pools|--pool-reserve-mib|--pool-ios-mib|--pool-android-mib|--ready-timeout-seconds)
       [ $# -ge 2 ] || { echo "$1 requires a value" >&2; exit 2; }
       case "$1" in
@@ -134,7 +140,7 @@ graftdeck() { GRAFTDECK_HOME="$HOME_DIR" GRAFTDECK_CONFIG="$CFG" "$BIN" "$@"; }
 # Keep the Windows and Linux readiness decisions on the engine host, under the same Linux user as the service.
 install_devices() {
   GRAFTDECK_HOME="$HOME_DIR" GRAFTDECK_CONFIG="$CFG" python3 - "$BIN" "$1" "$READY_TIMEOUT" \
-    "$READY_POLL" "$READY_PROBE" "$READY_STALL" "$SKIP_IOS_READY" <<'PY'
+    "$READY_POLL" "$READY_PROBE" "$READY_STALL" "$SKIP_IOS_READY" "$XCODE" "$REBUILD_XCODE" <<'PY'
 import hashlib
 import ipaddress
 import json
@@ -149,7 +155,7 @@ import sys
 from tempfile import NamedTemporaryFile
 import time
 
-binary, mode, seconds, poll, probe, stall, skip_ios = sys.argv[1:]
+binary, mode, seconds, poll, probe, stall, skip_ios, archive, rebuild = sys.argv[1:]
 seconds, poll, probe, stall = map(int, (seconds, poll, probe, stall))
 deadline = time.monotonic() + (seconds if mode == "wait" else probe)
 
@@ -216,6 +222,58 @@ enabled = backend['enabled']
 android = backend['android']
 ios = backend['x86sim']
 scrcpy = android['scrcpy']
+
+if mode in ('xcode-status', 'xcode'):
+    version_pattern = r'[0-9]+(?:\.[0-9]+)*'
+    statuses = r'(ok|missing|update|check|fail|warn)'
+    # Only plain versioned archive names identify the same release shown by xcresulttool.
+    expected = re.fullmatch(r'Xcode_(' + version_pattern + r')\.xip', Path(archive).name, re.IGNORECASE)
+
+    def xcode_status():
+        global deadline
+        deadline = time.monotonic() + probe
+        data = capture(ios['command'] + ['dev', 'status'], ios['pool']['output_bytes']) or b''
+        report = data.decode('utf-8', 'replace')
+
+        def rows(label):
+            return re.findall(r'^' + statuses + r'[ \t]+' + re.escape(label) +
+                              r'(?=[ \t]|$)[ \t]*(.*)$', report, re.MULTILINE)
+
+        def ok(label):
+            return [state for state, _ in rows(label)] == ['ok']
+
+        result_tool = rows("Apple's xcresulttool (from Xcode.xip, in a phone)")
+        version = None
+        if len(result_tool) == 1 and result_tool[0][0] == 'ok':
+            version = re.match(r'Xcode (' + version_pattern + r') \([0-9A-Za-z]+\)(?=[: \t]|$)',
+                               result_tool[0][1].rstrip())
+        parts = rows("Apple's simulator parts")
+        apple_parts = [state for state, _ in parts] == ['ok'] if parts else bool(version) or None
+        complete = bool(version) and bool(apple_parts) and all(ok(name) for name in ('iOS SDK', 'Swift Build', 'XcodeGen'))
+        installed = version[1] if version else ''
+        requested = expected[1] if expected else ''
+        return dict(version=installed, archiveVersion=requested, appleParts=apple_parts, complete=complete,
+                    matchesArchive=complete and requested == installed)
+
+    status = xcode_status()
+    if mode == 'xcode-status':
+        print(json.dumps(status))
+        sys.exit(0)
+    if status['matchesArchive'] and rebuild == '0':
+        print(f"Xcode {status['version']} is already set up", flush=True)
+        sys.exit(0)
+
+    limit = duration(cfg['session']['timeouts']['build'])
+    for step in (['sdk', '--xip', str(Path(archive).absolute())], ['swiftbuild'], ['xcodegen']):
+        print(f"Setting up Xcode ({step[0]}).", flush=True)
+        command = ['timeout', f'--kill-after={probe}s', f'{limit}s'] + ios['command'] + ['dev', 'setup'] + step
+        if subprocess.run(command).returncode:
+            sys.exit("Xcode setup failed. Check Xcode & iOS in the panel.")
+    status = xcode_status()
+    if not status['complete'] or (expected and not status['matchesArchive']):
+        sys.exit("Could not confirm Xcode setup. Check Xcode & iOS in the panel.")
+    print(f"Xcode {status['version']} is set up.", flush=True)
+    sys.exit(0)
 
 def scrcpy_file():
     path = Path(scrcpy['server'].replace('{version}', scrcpy['version'])).expanduser()
@@ -420,8 +478,44 @@ OS=$(uname -s | tr '[:upper:]' '[:lower:]'); ARCH=$(uname -m)
 case "$ARCH" in x86_64|amd64) ARCH=amd64 ;; aarch64|arm64) ARCH=arm64 ;; *) die "unsupported CPU $ARCH" ;; esac
 case "$OS" in linux|darwin) ;; *) die "unsupported OS $OS (Windows: use scripts/install.ps1)" ;; esac
 WSL=0; grep -qi microsoft /proc/version 2>/dev/null && WSL=1
-say "platform: $OS/$ARCH$([ $WSL = 1 ] && echo ' (WSL2)')"
 if [ "$X86SIM" = no ]; then SKIP_IOS_READY=1; fi
+if [ "$XCODE_STATUS" = 1 ]; then
+  run install_devices xcode-status
+  exit
+fi
+say "platform: $OS/$ARCH$([ $WSL = 1 ] && echo ' (WSL2)')"
+[ "$REBUILD_XCODE" = 0 ] || [ -n "$XCODE" ] || die "--rebuild-xcode requires --xcode PATH"
+if [ -n "$XCODE" ]; then
+  [ "$OS/$ARCH" = linux/amd64 ] && [ "$X86SIM" != no ] || die "--xcode requires x86sim on x86-64 Linux"
+  [[ $XCODE == *.[xX][iI][pP] && -f $XCODE ]] || die "--xcode requires an existing .xip file"
+fi
+
+UNIT="$HOME/.config/systemd/user/graftdeck.service"
+POOL_HOLD="${UNIT}.d/99-graftdeck-installer-pools.conf"
+pause_pools() {
+  if [ "$DRY" = 0 ]; then
+    mkdir -p "$(dirname "$POOL_HOLD")"
+    # Use the service's environment so saved sizes survive interrupted setup, including legacy warm_pool.
+    cat > "$POOL_HOLD" <<'EOF'
+[Service]
+Environment=GRAFTDECK_BACKEND_X86SIM_POOL_SIZE=0
+Environment=GRAFTDECK_BACKEND_ANDROID_POOL_SIZE=0
+Environment=GRAFTDECK_SESSION_WARM_POOL=0
+EOF
+  fi
+  run systemctl --user daemon-reload
+  if [ -f "$UNIT" ]; then run systemctl --user stop graftdeck.service; fi
+}
+resume_pools() {
+  if [ -f "$POOL_HOLD" ]; then
+    run rm -f -- "$POOL_HOLD"
+    run systemctl --user daemon-reload
+  fi
+}
+if [ "$POOL_PHASE" = pause-pools ]; then
+  pause_pools
+  exit
+fi
 if [ "$WAIT_ONLY" = 1 ]; then
   [ "$OS/$ARCH" = linux/amd64 ] || die "--wait-ready runs on the x86-64 Linux engine host"
   run install_devices wait || warn "Could not check readiness. Follow progress in the panel under Engines."
@@ -457,6 +551,147 @@ xnulinux_checks() {
   say "xnulinux is set up by hand (kernel module, reboot, a macOS disk made on a Mac): docs/INSTALL.md, 'xnulinux'"
 }
 [ "$BACKEND" = xnulinux ] && xnulinux_checks
+
+configure_install() {
+  if [ "$1" = base ] && [ "$ANDROID" = 0 ] && [ "$UPDATE_PORTS" = 0 ]; then return 0; fi
+  if [ "$OS/$ARCH" = linux/amd64 ] || [ -n "$POOLS" ] || [ "$UPDATE_PORTS" = 1 ]; then
+    size_ios=0 size_android=0
+    if [ "$OS/$ARCH" = linux/amd64 ]; then
+      size_android=1
+      if [ "$SKIP_IOS_READY" = 0 ] && { [ "$BACKEND" = x86sim ] || [ "$KEPT" = 1 ]; }; then size_ios=1; fi
+    fi
+    if [ "$DRY" = 1 ]; then
+      [ "$1" = base ] || say "[dry-run] pools: ${POOLS:-auto}; size from engine-host MemTotal in auto mode. Readiness timeout: ${READY_TIMEOUT}s"
+    elif [ "$ANDROID" = 1 ] || [ "$size_ios" = 1 ] || [ "$KEPT" = 1 ] || [ -n "$POOLS" ] || [ "$UPDATE_PORTS" = 1 ]; then
+      GRAFTDECK_HOME="$HOME_DIR" python3 - "$1" "$CFG" "$BIN" "$ANDROID" "$size_ios" "$size_android" "$POOLS" \
+        "$POOL_RESERVE_MIB" "$POOL_IOS_MIB" "$POOL_ANDROID_MIB" "$KEPT" "$UPDATE_PORTS" \
+        "$LISTEN" "$DEVICE_LISTEN" "$X86SIM_LISTEN" <<'PY'
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+from tempfile import NamedTemporaryFile
+
+phase, file, binary, android, local_ios, local_android, mode, reserve, ios_mib, android_mib, kept, ports, listen, device, serve = sys.argv[1:]
+path = Path(file).resolve()
+lines = path.read_text(encoding='utf-8').splitlines()
+comments = [line for line in lines if line.lstrip().startswith('//')]
+cfg = json.loads('\n'.join(line for line in lines if not line.lstrip().startswith('//')))
+before = json.dumps(cfg, sort_keys=True)
+backend = cfg.setdefault('backend', {})
+update_ports = phase != 'pools' and kept == '1' and ports == '1'
+if update_ports:
+    cfg.setdefault('panel', {}).update(listen=listen, device_listen=device)
+    backend.setdefault('x86sim', {}).setdefault('serve', {}).update(listen=serve, url='http://' + serve)
+enabled = backend.get('enabled') or [backend.get('kind', 'x86sim')]
+if phase != 'pools' and android == '1' and 'android' not in enabled:
+    enabled = backend['enabled'] = enabled + ['android']
+ios_on = local_ios == '1' and 'x86sim' in enabled
+android_on = local_android == '1' and 'android' in enabled
+session = cfg.get('session', {})
+
+def configured(engine):
+    return backend.get(engine, {}).get('pool', {}).get('size')
+
+if phase == 'pools':
+    memory = 0
+    if mode == 'off':
+        ios, android = 0, 0
+    elif mode.startswith('ios='):
+        ios, android = (int(part.split('=')[1]) for part in mode.split(','))
+        if (ios and 'x86sim' not in enabled) or (android and 'android' not in enabled):
+            sys.exit("Enable the engine before setting a positive pool size.")
+    else:
+        if ios_on or android_on:
+            try:
+                with open(os.environ.get('GRAFTDECK_POOL_MEMINFO_PATH', '/proc/meminfo'), encoding='ascii') as f:
+                    for line in f:
+                        parts = line.split()
+                        if len(parts) == 3 and parts[0] == 'MemTotal:' and parts[2] == 'kB':
+                            memory = int(parts[1]) // 1024
+                            break
+            except (OSError, ValueError):
+                pass
+        budget = memory - int(reserve)
+        ios_cost, android_cost = int(ios_mib), int(android_mib)
+        # Honour saved sizes on an ordinary reinstall and budget for them before adding a new pool.
+        saved_ios = (configured('x86sim') or session.get('warm_pool', 0)) if ios_on and not mode else None
+        if not mode and ios_on and saved_ios == 0 and configured('x86sim') is None:
+            saved_ios = None
+        saved_android = configured('android') if android_on and not mode else None
+        if saved_ios is not None:
+            budget -= saved_ios * ios_cost
+        if saved_android is not None:
+            budget -= saved_android * android_cost
+        choose_ios = ios_on and saved_ios is None
+        choose_android = android_on and saved_android is None
+        if choose_ios and choose_android:
+            choices = [(2, 1), (1, 1), (1, 0)]
+        elif choose_ios:
+            choices = [(2, 0), (1, 0)]
+        elif choose_android:
+            choices = [(0, 1)]
+        else:
+            choices = []
+        ios, android = next(((n, m) for n, m in choices if n * ios_cost + m * android_cost <= budget), (0, 0))
+        if saved_ios is not None:
+            ios = saved_ios
+        if saved_android is not None:
+            android = saved_android
+
+    # The legacy fallback would turn an explicitly disabled iOS pool back on.
+    if mode and session.get('warm_pool', 0):
+        session['warm_pool'] = 0
+    for engine, size, local in [('x86sim', ios, ios_on), ('android', android, android_on)]:
+        if mode == 'off' or mode.startswith('ios=') or local:
+            if engine == 'x86sim' and not mode and configured(engine) is None and session.get('warm_pool', 0):
+                continue
+            backend.setdefault(engine, {}).setdefault('pool', {})['size'] = size
+
+if update_ports or before != json.dumps(cfg, sort_keys=True):
+    with NamedTemporaryFile(mode='w', encoding='utf-8', dir=path.parent, delete=False) as f:
+        staged = Path(f.name)
+        try:
+            if not update_ports:
+                f.write(''.join(line + '\n' for line in comments))
+            json.dump(cfg, f, indent=2, ensure_ascii=False)
+            f.write('\n')
+            f.close()
+            # In particular, Android's requested pool may not exceed the configured instance limit.
+            check = subprocess.run([binary, '-config', str(staged), 'config'], stdout=subprocess.DEVNULL, timeout=30)
+            if check.returncode:
+                sys.exit("Graftdeck rejected the installer configuration.")
+            # The port update saved the original configuration before starting the panel.
+            if kept == '1' and (phase == 'base' or ports == '0'):
+                shutil.copy2(path, str(path) + '.bak')
+            os.replace(staged, path)
+        finally:
+            staged.unlink(missing_ok=True)
+
+if phase == 'pools' and (ios_on or android_on or mode):
+    source = f'auto, MemTotal {memory} MiB' if mode in ('', 'auto') else mode
+    print(f"Device pools ({source}): {ios} iPhone(s), {android} Android device(s).")
+    print("Change backend.x86sim.pool.size and backend.android.pool.size in the panel's Settings, then restart Graftdeck.")
+PY
+    fi
+  fi
+}
+
+start_pools() {
+  configure_install pools
+  resume_pools
+  run systemctl --user restart graftdeck.service
+}
+
+if [ "$POOL_PHASE" = start-pools ]; then
+  [ -f "$CFG" ] || die "No installed configuration at $CFG"
+  KEPT=1
+  start_pools
+  run install_devices wait || warn "Could not check readiness. Follow progress in the panel under Engines."
+  exit 0
+fi
 
 # 2. binary
 TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT
@@ -643,133 +878,14 @@ if [ "$ANDROID" = 1 ]; then
   fi
 fi
 
-if [ "$OS/$ARCH" = linux/amd64 ] || [ -n "$POOLS" ] || [ "$UPDATE_PORTS" = 1 ]; then
-  size_ios=0 size_android=0
-  if [ "$OS/$ARCH" = linux/amd64 ]; then
-    size_android=1
-    if [ "$SKIP_IOS_READY" = 0 ] && { [ "$BACKEND" = x86sim ] || [ "$KEPT" = 1 ]; }; then size_ios=1; fi
-  fi
-  if [ "$DRY" = 1 ]; then
-    say "[dry-run] pools: ${POOLS:-auto}; size from engine-host MemTotal in auto mode. Readiness timeout: ${READY_TIMEOUT}s"
-  elif [ "$ANDROID" = 1 ] || [ "$size_ios" = 1 ] || [ "$KEPT" = 1 ] || [ -n "$POOLS" ] || [ "$UPDATE_PORTS" = 1 ]; then
-    GRAFTDECK_HOME="$HOME_DIR" python3 - "$CFG" "$BIN" "$ANDROID" "$size_ios" "$size_android" "$POOLS" \
-      "$POOL_RESERVE_MIB" "$POOL_IOS_MIB" "$POOL_ANDROID_MIB" "$KEPT" "$UPDATE_PORTS" \
-      "$LISTEN" "$DEVICE_LISTEN" "$X86SIM_LISTEN" <<'PY'
-import json
-import os
-from pathlib import Path
-import shutil
-import subprocess
-import sys
-from tempfile import NamedTemporaryFile
-
-file, binary, android, local_ios, local_android, mode, reserve, ios_mib, android_mib, kept, ports, listen, device, serve = sys.argv[1:]
-path = Path(file).resolve()
-lines = path.read_text(encoding='utf-8').splitlines()
-comments = [line for line in lines if line.lstrip().startswith('//')]
-cfg = json.loads('\n'.join(line for line in lines if not line.lstrip().startswith('//')))
-before = json.dumps(cfg, sort_keys=True)
-backend = cfg.setdefault('backend', {})
-if kept == '1' and ports == '1':
-    cfg.setdefault('panel', {}).update(listen=listen, device_listen=device)
-    backend.setdefault('x86sim', {}).setdefault('serve', {}).update(listen=serve, url='http://' + serve)
-enabled = backend.get('enabled') or [backend.get('kind', 'x86sim')]
-if android == '1' and 'android' not in enabled:
-    enabled = backend['enabled'] = enabled + ['android']
-ios_on = local_ios == '1' and 'x86sim' in enabled
-android_on = local_android == '1' and 'android' in enabled
-session = cfg.get('session', {})
-
-def configured(engine):
-    return backend.get(engine, {}).get('pool', {}).get('size')
-
-memory = 0
-if mode == 'off':
-    ios, android = 0, 0
-elif mode.startswith('ios='):
-    ios, android = (int(part.split('=')[1]) for part in mode.split(','))
-    if (ios and 'x86sim' not in enabled) or (android and 'android' not in enabled):
-        sys.exit("Enable the engine before setting a positive pool size.")
-else:
-    if ios_on or android_on:
-        try:
-            with open(os.environ.get('GRAFTDECK_POOL_MEMINFO_PATH', '/proc/meminfo'), encoding='ascii') as f:
-                for line in f:
-                    parts = line.split()
-                    if len(parts) == 3 and parts[0] == 'MemTotal:' and parts[2] == 'kB':
-                        memory = int(parts[1]) // 1024
-                        break
-        except (OSError, ValueError):
-            pass
-    budget = memory - int(reserve)
-    ios_cost, android_cost = int(ios_mib), int(android_mib)
-    # Honour saved sizes on an ordinary reinstall and budget for them before adding a new pool.
-    saved_ios = (configured('x86sim') or session.get('warm_pool', 0)) if ios_on and not mode else None
-    if not mode and ios_on and saved_ios == 0 and configured('x86sim') is None:
-        saved_ios = None
-    saved_android = configured('android') if android_on and not mode else None
-    if saved_ios is not None:
-        budget -= saved_ios * ios_cost
-    if saved_android is not None:
-        budget -= saved_android * android_cost
-    choose_ios = ios_on and saved_ios is None
-    choose_android = android_on and saved_android is None
-    if choose_ios and choose_android:
-        choices = [(2, 1), (1, 1), (1, 0)]
-    elif choose_ios:
-        choices = [(2, 0), (1, 0)]
-    elif choose_android:
-        choices = [(0, 1)]
-    else:
-        choices = []
-    ios, android = next(((n, m) for n, m in choices if n * ios_cost + m * android_cost <= budget), (0, 0))
-    if saved_ios is not None:
-        ios = saved_ios
-    if saved_android is not None:
-        android = saved_android
-
-# The legacy fallback would turn an explicitly disabled iOS pool back on.
-if mode and session.get('warm_pool', 0):
-    session['warm_pool'] = 0
-for engine, size, local in [('x86sim', ios, ios_on), ('android', android, android_on)]:
-    if mode == 'off' or mode.startswith('ios=') or local:
-        if engine == 'x86sim' and not mode and configured(engine) is None and session.get('warm_pool', 0):
-            continue
-        backend.setdefault(engine, {}).setdefault('pool', {})['size'] = size
-
-update_ports = kept == '1' and ports == '1'
-if update_ports or before != json.dumps(cfg, sort_keys=True):
-    with NamedTemporaryFile(mode='w', encoding='utf-8', dir=path.parent, delete=False) as f:
-        staged = Path(f.name)
-        try:
-            if not update_ports:
-                f.write(''.join(line + '\n' for line in comments))
-            json.dump(cfg, f, indent=2, ensure_ascii=False)
-            f.write('\n')
-            f.close()
-            # In particular, Android's requested pool may not exceed the configured instance limit.
-            check = subprocess.run([binary, '-config', str(staged), 'config'], stdout=subprocess.DEVNULL, timeout=30)
-            if check.returncode:
-                sys.exit("Graftdeck rejected the installer configuration.")
-            if kept == '1':
-                shutil.copy2(path, str(path) + '.bak')
-            os.replace(staged, path)
-        finally:
-            staged.unlink(missing_ok=True)
-
-if ios_on or android_on or mode:
-    source = f'auto, MemTotal {memory} MiB' if mode in ('', 'auto') else mode
-    print(f"Device pools ({source}): {ios} iPhone(s), {android} Android device(s).")
-    print("Change backend.x86sim.pool.size and backend.android.pool.size in the panel's Settings, then restart Graftdeck.")
-PY
-  fi
-fi
-if [ "$ANDROID" = 1 ] || { [ "$OS/$ARCH" = linux/amd64 ] && [ "$KEPT" = 1 ]; }; then
-  run install_devices scrcpy || warn "scrcpy is still pending. Retry with graftdeck android-image fetch or in the panel."
-fi
+configure_install base
 
 # 5. service
 SERVICE_STARTED=0
+PREPARE_PANEL=0
+if [ "$POOL_PHASE" = defer-pools ] || { [ "$CHECK" = 1 ] && [ "$ANDROID_LOCAL" = 1 ]; } || [ -n "$XCODE" ]; then
+  PREPARE_PANEL=1
+fi
 if [ "$SERVICE" = 1 ] && [ "$OS" = darwin ]; then
   case "$HOME_DIR" in "$HOME/Documents"*|"$HOME/Desktop"*|"$HOME/Downloads"*)
     warn "$HOME_DIR is in a folder macOS protects: the service waits on a permission dialog the first time (and after each new graftdeck build) until someone answers it. A home such as ~/.graftdeck avoids it" ;;
@@ -777,7 +893,6 @@ if [ "$SERVICE" = 1 ] && [ "$OS" = darwin ]; then
 fi
 if [ "$SERVICE" = 1 ]; then
   if [ "$OS" = linux ]; then
-    UNIT="$HOME/.config/systemd/user/graftdeck.service"
     say "user service $UNIT"
     if [ "$DRY" = 0 ]; then
       mkdir -p "$(dirname "$UNIT")"
@@ -801,7 +916,11 @@ EOF
     if command -v systemctl >/dev/null && systemctl --user show-environment >/dev/null 2>&1; then
       run systemctl --user daemon-reload
       run systemctl --user enable graftdeck.service
-      run systemctl --user restart graftdeck.service
+      if [ "$PREPARE_PANEL" = 1 ]; then
+        # Windows already paused the installed service before configuring its ports and packages.
+        if [ "$POOL_PHASE" != defer-pools ] || [ ! -f "$POOL_HOLD" ]; then pause_pools; fi
+        run systemctl --user start graftdeck.service
+      fi
       SERVICE_STARTED=1
       loginctl show-user "$USER" 2>/dev/null | grep -q 'Linger=yes' || warn "to keep graftdeck running after you log out: sudo loginctl enable-linger $USER"
     else
@@ -825,17 +944,33 @@ EOF
 </dict></plist>
 EOF
     fi
+    configure_install pools
     run launchctl bootout "gui/$(id -u)/dev.graftdeck.serve" 2>/dev/null || true
     run launchctl bootstrap "gui/$(id -u)" "$PL"
   fi
 fi
 
+if [ "$ANDROID" = 1 ] || { [ "$OS/$ARCH" = linux/amd64 ] && [ "$KEPT" = 1 ]; }; then
+  run install_devices scrcpy || warn "scrcpy is still pending. Retry with graftdeck android-image fetch or in the panel."
+fi
+
+if [ -n "$XCODE" ]; then
+  run install_devices xcode || warn "Check the Xcode toolchain in the panel under Xcode & iOS."
+fi
+PREPARATION_PENDING=0
+if [ "$DRY" = 0 ] && [ "$CHECK" = 1 ] && [ "$SERVICE_STARTED" = 1 ] && [ "$ANDROID_LOCAL" = 1 ]; then
+  if ! install_devices image; then
+    PREPARATION_PENDING=1
+    warn "Device pools remain paused. Rerun the installer after the Android image is ready."
+  fi
+fi
+if [ "$POOL_PHASE" != defer-pools ] && [ "$PREPARATION_PENDING" = 0 ] && { [ "$OS" != darwin ] || [ "$SERVICE" = 0 ]; }; then
+  if [ "$SERVICE_STARTED" = 1 ]; then start_pools; else configure_install pools; fi
+fi
+
 # 6. check and tell
 if [ "$DRY" = 0 ] && [ "$CHECK" = 1 ]; then
-  if [ "$SERVICE_STARTED" = 1 ] && [ "$OS/$ARCH" = linux/amd64 ]; then
-    if [ "$ANDROID_LOCAL" = 1 ]; then
-      install_devices image || warn "Check the Android image in the panel under Engines."
-    fi
+  if [ "$PREPARATION_PENDING" = 0 ] && [ "$SERVICE_STARTED" = 1 ] && [ "$OS/$ARCH" = linux/amd64 ]; then
     if [ "$BACKEND" = x86sim ] || [ "$ANDROID" = 1 ] || [ "$KEPT" = 1 ]; then
       install_devices wait || warn "Could not check readiness. Follow progress in the panel under Engines."
     fi
@@ -888,7 +1023,7 @@ if [ "$DRY" = 0 ] && [ "$CHECK" = 1 ]; then
     echo "    setup code file: $HOME_DIR/panel.token"
   fi
   if [ -n "$X86SIM_CMD" ]; then
-    echo "    engine: x86sim at $X86SIM_CMD. Next, finish x86sim's Setup: it checks this computer, installs Darling"
+    echo "    engine: x86sim at $X86SIM_CMD. Check x86sim's Setup for any remaining steps. Setup checks this computer, installs Darling"
     echo "            (it may ask for your password once) and downloads iOS from Apple (about 8 GB). Open x86sim's page at"
     echo "            http://127.0.0.1:$X86SIM_LOCAL_PORT/ in a browser on this machine (another computer:"
     echo "            ssh -L $X86SIM_LOCAL_PORT:127.0.0.1:$X86SIM_LOCAL_PORT <this machine> first), or in a terminal here: x86sim aot setup check,"

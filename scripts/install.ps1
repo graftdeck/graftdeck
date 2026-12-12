@@ -18,6 +18,7 @@ param(
   [string]$UbuntuImageBase = "https://releases.ubuntu.com/24.04",
   [string]$LibimobiledeviceBase = "",
   [string]$Xcode = "",
+  [switch]$RebuildXcode,
   [string]$IOS = "latest",
   [string]$Android = "ask",
   [string]$Pools = "",
@@ -48,7 +49,7 @@ $envNames = @{
   Distro='DISTRO'; From='FROM'; Url='BASE_URL'; Repo='REPO'; Version='VERSION'; X86Sim='X86SIM'
   X86SimFrom='X86SIM_FROM'; X86SimUrl='X86SIM_URL'; X86SimRepo='X86SIM_REPO'; X86SimVersion='X86SIM_VERSION'
   X86SimDir='X86SIM_DIR'; LinuxUser='LINUX_USER'; UbuntuImageBase='UBUNTU_IMAGE_BASE'
-  LibimobiledeviceBase='LIBIMOBILEDEVICE_BASE'; Xcode='XCODE'; IOS='IOS'; Android='ANDROID'; PanelPort='PANEL_PORT'
+  LibimobiledeviceBase='LIBIMOBILEDEVICE_BASE'; Xcode='XCODE'; RebuildXcode='REBUILD_XCODE'; IOS='IOS'; Android='ANDROID'; PanelPort='PANEL_PORT'
   Pools='POOLS'; PoolReserveMiB='POOL_RESERVE_MIB'; PoolIOSMiB='POOL_IOS_MIB'; PoolAndroidMiB='POOL_ANDROID_MIB'
   ReadyTimeoutSeconds='READY_TIMEOUT_SECONDS'; ReadyPollSeconds='READY_POLL_SECONDS'
   ReadyProbeSeconds='READY_PROBE_SECONDS'; ReadyStallSeconds='READY_STALL_SECONDS'
@@ -208,15 +209,16 @@ if (-not $Xcode) {
   $Xcode = (Get-ChildItem -LiteralPath $downloads -Filter 'Xcode_*.xip' -File -ErrorAction SilentlyContinue |
     Sort-Object LastWriteTime -Descending | Select-Object -First 1).FullName
 }
+if ($RebuildXcode -and (-not $Xcode -or $X86Sim -eq 'no')) { throw 'Use -RebuildXcode with an Xcode archive and x86sim enabled.' }
 if ($DryRun) {
   Step 1 'WSL and Ubuntu'; Say "Check WSL2 and import Ubuntu 24.04 as $Distro if needed."
   Step 2 'Linux service'; Say "Configure systemd, linger and WSL idle timeouts (unless skipped)."
   Step 3 'Linux packages'; Say 'Install the selected packages and build libimobiledevice 1.4 if needed (unless skipped).'
   Say "Android: $Android (ask: a yes/no question with Google's terms; yes or auto: Cuttlefish and adb when WSL has /dev/kvm)."
   Step 4 'Graftdeck'; Say 'Find three unused ports, install Graftdeck and x86sim, and verify the service.'
-  Step 5 'Xcode'; Say "Archive: $Xcode"
+  Step 5 'Xcode'; Say "Archive: $Xcode. Force rebuild: $RebuildXcode."
   Step 6 'iOS and Android'; Say "Runtime: $IOS. Android image: when Android is installed."
-  Step 7 'x86sim Setup'; Say 'Check Setup and mark it done when ready.'
+  Step 7 'x86sim Setup'; Say 'Check Setup and mark it done, then apply pool sizes.'
   $poolMode = if ($Pools) { $Pools } else { 'auto' }
   Say "Device pools: $poolMode (engine-host MemTotal in auto mode). Readiness timeout: ${ReadyTimeoutSeconds}s."
   Step 8 'Windows sign-in'; Say 'Add a Startup entry unless skipped and print the panel address.'
@@ -421,6 +423,39 @@ function StageScript([string]$name) {
 Step 3 'Install Linux dependencies'
 $temp = Require (Wsl @('mktemp', '-d')) 'Creating a temporary installer folder'
 try {
+  $installer = StageScript 'install.sh'
+  $graftHome = "$linuxHome/.graftdeck"
+  $bin = "$linuxHome/.local/bin/graftdeck"
+  $configPath = "$graftHome/graftdeck.json"
+  $graftdeck = @('env', "GRAFTDECK_HOME=$graftHome", "GRAFTDECK_CONFIG=$configPath", $bin)
+  $existing = $null
+  $r = Wsl @('test', '-f', $configPath)
+  if ($r.Code -eq 0) {
+    $read = Wsl ($graftdeck + 'config')
+    if ($read.Code -eq 0) { $existing = $read.Out | ConvertFrom-Json }
+    else {
+      # graftdeck itself is missing or broken (an interrupted run): its own settings file still has the ports
+      Say "graftdeck could not print its settings (exit $($read.Code)); reading $configPath instead."
+      $raw = Require (Wsl @('cat', '--', $configPath)) 'Reading the existing Graftdeck settings'
+      $existing = (($raw -split '\r?\n') | Where-Object { $_ -notmatch '^\s*//' }) -join "`n" | ConvertFrom-Json
+    }
+  }
+  elseif ($r.Code -ne 1) { Require $r 'Checking the existing Graftdeck settings' | Out-Null }
+
+  $oldService = UserWsl @('systemctl', '--user', 'show', '-p', 'LoadState', '--value', 'graftdeck.service')
+  function Pause-InstalledService {
+    Require (UserWsl @('timeout', '120s', 'env', 'GRAFTDECK_ANDROID=0', 'bash', $installer, '--pause-pools')) 'Pausing device pools for installation' | Out-Null
+    if ($existing -and $existing.backend.x86sim.command) {
+      # x86sim serve outlives Graftdeck. Use the existing AppImage setting so stopping it works without FUSE.
+      $stopArgs = @('timeout', '30s', 'env')
+      $appImageSetting = Wsl @('test', '-f', "$linuxHome/.config/systemd/user/graftdeck.service.d/80-graftdeck-appimage.conf")
+      if ($appImageSetting.Code -eq 0) { $stopArgs += 'APPIMAGE_EXTRACT_AND_RUN=1' }
+      $stopServe = UserWsl ($stopArgs + @($existing.backend.x86sim.command) + @('serve', 'stop'))
+      if ($stopServe.Code -ne 0) { Say "x86sim serve was not stopped (exit $($stopServe.Code)): $($stopServe.Out)" }
+    }
+  }
+  Pause-InstalledService
+
   if ($NoPackages -or $X86Sim -eq 'no') { Say 'Package installation skipped.' }
   else {
     $want = @($Packages -split '\s+' | Where-Object { $_ })
@@ -486,17 +521,14 @@ try {
           Start-Sleep -Seconds 1
         } while ([DateTime]::UtcNow -lt $readyBy)
         Require $manager "Connecting to $user's systemd manager" | Out-Null
+        # The enabled service can start again when the user manager comes back.
+        Pause-InstalledService
       }
       $androidOn = $true
     }
   }
 
   Step 4 'Start Graftdeck and verify this panel'
-  $installer = StageScript 'install.sh'
-  $graftHome = "$linuxHome/.graftdeck"
-  $bin = "$linuxHome/.local/bin/graftdeck"
-  $configPath = "$graftHome/graftdeck.json"
-  $graftdeck = @('env', "GRAFTDECK_HOME=$graftHome", "GRAFTDECK_CONFIG=$configPath", $bin)
   if ($X86Sim -ne 'no') {
     $dropInDir = "$linuxHome/.config/systemd/user/graftdeck.service.d"
     $dropIn = "$dropInDir/80-graftdeck-appimage.conf"
@@ -510,20 +542,6 @@ try {
       Require (Wsl @('rm', '-f', '--', $dropIn)) 'Clearing the AppImage extraction fallback' | Out-Null
     }
   }
-  $existing = $null
-  $r = Wsl @('test', '-f', $configPath)
-  if ($r.Code -eq 0) {
-    $read = Wsl ($graftdeck + 'config')
-    if ($read.Code -eq 0) { $existing = $read.Out | ConvertFrom-Json }
-    else {
-      # graftdeck itself is missing or broken (an interrupted run): its own settings file still has the ports
-      Say "graftdeck could not print its settings (exit $($read.Code)); reading $configPath instead."
-      $raw = Require (Wsl @('cat', '--', $configPath)) 'Reading the existing Graftdeck settings'
-      $existing = (($raw -split '\r?\n') | Where-Object { $_ -notmatch '^\s*//' }) -join "`n" | ConvertFrom-Json
-    }
-  }
-  elseif ($r.Code -ne 1) { Require $r 'Checking the existing Graftdeck settings' | Out-Null }
-
   function Preferred-Port([int]$requested, [string]$listen, [int]$fallback) {
     if ($requested) { return $requested }
     if ($listen -match ':([0-9]+)$' -and [int]$Matches[1] -ge 1024 -and [int]$Matches[1] -le 65535) { return [int]$Matches[1] }
@@ -539,9 +557,9 @@ try {
   $readyArgs = @('--ready-timeout-seconds', "$ReadyTimeoutSeconds")
   $readyEnv = @("GRAFTDECK_READY_POLL_SECONDS=$ReadyPollSeconds", "GRAFTDECK_READY_PROBE_SECONDS=$ReadyProbeSeconds",
     "GRAFTDECK_READY_STALL_SECONDS=$ReadyStallSeconds")
-  $argsSh = $engineHost + $readyArgs + @('--backend', 'x86sim', '--no-check',
-    '--pool-reserve-mib', "$PoolReserveMiB", '--pool-ios-mib', "$PoolIOSMiB", '--pool-android-mib', "$PoolAndroidMiB")
-  if ($Pools) { $argsSh += @('--pools', $Pools) }
+  $argsSh = $engineHost + $readyArgs + @('--backend', 'x86sim', '--no-check', '--defer-pools')
+  $poolArgs = @('--pool-reserve-mib', "$PoolReserveMiB", '--pool-ios-mib', "$PoolIOSMiB", '--pool-android-mib', "$PoolAndroidMiB")
+  if ($Pools) { $poolArgs += @('--pools', $Pools) }
   if ($From) { $argsSh += @('--from', (WinToWsl $From)) }
   if ($Url) { $argsSh += @('--url', $Url) }
   if ($Repo) { $argsSh += @('--repo', $Repo, '--version', $Version) }
@@ -551,15 +569,6 @@ try {
   if ($X86SimVersion) { $argsSh += @('--x86sim-version', $X86SimVersion) }
   if ($X86SimDir) { $argsSh += @('--x86sim-dir', $X86SimDir) }
 
-  $oldService = UserWsl @('systemctl', '--user', 'show', '-p', 'LoadState', '--value', 'graftdeck.service')
-  if ($oldService.Code -eq 0 -and $oldService.Out -eq 'loaded') {
-    Require (UserWsl @('timeout', '120s', 'systemctl', '--user', 'stop', 'graftdeck.service')) 'Stopping the Graftdeck service in this distro for the update' | Out-Null
-  } elseif ($oldService.Code -ne 0 -and $oldService.Out -ne 'not-found') { Require $oldService 'Checking the Graftdeck service' | Out-Null }
-  if ($existing -and $existing.backend.x86sim.command) {
-    # x86sim serve outlives the service; stopped, Graftdeck starts it again on the port chosen below
-    $stopServe = UserWsl (@('timeout', '30s') + @($existing.backend.x86sim.command) + @('serve', 'stop'))
-    if ($stopServe.Code -ne 0) { Say "x86sim serve was not stopped (exit $($stopServe.Code)): $($stopServe.Out)" }
-  }
   try {
     # WSL's localhost forwarding keeps a Windows-side listener for a moment after the Linux one closed: a re-run
     # that had just stopped its own x86sim serve saw its port still taken and moved on (a Windows 11 test PC,
@@ -628,91 +637,112 @@ try {
     $call = 'token=$(tr -d ''\r\n'' < $1) && test -n $token && printf ''Authorization: Bearer %s\n'' $token | curl -q --noproxy ''*'' --fail-with-body -sS --max-time 5 -H @- -H Origin:$2 -X $3 $2$4'
     Wsl @('sh', '-c', $call, 'sh', $tokenPath, $panelUrl, $method, $path)
   }
-  $readyBy = [DateTime]::UtcNow.AddSeconds(90)
-  $verification = @{ Code = 1; Out = 'The service has not opened its panel and live-screen ports.' }
-  do {
-    $servicePid = UserWsl @('systemctl', '--user', 'show', '-p', 'MainPID', '--value', 'graftdeck.service')
-    $bound = Wsl @('ss', '-H', '-ltnp')
-    if ($servicePid.Code -eq 0 -and $servicePid.Out -match '^[1-9][0-9]*$' -and $bound.Code -eq 0) {
-      $own = $bound.Out -split '\r?\n' | Where-Object { $_ -match "pid=$($servicePid.Out)," }
-      $panelSocket = $own | Where-Object { $_ -match "\s$([regex]::Escape($listen))\s" }
-      $deviceSocket = $own | Where-Object { $_ -match "\s$([regex]::Escape($deviceListen))\s" }
-      if ($panelSocket -and $deviceSocket) {
-        $verification = Panel 'GET' '/api/config'
-        if ($verification.Code -eq 0) { break }
+  function Confirm-Panel([bool]$Preparing) {
+    $readyBy = [DateTime]::UtcNow.AddSeconds(90)
+    $verification = @{ Code = 1; Out = 'The service has not opened its panel and live-screen ports.' }
+    do {
+      $servicePid = UserWsl @('systemctl', '--user', 'show', '-p', 'MainPID', '--value', 'graftdeck.service')
+      $bound = Wsl @('ss', '-H', '-ltnp')
+      if ($servicePid.Code -eq 0 -and $servicePid.Out -match '^[1-9][0-9]*$' -and $bound.Code -eq 0) {
+        $own = $bound.Out -split '\r?\n' | Where-Object { $_ -match "pid=$($servicePid.Out)," }
+        $panelSocket = $own | Where-Object { $_ -match "\s$([regex]::Escape($listen))\s" }
+        $deviceSocket = $own | Where-Object { $_ -match "\s$([regex]::Escape($deviceListen))\s" }
+        if ($panelSocket -and $deviceSocket) {
+          $verification = Panel 'GET' '/api/config'
+          if ($verification.Code -eq 0) { break }
+        }
       }
+      Start-Sleep -Seconds 2
+    } while ([DateTime]::UtcNow -lt $readyBy)
+    if ($verification.Code -ne 0) {
+      $journal = UserWsl @('journalctl', '--user', '-u', 'graftdeck', '-n', '25', '--no-pager')
+      if ($journal.Code -eq 0) { Say $journal.Out }
+      else { Write-Warning "Could not read the service log. $($journal.Out)" }
+      throw "This Graftdeck panel did not answer with its own local key at $panelUrl. $($verification.Out)"
     }
-    Start-Sleep -Seconds 2
-  } while ([DateTime]::UtcNow -lt $readyBy)
-  if ($verification.Code -ne 0) {
-    $journal = UserWsl @('journalctl', '--user', '-u', 'graftdeck', '-n', '25', '--no-pager')
-    if ($journal.Code -eq 0) { Say $journal.Out }
-    else { Write-Warning "Could not read the service log. $($journal.Out)" }
-    throw "This Graftdeck panel did not answer with its own local key at $panelUrl. $($verification.Out)"
+    $effective = ($verification.Out | ConvertFrom-Json).effective
+    if ($effective.panel.listen -ne $listen -or $effective.panel.device_listen -ne $deviceListen -or
+        $effective.backend.x86sim.serve.listen -ne $serveListen -or $effective.backend.x86sim.serve.url -ne $serveUrl) {
+      throw 'The running service has different listen settings. Check for GRAFTDECK_* overrides in the Linux user service.'
+    }
+    if ($Preparing -and ($effective.backend.x86sim.pool.size -or $effective.backend.android.pool.size -or $effective.session.warm_pool)) {
+      throw 'The running service enabled a device pool during preparation. Check its systemd environment overrides.'
+    }
+    return [bool](($bound.Out -split '\r?\n') | Where-Object { $_ -match "\s$([regex]::Escape($serveListen))\s.*pid=[1-9]" })
   }
-  $effective = ($verification.Out | ConvertFrom-Json).effective
-  if ($effective.panel.listen -ne $listen -or $effective.panel.device_listen -ne $deviceListen -or
-      $effective.backend.x86sim.serve.listen -ne $serveListen -or $effective.backend.x86sim.serve.url -ne $serveUrl) {
-    throw 'The running service has different listen settings. Check for GRAFTDECK_* overrides in the Linux user service.'
-  }
+  $engineSocket = Confirm-Panel $true
   Say "Verified this Graftdeck panel at $panelUrl/."
-  $engineSocket = ($bound.Out -split '\r?\n') | Where-Object { $_ -match "\s$([regex]::Escape($serveListen))\s.*pid=[1-9]" }
-  if ($X86Sim -ne 'no' -and -not $engineSocket) {
-    Write-Warning "x86sim did not open its expected live-screen port at $serveListen. Check $($config.backend.x86sim.serve.log_file) in WSL."
-  }
 
   Step 5 'Prepare Xcode and the simulator input components'
   $engine = @($config.backend.x86sim.command)
-  $xcodeResult = 'Xcode is still needed for simulator input and source builds.'
+  function Get-XcodeStatus {
+    $probe = @('env', 'GRAFTDECK_ANDROID=0') + $readyEnv + @('bash', $installer, '--xcode-status') + $engineHost
+    if ($Xcode) { $probe += @('--xcode', ([IO.Path]::GetFileName($Xcode))) }
+    $r = UserWsl $probe
+    if ($r.Code -ne 0) { Write-Warning "Could not check Xcode status (exit $($r.Code))."; return }
+    return $r.Out | ConvertFrom-Json
+  }
+  $xcodeResult = 'x86sim installation and setup skipped.'
   $appleParts = $false
-  if ($X86Sim -eq 'no') { $xcodeResult = 'x86sim installation and setup skipped.'; Say $xcodeResult }
-  elseif (-not $Xcode) {
-    Say 'Download Xcode_<version>.xip from https://developer.apple.com/download/all/ with a free Apple ID.'
-    Say 'Then run the installer again with -Xcode PATH, or use the panel''s Xcode & iOS page.'
-    Say 'For the one-line installer, set $env:GRAFTDECK_XCODE to the downloaded file path before running it again.'
-  } else {
-    New-Item -ItemType Directory -Path $state -Force | Out-Null
-    $log = Join-Path $state 'xcode-sdk.log'
-    $archiveDir = ''
-    try {
-      $archiveDir = Require (Wsl @('mktemp', '-d', "--tmpdir=$graftHome", 'xcode.XXXXXXXX')) 'Creating a folder for the Xcode archive'
-      $stagedXcode = "$archiveDir/$([IO.Path]::GetFileName($Xcode))"
-      Say "Copying $Xcode into $Distro."
-      Require (Wsl @('timeout', '--kill-after=15s', '1800s', 'cp', '--', (WinToWsl $Xcode), $stagedXcode)) 'Copying the Xcode archive' | Out-Null
-      Say 'Building the Xcode SDK. This took 7 to 10 minutes on the test machine.'
-      $limit = @('timeout', '--kill-after=15s', "${XcodeTimeoutSeconds}s")
-      $sdk = UserWsl ($limit + $engine + @('dev', 'setup', 'sdk', '--xip', $stagedXcode)) -Live -Log $log
-      if ($sdk.Code -eq 0) {
-        $appleParts = $true
-        $xcodeResult = 'Xcode simulator components and the source-build SDK are ready.'
-        # Xcode projects build with Swift Build, project.yml projects need XcodeGen first: without them x86sim's build
-        # stops with "Swift Build is not installed" or "XcodeGen is not installed" (a Windows 11 test PC, 12 Dec 2026: 4 s and 109 s)
-        foreach ($tool in @('swiftbuild', 'xcodegen')) {
-          Say "Setting up $tool for source builds."
-          $r = UserWsl ($limit + $engine + @('dev', 'setup', $tool)) -Live -Log (Join-Path $state "xcode-$tool.log")
-          if ($r.Code -ne 0) {
-            Write-Warning "x86sim dev setup $tool failed (exit $($r.Code)); see $(Join-Path $state "xcode-$tool.log")"
-            $xcodeResult = "Xcode is ready, but $tool is not: run x86sim dev setup $tool in $Distro before a source build."
+  $extractedParts = $false
+  if ($X86Sim -ne 'no') {
+    $xcodeStatus = Get-XcodeStatus
+    $skipXcode = $Xcode -and $xcodeStatus.matchesArchive -and -not $RebuildXcode
+    if ($skipXcode) {
+      $xcodeResult = "Xcode $($xcodeStatus.version) is already set up"
+      Say $xcodeResult
+    } elseif ($Xcode) {
+      New-Item -ItemType Directory -Path $state -Force | Out-Null
+      $log = Join-Path $state 'xcode-sdk.log'
+      $archiveDir = ''
+      try {
+        $archiveDir = Require (Wsl @('mktemp', '-d', "--tmpdir=$graftHome", 'xcode.XXXXXXXX')) 'Creating a folder for the Xcode archive'
+        $stagedXcode = "$archiveDir/$([IO.Path]::GetFileName($Xcode))"
+        Say "Copying $Xcode into $Distro."
+        Require (Wsl @('timeout', '--kill-after=15s', '1800s', 'cp', '--', (WinToWsl $Xcode), $stagedXcode)) 'Copying the Xcode archive' | Out-Null
+        Say 'Building the Xcode SDK. This took 7 to 10 minutes on the test machine.'
+        $limit = @('timeout', '--kill-after=15s', "${XcodeTimeoutSeconds}s")
+        $sdk = UserWsl ($limit + $engine + @('dev', 'setup', 'sdk', '--xip', $stagedXcode)) -Live -Log $log
+        if ($sdk.Code -eq 0) {
+          # Xcode projects build with Swift Build, project.yml projects need XcodeGen first: without them x86sim's build
+          # stops with "Swift Build is not installed" or "XcodeGen is not installed" (a Windows 11 test PC, 12 Dec 2026: 4 s and 109 s)
+          foreach ($tool in @('swiftbuild', 'xcodegen')) {
+            Say "Setting up $tool for source builds."
+            $r = UserWsl ($limit + $engine + @('dev', 'setup', $tool)) -Live -Log (Join-Path $state "xcode-$tool.log")
+            if ($r.Code -ne 0) {
+              Write-Warning "x86sim dev setup $tool failed (exit $($r.Code)); see $(Join-Path $state "xcode-$tool.log")"
+            }
           }
+        } else {
+          Write-Warning "Xcode SDK setup failed (exit $($sdk.Code)). Last lines from $log"
+          Get-Content -LiteralPath $log -Tail 12 | ForEach-Object { Say $_ }
+          Say 'Extracting only the components needed to run simulators and built apps.'
+          $parts = UserWsl ($limit + $engine + @('ctl', 'xip', 'applesim', $stagedXcode)) -Live
+          $extractedParts = $parts.Code -eq 0
+          if (-not $extractedParts) { Write-Warning "Xcode simulator extraction failed (exit $($parts.Code)). Retry from Xcode & iOS." }
         }
-        Say $xcodeResult
-      } else {
-        Write-Warning "Source builds are unavailable because Xcode SDK setup failed (exit $($sdk.Code)). Last lines from $log"
-        Get-Content -LiteralPath $log -Tail 12 | ForEach-Object { Say $_ }
-        Say 'Extracting only the components needed to run simulators and built apps.'
-        $parts = UserWsl ($limit + $engine + @('ctl', 'xip', 'applesim', $stagedXcode)) -Live
-        $appleParts = $parts.Code -eq 0
-        if ($appleParts) { $xcodeResult = 'Xcode components for simulator input and built apps are ready. Source builds still need the SDK.' }
-        else { $xcodeResult = "Xcode simulator extraction failed too (exit $($parts.Code)). Retry from Xcode & iOS." }
-        Say $xcodeResult
+      } catch {
+        Write-Warning "Could not process the Xcode archive. $($_.Exception.Message)"
+      } finally {
+        if ($archiveDir) {
+          $r = Wsl @('rm', '-rf', '--', $archiveDir)
+          if ($r.Code -ne 0) { Write-Warning "Could not remove the staged Xcode archive. $($r.Out)" }
+        }
       }
-    } catch {
-      $xcodeResult = 'Xcode setup is incomplete. Retry with -Xcode or from Xcode & iOS.'
-      Write-Warning "$xcodeResult $($_.Exception.Message)"
-    } finally {
-      if ($archiveDir) {
-        $r = Wsl @('rm', '-rf', '--', $archiveDir)
-        if ($r.Code -ne 0) { Write-Warning "Could not remove the staged Xcode archive. $($r.Out)" }
+      $xcodeStatus = Get-XcodeStatus
+    }
+    $appleParts = if ($null -eq $xcodeStatus.appleParts) { $extractedParts } else { $xcodeStatus.appleParts }
+    if ($xcodeStatus.complete -and -not $skipXcode) {
+      $xcodeResult = "Xcode $($xcodeStatus.version) is set up."
+      if ($xcodeStatus.archiveVersion -and -not $xcodeStatus.matchesArchive) {
+        $xcodeResult += ' Check the version of the requested archive in Xcode & iOS.'
+      }
+    } elseif (-not $xcodeStatus.complete) {
+      if ($appleParts) {
+        $xcodeResult = 'Xcode simulator components are ready. Check the SDK, Swift Build and XcodeGen in Xcode & iOS before building from source.'
+      } else {
+        $xcodeResult = 'Check the Xcode toolchain in Xcode & iOS.'
+        if (-not $Xcode) { Say 'To install Xcode, download Xcode_<version>.xip from https://developer.apple.com/download/all/ and rerun with -Xcode PATH.' }
       }
     }
   }
@@ -833,9 +863,19 @@ try {
     if (-not $setupReady) { Say "Open $serveUrl/ for x86sim Setup details." }
   }
 
-  # Run the same readiness checks as Linux after runtime and Xcode setup. The WSL command uses the service's user.
-  $wait = UserWsl (@('env', 'GRAFTDECK_ANDROID=0') + $readyEnv + @('bash', $installer, '--wait-ready') + $engineHost + $readyArgs) -Live
-  if ($wait.Code -ne 0) { Write-Warning 'Could not check readiness. Follow progress in the panel under Engines.' }
+  if (($androidOn -and -not $androidReady) -or ($IOS -ne 'none' -and $X86Sim -ne 'no' -and -not $runtimeReady)) {
+    Write-Warning 'Device pools remain paused. Rerun the installer after the runtime and image jobs finish.'
+  } else {
+    # The image or runtime job may keep running after a timeout, so only restart with pools once both are ready.
+    if ($argsSh -contains '--update-ports') { $poolArgs += '--update-ports' }
+    $finish = @('env', 'GRAFTDECK_ANDROID=0') + $readyEnv + @('bash', $installer, '--start-pools') + $engineHost + $readyArgs + $poolArgs
+    Require (UserWsl $finish -Live) 'Applying the device pool sizes and waiting for readiness' | Out-Null
+    $engineSocket = Confirm-Panel $false
+  }
+
+  if ($X86Sim -ne 'no' -and -not $engineSocket) {
+    Write-Warning "x86sim did not open its expected live-screen port at $serveListen. Check $($config.backend.x86sim.serve.log_file) in WSL."
+  }
 
   Step 8 'Set up Windows sign-in and open the panel'
   if (-not $NoAutostart) {
@@ -862,7 +902,9 @@ try {
   Write-Host "`nGraftdeck is running at $panelUrl/" -ForegroundColor Green
   Say $xcodeResult
   if ($runtimeReady -and $appleParts -and $setupReady -and $engineSocket) { Say 'iOS is installed. Choose New simulator in the panel.' }
-  elseif ($runtimeReady) { Say 'iOS is installed. Complete any remaining Xcode or x86sim Setup steps before starting a simulator.' }
+  elseif ($runtimeReady -and -not $appleParts) { Say 'iOS is installed. Check Xcode simulator components in Xcode & iOS.' }
+  elseif ($runtimeReady -and -not $setupReady) { Say 'iOS is installed. Check x86sim Setup before starting a simulator.' }
+  elseif ($runtimeReady) { Say 'iOS is installed. Check the x86sim live-screen service in Engines.' }
   elseif ($IOS -eq 'none' -and $X86Sim -ne 'no') { Say 'The iOS download was skipped. Choose an iOS runtime in Xcode & iOS.' }
   elseif ($IOS -ne 'none' -and $X86Sim -ne 'no') { Say 'Check the iOS runtime status in Xcode & iOS.' }
   if ($androidReady) { Say 'Android is ready: choose New simulator > android in the panel.' }
