@@ -1,0 +1,19 @@
+
+PruneExplicitPrecompiledModules /home/agent/Library/Developer/Xcode/DerivedData/MyApp-airhdoxuwzufcucubvudbcfifsot/Build/Intermediates.noindex/ExplicitPrecompiledModules
+
+note: Disabling hardened runtime with ad-hoc codesigning.
+warning: Directory not found for option -F/home/agent/.local/state/graftdeck/sessions/.projects/5e66e46d5a484f5f98f5283bb2a0c2514b53af411b5091ea11a38162afcc3330/myapp/CastHelpers
+warning: Directory not found for option -F/home/agent/.local/state/graftdeck/sessions/.projects/5e66e46d5a484f5f98f5283bb2a0c2514b53af411b5091ea11a38162afcc3330/myapp/CastHelpers
+xcodebuild: the .xctestrun of test plan MyAppRelease: Swift Build wrote none
+x86sim test: MyAppTests: install /home/agent/Library/Developer/Xcode/DerivedData/MyApp-airhdoxuwzufcucubvudbcfifsot/Build/Products/Development-iphonesimulator/MyApp.app failed: rcodesign sign: Error: __LINKEDIT isn't final Mach-O segment
+x86sim test: MyAppTests: install /home/agent/Library/Developer/Xcode/DerivedData/MyApp-airhdoxuwzufcucubvudbcfifsot/Build/Products/Development-iphonesimulator/MyApp.app failed: rcodesign sign: Error: __LINKEDIT isn't final Mach-O segment
+
+Test session results, code coverage, and logs:
+	/home/agent/.local/state/graftdeck/sessions/.test-2872669981/result.xcresult
+
+Testing started
+2026-12-12 22:36:11.300 xcodebuild[244999:245000] [MT] IDETestOperationsObserverDebug: 15.014 elapsed -- Testing started completed.
+2026-12-12 22:36:11.300 xcodebuild[244999:245000] [MT] IDETestOperationsObserverDebug: 0.000 sec, +0.000 sec -- start
+2026-12-12 22:36:11.300 xcodebuild[244999:245000] [MT] IDETestOperationsObserverDebug: 15.014 sec, +15.014 sec -- end
+** TEST FAILED **
+

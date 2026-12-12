@@ -59,14 +59,18 @@ type Content struct {
 	MimeType string `json:"mimeType,omitempty"`
 }
 
-// Text and JSON build text content.
+// Text and JSON build text content. JSON keeps <, > and & as they are: answers carry shell commands (upload_start's
+// example) and log lines, not HTML.
 func Text(s string) Content { return Content{Type: "text", Text: s} }
 func JSON(v any) Content {
-	b, err := json.MarshalIndent(v, "", " ")
-	if err != nil {
+	var b strings.Builder
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	enc.SetIndent("", " ")
+	if err := enc.Encode(v); err != nil {
 		return Text(fmt.Sprint(v))
 	}
-	return Text(string(b))
+	return Text(strings.TrimSuffix(b.String(), "\n"))
 }
 
 // Caller is who calls: the MCP client's name (from initialize), the transport, and the principal the request was let

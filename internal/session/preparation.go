@@ -4,6 +4,7 @@ import (
 	"context"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/graftdeck/graftdeck/internal/backend"
 	"github.com/graftdeck/graftdeck/internal/logx"
@@ -46,6 +47,7 @@ func (m *Manager) Pretranslation(ctx context.Context, name string) (backend.Pret
 	}
 	// A browser disconnect must not turn a shared sample into an engine failure.
 	probe, cancel := context.WithTimeout(context.WithoutCancel(ctx), pretransTimeout)
+	start := time.Now()
 	p, err := pt.Pretranslation(probe)
 	if err == nil {
 		err = probe.Err()
@@ -53,9 +55,10 @@ func (m *Manager) Pretranslation(ctx context.Context, name string) (backend.Pret
 	timedOut := probe.Err() == context.DeadlineExceeded
 	cancel()
 	if err != nil && e.err == nil {
-		// Engine errors can contain host paths or raw command output.
+		// Only the first failure after a good read is logged. The engine's error goes to Graftdeck's own log
+		// (installation admins), never to a session's events or an answer.
 		logx.For("session").Warn("could not read pre-translation status", "event", "pretranslation.status", "backend", name,
-			"timeout", timedOut)
+			"timeout", timedOut, logx.Since(start), "probe_timeout_ms", pretransTimeout.Milliseconds(), "err", firstBytes(err.Error(), 600))
 	}
 	e.status, e.checked, e.err = p, time.Now(), err
 	return e.status, e.checked, e.err
@@ -105,3 +108,15 @@ func (m *Manager) SessionPreparing(ctx context.Context, x *store.Session) *Prepa
 // after every simulator stops (its hot set is retrained), so an idle engine kept 1-6 of 1421 chunks stale for minutes
 // (Windows 11 test PC, 12 Dec 2026) and "preparing" never ended. Missing chunks always count.
 func aotStaleTolerated(total int) int { return max(15, total/100) }
+
+// firstBytes keeps an engine's error short enough for one log line (it can carry a command's whole output).
+func firstBytes(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	cut := n
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut] + "…"
+}

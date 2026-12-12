@@ -359,8 +359,10 @@ func TestMemberPreparationProgress(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := bytes.Count(log, []byte(`"event":"pretranslation.status"`)); got != 1 || bytes.Contains(log, []byte(private)) {
-		t.Fatalf("pre-translation outage log count = %d, private data present = %t", got, bytes.Contains(log, []byte(private)))
+	// Graftdeck's own log (installation admins) says why, once per outage, so the cause can be found (12 Dec 2026: a
+	// warning without the error left an install-time failure unexplained); the answers above never carry it.
+	if got := bytes.Count(log, []byte(`"event":"pretranslation.status"`)); got != 1 || !bytes.Contains(log, []byte(private)) {
+		t.Fatalf("pre-translation outage log count = %d, error logged = %t", got, bytes.Contains(log, []byte(private)))
 	}
 }
 

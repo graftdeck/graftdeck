@@ -146,8 +146,10 @@ func TestRunStoresArtifactsUnderSessionAndExcludesOtherOperations(t *testing.T) 
 			t.Fatalf("artifact %s: incorrect content, %v", name, err)
 		}
 	}
-	if stat, err := os.Stat(filepath.Join(st.Dir(s.ID), "logs", result.Log)); err != nil || stat.Size() != m.InspectBytes {
-		t.Fatalf("stored log cap: %v, %v", stat, err)
+	// a capped log keeps its start, a line that says what was left out, and its end (TestTestLogKeepsHeadAndTail)
+	if log, err := os.ReadFile(filepath.Join(st.Dir(s.ID), "logs", result.Log)); err != nil || int64(len(log)) > m.InspectBytes ||
+		!bytes.HasPrefix(log, []byte("test started\n")) || !bytes.Contains(log, []byte(" bytes left out ")) {
+		t.Fatalf("stored log cap: %d bytes, %v", len(log), err)
 	}
 	s, err = st.Get(s.ID)
 	if err != nil || s.Stats[statInstalledApp] != nil {

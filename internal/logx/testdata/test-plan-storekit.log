@@ -1,0 +1,16 @@
+    Signing Identity:     "-"
+    
+    /home/agent/.local/share/x86sim-dev/shims/apple-tool-lines/codesign --force --sign - --timestamp\=none --generate-entitlement-der /home/agent/Library/Developer/Xcode/DerivedData/MyApp-fgllhwroquqctgddsgsankkfrhkb/Build/Products/Development-iphonesimulator/MyAppUITests-Runner.app/PlugIns/MyAppUITests.xctest
+/home/agent/Library/Developer/Xcode/DerivedData/MyApp-fgllhwroquqctgddsgsankkfrhkb/Build/Products/Development-iphonesimulator/MyAppUITests-Runner.app/PlugIns/MyAppUITests.xctest: replacing existing signature
+
+PruneExplicitPrecompiledModules /home/agent/Library/Developer/Xcode/DerivedData/MyApp-fgllhwroquqctgddsgsankkfrhkb/Build/Intermediates.noindex/SwiftExplicitPrecompiledModules
+
+PruneExplicitPrecompiledModules /home/agent/Library/Developer/Xcode/DerivedData/MyApp-fgllhwroquqctgddsgsankkfrhkb/SDKExplicitPrecompiledModules
+
+PruneExplicitPrecompiledModules /home/agent/Library/Developer/Xcode/DerivedData/MyApp-fgllhwroquqctgddsgsankkfrhkb/Build/Intermediates.noindex/ExplicitPrecompiledModules
+
+note: Disabling hardened runtime with ad-hoc codesigning.
+warning: Directory not found for option -F/home/agent/.local/state/graftdeck/sessions/.projects/296aacc5930cb4ac727380b148c5eff68408765c833e1f07c3e3a1ad67825efe/myapp/CastHelpers
+warning: Directory not found for option -F/home/agent/.local/state/graftdeck/sessions/.projects/296aacc5930cb4ac727380b148c5eff68408765c833e1f07c3e3a1ad67825efe/myapp/CastHelpers
+xcodebuild: unsupported test-plan option 'storeKitConfigurationFileReference'; supply an .xctestrun with the required testing policy
+xcodebuild: error: no .xctestrun to run (build-for-testing made none)

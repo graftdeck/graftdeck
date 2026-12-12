@@ -25,7 +25,7 @@ func TestSessionToolsRefuseForeignOrganizationsAndOtherOwners(t *testing.T) {
 	x := openToolSession(t, m, alice, "")
 	args := map[string]any{"session": x.ID, "target": "OK", "action": "launch", "bundle_id": "sample.app", "title": "Ready"}
 	for _, name := range []string{
-		"session_wait", "session_get", "session_apps", "session_app_log", "session_timeline",
+		"session_wait", "session_get", "session_apps", "session_app_log", "session_timeline", "session_log",
 		"session_run", "session_test", "session_screenshot", "session_app", "session_live_link",
 		"session_record", "session_close", "state_save", "device_tap",
 	} {

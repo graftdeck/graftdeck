@@ -1,0 +1,23 @@
+== build MyApp (generic/platform=iOS Simulator, Debug)
+Command line invocation:
+    /Applications/Xcode.app/Contents/Developer/usr/bin/xcodebuild -project /home/agent/.local/state/graftdeck/sessions/.projects/38899e86c9f3cab8b81ebb89a777ced32bc044ae500edbda45ed7d53a36b9cc7/myapp/MyApp.xcodeproj -scheme MyApp -configuration Debug -destination "generic/platform=iOS Simulator" -derivedDataPath /home/agent/Library/Developer/Xcode/DerivedData/MyApp-bjpggzbrzrnpuvfepcmcxwrwctyg build
+
+ComputePackagePrebuildTargetDependencyGraph
+
+Prepare packages
+
+CreateBuildRequest
+
+SendProjectDescription
+
+CreateBuildOperation
+
+error: Unknown configuration "Debug" (configurations: Development, Production)
+** BUILD FAILED **
+
+
+The following build commands failed:
+	Building project MyApp with scheme MyApp
+(1 failure)
+the build failed (exit 65) (log: /home/agent/.cache/x86sim/dev/build-myapp.log)
+

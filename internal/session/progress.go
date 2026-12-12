@@ -124,6 +124,8 @@ func progress(s *store.Session, ev []Entry, busy bool, runSince, now time.Time) 
 				set(StepBuild, StepSkipped, 0, "")
 			case ok(e):
 				set(StepBuild, StepDone, e.MS, "")
+			case field(e, "first_error") != "": // the log's first error says why; the engine's error says where
+				set(StepBuild, StepFailed, e.MS, short(field(e, "first_error")))
 			default:
 				set(StepBuild, StepFailed, e.MS, short(field(e, "err")))
 			}

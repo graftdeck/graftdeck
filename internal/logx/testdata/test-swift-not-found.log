@@ -1,0 +1,31 @@
+Command line invocation:
+    /Applications/Xcode.app/Contents/Developer/usr/bin/xcodebuild test -destination "platform=iOS Simulator,name=gd556298531105-2" -parallel-testing-enabled NO -resultBundlePath /home/agent/.local/state/graftdeck/sessions/.test-3931223707/result.xcresult -scheme MyApp "-only-testing:MyAppTests/LinkParserTests"
+
+Writing result bundle at path:
+	/home/agent/.local/state/graftdeck/sessions/.test-3931223707/result.xcresult
+
+ComputePackagePrebuildTargetDependencyGraph
+
+Prepare packages
+
+CreateBuildRequest
+
+SendProjectDescription
+
+CreateBuildOperation
+
+error: 'swift' not found on PATH (run 'sweetpad setup' to install the pinned Swift)
+
+Test session results, code coverage, and logs:
+	/home/agent/.local/state/graftdeck/sessions/.test-3931223707/result.xcresult
+
+Testing failed:
+	'swift' not found on PATH (run 'sweetpad setup' to install the pinned Swift)
+	Testing cancelled because the build failed.
+
+** TEST FAILED **
+
+
+The following build commands failed:
+	Testing project MyApp with scheme MyApp
+(1 failure)

@@ -52,7 +52,7 @@ func TestSessionToolsRequireAStringSessionID(t *testing.T) {
 	Register(s, Deps{Manager: m, AllowExec: true})
 	for _, name := range []string{
 		"session_wait", "session_get", "session_run", "session_test", "session_screenshot", "session_apps",
-		"session_app", "session_app_log", "session_timeline", "session_live_link", "session_record",
+		"session_app", "session_app_log", "session_timeline", "session_log", "session_live_link", "session_record",
 		"session_close", "session_exec", "state_save", "device_tap",
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -206,7 +206,7 @@ func TestToolsRefuseCallersWhoCannotListThem(t *testing.T) {
 		tools  []string
 	}{
 		{"anonymous", anonymous, []string{"status", "backends", "sessions_list", "states_list", "devices_models",
-			"session_get", "session_wait", "session_apps", "session_app_log", "session_timeline"}},
+			"session_get", "session_wait", "session_apps", "session_app_log", "session_timeline", "session_log"}},
 		{"viewer", viewer, []string{"session_open", "upload_start", "session_run", "session_test", "session_screenshot",
 			"session_app", "session_live_link", "session_record", "session_close", "state_save", "state_delete", "device_tap"}},
 		{"team admin", teamAdmin, []string{"devices_list", "device_power", "hosted_screen", "hosted_input", "xcodes_list",

@@ -1,0 +1,30 @@
+er/Library/Frameworks -c -j24 -enable-batch-mode -incremental -output-file-map /home/agent/Library/Developer/Xcode/DerivedData/MyApp-hjhcnrkualobnxdnmkjettbzhpmg/Build/Intermediates.noindex/StoreKitHelpers.build/Debug-iphonesimulator/StoreKitHelpers-t.build/Objects-normal/arm64/StoreKitHelpers-OutputFileMap.json -save-temps -no-color-diagnostics -explicit-module-build -module-cache-path /home/agent/Library/Developer/Xcode/DerivedData/MyApp-hjhcnrkualobnxdnmkjettbzhpmg/Build/Intermediates.noindex/SwiftExplicitPrecompiledModules -clang-scanner-module-cache-path /home/agent/Library/Developer/Xcode/DerivedData/MyApp-hjhcnrkualobnxdnmkjettbzhpmg/ModuleCache.noindex -sdk-module-cache-path /home/agent/Library/Developer/Xcode/DerivedData/MyApp-hjhcnrkualobnxdnmkjettbzhpmg/SDKExplicitPrecompiledModules -emit-dependencies -emit-module -emit-module-path /home/agent/Library/Developer/Xcode/DerivedData/MyApp-hjhcnrkualobnxdnmkjettbzhpmg/Build/Intermediates.noindex/StoreKitHelpers.build/Debug-iphonesimulator/StoreKitHelpers-t.build/Objects-normal/arm64/StoreKitHelpers.swiftmodule -serialize-diagnostics -dependency-scan-serialize-diagnostics-path /home/agent/Library/Developer/Xcode/DerivedData/MyApp-hjhcnrkualobnxdnmkjettbzhpmg/Build/Intermediates.noindex/StoreKitHelpers.build/Debug-iphonesimulator/StoreKitHelpers-t.build/Objects-normal/arm64/StoreKitHelpers-dependency-scan.dia -validate-clang-modules-once -clang-build-session-file /home/agent/Library/Developer/Xcode/DerivedData/MyApp-hjhcnrkualobnxdnmkjettbzhpmg/ModuleCache.noindex/Session.modulevalidation -Xcc -fmodules-prune-interval\=86400 -Xcc -fmodules-prune-after\=345600 -emit-const-values -const-gather-protocols-list /home/agent/Library/Developer/Xcode/DerivedData/MyApp-hjhcnrkualobnxdnmkjettbzhpmg/Build/Intermediates.noindex/StoreKitHelpers.build/Debug-iphonesimulator/StoreKitHelpers-t.build/Objects-normal/arm64/StoreKitHelpers_const_extract_protocols.json -Xcc -I/home/agent/Library/Developer/Xcode/DerivedData/MyApp-hjhcnrkualobnxdnmkjettbzhpmg/Build/Products/Debug-iphonesimulator/include -Xcc -isystem -Xcc /home/agent/.swiftpm/swift-sdks/darwin.artifactbundle/Developer/Toolchains/XcodeDefault.xctoolchain/usr/include -Xcc -I/home/agent/Library/Developer/Xcode/DerivedData/MyApp-hjhcnrkualobnxdnmkjettbzhpmg/Build/Intermediates.noindex/StoreKitHelpers.build/Debug-iphonesimulator/StoreKitHelpers-t.build/DerivedSources-normal/arm64 -Xcc -I/home/agent/Library/Developer/Xcode/DerivedData/MyApp-hjhcnrkualobnxdnmkjettbzhpmg/Build/Intermediates.noindex/StoreKitHelpers.build/Debug-iphonesimulator/StoreKitHelpers-t.build/DerivedSources/arm64 -Xcc -I/home/agent/Library/Developer/Xcode/DerivedData/MyApp-hjhcnrkualobnxdnmkjettbzhpmg/Build/Intermediates.noindex/StoreKitHelpers.build/Debug-iphonesimulator/StoreKitHelpers-t.build/DerivedSources -Xcc -DSWIFT_PACKAGE -Xcc -DDEBUG\=1 -emit-objc-header -emit-objc-header-path /home/agent/Library/Developer/Xcode/DerivedData/MyApp-hjhcnrkualobnxdnmkjettbzhpmg/Build/Intermediates.noindex/StoreKitHelpers.build/Debug-iphonesimulator/StoreKitHelpers-t.build/Objects-normal/arm64/StoreKitHelpers-Swift.h -working-directory /home/agent/.local/state/graftdeck/sessions/.projects/d66c7f437e325b7cfe32dc85c43163add81237c1f821fd5ddf08969e592214d1/myapp/MyApp.xcodeproj -experimental-emit-module-separately -disable-cmo
+
+PrecompileModule /home/agent/Library/Developer/Xcode/DerivedData/MyApp-hjhcnrkualobnxdnmkjettbzhpmg/Build/Intermediates.noindex/ExplicitPrecompiledModules/os_workgroup-ABJOR172VIENJY6679QFIFXXJ.scan
+    cd /
+    builtin-precompileModule /home/agent/Library/Developer/Xcode/DerivedData/MyApp-hjhcnrkualobnxdnmkjettbzhpmg/Build/Intermediates.noindex/ExplicitPrecompiledModules/os_workgroup-ABJOR172VIENJY6679QFIFXXJ.scan
+
+PrecompileModule /home/agent/Library/Developer/Xcode/DerivedData/MyApp-hjhcnrkualobnxdnmkjettbzhpmg/Build/Intermediates.noindex/ExplicitPrecompiledModules/Dispatch-8VHIPRTCUXG5JF9VG86KKGIYE.scan
+    cd /
+    builtin-precompileModule /home/agent/Library/Developer/Xcode/DerivedData/MyApp-hjhcnrkualobnxdnmkjettbzhpmg/Build/Intermediates.noindex/ExplicitPrecompiledModules/Dispatch-8VHIPRTCUXG5JF9VG86KKGIYE.scan
+
+PruneExplicitPrecompiledModules /home/agent/Library/Developer/Xcode/DerivedData/MyApp-hjhcnrkualobnxdnmkjettbzhpmg/Build/Intermediates.noindex/SwiftExplicitPrecompiledModules
+
+PruneExplicitPrecompiledModules /home/agent/Library/Developer/Xcode/DerivedData/MyApp-hjhcnrkualobnxdnmkjettbzhpmg/Build/Intermediates.noindex/ExplicitPrecompiledModules
+
+PruneExplicitPrecompiledModules /home/agent/Library/Developer/Xcode/DerivedData/MyApp-hjhcnrkualobnxdnmkjettbzhpmg/SDKExplicitPrecompiledModules
+
+note: Disabling hardened runtime with ad-hoc codesigning.
+error: Compile asset catalogs failed:
+/* com.apple.actool.errors */
+: error: Failed to rasterise SVG asset 'android' file 'android.svg': rsvg-convert exited 127: /usr/bin/env: ‘rsvg-convert’: No such file or directory
+error: Building the project: swbuild exited with a non-zero status; full log: /home/agent/.local/state/sweetpad/results/MyApp-a1f4d874273af82c-build.log
+** BUILD FAILED **
+
+
+The following build commands failed:
+	CompileAssetCatalogVariant thinned /home/agent/Library/Developer/Xcode/DerivedData/MyApp-hjhcnrkualobnxdnmkjettbzhpmg/Build/Products/Debug-iphonesimulator/RevenueCat_RevenueCatUI.bundle /home/agent/Library/Developer/Xcode/DerivedData/MyApp-hjhcnrkualobnxdnmkjettbzhpmg/SourcePackages/checkouts/purchases-ios-spm/RevenueCatUI/Resources/Media.xcassets /home/agent/Library/Developer/Xcode/DerivedData/MyApp-hjhcnrkualobnxdnmkjettbzhpmg/SourcePackages/checkouts/purchases-ios-spm/RevenueCatUI/Resources/icons.xcassets (in target 'RevenueCat_RevenueCatUI' from project 'RevenueCat')
+	Building project MyApp with scheme MyApp
+(2 failures)
+the build failed (exit 65) (log: /home/agent/.cache/x86sim/dev/build-myapp.log)
+

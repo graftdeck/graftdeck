@@ -11,6 +11,7 @@ import (
 	_ "image/png"
 	"io"
 	"io/fs"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -18,6 +19,7 @@ import (
 
 	"github.com/graftdeck/graftdeck/internal/backend"
 	"github.com/graftdeck/graftdeck/internal/config"
+	"github.com/graftdeck/graftdeck/internal/logx"
 	"github.com/graftdeck/graftdeck/internal/projects"
 	"github.com/graftdeck/graftdeck/internal/store"
 )
@@ -39,7 +41,11 @@ type TestFailure struct {
 }
 
 type TestResult struct {
-	ID           string        `json:"id"`
+	ID    string `json:"id"`
+	Error string `json:"error,omitempty"` // why the run gave no verdict (failed assertions are Failures, not an error)
+	// Errors are the run log's first error lines (logx.ErrorLines) when the run failed: the reason is often thousands
+	// of lines before the log's end.
+	Errors       []string      `json:"errors,omitempty"`
 	Passed       int           `json:"passed"`
 	Failed       int           `json:"failed"`
 	Skipped      int           `json:"skipped"`
@@ -49,7 +55,6 @@ type TestResult struct {
 	Screenshots  []string      `json:"screenshots,omitempty"`
 	Log          string        `json:"log"`
 	LogTruncated bool          `json:"log_truncated,omitempty"`
-	Error        string        `json:"error,omitempty"`
 }
 
 const testDir = "tests"
@@ -104,15 +109,13 @@ func (m *Manager) Test(ctx context.Context, actor store.Actor, id string, option
 	if err != nil {
 		return nil, err
 	}
-	var log io.Writer = logFile
-	if out != nil {
-		log = io.MultiWriter(logFile, out)
-	}
-	capped := &testLog{w: log, left: limit}
+	capped := newTestLog(logFile, out, limit)
+	errs := &logx.ErrorLines{} // reads all of the output, also what the cap leaves out
 	m.touch(id, nil)
 	start := time.Now()
 	op.l.Info("tests started", "event", "test.start", "run", run, "log", result.Log)
-	engine, runErr := m.runTests(ctx, op, runner, req, capped)
+	engine, runErr := m.runTests(ctx, op, runner, req, io.MultiWriter(errs, capped))
+	runErr = errors.Join(runErr, capped.finish())
 	if out != nil {
 		fmt.Fprintln(out) // show the engine's last line even when it had no newline
 	}
@@ -150,12 +153,21 @@ func (m *Manager) Test(ctx context.Context, actor store.Actor, id string, option
 	}
 	runErr = errors.Join(runErr, logFile.Close())
 	if runErr != nil {
+		result.Errors = errs.Lines()
+		runErr = withErrorLines(result.Errors, runErr)
 		result.Error = runErr.Error()
 	}
 	saveErr := saveTestResult(dir, runDir, result)
 	m.touch(id, nil)
-	op.l.Info("tests finished", "event", "test.end", "run", run, "ok", runErr == nil && saveErr == nil && result.Failed == 0,
-		"passed", result.Passed, "failed", result.Failed, "skipped", result.Skipped, "duration_ms", result.DurationMS)
+	level, attrs := slog.LevelInfo, []any{"event", "test.end", "run", run, "ok", runErr == nil && saveErr == nil && result.Failed == 0,
+		"passed", result.Passed, "failed", result.Failed, "skipped", result.Skipped, "duration_ms", result.DurationMS, "log", result.Log}
+	if err := errors.Join(runErr, saveErr); err != nil {
+		level, attrs = slog.LevelError, append(attrs, "err", err.Error())
+		if len(result.Errors) > 0 {
+			attrs = append(attrs, "first_error", result.Errors[0], "errors", result.Errors)
+		}
+	}
+	op.l.Log(context.Background(), level, "tests finished", attrs...)
 	return result, errors.Join(runErr, saveErr)
 }
 
@@ -227,22 +239,107 @@ func (m *Manager) runTests(ctx context.Context, op *op, runner backend.TestRunne
 	return runner.Test(ctx, op.d, req, log)
 }
 
+// testLog keeps a test run's output within limit bytes. Up to the limit it is written as it comes, to the log file
+// and the live view (the panel's job). Past it, only the newest bytes are held, and finish cuts the file to its first
+// quarter, one line that says how much was left out, and the newest bytes: the reason a run gave no verdict is
+// usually at its end (Windows stranger test, P14). The live view, which cannot be cut, gets the same line and end.
+// Memory: the newest bytes, about three quarters of the limit (uploads.inspect_bytes), while a run is going.
 type testLog struct {
-	w         io.Writer
-	left      int64
+	file      *os.File
+	out       io.Writer // nil: no live view
+	limit     int64
+	head      int64     // bytes the file keeps from the start
+	tail      logx.Tail // the newest bytes after the head
+	n         int64     // bytes written
 	truncated bool
 }
 
+// testLogMarker is the line between the head and the newest bytes of a capped log; testLogRoom is its room.
+const testLogMarker = "\n… %d bytes left out (uploads.inspect_bytes caps a test log) …\n"
+const testLogRoom = 128
+
+func newTestLog(file *os.File, out io.Writer, limit int64) *testLog {
+	head := limit / 4
+	tail := limit - head - testLogRoom
+	if tail <= 0 { // too small to keep an end
+		head, tail = limit, 0
+	}
+	return &testLog{file: file, out: out, limit: limit, head: head, tail: logx.Tail{Limit: int(tail)}}
+}
+
 func (w *testLog) Write(p []byte) (int, error) {
-	n := min(int64(len(p)), w.left)
-	w.truncated = w.truncated || n < int64(len(p))
-	if n > 0 {
-		if _, err := w.w.Write(p[:n]); err != nil {
+	if live := w.limit - w.n; live > 0 {
+		k := min(int64(len(p)), live)
+		if _, err := w.file.Write(p[:k]); err != nil {
 			return 0, err
 		}
-		w.left -= n
+		if w.out != nil {
+			if _, err := w.out.Write(p[:k]); err != nil {
+				return 0, err
+			}
+		}
 	}
+	if skip := w.head - w.n; skip < int64(len(p)) {
+		w.tail.Write(p[max(skip, 0):])
+	}
+	w.n += int64(len(p))
 	return len(p), nil
+}
+
+// finish replaces what a capped log left out with the marker line and the newest bytes.
+func (w *testLog) finish() error {
+	if w.n <= w.limit {
+		return nil
+	}
+	w.truncated = true
+	if w.tail.Limit == 0 {
+		return nil
+	}
+	kept := int64(w.tail.Len())
+	if err := w.file.Truncate(w.head); err != nil {
+		return err
+	}
+	if _, err := w.file.Seek(w.head, io.SeekStart); err != nil {
+		return err
+	}
+	if _, err := fmt.Fprintf(w.file, testLogMarker, w.n-w.head-kept); err != nil {
+		return err
+	}
+	if _, err := w.tail.WriteTo(w.file); err != nil {
+		return err
+	}
+	if w.out == nil {
+		return nil
+	}
+	// the live view has the first limit bytes; the newest ones may begin before that
+	if from := w.n - kept; from > w.limit {
+		if _, err := fmt.Fprintf(w.out, testLogMarker, from-w.limit); err != nil {
+			return err
+		}
+		_, err := w.tail.WriteTo(w.out)
+		return err
+	}
+	_, err := w.tail.WriteTo(&skipWriter{w: w.out, skip: w.limit - (w.n - kept)})
+	return err
+}
+
+// skipWriter drops the first skip bytes written to it.
+type skipWriter struct {
+	w    io.Writer
+	skip int64
+}
+
+func (s *skipWriter) Write(p []byte) (int, error) {
+	n := len(p)
+	if s.skip >= int64(n) {
+		s.skip -= int64(n)
+		return n, nil
+	}
+	p, s.skip = p[s.skip:], 0
+	if _, err := s.w.Write(p); err != nil {
+		return 0, err
+	}
+	return n, nil
 }
 
 func (r *TestResult) saveScreenshots(dir string, shots [][]byte, limit int64) error {

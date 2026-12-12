@@ -1,0 +1,13 @@
+note: Removed stale file '/home/agent/Library/Developer/Xcode/DerivedData/MyApp-airhdoxuwzufcucubvudbcfifsot/Build/Products/Debug-iphonesimulator/AetherEngine.swiftmodule/Project/arm64-apple-ios-simulator.swiftsourceinfo'
+
+note: Removed stale file '/home/agent/Library/Developer/Xcode/DerivedData/MyApp-airhdoxuwzufcucubvudbcfifsot/Build/Products/Debug-iphonesimulator/AetherEngine.swiftmodule/arm64-apple-ios-simulator.abi.json'
+
+note: Removed stale file '/home/agent/Library/Developer/Xcode/DerivedData/MyApp-airhdoxuwzufcucubvudbcfifsot/Build/Products/Debug-iphonesimulator/AetherEngine.swiftmodule/arm64-apple-ios-simulator.swiftdoc'
+
+note: Removed stale file '/home/agent/Library/Developer/Xcode/DerivedData/MyApp-airhdoxuwzufcucubvudbcfifsot/Build/Products/Debug-iphonesimulator/AetherEngine.swiftmodule/arm64-apple-ios-simulator.swiftmodule'
+
+note: Disabling hardened runtime with ad-hoc codesigning.
+xcodebuild: the .xctestrun of test plan MyAppRelease: Swift Build wrote none
+x86sim test: no XCTest frameworks for iPhoneSimulator: set up the Darwin SDK from an Xcode .xip on this machine (x86sim dev setup sdk --xip Xcode.xip: Xcode from developer.apple.com, free Apple ID), or point --platform / X86SIM_XCTEST_PLATFORMS at a copy of Xcode's Contents/Developer/Platforms
+** TEST FAILED **
+

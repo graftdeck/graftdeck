@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -32,6 +33,10 @@ import (
 // hostedFrameQuality is the JPEG quality of hosted_screen's picture: readable text at a size an agent can take.
 const hostedFrameQuality = 70
 
+// uploadChunkBytes is the largest PUT an upload takes (the panel's maxChunk); sessionLogBytes bounds session_log.
+const uploadChunkBytes = 64 << 20
+const sessionLogBytes = 60000
+
 type Deps struct {
 	Manager         *session.Manager
 	ConfigFile      string
@@ -55,7 +60,7 @@ type Deps struct {
 // Instructions tell an agent how to use Graftdeck in a few lines (sent at initialize).
 const Instructions = `Graftdeck gives you iOS and Android app sessions on the enabled engines.
 Typical loop: session_open (backend, device, project folder) -> session_wait until ready -> session_run (sync, build,
-install, launch; returns the build log's tail on failure) -> look with device_snapshot (elements with refs, cheap) or
+install, launch; on failure: the build log's first error lines, then its tail; session_log reads any log) -> look with device_snapshot (elements with refs, cheap) or
 session_screenshot (pixels) -> act with device_tap / device_type / device_swipe ... (every device_* tool acts on your
 session's own device; pass "session") -> read the app's log with session_app_log -> edit code -> session_run again ->
 session_close when done (a session holds a simulator and memory until closed).
@@ -104,6 +109,10 @@ func Register(s *Server, d Deps) {
 			return "", fmt.Errorf("session %s is not yours to drive (opened by %s:%s)", id, x.Actor.Kind, x.Actor.Name)
 		}
 		return id, nil
+	}
+	// fileURL is where the caller's token can GET one of a session's files (logs, screenshots, recordings).
+	fileURL := func(c Caller, id, kind, name string) string {
+		return cmp.Or(c.PanelURL, d.PanelURL) + "/api/sessions/" + url.PathEscape(id) + "/files/" + kind + "/" + url.PathEscape(name)
 	}
 	visible := func(c Caller, l []*store.Session) []*store.Session {
 		out := []*store.Session{}
@@ -320,9 +329,9 @@ func Register(s *Server, d Deps) {
 				if err != nil {
 					return nil, err
 				}
-				url := cmp.Or(c.PanelURL, d.PanelURL) + "/api/uploads/" + u.ID
-				return []Content{JSON(map[string]any{"upload": u.ID, "url": url, "max_chunk_bytes": 64 << 20,
-					"example": "curl -X PUT --data-binary @" + u.Name + " -H 'Upload-Offset: 0' -H 'Authorization: Bearer $TOKEN' " + url})}, nil
+				addr := cmp.Or(c.PanelURL, d.PanelURL) + "/api/uploads/" + u.ID
+				return []Content{JSON(map[string]any{"upload": u.ID, "url": addr, "max_chunk_bytes": uploadChunkBytes,
+					"example": uploadExample(u.Name, addr, u.Size, uploadChunkBytes)})}, nil
 			}})
 	}
 
@@ -355,7 +364,7 @@ func Register(s *Server, d Deps) {
 			}
 		}})
 
-	s.Add(Tool{Name: "session_get", ReadOnly: true, Description: "A session's record, its files (build logs, screenshots, recordings) and its last 30 timeline entries. The optional preparing object shows iOS engine progress that can slow a device.",
+	s.Add(Tool{Name: "session_get", ReadOnly: true, Description: "A session's record, its files (build and test logs, screenshots, recordings: paths on the server, and in urls the addresses your token can GET) and its last 30 timeline entries. The optional preparing object shows iOS engine progress that can slow a device.",
 		Schema: Object(map[string]any{"session": sessionArg()}, "session"),
 		Run: func(ctx context.Context, c Caller, a map[string]any) ([]Content, error) {
 			id, err := own(c, a, false)
@@ -370,21 +379,22 @@ func Register(s *Server, d Deps) {
 			if len(tl) > 30 {
 				tl = tl[len(tl)-30:]
 			}
-			files := map[string][]string{}
+			files, urls := map[string][]string{}, map[string][]string{}
 			for _, k := range []string{"logs", "screenshots", "recordings"} {
 				ents, _ := os.ReadDir(filepath.Join(m.Store.Dir(id), k))
 				for _, e := range ents {
 					files[k] = append(files[k], filepath.Join(m.Store.Dir(id), k, e.Name()))
+					urls[k] = append(urls[k], fileURL(c, id, k, e.Name()))
 				}
 			}
-			result := map[string]any{"session": x, "files": files, "timeline": tl}
+			result := map[string]any{"session": x, "files": files, "urls": urls, "timeline": tl}
 			if p := m.SessionPreparing(ctx, x); p != nil {
 				result["preparing"] = p
 			}
 			return []Content{JSON(result)}, nil
 		}})
 
-	s.Add(Tool{Name: "session_run", Description: "Copy the session's project again, build it for the simulator, install and launch it (as Xcode's Run). On a build failure the answer has the end of the build log. Blocks until the app runs (or fails).",
+	s.Add(Tool{Name: "session_run", Description: "Copy the session's project again, build it for the simulator, install and launch it (as Xcode's Run). On a build failure the answer starts with the build log's first error lines, then the end of the build log; session_log reads the whole log. Blocks until the app runs (or fails).",
 		Schema: Object(map[string]any{"session": sessionArg(), "scheme": P("string", "scheme (default: the project folder's name)")}, "session"),
 		Run: func(ctx context.Context, c Caller, a map[string]any) ([]Content, error) {
 			id, err := own(c, a, true)
@@ -394,13 +404,21 @@ func Register(s *Server, d Deps) {
 			log := logx.Tail{Limit: s.BuildTailBytes}
 			res, err := m.Run(ctx, who(c), id, Str(a, "scheme"), &log)
 			if err != nil {
-				return nil, fmt.Errorf("%v\n--- end of the build log ---\n%s", err, log.String())
+				// The end of an Xcode log lists the commands that failed, not why: err starts with the build log's
+				// first error lines (session.Run), the log's end comes last.
+				var b strings.Builder
+				b.WriteString(err.Error())
+				if res.Log != "" {
+					fmt.Fprintf(&b, "\nbuild log: %s (session_log reads it; GET %s)", res.Log, fileURL(c, id, "logs", res.Log))
+				}
+				fmt.Fprintf(&b, "\n--- end of the build log ---\n%s", log.String())
+				return nil, errors.New(b.String())
 			}
 			return []Content{JSON(map[string]any{"running": res.BundleID, "app": res.App, "build_ms": res.Duration.Milliseconds(),
-				"incremental": res.Incremental, "install_skipped": res.InstallSkipped})}, nil
+				"incremental": res.Incremental, "install_skipped": res.InstallSkipped, "log": res.Log})}, nil
 		}})
 
-	s.Add(Tool{Name: "session_test", Description: "Run the project's tests on this session's device. Returns counts, failures and saved artifacts. Blocks until the run finishes.",
+	s.Add(Tool{Name: "session_test", Description: "Run the project's tests on this session's device. Returns counts, failures and saved artifacts; a run that gave no verdict has error and, in errors, the test log's first error lines (session_log reads the whole log). Blocks until the run finishes.",
 		Schema: Object(map[string]any{
 			"session": sessionArg(), "scheme": P("string", "shared Xcode test scheme"),
 			"target":      P("string", "optional iOS test target or test identifier"),
@@ -420,11 +438,15 @@ func Register(s *Server, d Deps) {
 			if result == nil {
 				return nil, err
 			}
-			content := []Content{JSON(result)}
+			answer := struct {
+				*session.TestResult
+				LogURL string `json:"log_url,omitempty"`
+			}{result, fileURL(c, id, "logs", result.Log)}
+			content := []Content{JSON(answer)}
 			if err != nil && result.Error == "" {
 				content = append(content, Text(err.Error()))
 			}
-			return json.Marshal(map[string]any{"content": content, "structuredContent": result, "isError": err != nil})
+			return json.Marshal(map[string]any{"content": content, "structuredContent": answer, "isError": err != nil})
 		}})
 
 	s.Add(Tool{Name: "session_screenshot", Description: "The session's screen as a PNG (also saved in the session's screenshots). For finding and acting on elements, device_snapshot is cheaper when the backend has it.",
@@ -501,6 +523,49 @@ func Register(s *Server, d Deps) {
 				tl = tl[len(tl)-n:]
 			}
 			return []Content{JSON(tl)}, nil
+		}})
+
+	s.Add(Tool{Name: "session_log", ReadOnly: true, Description: "Read one of a session's build or test logs on the server: its last lines, or with grep the last lines that contain a text (case-insensitive, with their line numbers). Logs are often many MB; the answer holds at most 60 KB. session_get lists the logs (urls: where your token can download them).",
+		Schema: Object(map[string]any{"session": sessionArg(),
+			"name": P("string", "the log's name as session_get lists it, e.g. build-184658.log (default: the newest build or test log)"),
+			"grep": P("string", "only lines that contain this text, case-insensitive, e.g. error:"),
+			"tail": P("integer", "at most this many lines, the last ones (default 200, at most 2000)")}, "session"),
+		Run: func(ctx context.Context, c Caller, a map[string]any) ([]Content, error) {
+			id, err := own(c, a, false)
+			if err != nil {
+				return nil, err
+			}
+			f, err := m.Log(id, Str(a, "name"))
+			if err != nil {
+				return nil, err
+			}
+			defer f.Close()
+			info, err := f.Stat()
+			if err != nil {
+				return nil, err
+			}
+			name, grep := filepath.Base(f.Name()), Str(a, "grep")
+			ex, err := logx.ReadExcerpt(f, grep, clamp(Int(a, "tail", 200), 1, 2000), sessionLogBytes)
+			if err != nil {
+				return nil, err
+			}
+			var b strings.Builder
+			fmt.Fprintf(&b, "%s: %d bytes (GET %s)\n", name, info.Size(), fileURL(c, id, "logs", name))
+			switch {
+			case grep != "" && ex.Matched == 0:
+				fmt.Fprintf(&b, "no line contains %q", grep)
+			case grep != "":
+				fmt.Fprintf(&b, "%d %s %q; the last %d:", ex.Matched, plural(ex.Matched, "line contains", "lines contain"), grep, len(ex.Lines))
+			default:
+				fmt.Fprintf(&b, "the last %d %s:", len(ex.Lines), plural(len(ex.Lines), "line", "lines"))
+			}
+			if ex.Cut {
+				fmt.Fprintf(&b, " (the answer holds %d bytes: narrow it with grep or a smaller tail)", sessionLogBytes)
+			}
+			for _, line := range ex.Lines {
+				b.WriteString("\n" + line)
+			}
+			return []Content{Text(b.String())}, nil
 		}})
 
 	s.Add(Tool{Name: "session_live_link", Description: "An expiring browser link to the session's live screen with touch and keys, for a person to watch or take over. Requires a backend with a live screen and a public relay URL.",
@@ -954,3 +1019,25 @@ func tail(s string, n int) string {
 	}
 	return s
 }
+
+func plural(n int, one, many string) string {
+	if n == 1 {
+		return one
+	}
+	return many
+}
+
+// uploadExample is a POSIX shell line that sends a file to an upload: one PUT when it fits in a chunk, else a loop of
+// PUTs of chunk bytes, each with its Upload-Offset (dd reads the chunk, curl sends it from stdin). The agent sets TOKEN.
+func uploadExample(name, addr string, size, chunk int64) string {
+	auth := `-H "Authorization: Bearer $TOKEN"`
+	if size <= chunk {
+		return "curl -sSf -X PUT --data-binary @" + shellQuote(name) + " -H 'Upload-Offset: 0' " + auth + " " + shellQuote(addr)
+	}
+	return fmt.Sprintf(`f=%s; u=%s; c=%d; s=$(($(wc -c < "$f"))); o=0; while [ "$o" -lt "$s" ]; do `+
+		`dd if="$f" bs="$c" skip="$((o / c))" count=1 2>/dev/null | curl -sSf -X PUT --data-binary @- -H "Upload-Offset: $o" %s "$u" `+
+		`|| { echo "upload stopped at byte $o: a GET of $u says where to resume" >&2; break; }; o=$((o + c)); done`,
+		shellQuote(name), shellQuote(addr), chunk, auth)
+}
+
+func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }

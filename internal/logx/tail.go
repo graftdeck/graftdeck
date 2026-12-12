@@ -1,5 +1,7 @@
 package logx
 
+import "io"
+
 // Tail retains the last Limit bytes written to it.
 type Tail struct {
 	Limit int
@@ -32,4 +34,17 @@ func (t *Tail) Write(p []byte) (int, error) {
 
 func (t *Tail) String() string {
 	return string(t.data[t.next:]) + string(t.data[:t.next])
+}
+
+// Len is how many bytes it holds.
+func (t *Tail) Len() int { return len(t.data) }
+
+// WriteTo writes the bytes it holds, oldest first, without copying them.
+func (t *Tail) WriteTo(w io.Writer) (int64, error) {
+	n, err := w.Write(t.data[t.next:])
+	if err != nil {
+		return int64(n), err
+	}
+	m, err := w.Write(t.data[:t.next])
+	return int64(n + m), err
 }

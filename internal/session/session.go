@@ -530,6 +530,10 @@ func nameOr(s, or string) string {
 
 // RunResult reports the workspace state at build time and whether this run invoked an install.
 type RunResult struct {
+	// Errors are a failed build's first error lines (logx.ErrorLines): the end of an Xcode log lists the failed
+	// commands, not why they failed.
+	Errors []string `json:"errors,omitempty"`
+	Log    string   `json:"log,omitempty"` // the build log's name in the session's logs
 	backend.BuildResult
 	Incremental    bool `json:"incremental"`
 	InstallSkipped bool `json:"install_skipped"`
@@ -573,9 +577,10 @@ func (m *Manager) Run(ctx context.Context, actor store.Actor, id, scheme string,
 		return RunResult{}, err
 	}
 	defer logFile.Close()
-	w := io.Writer(logFile)
+	errs := &logx.ErrorLines{}
+	w := io.MultiWriter(logFile, errs)
 	if out != nil {
-		w = io.MultiWriter(logFile, out)
+		w = io.MultiWriter(logFile, errs, out)
 	}
 	workspace, err := m.takeProject(s, o.b, l)
 	if err != nil {
@@ -588,7 +593,7 @@ func (m *Manager) Run(ctx context.Context, actor store.Actor, id, scheme string,
 			return RunResult{}, err
 		}
 	}
-	var res RunResult
+	res := RunResult{Log: logName}
 	if rel, _ := s.Stats[StatPrebuiltApp].(string); rel != "" {
 		// an app built elsewhere (an uploaded .app or .ipa): installed as it is
 		bundle, _ := s.Stats[StatPrebuiltBundle].(string)
@@ -614,7 +619,13 @@ func (m *Manager) Run(ctx context.Context, actor store.Actor, id, scheme string,
 		err = stepErr(bctx, "build", m.Timeouts.Build, err)
 		cancel()
 		if err != nil {
-			l.Error("build failed", "event", "build.end", "ok", false, "duration_ms", res.Duration.Milliseconds(), "log", logName, "incremental", res.Incremental, "err", err.Error())
+			res.Errors = errs.Lines()
+			err = withErrorLines(res.Errors, err)
+			attrs := []any{"event", "build.end", "ok", false, "duration_ms", res.Duration.Milliseconds(), "log", logName, "incremental", res.Incremental, "err", err.Error()}
+			if len(res.Errors) > 0 {
+				attrs = append(attrs, "first_error", res.Errors[0], "errors", res.Errors)
+			}
+			l.Error("build failed", attrs...)
 			m.touch(id, func(x *store.Session) { x.Stats["builds_failed"] = toInt(x.Stats["builds_failed"]) + 1 })
 			return res, err
 		}
