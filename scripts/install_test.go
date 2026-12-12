@@ -111,7 +111,17 @@ func TestInstallerInstallsX86SimFromAMirror(t *testing.T) {
 		t.Errorf("partial file left: %v", err)
 	}
 	cfg, err := os.ReadFile(in.cfg)
-	if err != nil || !strings.Contains(string(cfg), `"command": ["`+in.app+`"]`) || !strings.Contains(string(cfg), `"shell_bin": "`+in.app+`"`) {
+	// read as JSON: the installer writes it compact and its pool step may write it again indented (a Linux runner)
+	var parsed struct {
+		Backend struct {
+			X86Sim struct {
+				Command  []string `json:"command"`
+				ShellBin string   `json:"shell_bin"`
+			} `json:"x86sim"`
+		} `json:"backend"`
+	}
+	body := regexp.MustCompile(`(?m)^\s*//.*$`).ReplaceAll(cfg, nil)
+	if err != nil || json.Unmarshal(body, &parsed) != nil || strings.Join(parsed.Backend.X86Sim.Command, " ") != in.app || parsed.Backend.X86Sim.ShellBin != in.app {
 		t.Errorf("configuration does not name the AppImage for both command and shell_bin: %s, %v", cfg, err)
 	}
 	// a home other than ~/.graftdeck: the commands it prints carry it
