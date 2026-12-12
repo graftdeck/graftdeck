@@ -578,7 +578,11 @@ async function simOne(id, tab0) {
   $("#page").addEventListener("click", e => { const g = e.target.closest("[data-goto]"); if (g) setTab(g.dataset.goto, g.dataset.query || ""); });
   const preparation = $("#simPreparing");
   const draw = () => { const s = d.session, k = JSON.stringify([s.state, s.reason, s.stats?.recording, s.stats?.crash, d.progress, (d.jobs || []).map(j => j.state), d.can_drive]); showEnginePreparing(preparation, d.preparing); if (k === key) return; key = k; head(); stage(); };
-  const refresh = async () => { d = await api("/api/sessions/" + encodeURIComponent(id)); draw(); };
+  const refresh = async () => {
+    const state = d.session.state;
+    d = await api("/api/sessions/" + encodeURIComponent(id)); draw();
+    if (tab === "logs" && d.session.state !== state) pane();
+  };
   onLeave(() => { if (S.es) { S.es.close(); S.es = null; } (S.paneTimers || []).forEach(clearInterval); S.paneTimers = []; });
   draw(); pane();
   S.timers.push(setInterval(() => refresh().then(() => conn(null), conn), R()));
@@ -612,26 +616,58 @@ function activityDetail(f) {
 
 function paneLogs(id, d, el) {
   const idLabel = d.session.backend === "android" ? "Package name" : "Bundle id";
-  const app = S.query.get("app") || d.session.stats?.app || d.session.stats?.prebuilt_bundle || "", builds = (d.files?.logs || []).slice().reverse();
+  const app = S.query.get("app") || d.session.stats?.app || d.session.stats?.prebuilt_bundle || "";
+  const streamable = d.session.state === "ready" && d.caps?.applog;
+  const logs = (d.files?.logs || []).slice().sort((a, b) => new Date(b.time) - new Date(a.time));
+  const saved = logs.filter(f => /^app-.*\.log$/.test(f.name)), builds = logs.filter(f => /^(build|test)-.*\.log$/.test(f.name));
+  const options = (files, withName) => files.map(f => `<option value="${esc(f.name)}">${withName ? esc(f.name) + " · " : ""}${esc(dt(f.time))} · ${bytes(f.bytes)}</option>`).join("");
   el.innerHTML = `<div class="seg" style="margin-bottom:10px"><button type="button" data-lg="app" class="on">App</button><button type="button" data-lg="build">Build</button></div>
-    <div data-lgb="app">${d.caps?.applog ? `<div style="display:flex;gap:8px;margin-bottom:10px"><input class="input" id="lgB" value="${esc(app)}" placeholder="${idLabel}, e.g. com.example.app" aria-label="${idLabel}"><button class="btn" id="lgShow">Show</button><button class="btn" id="lgFollow">Follow</button></div>` : `<p class="muted">This engine has no app log.</p>`}</div>
-    <div data-lgb="build" hidden>${builds.length ? `<select class="input" id="lgF" style="margin-bottom:10px">${builds.map(f => `<option value="${esc(f.name)}">${esc(dt(f.time))} · ${bytes(f.bytes)}</option>`).join("")}</select>` : `<p class="muted">No build yet.</p>`}</div>
+    <div data-lgb="app">${streamable ? `<div style="display:flex;gap:8px;margin-bottom:10px"><input class="input" id="lgB" value="${esc(app)}" placeholder="${idLabel}, e.g. com.example.app" aria-label="${idLabel}"><button class="btn" id="lgShow">Show</button><button class="btn" id="lgFollow">Follow</button></div>` : ""}
+      ${saved.length ? `<select class="input" id="lgSaved" aria-label="Saved app logs" style="margin-bottom:10px">${streamable ? '<option value="" disabled selected>Saved app logs</option>' : ""}${options(saved, true)}</select>` : streamable ? "" : '<p class="muted">No saved app logs.</p>'}</div>
+    <div data-lgb="build" hidden>${builds.length ? `<select class="input" id="lgF" aria-label="Build and test logs" style="margin-bottom:10px">${options(builds, false)}</select>` : `<p class="muted">No build yet.</p>`}</div>
     <pre class="log" id="lgOut" hidden></pre>`;
-  const out = $("#lgOut");
-  const build = async () => { if (!$("#lgF")) return; out.hidden = false; out.textContent = await (await fetch(`/api/sessions/${encodeURIComponent(id)}/files/logs/${encodeURIComponent($("#lgF").value)}`)).text(); out.scrollTop = out.scrollHeight; };
-  const stream = follow => {
+  const out = $("#lgOut", el), appFile = $("#lgSaved", el), buildFile = $("#lgF", el), bundle = $("#lgB", el);
+  const base = `/api/sessions/${encodeURIComponent(id)}`;
+  let revision = 0;
+  const stopStream = () => {
     if (S.es) { S.es.close(); S.es = null; }
-    const b = $("#lgB").value.trim(); if (!b) return toast("Enter the app's " + idLabel.toLowerCase(), "bad");
+  };
+  const showFile = async select => {
+    if (!select?.value) return;
+    stopStream();
+    const request = ++revision;
     out.hidden = false; out.textContent = "";
-    const es = S.es = new EventSource(`/api/sessions/${encodeURIComponent(id)}/applog?bundle=${encodeURIComponent(b)}&lines=400${follow ? "&follow=1" : ""}`);
+    try {
+      const r = await fetch(`${base}/files/logs/${encodeURIComponent(select.value)}`);
+      if (!r.ok) throw new Error("Could not read the saved log.");
+      const content = await r.text();
+      if (request === revision) { out.textContent = content; out.scrollTop = out.scrollHeight; }
+    } catch {
+      if (request === revision) out.textContent = "Could not read the saved log.";
+    }
+  };
+  const stream = follow => {
+    const b = bundle.value.trim(); if (!b) return toast("Enter the app's " + idLabel.toLowerCase(), "bad");
+    stopStream();
+    revision++;
+    if (appFile) appFile.value = "";
+    out.hidden = false; out.textContent = "";
+    const es = S.es = new EventSource(`${base}/applog?bundle=${encodeURIComponent(b)}&lines=400${follow ? "&follow=1" : ""}`);
     es.onmessage = m => { const atEnd = out.scrollTop + out.clientHeight >= out.scrollHeight - 30; out.textContent += JSON.parse(m.data) + "\n"; if (atEnd) out.scrollTop = out.scrollHeight; };
     es.addEventListener("end", m => { const v = JSON.parse(m.data); if (v !== "end") out.textContent += "\n[" + v + "]\n"; es.close(); });
     es.onerror = () => es.close();
   };
-  $$("[data-lg]", el).forEach(b => b.onclick = () => { $$("[data-lg]", el).forEach(x => x.classList.toggle("on", x === b)); $$("[data-lgb]", el).forEach(x => { x.hidden = x.dataset.lgb !== b.dataset.lg; });
-    if (S.es) { S.es.close(); S.es = null; } out.hidden = true; if (b.dataset.lg === "build") build(); });
-  if ($("#lgF")) $("#lgF").onchange = build;
-  if ($("#lgShow")) { $("#lgShow").onclick = () => stream(false); $("#lgFollow").onclick = () => stream(true); if (app && d.session.state === "ready") stream(false); }
+  const showApp = () => appFile?.value ? showFile(appFile) : bundle?.value.trim() && stream(false);
+  $$("[data-lg]", el).forEach(b => b.onclick = () => {
+    $$("[data-lg]", el).forEach(x => x.classList.toggle("on", x === b));
+    $$("[data-lgb]", el).forEach(x => { x.hidden = x.dataset.lgb !== b.dataset.lg; });
+    stopStream(); revision++; out.hidden = true;
+    return b.dataset.lg === "build" ? showFile(buildFile) : showApp();
+  });
+  if (buildFile) buildFile.onchange = () => showFile(buildFile);
+  if (appFile) appFile.onchange = () => showFile(appFile);
+  if (streamable) { $("#lgShow", el).onclick = () => stream(false); $("#lgFollow", el).onclick = () => stream(true); }
+  showApp();
 }
 
 function paneApps(id, d, el) {

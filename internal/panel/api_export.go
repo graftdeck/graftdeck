@@ -206,6 +206,9 @@ func (s *Server) exportSession(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
 	ctx, cancel := context.WithTimeout(r.Context(), exportTimeout)
 	defer cancel()
+	if x.State == store.Ready {
+		s.Manager.SaveAppLogs(ctx, actor(r), id, "export")
+	}
 	plan, err := s.planSessionExport(x)
 	if err != nil {
 		fail(w, err)
@@ -580,7 +583,7 @@ func (s *Server) exportReadme(x *store.Session, p *sessionExport, tl []session.E
 	fmt.Fprintf(&b, "  %-22s %s\n", "README.txt", "this summary")
 	fmt.Fprintf(&b, "  %-22s %s\n", "activity.txt", "the session's timeline, oldest first: time, event, ok or failed, duration, who, error or reason")
 	fmt.Fprintf(&b, "  %-22s %s\n", "activity.jsonl", "the session's events as Graftdeck recorded them, one JSON object per line")
-	fmt.Fprintf(&b, "  %-22s %s (%d)\n", "logs/", "build, test and device logs", count("logs/"))
+	fmt.Fprintf(&b, "  %-22s %s (%d)\n", "logs/", "build and test logs, saved app logs and other device logs", count("logs/"))
 	fmt.Fprintf(&b, "  %-22s %s (%d)\n", "terminal/", "recordings of command-line sessions", count("terminal/"))
 	fmt.Fprintf(&b, "  %-22s %s (%d)\n", "tests/<run>/", "test results of each run: junit.xml and summary.json", count("tests/"))
 	fmt.Fprintf(&b, "  %-22s %s\n", "graftdeck.jsonl", "the lines of Graftdeck's own log about this session")

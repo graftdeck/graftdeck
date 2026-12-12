@@ -110,6 +110,73 @@ const (
 	secretSess  = "gds_aabbccddeeff00112233445566778899aabbccddeeff0011"
 )
 
+type exportAppLogEngine struct {
+	fake
+	captures int
+}
+
+func (b *exportAppLogEngine) AppLog(ctx context.Context, d backend.Device, bundle string, lines int, follow bool, w io.Writer) error {
+	deadline, bounded := ctx.Deadline()
+	if !bounded || time.Until(deadline) > 20*time.Second || d.ID != "DEV-1" || bundle != "lab.x" || lines != 5000 || follow {
+		return fmt.Errorf("unexpected app log request: %s, %s, %d lines, follow=%t, deadline=%v", d.ID, bundle, lines, follow, deadline)
+	}
+	b.captures++
+	_, err := fmt.Fprintf(w, "app output %d\nlast crash report\n", b.captures)
+	return err
+}
+
+func TestSessionExportCapturesLiveAppLogsAndKeepsThemAfterClose(t *testing.T) {
+	f := fixture(t)
+	b := &exportAppLogEngine{}
+	f.Manager.Backends["fake"] = b
+	actor := store.Actor{Kind: "human", Name: "Owner", Org: f.org, Owner: "user:" + f.owner.ID}
+	s, err := f.Manager.Up(t.Context(), actor, "fake", backend.Target{}, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Manager.Run(t.Context(), actor, s.ID, "", nil); err != nil {
+		t.Fatal(err)
+	}
+	_, viewer := f.member(t, identity.Viewer)
+	path := "/api/sessions/" + s.ID
+	export := func() map[string]string {
+		t.Helper()
+		w := f.call("GET", path+"/export", viewer, "")
+		if w.Code != http.StatusOK {
+			t.Fatalf("export: %d %s", w.Code, w.Body.String())
+		}
+		files, _ := unzip(t, w.Body.Bytes())
+		return files
+	}
+	live := export()
+	name := ""
+	for n, data := range live {
+		if strings.HasPrefix(n, "logs/app-lab.x-") && strings.HasSuffix(n, ".log") && strings.Contains(data, " · export\napp output 1\nlast crash report\n") {
+			name = n
+		}
+	}
+	if name == "" || !strings.Contains(live["README.txt"], "app logs") {
+		t.Fatalf("live archive has no app log, README:\n%s", live["README.txt"])
+	}
+	if err := f.Manager.Down(t.Context(), actor, s.ID, "test"); err != nil {
+		t.Fatal(err)
+	}
+	closed := export()
+	if b.captures != 2 || closed[name] != live[name] {
+		t.Fatalf("closed export made %d captures and kept %q", b.captures, closed[name])
+	}
+	for n, data := range closed {
+		if strings.HasPrefix(n, "logs/app-lab.x-") && strings.Contains(data, " · session closed\napp output 2\nlast crash report\n") {
+			w := f.call("GET", path+"/files/"+n, viewer, "")
+			if w.Code != http.StatusOK || w.Body.String() != data {
+				t.Fatalf("saved file: %d %q", w.Code, w.Body.String())
+			}
+			return
+		}
+	}
+	t.Fatal("closed archive is missing the snapshot taken at release")
+}
+
 // A viewer of the organization downloads one session as a zip: README.txt first with what a stranger needs, the
 // activity, the logs, test results and Graftdeck's own lines about it; screenshots and recordings only named; every
 // secret masked and ordinary log text kept.
@@ -171,7 +238,7 @@ func TestSessionExportZip(t *testing.T) {
 		"Ended              not yet", "Last build         failed after 12.3 s", "first error      ~" + firstError,
 		"error            build: exit status 65", "Last test run      3 passed, 1 failed, 0 skipped; failed after 40.0 s", "Project            none",
 		"screenshots/shot-1.png", "recordings/rec-1.mp4", "tests/test-abc/screenshot-1.png", "logs/crash.bin  12 bytes  (not a text file)",
-		fmt.Sprintf("%-22s %s", "logs/", "build, test and device logs (1)"), "Masked\n------", "private key blocks",
+		fmt.Sprintf("%-22s %s", "logs/", "build and test logs, saved app logs and other device logs (1)"), "Masked\n------", "private key blocks",
 		"e-mail addresses are replaced with [email]", "the server's home directory in paths is replaced with ~"} {
 		if !strings.Contains(readme, s) {
 			t.Errorf("README.txt lacks %q:\n%s", s, readme)

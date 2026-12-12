@@ -87,6 +87,9 @@ installation defaults and remembers the last successful platform, engine and mod
   out `boot_wait`.
 - An app that closes right after it opens is a crash with its reason on a red strip, never "running".
 - Closed: no device; the tabs stay readable.
+- `Logs › App` shows the live app log and any saved snapshots. On supported engines, Graftdeck saves app logs when
+  an app closes just after launch, before releasing the device, and when exporting a live session. The saved logs
+  are available from History and included in the session export.
 - The page polls every few seconds but never reloads the screen: the frame is made once.
 - `Share` gives a link to the screen alone (use or watch, by your role), valid until it expires.
 - The full-screen button puts the screen over the whole window (and the whole display where the browser allows it),

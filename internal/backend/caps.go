@@ -147,6 +147,9 @@ func parseListApps(b []byte) ([]App, error) {
 	return out, nil
 }
 
+// ValidateBundleID checks the identifier before it is used in a command or filename.
+func ValidateBundleID(s string) error { return validBundleID(s) }
+
 // validBundleID accepts reverse-DNS identifiers only, so a value from the panel cannot carry shell syntax.
 func validBundleID(s string) error {
 	if s == "" || len(s) > 255 {

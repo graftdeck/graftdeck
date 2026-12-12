@@ -365,6 +365,74 @@ test("Codex setup uses the issued token in Bash and PowerShell", () => {
   assert.match(setup, /^\$env:GRAFTDECK_TOKEN = "issued-token"$/m);
 });
 
+test("session Logs opens saved app logs when live streaming is unavailable", async () => {
+  const logs = ["build-120000.log", "test-1.log", "app-lab.x-120010.log", "app-lab.x-120020.log", "notes.txt"];
+  for (const [state, applog] of [["closed", true], ["ready", false]]) {
+    const config = {session: {state, backend: "x86sim", stats: {app: "lab.x"}}, caps: {applog},
+      files: {logs: logs.map((name, time) => ({name, time, bytes: 100}))}};
+    const el = {}, calls = [], out = {}, saved = {value: logs[3]}, build = {value: logs[0]};
+    const nodes = {"#lgOut": out, "#lgSaved": saved, "#lgF": build};
+    const tab = name => ({dataset: {lg: name}, classList: {toggle() {}}});
+    const tabs = [tab("app"), tab("build")];
+    const run = panel({
+      config, el, S: {query: new URLSearchParams()}, dt: String, bytes: String,
+      $: sel => sel === "#lgOut" || el.innerHTML.includes(`id="${sel.slice(1)}"`) ? nodes[sel] : null,
+      $$: sel => sel === "[data-lg]" ? tabs : [],
+      EventSource: class { constructor() { assert.fail("opened a live stream"); } },
+      fetch: async url => { calls.push(url); return {ok: true, text: async () => `contents of ${url.split("/").at(-1)}`}; },
+    });
+    run('paneLogs("session-1", config, el)');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.doesNotMatch(el.innerHTML, /id="lgShow"/);
+    const [app, builds] = el.innerHTML.split('data-lgb="build"');
+    assert.match(app, /app-lab\.x-120020\.log[\s\S]*app-lab\.x-120010\.log/);
+    assert.doesNotMatch(app, /build-120000|test-1|notes\.txt/);
+    assert.match(builds, /build-120000\.log/);
+    assert.match(builds, /test-1\.log/);
+    assert.doesNotMatch(builds, /app-lab|notes\.txt/);
+    assert.equal(out.hidden, false);
+    assert.equal(out.textContent, `contents of ${logs[3]}`);
+    saved.value = logs[2];
+    await saved.onchange();
+    assert.equal(out.textContent, `contents of ${logs[2]}`);
+    await tabs[1].onclick();
+    assert.equal(out.textContent, `contents of ${logs[0]}`);
+    assert.deepEqual(calls, [logs[3], logs[2], logs[0]].map(name => `/api/sessions/session-1/files/logs/${name}`));
+  }
+});
+
+test("a live session can switch between its app stream and a saved log", async () => {
+  const name = "app-lab.x-120020.log", el = {}, out = {}, saved = {value: ""}, show = {}, follow = {};
+  const config = {session: {state: "ready", backend: "x86sim", stats: {app: "lab.x"}}, caps: {applog: true},
+    files: {logs: [{name, time: 0, bytes: 100}]}};
+  const nodes = {"#lgOut": out, "#lgSaved": saved, "#lgB": {value: "lab.x"}, "#lgShow": show, "#lgFollow": follow};
+  const streams = [];
+  const run = panel({
+    config, el, S: {query: new URLSearchParams()}, dt: String, bytes: String, $: sel => nodes[sel], $$: () => [],
+    EventSource: class {
+      constructor(url) { this.url = url; streams.push(this); }
+      addEventListener() {}
+      close() { this.closed = true; }
+    },
+    fetch: async url => {
+      assert.equal(url, `/api/sessions/session-1/files/logs/${name}`);
+      return {ok: true, text: async () => "saved app output"};
+    },
+  });
+  run('paneLogs("session-1", config, el)');
+  assert.match(el.innerHTML, /<option value="" disabled selected>Saved app logs<\/option>/);
+  assert.equal(streams[0].url, "/api/sessions/session-1/applog?bundle=lab.x&lines=400");
+  streams[0].onmessage({data: '"live app output"'});
+  assert.equal(out.textContent, "live app output\n");
+  saved.value = name;
+  await saved.onchange();
+  assert.equal(streams[0].closed, true);
+  assert.equal(out.textContent, "saved app output");
+  follow.onclick();
+  assert.equal(saved.value, "");
+  assert.equal(streams[1].url, streams[0].url + "&follow=1");
+});
+
 test("session Tests pane runs tests and escapes failures while keeping artifacts readable", async () => {
   const doc = {
     state: {can_drive: true, session: {state: "ready", backend: "x86sim"}},

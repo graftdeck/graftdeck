@@ -34,6 +34,8 @@ with guidance. Graftdeck is experimental: settings, the panel API and the MCP to
   (Settings › Logs, with its filters). Build and test logs say what ran where and how it ended.
 - **New code in the same session.** `session_run` takes an upload, so an agent's changed code builds incrementally
   on the same device, and `session_log` reads a build or test log.
+- **Saved app logs.** On supported engines, app logs and available crash reports stay with the session in History
+  and in its export zip.
 
 ### Changed
 

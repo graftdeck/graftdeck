@@ -709,6 +709,7 @@ func (m *Manager) RunSource(ctx context.Context, actor store.Actor, id, scheme s
 		x.Stats["last_build_ms"] = res.Duration.Milliseconds()
 		x.Stats["last_build_incremental"] = res.Incremental
 		x.Stats["last_install_skipped"] = res.InstallSkipped
+		rememberApp(x, res.BundleID)
 		x.Stats["app"] = res.BundleID
 		x.Endpoints["workspace"] = s.Endpoints["workspace"]
 		delete(x.Stats, StatCrash)
@@ -721,6 +722,7 @@ func (m *Manager) RunSource(ctx context.Context, actor store.Actor, id, scheme s
 	if closed {
 		l.Error("app closed right after it opened", "event", "app.launch", "ok", false, "crashed", true, "reason", reason, "bundle_id", res.BundleID, took)
 		m.touch(id, record)
+		m.saveAppLogs(ctx, actor, s, o.b, o.d, []string{res.BundleID}, "app closed after launch")
 		msg := "The app closed right after it opened: " + reason
 		if p, _ := s.Stats[StatAppPlatform].(string); p == "device" && missingLibrary(reason) {
 			msg += ". This is a build for a real iPhone, and device builds can need frameworks that no simulator has: build it for the simulator, or upload the project and Graftdeck builds it"
@@ -866,7 +868,11 @@ func (m *Manager) AppAction(ctx context.Context, actor store.Actor, id, action, 
 		return err
 	}
 	o.l.Info("app "+action, "event", "app."+action, "ok", true, "bundle_id", bundleID, logx.Since(start))
-	m.touch(id, nil)
+	m.touch(id, func(x *store.Session) {
+		if action == "launch" {
+			rememberApp(x, bundleID)
+		}
+	})
 	return nil
 }
 
@@ -1061,7 +1067,7 @@ func (m *Manager) Down(ctx context.Context, actor store.Actor, id, reason string
 	}
 	l, done := m.logger(s, actor)
 	defer done()
-	if err = m.releasePending(ctx, id); err != nil {
+	if err = m.releasePendingAs(ctx, actor, id); err != nil {
 		l.Warn("release failed", "event", "device.release", "err", err.Error())
 		return err
 	}
@@ -1087,6 +1093,10 @@ func (m *Manager) queueRelease(id, device string, after store.State, why string)
 }
 
 func (m *Manager) releasePending(ctx context.Context, id string) error {
+	return m.releasePendingAs(ctx, store.Actor{Kind: "system", Name: "reaper"}, id)
+}
+
+func (m *Manager) releasePendingAs(ctx context.Context, actor store.Actor, id string) error {
 	unlock, err := m.Store.BeginRelease(id)
 	if err != nil {
 		return err
@@ -1102,6 +1112,9 @@ func (m *Manager) releasePending(ctx context.Context, id string) error {
 			return err
 		}
 		d := backend.Device{ID: x.PendingDevice}
+		if x.AfterRelease == store.Closed {
+			m.saveAppLogs(ctx, actor, x, b, d, appBundles(x), "session closed")
+		}
 		if lv, ok := b.(backend.LiveViewer); ok && lv.DeviceUI() != "" {
 			limit := 5 * time.Second
 			if m.Timeouts.Release > 0 {
