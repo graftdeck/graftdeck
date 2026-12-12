@@ -135,17 +135,20 @@ function Clear-Continuation {
 $distroList = if (Get-Command wsl.exe -ErrorAction SilentlyContinue) { Native 'wsl.exe' @('--list', '--quiet') }
 $exists = $distroList -and $distroList.Code -eq 0 -and (($distroList.Out -split '\r?\n').Trim() -contains $Distro)
 if ($Uninstall) {
+  # only a distro this installer imported (its files in its own folder): a distro of the same name made another way
+  # is the user's to remove (wsl --unregister deletes all its files)
+  $registered = Get-ChildItem 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Lxss' -ErrorAction SilentlyContinue |
+    Get-ItemProperty | Where-Object { $_.DistributionName -eq $Distro }
+  if ($registered -and (($registered.BasePath -replace '^\\\\\?\\', '').TrimEnd('\') -ne $target)) {
+    throw "$Distro was not made by this installer (its files are in $($registered.BasePath)). If you mean to delete it and all its files, run: wsl --unregister $Distro"
+  }
   if ($DryRun) { Say "Would unregister $Distro and remove its Startup and RunOnce entries."; return }
   if ((Read-Host "Type $Distro to permanently delete the distro and all its Linux files") -cne $Distro) {
     Say 'Uninstall cancelled.'
     return
   }
   if ($exists) { $null = Require (Native 'wsl.exe' @('--unregister', $Distro)) "Unregistering $Distro" }
-  else {
-    $registered = Get-ChildItem 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Lxss' -ErrorAction SilentlyContinue |
-      Get-ItemProperty | Where-Object { $_.DistributionName -eq $Distro }
-    if ($registered) { throw "Cannot unregister $Distro. WSL did not list it. $($distroList.Out)" }
-  }
+  elseif ($registered) { throw "Cannot unregister $Distro. WSL did not list it. $($distroList.Out)" }
   if (Test-Path -LiteralPath $startup) { Remove-Item -LiteralPath $startup -Force }
   Clear-Continuation
   Say "Uninstalled $Distro. Your .wslconfig is still in place."

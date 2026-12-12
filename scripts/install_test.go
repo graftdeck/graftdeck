@@ -565,3 +565,49 @@ func TestAndroidHelperNeedsRoot(t *testing.T) {
 		t.Fatalf("%v\n%s", err, out)
 	}
 }
+
+// The Android helper takes one https address per setting and a custom key only with its fingerprints; these checks
+// come before the root check, so they run as any user.
+func TestAndroidHelperValidatesItsAddresses(t *testing.T) {
+	for _, c := range []struct{ env, want string }{
+		{"GRAFTDECK_CUTTLEFISH_APT=https://mirror.example/apt\ndeb https://evil.example/ x main", "one https:// address"},
+		{"GRAFTDECK_CUTTLEFISH_APT=http://mirror.example/apt", "one https:// address"},
+		{"GRAFTDECK_CUTTLEFISH_KEY=https://mirror.example/key.asc", "needs GRAFTDECK_CUTTLEFISH_KEY_FPR"},
+	} {
+		cmd := exec.CommandContext(t.Context(), "bash", "install-android.sh", "nobody")
+		cmd.Env = append(os.Environ(), c.env)
+		out, err := cmd.CombinedOutput()
+		if err == nil || !strings.Contains(string(out), c.want) {
+			t.Errorf("%q: %v\n%s", c.env, err, out)
+		}
+	}
+}
+
+// Only a key with a pinned fingerprint is trusted for Cuttlefish's repository (testdata: the key served at
+// us-apt.pkg.dev/doc/repo-signing-key.gpg on 12 Dec 2026, SHA-256 3ecc6392…b11f).
+func TestAndroidHelperPinsTheRepositoryKey(t *testing.T) {
+	if _, err := exec.LookPath("gpg"); err != nil {
+		t.Skip("gpg is not installed")
+	}
+	key := filepath.Join("testdata", "artifact-registry-signer.asc")
+	junk := filepath.Join(t.TempDir(), "junk.asc")
+	must(t, os.WriteFile(junk, []byte("<html>not a key</html>\n"), 0o600))
+	for _, c := range []struct {
+		file, pin string
+		ok        bool
+	}{
+		{key, "", true},
+		{key, "0000000000000000000000000000000000000000", false},
+		{junk, "", false},
+	} {
+		cmd := exec.CommandContext(t.Context(), "bash", "install-android.sh", "--check-key", c.file)
+		cmd.Env = append(os.Environ(), "GNUPGHOME="+t.TempDir())
+		if c.pin != "" {
+			cmd.Env = append(cmd.Env, "GRAFTDECK_CUTTLEFISH_KEY_FPR="+c.pin)
+		}
+		out, err := cmd.CombinedOutput()
+		if (err == nil) != c.ok {
+			t.Errorf("%s with pin %q: %v\n%s", c.file, c.pin, err, out)
+		}
+	}
+}
