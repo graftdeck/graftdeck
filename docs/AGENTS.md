@@ -61,7 +61,7 @@ session_run  {session}                                        -> {"running": "co
 device_snapshot {session}                                     -> the screen as elements with refs (@e3 button "Save")
 device_tap {session, target: "@e3"} / device_type {...}       -> the screen after it settled
 session_app_log {session, bundle_id}                          -> os_log and the last crash report
-(edit code) -> session_run again
+(edit code) -> upload_start the project again -> session_run {session, upload}
 session_close {session}
 ```
 
@@ -71,9 +71,21 @@ session_close {session}
   folder under Graftdeck's projects folder; an absolute path only for an installation admin).
 - **Sending your app**: `upload_start {name: "MyApp.zip", size}` returns an address; PUT the file there with your
   `Authorization` header and `Upload-Offset: 0` (chunks of at most 64 MB, each with the bytes already sent; a GET tells
-  where to resume). A project (.zip, .tar.gz) is built; a built `.app` (zipped), `.ipa` or `.apk` is installed as it is.
-- `session_run` copies the project again every time (only changed files rebuild), builds for the session's own
-  simulator, installs and launches it. A build failure returns the end of the build log.
+  where to resume). Over 64 MB, `upload_start`'s `example` is a shell loop (dd + curl) that sends the chunks; set
+  `TOKEN` first. A project (.zip, .tar.gz) is built; a built `.app` (zipped), `.ipa` or `.apk` is installed as it is.
+- **New code in the same session**: upload the changed project and call `session_run {session, upload}`. The session
+  takes it on the same device, and uploads of one project by one owner share a build folder, so only changed files
+  rebuild. Opening a new session instead takes another device (a person watching loses the screen) and builds from
+  scratch. A project folder on the server is copied again by every `session_run`; a git repository needs a new
+  `session_open`.
+- `session_run` builds for the session's own simulator, installs and launches it; an unchanged app is not installed
+  again (`install_skipped`). A failed build's answer starts with the build log's first error lines, then the engine's
+  error, the log's name and address, and the log's end.
+- **Logs**: `session_get` lists each file as a server path (`files`) and as an address your token can GET (`urls`:
+  `GET /api/sessions/{id}/files/logs/{name}` with `Authorization: Bearer <token>`). `session_log {session, name?, grep?,
+  tail?}` reads a log without downloading it: the last `tail` lines (default 200, at most 2000), or with `grep` the
+  lines containing the text (case-insensitive, with line numbers); at most 60 KB per answer, the newest build or test
+  log by default. Each build and test log starts with what ran where and ends with how it ended.
 - Every step has a deadline (`session.timeouts.*`); a dead simulator makes the session **lost** (the tools say so)
   instead of hanging.
 - One operation runs per session at a time (a second `session_run` during a build is refused with the running
@@ -120,7 +132,8 @@ Open a session with your project or built app/test bundle. Wait for `ready`, the
 `session_test {session, scheme, target}` for x86sim or `session_test {session, test_bundle: "test.apk"}`
 for a prebuilt Android upload. A completed call returns passed, failed and skipped counts, duration,
 and assertion messages with source locations when available. Treat a positive `failed` count as a test
-failure. The panel's **Tests** tab shows the log and result. The JUnit report is available at
+failure. A run that gave no verdict has `error` (starting with the test log's first error lines), `errors` and
+`log_url`. The panel's **Tests** tab shows the log and result. The JUnit report is available at
 `GET /api/sessions/{session}/test/{id}/junit.xml` using the returned run `id` and the agent token.
 
 - **iOS source** uses a shared Xcode scheme or the Swift package in the project. Set `target` to narrow
