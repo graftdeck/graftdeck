@@ -16,7 +16,7 @@ See [Requirements](#requirements) for RAM and disk space. For arm64 Linux, see [
 
 ## 2. Install
 
-In the commands below, `graftdeck/graftdeck` is a placeholder because the final release repository has not been decided yet.
+The commands below use the releases of [graftdeck/graftdeck](https://github.com/graftdeck/graftdeck); a fork uses its own `OWNER/NAME`. Until the first release is published, install from a checkout as in the README.
 
 ### Linux
 
@@ -50,7 +50,7 @@ You can also pass `--url BASE` to download `BASE/graftdeck-<os>-<arch>` and veri
 
 ### Windows
 
-On x86-64 Windows 11 or Windows 10 (2004 or later), run this in PowerShell. Replace `graftdeck/graftdeck` with the release repository.
+On x86-64 Windows 11 or Windows 10 (2004 or later), run this in PowerShell.
 
 ```powershell
 irm https://github.com/graftdeck/graftdeck/releases/latest/download/install.ps1 | iex
