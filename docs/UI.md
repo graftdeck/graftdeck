@@ -143,6 +143,8 @@ installation defaults and remembers the last successful platform, engine and mod
   Saving keeps the previous config as `.bak` and records the change in Activity. Restart Graftdeck from the result or
   copy the host command.
 - The machine's CPU, memory and disk, then a card per engine with its health and running devices.
+- `[Settings]` on Android and xnulinux changes the settings of the engine in use (SDK and image paths, SSH details),
+  with the same host checks. It saves only once the engine has no open device and no ready devices (Pool size 0).
 - `[Pool size]` on x86sim and Android sets how many devices to keep ready. The estimate allows 3.5 GiB per iPhone
   simulator, 3 GiB per Android emulator and 6 GiB for the host by default. Set zero to turn that pool off.
 - An engine: `Overview` · `Devices` · what only it has.

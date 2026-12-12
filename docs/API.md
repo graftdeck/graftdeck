@@ -126,7 +126,7 @@ organizations.
 | GET | `/api/logs?q=&level=&component=&session=&limit=` | Graftdeck's own log, newest first |
 | GET | `/api/engine-settings` | supported engine kinds, enabled or blocked choices, form settings, pool sizes, memory estimate inputs, `host_arch` and `open_devices` per engine |
 | POST | `/api/engine-settings/check` | the Add engine payload → read-only host checks with operator commands |
-| POST | `/api/engine-settings` | enable one engine kind and save its settings; with `"switch": true`, replace the other Android engine |
+| POST | `/api/engine-settings` | enable one engine kind and save its settings; with `"switch": true`, replace the other Android engine. For the engine in use it changes the given settings, once nothing of that engine runs; a request that changes nothing is refused |
 | POST | `/api/engine-settings/remove` | `{backend}` takes an engine out of `backend.enabled` |
 | PUT | `/api/engine-settings/pools` | `{backend, size}`, where backend is `x86sim` or `android`. Size zero turns off that pool. |
 | PUT | `/api/engine-settings/defaults` | any of `{platform, ios_engine, ios_model, android_model}` to update New device defaults |

@@ -378,3 +378,56 @@ func TestEngineSettingsRemovesAnEngineAndMovesTheDefaultsThatNamedIt(t *testing.
 		t.Fatal("removal not audited")
 	}
 }
+
+// An engine already in use gets new settings through the same request, once nothing of it runs; a request that
+// changes nothing is refused.
+func TestEngineSettingsUpdatesAnEngineInUse(t *testing.T) {
+	f := fixture(t)
+	f.Manager.Backends["android"] = idleAndroid{&fake{}}
+	post := func(body string) (int, string) {
+		w := f.call("POST", "/api/engine-settings", f.cookie, body)
+		return w.Code, w.Body.String()
+	}
+	const sdk = `{"kind":"emulator","sdk_root":"/home/agent/android-sdk"}`
+	writeTestConfig(t, f, `{"backend":{"kind":"x86sim","enabled":["x86sim","android"],"android":{"engine":"emulator","pool":{"size":1}}}}`)
+	if code, body := post(sdk); code != http.StatusBadRequest || !strings.Contains(body, "turn off ready devices for Android · Emulator first") {
+		t.Fatalf("update with a ready device: %d %s", code, body)
+	}
+	writeTestConfig(t, f, `{"backend":{"kind":"x86sim","enabled":["x86sim","android"],"android":{"engine":"emulator"}}}`)
+	if err := f.Manager.Store.Create(&store.Session{ID: "droid", Org: f.org, Backend: "android", State: store.Lost}); err != nil {
+		t.Fatal(err)
+	}
+	if code, body := post(sdk); code != http.StatusBadRequest || !strings.Contains(body, "close the 1 open Android · Emulator device(s) before changing the settings of this engine") {
+		t.Fatalf("update with an open device: %d %s", code, body)
+	}
+	droid, _ := f.Manager.Store.Get("droid")
+	droid.State = store.Closed
+	if err := f.Manager.Store.Save(droid); err != nil {
+		t.Fatal(err)
+	}
+	if code, body := post(sdk); code != http.StatusOK {
+		t.Fatalf("update: %d %s", code, body)
+	}
+	c, _, err := config.Load(f.ConfigFile)
+	if err != nil || c.Backend.Android.Emulator.SDKRoot != "/home/agent/android-sdk" || c.Backend.Android.Engine != config.AndroidEmulatorEngine ||
+		strings.Join(c.Backend.Enabled, ",") != "x86sim,android" {
+		t.Fatalf("update did not persist as it should: %+v %v", c.Backend, err)
+	}
+	if code, body := post(sdk); code != http.StatusBadRequest || !strings.Contains(body, "already enabled with these settings") {
+		t.Fatalf("an update that changes nothing: %d %s", code, body)
+	}
+	if code, body := post(`{"kind":"emulator","host":"mac"}`); code != http.StatusBadRequest || !strings.Contains(body, "does not apply") {
+		t.Fatalf("an update with another engine's field: %d %s", code, body)
+	}
+	writeTestConfig(t, f, `{"backend":{"kind":"xnulinux","xnulinux":{"host":"old-mac","user":"me"}}}`)
+	if code, body := post(`{"kind":"xnulinux","host":"new-mac"}`); code != http.StatusOK {
+		t.Fatalf("xnulinux update: %d %s", code, body)
+	}
+	if c, _, err := config.Load(f.ConfigFile); err != nil || c.Backend.XNULinux.Host != "new-mac" || c.Backend.XNULinux.User != "me" {
+		t.Fatalf("xnulinux update did not persist: %+v %v", c.Backend.XNULinux, err)
+	}
+	entries, err := f.Audit.Query("", 5)
+	if err != nil || len(entries) != 2 || entries[0].Action != "config.engine.update" || entries[0].Target != "xnulinux" || entries[1].Action != "config.engine.update" {
+		t.Fatalf("audit: %+v %v", entries, err)
+	}
+}

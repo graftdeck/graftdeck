@@ -36,6 +36,13 @@ with guidance. Graftdeck is experimental: settings, the panel API and the MCP to
   on the same device, and `session_log` reads a build or test log.
 - **Saved app logs.** On supported engines, app logs and available crash reports stay with the session in History
   and in its export zip.
+- **React Native, Expo and Flutter apps on x86sim.** React Native and Expo builds start Metro for the device, and
+  Engines says when Flutter's iOS files or React Native's tools are missing.
+- **Apple TV, Apple Watch and Vision Pro simulators build for their own platform** on x86sim, for runs and tests.
+- **`session_test` takes a target on Android** (`class`, `class#method` or a package), and a multi-module Gradle
+  project runs the tests of the app's own module.
+- **Engine settings can be changed** from an engine's page (`Settings` on Android and xnulinux), once nothing of it
+  runs; before, only a hand edit of `graftdeck.json` could.
 
 ### Changed
 
@@ -64,6 +71,12 @@ with guidance. Graftdeck is experimental: settings, the panel API and the MCP to
 - **A failed step's Activity row names its first error** instead of a cut-off end of the log.
 - **The same account can watch a device from two browsers.** Each browser sign-in gets its own live-screen links;
   before, opening the screen in one browser revoked the other's and both kept reconnecting.
+- **A session whose device stays lost closes itself** after `session.lost_close` (10 minutes by default), so a dead
+  simulator no longer holds one of the installation's session slots.
+- **The Emulator engine** accepts current system images (API 35 ships a data folder instead of `userdata.img`) and
+  uses `backend.android.sdk_dir` when it has no SDK root of its own.
+- **A runtime download waits for enough free memory** (`backend.x86sim.runtime_fetch_min_free_gb`) instead of pushing
+  WSL out of memory, and the Windows installer makes `/bin/sh` bash, which React Native's build scripts need.
 - **MCP actions are checked before they act.** `session_record` and `device_power` accept only `start` and `stop`
   (a typo no longer stops a recording or a device), and `config_set` refuses a missing or empty text instead of
   emptying the configuration.

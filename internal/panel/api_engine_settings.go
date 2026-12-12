@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"runtime"
 	"slices"
@@ -169,17 +170,37 @@ func validSSHTarget(value string, allowPort bool) bool {
 	return validSSHHost(value)
 }
 
-func (req addEngineRequest) apply(file []byte) ([]byte, error) {
+func (req addEngineRequest) engine() (engineKind, error) {
 	i := slices.IndexFunc(engineKinds, func(k engineKind) bool { return k.ID == req.Kind })
 	if i == -1 {
-		return nil, errors.New("choose x86sim, cuttlefish, emulator or xnulinux")
+		return engineKind{}, errors.New("choose x86sim, cuttlefish, emulator or xnulinux")
 	}
-	kind := engineKinds[i]
+	return engineKinds[i], nil
+}
+
+// inUse says whether the request names an engine this installation already runs: then it changes that engine's
+// settings. The panel had no way to do that, so an Emulator enabled without its SDK root (a Windows PC, 13 Dec 2026)
+// could only be fixed by editing graftdeck.json by hand.
+func (req addEngineRequest) inUse(file []byte) bool {
+	kind, err := req.engine()
+	if err != nil {
+		return false
+	}
+	c, err := config.Parse(file)
+	return err == nil && slices.Contains(c.Backend.Enabled, kind.Backend) && kindForBackend(kind.Backend, c).ID == kind.ID
+}
+
+func (req addEngineRequest) apply(file []byte) ([]byte, error) {
+	kind, err := req.engine()
+	if err != nil {
+		return nil, err
+	}
 	current, err := config.Parse(file)
 	if err != nil {
 		return nil, err
 	}
 	var changes []setting
+	update := false
 	switch {
 	case !slices.Contains(current.Backend.Enabled, kind.Backend):
 		// Without a file list, Parse supplies backend.kind. editSettings rejects environment-managed lists.
@@ -189,7 +210,7 @@ func (req addEngineRequest) apply(file []byte) ([]byte, error) {
 			return nil, errors.New("this installation has one Android engine slot, and it is in use: switch the Android engine instead")
 		}
 	default:
-		return nil, errors.New("this engine is already enabled")
+		update = true
 	}
 	if req.Switch && kind.Backend != "android" {
 		return nil, errors.New("only the Android engine can be switched")
@@ -235,6 +256,9 @@ func (req addEngineRequest) apply(file []byte) ([]byte, error) {
 	c, err := config.Parse(file)
 	if err != nil {
 		return nil, err
+	}
+	if update && reflect.DeepEqual(c, current) {
+		return nil, errors.New("this engine is already enabled with these settings")
 	}
 	if kind.ID == "xnulinux" {
 		x := c.Backend.XNULinux
@@ -378,15 +402,24 @@ func (s *Server) addEngine(w http.ResponseWriter, r *http.Request) {
 	if !decodeSettings(w, r, &req) {
 		return
 	}
-	action := "config.engine.add"
-	if req.Switch {
-		action = "config.engine.switch"
-		file, err := config.ReadFile(s.ConfigFile)
+	file, err := config.ReadFile(s.ConfigFile)
+	if err != nil {
+		badRequest(w, err.Error())
+		return
+	}
+	action, doing := "config.engine.add", ""
+	switch {
+	case req.inUse(file):
+		// Devices made under the old settings would be left to an engine that no longer matches them.
+		action, doing = "config.engine.update", "changing the settings of"
+	case req.Switch:
+		action, doing = "config.engine.switch", "switching"
+	}
+	if doing != "" {
+		_, err = req.apply(file) // a request that cannot apply says why before anything is checked
 		if err == nil {
-			_, err = req.apply(file) // a request that cannot apply says why before anything is checked
-		}
-		if err == nil {
-			err = s.engineIdle(r.Context(), "android", "switching")
+			kind, _ := req.engine()
+			err = s.engineIdle(r.Context(), kind.Backend, doing)
 		}
 		if err != nil {
 			badRequest(w, err.Error())

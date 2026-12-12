@@ -146,19 +146,53 @@ function engineAbout(data, kind) {
     ${pool?.size ? `<button type="button" class="btn sm" id="engPoolOff" style="margin-bottom:14px">Turn off ${esc(choice.replaces.label)} ready devices</button>` : ""}`;
 }
 
+// changedSettings is the request body for an engine kind: only the fields that differ from what is saved.
+function changedSettings(data, f, kind) {
+  const body = {kind};
+  for (const [name] of SETUP_FIELDS[kind] || []) {
+    const value = fval(f, name);
+    if (value !== (data[kind]?.[name] || "")) body[name] = value;
+  }
+  return body;
+}
+
+// editEngineDialog changes the settings of an engine in use; they apply after a restart, once nothing of it runs.
+function editEngineDialog(data, backend) {
+  const kind = data.kinds.find(k => k.enabled && k.backend === backend);
+  if (!kind || !SETUP_FIELDS[kind.id]) return toast("This engine has no settings to change here", "bad");
+  let check;
+  const d = formDialog({title: kind.label + " settings", ok: "Save settings", size: "lg",
+    body: `<p class="muted small" style="margin-top:0">Saved settings apply after Graftdeck restarts. Close this engine’s devices and turn off its ready devices (Pool size 0) first.</p>
+      <div id="engFields">${engineSetupFields(data, kind.id)}</div>
+      <div class="shead"><h2>Host checks</h2><span class="sp"></span><button type="button" class="btn sm" id="engCheck">Check host</button></div><div id="engChecks" aria-live="polite"></div>`,
+    submit: async (f, d) => { savedEngineSettings(d, await api(ENGINE_SETTINGS, {method: "POST", body: changedSettings(data, f, kind.id)})); return false; }});
+  const f = $("form", d.el), out = $("#engChecks", f), button = $("#engCheck", f);
+  const reset = () => { check?.abort(); out.textContent = ""; button.disabled = false; };
+  button.onclick = async () => {
+    reset();
+    const controller = check = new AbortController();
+    button.disabled = true;
+    out.textContent = "Checking host…";
+    try {
+      const r = await api(ENGINE_SETTINGS + "/check", {method: "POST", body: changedSettings(data, f, kind.id), signal: controller.signal});
+      if (!controller.signal.aborted) out.innerHTML = setupChecksHTML(r.checks);
+    } catch (e) { if (!controller.signal.aborted) out.textContent = e.message; }
+    finally { if (check === controller) button.disabled = false; }
+  };
+  $("#engFields", f).oninput = reset;
+  const close = d.close;
+  d.close = () => { check?.abort(); close(); };
+  onLeave(() => check?.abort());
+}
+
 function addEngineDialog(data) {
   const usable = data.kinds.filter(k => !k.enabled);
-  if (!usable.length) return openDialog({title: "Add engine", body: '<p>Every engine is in use. To change one, open it under Engines.</p>',
+  if (!usable.length) return openDialog({title: "Add engine", body: '<p>Every engine is in use. To change one, open it under Engines and choose Settings.</p>',
     footer: '<button type="button" class="btn primary" data-close>Done</button>'});
   let check;
   const request = f => {
-    const kind = fval(f, "kind");
-    const body = {kind};
+    const kind = fval(f, "kind"), body = changedSettings(data, f, kind);
     if (data.kinds.find(k => k.id === kind)?.blocked) body.switch = true;
-    for (const [name] of SETUP_FIELDS[kind] || []) {
-      const value = fval(f, name);
-      if (value !== (data[kind]?.[name] || "")) body[name] = value;
-    }
     return body;
   };
   const card = k => {
@@ -258,11 +292,13 @@ async function engineOne(name, tab0) {
   if (!b) { $("#page").innerHTML = `<div class="page">${phead("Engines", {back: ["#/engines", "Engines"]})}${empty("No engine called " + name)}</div>`; return; }
   const TABS = [["", "Overview"], ["devices", "Devices"], ...(ENGINE_TABS[name] || []).filter(t => !t[2] || t[2](b)).map(t => [t[0], t[1]])];
   const tab = TABS.some(t => t[0] === tab0) ? tab0 : "";
-  const actions = (["x86sim", "android"].includes(name) && can("instance") ? `<button class="btn" id="enPool">Pool size</button>` : "") +
+  const actions = (["android", "xnulinux"].includes(name) && can("instance") ? `<button class="btn" id="enEdit">${ic("gear")}<span class="lbl">Settings</span></button>` : "") +
+    (["x86sim", "android"].includes(name) && can("instance") ? `<button class="btn" id="enPool">Pool size</button>` : "") +
     (can("instance") ? `<button class="btn" id="enRemove">${ic("trash")}<span class="lbl">Remove</span></button>` : "") +
     (b.device_ui ? `<button class="btn" id="enCon">${ic("ext")}<span class="lbl">Its own console</span></button>` : "");
   $("#page").innerHTML = `<div class="page">${phead(b.label || name, {back: ["#/engines", "Engines"], sub: engChip(b), actions})}
     ${tabsHTML("#/engines/" + encodeURIComponent(name), TABS, tab || "")}<div id="enImageJobs"></div><div id="enBody">${skel(3)}</div></div>`;
+  if ($("#enEdit")) $("#enEdit").onclick = () => engineSettingsDialog(data => editEngineDialog(data, name));
   if ($("#enPool")) $("#enPool").onclick = () => engineSettingsDialog(data => poolSizeDialog(data, name));
   if ($("#enCon")) $("#enCon").onclick = () => engineConsole(name);
   if ($("#enRemove")) $("#enRemove").onclick = () => removeEngine(name, b.label || name);
