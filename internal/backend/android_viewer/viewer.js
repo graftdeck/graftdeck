@@ -153,6 +153,7 @@ async function live() {
       failures = 0;
     } catch (err) {
       failures++;
+      console.warn("Android live stream ended:", err && (err.name + ": " + err.message));
       if (failures >= 3 && !screenshots && !videoLive) { screenshots = true; refresh(); }
       if (!announced) status.textContent = "Waiting for the Android screen…";
       await sleep(failures < 3 ? 1000 : 15000);

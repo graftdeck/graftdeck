@@ -88,7 +88,8 @@ type annexBFramer struct {
 	max     int
 	idle    time.Duration
 	buf     []byte // from the first unsent start code on
-	pending []byte // parameter sets and other NAL units waiting for their picture
+	picture []byte // the access unit being gathered: parameter sets and other units, then its slices
+	sliced  bool   // picture has a slice
 	gen     uint64
 	timer   *time.Timer
 	units   int // pictures sent
@@ -149,6 +150,15 @@ func (f *annexBFramer) Write(p []byte) (int, error) {
 		first, n = startCode(f.buf, next)
 	}
 	f.buf = append(f.buf[:0], f.buf[first:]...)
+	// the next picture has begun: the gathered one is whole, send it now rather than when this one ends
+	if _, n := startCode(f.buf, 0); f.sliced && n > 0 && len(f.buf) > n+1 {
+		if typ := f.buf[n] & 0x1f; typ < 1 || typ > 5 || f.buf[n+1]&0x80 != 0 {
+			if err := f.emit(); err != nil {
+				f.err = err
+				return 0, err
+			}
+		}
+	}
 	if len(f.buf) > f.max {
 		f.err = fmt.Errorf("android screen stream: a picture exceeds %d bytes", f.max)
 		return 0, f.err
@@ -165,7 +175,11 @@ func (f *annexBFramer) quiet(gen uint64) {
 	if gen != f.gen || f.err != nil || f.closed || len(f.buf) == 0 {
 		return
 	}
-	if err := f.nal(f.buf); err != nil {
+	err := f.nal(f.buf)
+	if err == nil {
+		err = f.emit()
+	}
+	if err != nil {
 		f.err = err
 	}
 	f.buf = f.buf[:0]
@@ -186,34 +200,51 @@ func (f *annexBFramer) Close() error {
 		f.err = f.nal(f.buf)
 		f.buf = nil
 	}
+	if f.err == nil {
+		f.err = f.emit()
+	}
 	return f.err
 }
 
-// nal takes one NAL unit with its start code: a picture (types 1–5) goes out with what waited for it.
+// nal takes one NAL unit with its start code into the picture being gathered. A picture can come in several slices
+// (NAL units of types 1–5): the next picture starts with a slice whose first_mb_in_slice is 0, or with a parameter set
+// or other non-slice unit after slices. Sending each slice as its own picture made the browser's decoder fail
+// ("EncodingError: Decoding error") on the busy first screens after a device booted (12 Dec 2026).
 func (f *annexBFramer) nal(b []byte) error {
 	_, n := startCode(b, 0)
 	if n == 0 || len(b) <= n {
 		return nil
 	}
-	if typ := b[n] & 0x1f; typ < 1 || typ > 5 {
-		if len(f.pending)+len(b) > f.max {
-			return fmt.Errorf("android screen stream: parameter sets exceed %d bytes", f.max)
+	typ := b[n] & 0x1f
+	slice := typ >= 1 && typ <= 5
+	// first_mb_in_slice is the slice header's first ue(v): 0 is the single bit 1
+	starts := !slice || len(b) <= n+1 || b[n+1]&0x80 != 0
+	if f.sliced && starts {
+		if err := f.emit(); err != nil {
+			return err
 		}
-		f.pending = append(f.pending, b...)
-		return nil
 	}
-	size := len(f.pending) + len(b)
-	if size > f.max {
+	if len(f.picture)+len(b) > f.max {
 		return fmt.Errorf("android screen stream: a picture exceeds %d bytes", f.max)
 	}
+	f.picture = append(f.picture, b...)
+	f.sliced = f.sliced || slice
+	return nil
+}
+
+// emit sends the gathered picture, when it has slices, as one access unit.
+func (f *annexBFramer) emit() error {
+	if !f.sliced {
+		return nil
+	}
 	var head [4]byte
-	binary.BigEndian.PutUint32(head[:], uint32(size))
-	for _, part := range [][]byte{head[:], f.pending, b} {
+	binary.BigEndian.PutUint32(head[:], uint32(len(f.picture)))
+	for _, part := range [][]byte{head[:], f.picture} {
 		if _, err := f.w.Write(part); err != nil {
 			return err
 		}
 	}
-	f.pending = f.pending[:0]
+	f.picture, f.sliced = f.picture[:0], false
 	f.units++
 	f.flush()
 	return nil

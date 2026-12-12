@@ -151,6 +151,7 @@ test("the Android viewer falls back to screenshots and goes back to video", asyn
     cancel: async () => {}})});
   const ui = {
     location: {search: "?d=dev&t=TOKEN"}, URLSearchParams, Uint8Array, Math, JSON, Promise, Error, Number, String,
+    console: {warn() {}},
     document: {querySelector: q => ({"#screen": screen, "#video": video, "#status": status, form, "#text": text})[q],
       referrer: "", hidden: false},
     parent: null, window: null, addEventListener() {},

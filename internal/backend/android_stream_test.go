@@ -262,3 +262,33 @@ func TestAndroidLiveStreamEndIsLogged(t *testing.T) {
 		t.Fatalf("stream end log = %q", line)
 	}
 }
+
+// A picture in several slices goes out as one unit: the next picture starts with first_mb_in_slice 0 (a slice
+// header whose first bit is 1) or with a non-slice unit.
+func TestAnnexBFramerKeepsSlicesOfOnePicture(t *testing.T) {
+	sink := &unitSink{}
+	f := newAnnexBFramer(sink, sink.flush, 1<<20, time.Hour)
+	idrA := []byte{0, 0, 1, 0x65, 0x88, 0x11}  // first_mb_in_slice 0
+	idrB := []byte{0, 0, 1, 0x65, 0x22, 0x33}  // a later slice of the same picture
+	pB := []byte{0, 0, 0, 1, 0x41, 0x9a, 0x44} // the next picture
+	pC := []byte{0, 0, 0, 1, 0x41, 0x05, 0x55} // its second slice
+	stream := joined(sps, pps, idrA, idrB, pB, pC, slice)
+	for i := 0; i < len(stream); i += 5 {
+		if _, err := f.Write(stream[i:min(len(stream), i+5)]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	got := sink.units(t)
+	want := [][]byte{joined(sps, pps, idrA, idrB), joined(pB, pC), slice}
+	if len(got) != len(want) {
+		t.Fatalf("%d units, want %d", len(got), len(want))
+	}
+	for i := range want {
+		if !bytes.Equal(got[i], want[i]) {
+			t.Fatalf("unit %d = % x, want % x", i, got[i], want[i])
+		}
+	}
+}
