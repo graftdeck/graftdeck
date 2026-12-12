@@ -108,14 +108,16 @@ function readyDeviceHint(engine, model, runtime) {
   return "A ready device is waiting: it opens in seconds.";
 }
 
-function showEnginePreparing(el, preparing) {
+function preparingText(preparing) {
   const {state, chunks_done: done, chunks_total: total} = preparing || {};
-  let text = "";
-  if (["running", "paused", "idle"].includes(state)) {
-    const progress = Number.isSafeInteger(done) && Number.isSafeInteger(total) && done >= 0 && done <= total && total > 0
-      ? ` (${done} of ${total} parts)` : "";
-    text = `iOS is still being prepared on this engine${progress}. Devices are slow until it finishes.`;
-  }
+  if (!["running", "paused", "idle"].includes(state)) return "";
+  const progress = Number.isSafeInteger(done) && Number.isSafeInteger(total) && done >= 0 && done <= total && total > 0
+    ? ` (${done} of ${total} parts)` : "";
+  return `iOS is still being prepared on this engine${progress}. Devices are slow until it finishes.`;
+}
+
+function showEnginePreparing(el, preparing) {
+  const text = preparingText(preparing);
   if (el.textContent !== text) el.textContent = text;
   el.hidden = !text;
 }
@@ -303,13 +305,16 @@ async function newDevice(preset = {}) {
 }
 
 // ---------- the list ----------
+// Everyone sees what is ready and, while an engine is still being prepared (after an install), that it is: without
+// it a viewer's Devices page was simply empty for the first half hour.
 function readyDevicesHTML(backends, mayOpen) {
-  const pools = backends.filter(b => b.pool);
-  return `<div class="shead"><h2>Ready devices</h2></div><div class="list">${pools.length ? pools.map(b => {
-    const p = b.pool, unit = devicePlatform(b) === "android" ? "emulator" : "simulator";
+  const shown = backends.filter(b => b.pool || preparingText(b.preparing));
+  return `<div class="shead"><h2>Ready devices</h2></div><div class="list">${shown.length ? shown.map(b => {
+    const p = b.pool, unit = devicePlatform(b) === "android" ? "emulator" : "simulator", prep = preparingText(b.preparing);
+    const counts = p ? [`${p.ready} ${unit}${p.ready === 1 ? "" : "s"} ready`, p.filling > 0 ? `${p.filling} starting` : "", p.model, p.runtime] : [];
     return `<div class="row" style="--cols:minmax(0,1fr) auto"><div class="main"><div class="t"><b>${esc(b.label || b.name)}</b>
-      <span class="s">${esc([`${p.ready} ${unit}${p.ready === 1 ? "" : "s"} ready`, p.model, p.runtime].filter(Boolean).join(" · "))}</span></div></div>
-      <div class="act">${mayOpen && p.ready > 0 ? `<button class="btn sm" data-ready="${esc(b.name)}">Open</button>` : ""}</div></div>`;
+      ${counts.length ? `<span class="s">${esc(counts.filter(Boolean).join(" · "))}</span>` : ""}${prep ? `<span class="s">${esc(prep)}</span>` : ""}</div></div>
+      <div class="act">${mayOpen && p?.ready > 0 ? `<button class="btn sm" data-ready="${esc(b.name)}">Open</button>` : ""}</div></div>`;
   }).join("") : empty("No ready pools")}</div>`;
 }
 

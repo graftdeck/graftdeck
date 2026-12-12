@@ -138,12 +138,13 @@ func (s *Server) options(w http.ResponseWriter, r *http.Request) {
 		e := map[string]any{"name": n, "platform": kind.Platform, "label": kind.Label}
 		b, _ := s.Manager.Backend(n)
 		s.addPool(e, r, n, b)
+		// Devices shows it too: while the engine is still being prepared its list is empty, for viewers as well
+		if p := s.Manager.EnginePreparing(r.Context(), n); p != nil {
+			e["preparing"] = p
+		}
 		if readyOnly {
 			bs = append(bs, e)
 			continue
-		}
-		if p := s.Manager.EnginePreparing(r.Context(), n); p != nil {
-			e["preparing"] = p
 		}
 		if !canUse {
 			// A viewer can read progress without receiving the app sources or device choices used to open a session.

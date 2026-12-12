@@ -311,6 +311,11 @@ func TestMemberPreparationProgress(t *testing.T) {
 			if got := string(engines[0]["preparing"]); got != want {
 				t.Fatalf("option preparing = %s, want %s", got, want)
 			}
+			// Devices' ready list carries it too: a viewer's page is not just empty while the engine is prepared
+			var ready []map[string]json.RawMessage
+			if err := json.Unmarshal(read(cookie, "/api/options?ready=1")["backends"], &ready); err != nil || len(ready) != 1 || string(ready[0]["preparing"]) != want {
+				t.Fatalf("ready options preparing = %s, want %s (%v)", ready, want, err)
+			}
 			if got := string(read(cookie, "/api/sessions/"+x.ID)["preparing"]); got != want {
 				t.Fatalf("session preparing = %s, want %s", got, want)
 			}

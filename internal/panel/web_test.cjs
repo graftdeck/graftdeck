@@ -434,6 +434,13 @@ test("Devices shows pool counts and opens the selected engine through the normal
   assert.match(html, /iOS · x86sim[\s\S]*0 simulators ready/);
   assert.doesNotMatch(html, /data-ready="x86sim"/);
   assert.doesNotMatch(run("readyDevicesHTML(pools, false)"), /<button/);
+  // while the engine is still being prepared after an install, a viewer sees that instead of an empty list
+  const preparing = [{name: "x86sim", platform: "ios", label: "iOS · x86sim", pool: {ready: 0, filling: 2, size: 2, model: "iPhone 17 Pro"},
+    preparing: {state: "running", chunks_done: 340, chunks_total: 618}}, {name: "xnulinux", platform: "ios", preparing: {state: "idle"}}];
+  const prepared = run("readyDevicesHTML(" + JSON.stringify(preparing) + ", false)");
+  assert.match(prepared, /0 simulators ready · 2 starting · iPhone 17 Pro[\s\S]*being prepared on this engine \(340 of 618 parts\)/);
+  assert.match(prepared, /xnulinux[\s\S]*being prepared on this engine\. Devices are slow/);
+  assert.doesNotMatch(prepared, /No ready pools/);
   reject = true;
   await run("openReadyDevice(button)");
   assert.equal(button.disabled, false);
