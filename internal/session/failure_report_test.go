@@ -53,7 +53,10 @@ func TestFailedBuildReportsItsErrorLines(t *testing.T) {
 		!strings.HasPrefix(res.Log, "build-") {
 		t.Fatalf("run = %+v, %v", res, err)
 	}
-	if log, err := os.ReadFile(filepath.Join(m.Store.Dir(s.ID), "logs", res.Log)); err != nil || string(log) != failingBuildLog {
+	// the log holds the build's output between a header (what ran where) and a last line (how it ended)
+	if log, err := os.ReadFile(filepath.Join(m.Store.Dir(s.ID), "logs", res.Log)); err != nil || !strings.Contains(string(log), failingBuildLog) ||
+		!strings.HasPrefix(string(log), "== graftdeck run · session "+s.ID+" · started ") || !strings.Contains(string(log), "\n== engine fake · project ") ||
+		!strings.Contains(string(log), "\n== graftdeck run failed after ") || !strings.Contains(string(log), " failed after 0s: "+first) {
 		t.Fatalf("build log %q: %v", log, err)
 	}
 	// the panel's run job keeps this result: the errors come first
@@ -115,8 +118,9 @@ func TestFailedTestRunReportsItsErrorLinesPastTheLogCap(t *testing.T) {
 	}
 	// the stored log keeps its start and its end, within the cap
 	log, err := os.ReadFile(filepath.Join(m.Store.Dir(s.ID), "logs", result.Log))
-	if err != nil || int64(len(log)) > m.InspectBytes || !bytes.HasPrefix(log, []byte("Command line invocation:\n")) ||
-		!bytes.Contains(log, []byte(" bytes left out ")) || !bytes.HasSuffix(log, []byte(reason+"\n"+last+"\n")) {
+	if err != nil || int64(len(log)) > m.InspectBytes || !bytes.HasPrefix(log, []byte("== graftdeck test · ")) || !bytes.Contains(log, []byte("\nCommand line invocation:\n")) ||
+		!bytes.Contains(log, []byte(" bytes left out ")) || !bytes.Contains(log, []byte(reason+"\n"+last+"\n")) ||
+		!bytes.Contains(log[bytes.LastIndex(log, []byte("\n== graftdeck test failed after ")):], []byte(reason)) {
 		t.Fatalf("stored log (%d bytes): head %q … tail %q, %v", len(log), log[:min(len(log), 60)], log[max(0, len(log)-200):], err)
 	}
 	// so does what the panel streams

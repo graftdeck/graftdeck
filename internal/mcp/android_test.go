@@ -91,6 +91,39 @@ func TestAndroidMCPUploaderSessionAndInput(t *testing.T) {
 	if txt, isErr = toolText(t, tool(agent, "session_run", args)); isErr || !strings.Contains(txt, `"install_skipped": true`) {
 		t.Fatalf("second session_run: %s", txt)
 	}
+	// new code goes to the same session as an upload: same session, same device (no new session to find)
+	again, err := uploads.Start(agent.P.Org, "token:t_android", "Agent.apk", int64(len(apk)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := uploads.Append(agent.P.Org, again.ID, 0, bytes.NewReader(apk)); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := m.Store.Get(id)
+	if txt, isErr = toolText(t, tool(agent, "session_run", map[string]any{"session": id, "upload": again.ID})); isErr || !strings.Contains(txt, "com.example.graftdeck") {
+		t.Fatalf("session_run with new code: %s", txt)
+	}
+	// (identical bytes are kept as one upload, so the project folder may stay the same; the session says it took it)
+	replaced := false
+	if timeline, err := m.Timeline(t.Context(), id); err == nil {
+		for _, e := range timeline {
+			replaced = replaced || e.Event == "project.replace" && e.OK != nil && *e.OK
+		}
+	}
+	if after, _ := m.Store.Get(id); !replaced || after.Endpoints["device"] != before.Endpoints["device"] {
+		t.Fatalf("new code did not land in the same session: replaced=%t, %+v → %+v", replaced, before.Endpoints, after.Endpoints)
+	}
+	// an upload of another organization is not this session's to take
+	foreign, err := uploads.Start("o2", "token:other", "Agent.apk", int64(len(apk)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := uploads.Append("o2", foreign.ID, 0, bytes.NewReader(apk)); err != nil {
+		t.Fatal(err)
+	}
+	if txt, isErr = toolText(t, tool(agent, "session_run", map[string]any{"session": id, "upload": foreign.ID})); !isErr {
+		t.Fatalf("another organization's upload ran in this session: %s", txt)
+	}
 	for _, name := range []string{"session_apps", "session_app_log", "session_live_link"} {
 		callArgs := map[string]any{"session": id, "bundle_id": "com.example.graftdeck"}
 		txt, isErr = toolText(t, tool(agent, name, callArgs))

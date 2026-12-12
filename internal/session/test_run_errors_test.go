@@ -63,7 +63,9 @@ func TestTestRunReportsInvalidOrMissingJUnit(t *testing.T) {
 				t.Fatalf("invalid JUnit became a downloadable artifact: %v", err)
 			}
 			log, err := os.ReadFile(filepath.Join(m.Store.Dir(s.ID), "logs", result.Log))
-			if err != nil || string(log) != "runner output" || streamed.String() != "runner output\n" {
+			// the engine's output stays between the log's header and its closing line, which says why it failed
+			if err != nil || !strings.HasPrefix(string(log), "== graftdeck test · session "+s.ID) || !strings.Contains(string(log), "\nrunner output\n== graftdeck test failed after ") ||
+				!strings.HasSuffix(string(log), result.Error+"\n") || streamed.String() != "runner output\n" {
 				t.Fatalf("failure lost the diagnostic log: stored %q, streamed %q, %v", log, streamed.String(), err)
 			}
 		})

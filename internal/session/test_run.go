@@ -109,10 +109,18 @@ func (m *Manager) Test(ctx context.Context, actor store.Actor, id string, option
 	if err != nil {
 		return nil, err
 	}
-	capped := newTestLog(logFile, out, limit)
+	start := time.Now()
+	// The header and the closing line are part of the stored log and count against its cap; the panel streams only
+	// the engine's output.
+	var header bytes.Buffer
+	writeLogHeader(&header, "test", op.s, m.Versions, testDetail(req))
+	if _, err := logFile.Write(header.Bytes()); err != nil {
+		logFile.Close()
+		return nil, err
+	}
+	capped := newTestLog(logFile, out, max(limit/2, limit-int64(header.Len())-testLogFooterRoom))
 	errs := &logx.ErrorLines{} // reads all of the output, also what the cap leaves out
 	m.touch(id, nil)
-	start := time.Now()
 	op.l.Info("tests started", "event", "test.start", "run", run, "log", result.Log)
 	engine, runErr := m.runTests(ctx, op, runner, req, io.MultiWriter(errs, capped))
 	runErr = errors.Join(runErr, capped.finish())
@@ -151,6 +159,11 @@ func (m *Manager) Test(ctx context.Context, actor store.Actor, id string, option
 	if result.Failed > 0 {
 		runErr = errors.Join(runErr, result.saveScreenshots(runDir, engine.Screenshots, limit))
 	}
+	footerErr := runErr
+	if footerErr != nil {
+		footerErr = withErrorLines(errs.Lines(), footerErr)
+	}
+	writeLogFooter(logFile, "test", start, fmt.Sprintf("%d passed, %d failed, %d skipped", result.Passed, result.Failed, result.Skipped), footerErr, testLogFooterRoom)
 	runErr = errors.Join(runErr, logFile.Close())
 	if runErr != nil {
 		result.Errors = errs.Lines()
@@ -409,4 +422,18 @@ func testScreenshotName(name string) bool {
 	ext := filepath.Ext(name)
 	number, ok := strings.CutPrefix(strings.TrimSuffix(name, ext), "screenshot-")
 	return ok && number != "" && strings.Trim(number, "0123456789") == "" && (ext == ".png" || ext == ".jpeg")
+}
+
+// testLogFooterRoom is what a test log keeps free under its cap for the closing line.
+const testLogFooterRoom = 512
+
+// testDetail names what a test run runs, for its log's header.
+func testDetail(req backend.TestRequest) string {
+	var parts []string
+	for _, p := range [][2]string{{"scheme", req.Scheme}, {"target", req.Target}, {"app", req.App}, {"test bundle", req.Bundle}, {"runner", req.Component}} {
+		if p[1] != "" {
+			parts = append(parts, p[0]+" "+p[1])
+		}
+	}
+	return strings.Join(parts, " · ")
 }

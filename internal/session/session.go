@@ -201,50 +201,22 @@ func (m *Manager) prepareSource(actor store.Actor, name string, t backend.Target
 		sess, reserveErr = m.prepare(actor, name, t, "", savedState)
 		return reserveErr
 	})
-	if err == nil && app != nil {
-		if app.Kind == "app" {
-			err = m.appCompatibility(b, path.Base(app.App), app.Platform)
-		} else if app.Platform == "android" && b.Name() != "android" {
-			err = fmt.Errorf("Android Gradle projects require the android engine; %s cannot build them", b.Name())
-		} else if app.Platform == "ios" && b.Name() == "android" {
-			err = errors.New("iOS projects require an iOS engine. Select x86sim or xnulinux")
-		}
-	}
-	if err == nil && project != "" && (app == nil || app.Kind != "app") {
-		if checker, ok := b.(interface{ CheckBuildSource(context.Context) error }); ok {
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			err = checker.CheckBuildSource(ctx)
-			cancel()
-		}
+	if err == nil {
+		err = m.sourceCompatible(b, project, app)
 	}
 	if err == nil && sess == nil {
 		sess, err = m.prepare(actor, name, t, project, savedState)
 	}
 	sourceKey := ""
 	if len(source) != 0 {
-		sourceKey = projectSourceKey(source[0])
+		sourceKey = projectSourceKey(source[0], actor.Owner, project, app)
 	}
 	if err == nil && (app != nil || sourceKey != "" || sess.Project != project) {
 		_, err = m.Store.Update(sess.ID, func(x *store.Session) error {
 			if x.State != store.Preparing {
 				return errors.New("session closed during preparation")
 			}
-			x.Project = project
-			if sourceKey != "" {
-				x.Stats[statProjectSource] = sourceKey
-			}
-			if app == nil {
-				return nil
-			}
-			if app.Kind == "app" {
-				x.Stats[StatPrebuiltApp], x.Stats[StatPrebuiltBundle] = app.App, app.BundleID
-			}
-			if app.Scheme != "" {
-				x.Stats[StatScheme] = app.Scheme
-			}
-			if app.Platform != "" {
-				x.Stats[StatAppPlatform] = app.Platform
-			}
+			setSource(x, project, sourceKey, app)
 			return nil
 		})
 	}
@@ -540,11 +512,23 @@ type RunResult struct {
 }
 
 func (m *Manager) Run(ctx context.Context, actor store.Actor, id, scheme string, out io.Writer) (RunResult, error) {
+	return m.RunSource(ctx, actor, id, scheme, nil, projects.Source{}, out)
+}
+
+// RunSource is Run with new code: an upload (as session_open takes one) replaces the session's project first, in the
+// same session. The device stays the same (a new session took another one, and a person watching lost the screen:
+// 12 Dec 2026) and so does the project's workspace, so only changed files rebuild. An empty source runs as Run.
+func (m *Manager) RunSource(ctx context.Context, actor store.Actor, id, scheme string, resolve func(reserve func() error) (string, *projects.Unpacked, error), src projects.Source, out io.Writer) (res RunResult, err error) {
 	o, err := m.begin(id, "run", actor)
 	if err != nil {
 		return RunResult{}, err
 	}
 	defer o.done()
+	if src != (projects.Source{}) {
+		if err := m.replaceSource(o, resolve, src); err != nil {
+			return RunResult{}, err
+		}
+	}
 	s, l := o.s, o.l
 	ctx = backend.WithLeaseSession(ctx, id)
 	if rel, _ := s.Stats[StatPrebuiltApp].(string); rel != "" { // a device build on an engine that cannot install one
@@ -577,6 +561,10 @@ func (m *Manager) Run(ctx context.Context, actor store.Actor, id, scheme string,
 		return RunResult{}, err
 	}
 	defer logFile.Close()
+	// A log read on its own (downloaded, exported, shared) says what ran and how it ended.
+	started := time.Now()
+	writeLogHeader(logFile, "run", s, m.Versions, "scheme "+scheme)
+	defer func() { writeLogFooter(logFile, "run", started, runSummary(res), err, 4096) }()
 	errs := &logx.ErrorLines{}
 	w := io.MultiWriter(logFile, errs)
 	if out != nil {
@@ -593,7 +581,7 @@ func (m *Manager) Run(ctx context.Context, actor store.Actor, id, scheme string,
 			return RunResult{}, err
 		}
 	}
-	res := RunResult{Log: logName}
+	res = RunResult{Log: logName}
 	if rel, _ := s.Stats[StatPrebuiltApp].(string); rel != "" {
 		// an app built elsewhere (an uploaded .app or .ipa): installed as it is
 		bundle, _ := s.Stats[StatPrebuiltBundle].(string)
@@ -1626,4 +1614,87 @@ func (m *Manager) RevokeViewer(ctx context.Context, who string, match func(strin
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// sourceCompatible tells whether the engine can take what a source turned out to be: a built app it can install, or a
+// project it can build.
+func (m *Manager) sourceCompatible(b backend.Backend, project string, app *projects.Unpacked) error {
+	if app != nil {
+		switch {
+		case app.Kind == "app":
+			if err := m.appCompatibility(b, path.Base(app.App), app.Platform); err != nil {
+				return err
+			}
+		case app.Platform == "android" && b.Name() != "android":
+			return fmt.Errorf("Android Gradle projects require the android engine; %s cannot build them", b.Name())
+		case app.Platform == "ios" && b.Name() == "android":
+			return errors.New("iOS projects require an iOS engine. Select x86sim or xnulinux")
+		}
+	}
+	if project != "" && (app == nil || app.Kind != "app") {
+		if checker, ok := b.(interface{ CheckBuildSource(context.Context) error }); ok {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			return checker.CheckBuildSource(ctx)
+		}
+	}
+	return nil
+}
+
+// setSource records a session's project and what it holds, replacing what an earlier source left.
+func setSource(x *store.Session, project, sourceKey string, app *projects.Unpacked) {
+	x.Project = project
+	if sourceKey != "" {
+		x.Stats[statProjectSource] = sourceKey
+	}
+	for _, k := range []string{StatPrebuiltApp, StatPrebuiltBundle, StatScheme, StatAppPlatform} {
+		delete(x.Stats, k)
+	}
+	if app == nil {
+		return
+	}
+	if app.Kind == "app" {
+		x.Stats[StatPrebuiltApp], x.Stats[StatPrebuiltBundle] = app.App, app.BundleID
+	}
+	if app.Scheme != "" {
+		x.Stats[StatScheme] = app.Scheme
+	}
+	if app.Platform != "" {
+		x.Stats[StatAppPlatform] = app.Platform
+	}
+}
+
+// replaceSource gives a ready session the project of a new upload, under the session's operation lock.
+func (m *Manager) replaceSource(o *op, resolve func(reserve func() error) (string, *projects.Unpacked, error), src projects.Source) error {
+	if src.Upload == "" || src.Git != "" || src.Project != "" {
+		return errors.New("a running session takes new code as an upload (upload_start); a git repository or folder needs session_open")
+	}
+	if o.s.State != store.Ready {
+		return fmt.Errorf("the device is %s: new code needs a ready device", o.s.State)
+	}
+	if resolve == nil {
+		return errors.New("uploads are not available on this server")
+	}
+	project, app, err := resolve(func() error { return nil })
+	if err == nil {
+		err = m.sourceCompatible(o.b, project, app)
+	}
+	if err != nil {
+		o.l.Error("new code refused", "event", "project.replace", "ok", false, "upload", src.Upload, "err", err.Error())
+		return err
+	}
+	key := projectSourceKey(src, o.s.Owner, project, app)
+	updated, err := m.Store.Update(o.s.ID, func(x *store.Session) error {
+		if x.State != store.Ready {
+			return fmt.Errorf("the device is %s: new code needs a ready device", x.State)
+		}
+		setSource(x, project, key, app)
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	o.s = updated
+	o.l.Info("new code for the session", "event", "project.replace", "ok", true, "upload", src.Upload)
+	return nil
 }

@@ -112,13 +112,17 @@ func TestSessionLogReadsTailsAndGrepsWithinBounds(t *testing.T) {
 	callTool(t, s, dev, "session_run", map[string]any{"session": x.ID})
 
 	txt, failed := toolText(t, callTool(t, s, dev, "session_log", map[string]any{"session": x.ID, "tail": 2}))
+	// the log ends with Graftdeck's line on how the run ended (the reason first), after the build's own output
 	if failed || !strings.HasPrefix(txt, "build-") || !strings.Contains(txt, "/files/logs/build-") ||
-		!strings.HasSuffix(txt, "\tBuilding project MyApp with scheme MyApp\n(1 failure)") {
+		!strings.Contains(txt, "the last 2 lines:\n== graftdeck run failed after 0s: error: Unknown configuration \"Debug\"") ||
+		!strings.HasSuffix(txt, "x86sim dev build exited 1 (log: /remote/build.log)") {
 		t.Fatalf("tail: %s", txt)
 	}
 	txt, failed = toolText(t, callTool(t, s, dev, "session_log", map[string]any{"session": x.ID, "grep": "UNKNOWN configuration"}))
-	if failed || !strings.Contains(txt, "1 line contains") ||
-		!strings.HasSuffix(txt, "\n4: error: Unknown configuration \"Debug\" (configurations: Development, Production)") {
+	// the build's own line (after the two header lines) and Graftdeck's closing line that repeats the reason
+	if failed || !strings.Contains(txt, "2 lines contain") ||
+		!strings.Contains(txt, "\n6: error: Unknown configuration \"Debug\" (configurations: Development, Production)\n") ||
+		!strings.HasSuffix(txt, ": == graftdeck run failed after 0s: error: Unknown configuration \"Debug\" (configurations: Development, Production)") {
 		t.Fatalf("grep: %s", txt)
 	}
 	requireToolError(t, s, dev, "session_log", map[string]any{"session": x.ID, "name": "../session.json"}, "no log")

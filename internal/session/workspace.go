@@ -33,8 +33,22 @@ func workspaceDigest(parts ...string) string {
 }
 
 // Only the digest is persisted. A repository URL can carry credentials.
-func projectSourceKey(src projects.Source) string {
+//
+// Uploads of the same project by the same owner share one workspace (the project's name, its scheme or top folder,
+// says which project it is), so a new upload of changed code rebuilds incrementally in the same DerivedData: keyed by
+// upload, every upload built from scratch (about 4.5 minutes for an app with Firebase on the test PC, 12 Dec 2026) and
+// left its own DerivedData behind (49 GB after five uploads of one app).
+func projectSourceKey(src projects.Source, owner, project string, app *projects.Unpacked) string {
+	name, kind := filepath.Base(filepath.Clean(project)), ""
+	if app != nil {
+		kind = app.Kind
+		if app.Title != "" {
+			name = app.Title
+		}
+	}
 	switch {
+	case src.Upload != "" && owner != "" && project != "":
+		return workspaceDigest("upload-project", owner, kind, name)
 	case src.Upload != "":
 		return workspaceDigest("upload", src.Upload)
 	case src.Git != "":

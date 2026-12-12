@@ -394,15 +394,28 @@ func Register(s *Server, d Deps) {
 			return []Content{JSON(result)}, nil
 		}})
 
-	s.Add(Tool{Name: "session_run", Description: "Copy the session's project again, build it for the simulator, install and launch it (as Xcode's Run). On a build failure the answer starts with the build log's first error lines, then the end of the build log; session_log reads the whole log. Blocks until the app runs (or fails).",
-		Schema: Object(map[string]any{"session": sessionArg(), "scheme": P("string", "scheme (default: the project folder's name)")}, "session"),
+	s.Add(Tool{Name: "session_run", Description: "Copy the session's project again, build it for the simulator, install and launch it (as Xcode's Run). With upload, the session first takes that upload's code (send changed code with upload_start): the same device and an incremental build, no new session. On a build failure the answer starts with the build log's first error lines, then the end of the build log; session_log reads the whole log. Blocks until the app runs (or fails).",
+		Schema: Object(map[string]any{"session": sessionArg(), "scheme": P("string", "scheme (default: the project folder's name)"),
+			"upload": P("string", "an upload id from upload_start with new code for this session (a project or a built app, as session_open takes one)")}, "session"),
 		Run: func(ctx context.Context, c Caller, a map[string]any) ([]Content, error) {
 			id, err := own(c, a, true)
 			if err != nil {
 				return nil, err
 			}
+			src := projects.Source{Upload: Str(a, "upload")}
+			var resolve func(func() error) (string, *projects.Unpacked, error)
+			if src.Upload != "" {
+				x, err := m.Store.Get(id)
+				if err != nil {
+					return nil, err
+				}
+				// the upload must be the session's organization's, as for session_open
+				resolve = func(reserve func() error) (string, *projects.Unpacked, error) {
+					return d.Uploads.ResolveForSession(ctx, d.CheckoutsDir, x.Org, src, nil, reserve)
+				}
+			}
 			log := logx.Tail{Limit: s.BuildTailBytes}
-			res, err := m.Run(ctx, who(c), id, Str(a, "scheme"), &log)
+			res, err := m.RunSource(ctx, who(c), id, Str(a, "scheme"), resolve, src, &log)
 			if err != nil {
 				// The end of an Xcode log lists the commands that failed, not why: err starts with the build log's
 				// first error lines (session.Run), the log's end comes last.

@@ -148,7 +148,8 @@ func TestRunStoresArtifactsUnderSessionAndExcludesOtherOperations(t *testing.T) 
 	}
 	// a capped log keeps its start, a line that says what was left out, and its end (TestTestLogKeepsHeadAndTail)
 	if log, err := os.ReadFile(filepath.Join(st.Dir(s.ID), "logs", result.Log)); err != nil || int64(len(log)) > m.InspectBytes ||
-		!bytes.HasPrefix(log, []byte("test started\n")) || !bytes.Contains(log, []byte(" bytes left out ")) {
+		!bytes.HasPrefix(log, []byte("== graftdeck test · ")) || !bytes.Contains(log, []byte("\ntest started\n")) || !bytes.Contains(log, []byte(" bytes left out ")) ||
+		!bytes.Contains(log, []byte("\n== graftdeck test ")) {
 		t.Fatalf("stored log cap: %d bytes, %v", len(log), err)
 	}
 	s, err = st.Get(s.ID)
