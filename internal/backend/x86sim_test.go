@@ -246,6 +246,54 @@ func TestX86SimBuildReturnsAndFindsTheApp(t *testing.T) {
 	}
 }
 
+func TestX86SimBuildStreamsTheLogWhileBuilding(t *testing.T) {
+	dir := t.TempDir()
+	app := filepath.Join(dir, "s1", "HelloWorld.app")
+	logPath := filepath.Join(dir, "s1", "build.log")
+	finished := filepath.Join(dir, "finished")
+	bin := filepath.Join(dir, "x86sim")
+	writeAndroidFile(t, filepath.Join(app, "Info.plist"), []byte("<plist><dict><key>CFBundleIdentifier</key><string>lab.x</string></dict></plist>"), 0o600)
+	writeAndroidFile(t, logPath, []byte("previous build\n"), 0o600)
+	script := "#!/bin/sh\necho Compiling\nsleep 3\necho Linking >&2\nprintf 'product: %s' " + shellQuote(app) + "\ntouch " + shellQuote(finished) + "\n"
+	writeAndroidFile(t, bin, []byte(script), 0o700)
+	x := NewX86Sim(nil, []string{"sh", "-c"}, dir, time.Minute)
+	x.ShellBin = bin
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	var log timedBuildLog
+	res, err := x.Build(ctx, "s1", Device{}, dir, "", &log)
+	if err != nil || res.App != app || res.BundleID != "lab.x" || res.LogPath != logPath {
+		t.Fatalf("Build = %+v, %v", res, err)
+	}
+	file, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "Compiling\nLinking\nproduct: " + app; log.buf.String() != want || string(file) != want {
+		t.Fatalf("writer got %q, file contains %q, want %q", log.buf.String(), file, want)
+	}
+	end, err := os.Stat(finished)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if log.firstLine.IsZero() || !log.firstLine.Before(end.ModTime()) {
+		t.Fatalf("first log line arrived at %s, build finished at %s", log.firstLine, end.ModTime())
+	}
+}
+
+type timedBuildLog struct {
+	buf       strings.Builder
+	firstLine time.Time
+}
+
+func (l *timedBuildLog) Write(p []byte) (int, error) {
+	n, err := l.buf.Write(p)
+	if l.firstLine.IsZero() && strings.Contains(l.buf.String(), "\n") {
+		l.firstLine = time.Now()
+	}
+	return n, err
+}
+
 func TestX86SimRefusesAProductIfTheBuilderIgnoredTheScheme(t *testing.T) {
 	ws := t.TempDir()
 	if err := os.Mkdir(filepath.Join(ws, "s1"), 0700); err != nil {

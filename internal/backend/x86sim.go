@@ -933,8 +933,6 @@ func (x *X86Sim) DefaultBuildScheme() string { return "" }
 
 func (x *X86Sim) Build(ctx context.Context, sessionID string, _ Device, remoteDir, scheme string, w io.Writer) (BuildResult, error) {
 	start := time.Now()
-	// Through the shell with the output in a file, as for Boot: a process left running (a FEXServer, a build service)
-	// must not be able to hold the caller's pipe open. The log is copied to w afterwards.
 	ws, err := x.workspaceDir(ctx)
 	if err != nil {
 		return BuildResult{}, err
@@ -948,9 +946,17 @@ func (x *X86Sim) Build(ctx context.Context, sessionID string, _ Device, remoteDi
 		// The Xcode builder prints the scheme and destination it uses. Other project builders may ignore XCODE_SCHEME.
 		scan.schemeLine = []byte("== build " + scheme + " (generic/platform=")
 	}
-	cmd := fmt.Sprintf("mkdir -p %s || exit; %spython3 -u -c %s %s %s > %s 2>&1 < /dev/null; rc=$?; cat %s; exit $rc", shellQuote(dir), env, shellQuote(buildX86Project), shellQuote(x.shellBin()), shellQuote(remoteDir), shellQuote(logf), shellQuote(logf))
 	tail := logx.Tail{Limit: x.BuildTailBytes}
-	_, code, err := x.sh(ctx, cmd, nil, io.MultiWriter(w, &tail, &scan))
+	logWord := shellQuote(logf)
+	// Clear the previous log before the follower can read it.
+	_, code, err := x.sh(ctx, "mkdir -p "+shellQuote(dir)+" && : > "+logWord, nil, &tail)
+	if err == nil && code == 0 {
+		// A build service can inherit the log file without holding the caller's pipe open.
+		cmd := fmt.Sprintf("%sexec python3 -u -c %s %s %s >> %s 2>&1 < /dev/null", env, shellQuote(buildX86Project), shellQuote(x.shellBin()), shellQuote(remoteDir), logWord)
+		var diagnostic string
+		diagnostic, code, err = x.runBuildWithLog(ctx, cmd, logf, io.MultiWriter(w, &tail, &scan))
+		io.WriteString(&tail, diagnostic)
+	}
 	res := BuildResult{Duration: time.Since(start), LogPath: logf}
 	if err == nil && code != 0 {
 		err = fmt.Errorf("the x86sim build exited %d (log: %s): %s", code, logf, tailStr(tail.String(), 600))
@@ -1019,6 +1025,71 @@ with open(plist, "rb") as f:
 	}
 	res.App, res.BundleID = app, bundle
 	return res, nil
+}
+
+func (x *X86Sim) runBuildWithLog(ctx context.Context, cmd, logf string, w io.Writer) (string, int, error) {
+	stream := &buildLogWriter{Writer: w}
+	follow, stop := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		tick := time.NewTicker(2 * time.Second)
+		defer tick.Stop()
+		for {
+			select {
+			case <-follow.Done():
+				return
+			case <-tick.C:
+				// A failed poll can resume from the last byte delivered.
+				poll, cancel := context.WithTimeout(follow, 2*time.Second)
+				_ = x.readBuildLog(poll, logf, stream)
+				cancel()
+				if stream.err != nil {
+					return
+				}
+			}
+		}
+	}()
+	diagnostic, code, err := x.sh(ctx, cmd, nil, nil)
+	stop()
+	<-done
+	logErr := stream.err
+	if logErr == nil {
+		if logErr = ctx.Err(); logErr == nil {
+			logErr = x.readBuildLog(ctx, logf, stream)
+		}
+	}
+	if err == nil && code == 0 {
+		err = logErr
+	}
+	return diagnostic, code, err
+}
+
+func (x *X86Sim) readBuildLog(ctx context.Context, logf string, w *buildLogWriter) error {
+	cmd := fmt.Sprintf("exec tail -c +%d %s", w.offset+1, shellQuote(logf))
+	argv := append(append([]string{}, x.Shell...), cmd)
+	c := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	c.WaitDelay = 2 * time.Second
+	// Stream large logs and keep shell diagnostics out of the byte stream.
+	stderr := logx.Tail{Limit: 600}
+	c.Stdout, c.Stderr = w, &stderr
+	if err := c.Run(); err != nil {
+		return fmt.Errorf("reading x86sim build log %s: %w (%s)", logf, err, strings.TrimSpace(stderr.String()))
+	}
+	return nil
+}
+
+type buildLogWriter struct {
+	io.Writer
+	offset int64
+	err    error
+}
+
+func (w *buildLogWriter) Write(p []byte) (int, error) {
+	n, err := w.Writer.Write(p)
+	w.offset += int64(n)
+	w.err = err
+	return n, err
 }
 
 func (x *X86Sim) Install(ctx context.Context, d Device, app string) error {
