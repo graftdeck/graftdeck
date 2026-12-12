@@ -132,7 +132,13 @@ func (a *Android) Toolchain(ctx context.Context) (ToolchainInfo, error) {
 		case c.Name == "cvd":
 			t.Version = strings.SplitN(c.Detail, "\n", 2)[0]
 		case c.Name == "Android image":
-			t.Runtimes = append(t.Runtimes, Runtime{Name: "Android", Build: a.runtime(), Note: c.Detail})
+			rt := Runtime{Name: "Android", Build: a.runtime(), Note: c.Detail, Label: cuttlefishImageLabel(c.Detail)}
+			if a.cfg.IsEmulator() {
+				rt.Label = emulatorImageLabel(a.runtime())
+			} else {
+				rt.Note, _, _ = strings.Cut(c.Detail, "\n")
+			}
+			t.Runtimes = append(t.Runtimes, rt)
 		}
 	}
 	return t, nil

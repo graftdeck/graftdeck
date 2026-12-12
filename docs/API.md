@@ -124,9 +124,10 @@ organizations.
 | POST | `/api/backends/{name}/links/{id}/revoke` | revoke an engine access link |
 | GET | `/api/agents` | agents seen in the engines' MCP audits |
 | GET | `/api/logs?q=&level=&component=&session=&limit=` | Graftdeck's own log, newest first |
-| GET | `/api/engine-settings` | supported engine kinds, enabled or blocked choices, form settings, pool sizes and memory estimate inputs |
+| GET | `/api/engine-settings` | supported engine kinds, enabled or blocked choices, form settings, pool sizes, memory estimate inputs, `host_arch` and `open_devices` per engine |
 | POST | `/api/engine-settings/check` | the Add engine payload → read-only host checks with operator commands |
-| POST | `/api/engine-settings` | enable one engine kind and save its settings |
+| POST | `/api/engine-settings` | enable one engine kind and save its settings; with `"switch": true`, replace the other Android engine |
+| POST | `/api/engine-settings/remove` | `{backend}` takes an engine out of `backend.enabled` |
 | PUT | `/api/engine-settings/pools` | `{backend, size}`, where backend is `x86sim` or `android`. Size zero turns off that pool. |
 | PUT | `/api/engine-settings/defaults` | any of `{platform, ios_engine, ios_model, android_model}` to update New device defaults |
 | GET, PUT | `/api/config` · POST `/api/restart` | settings (PUT `{text, dry_run, restart}` validates first) |
@@ -141,13 +142,17 @@ Omitted fields retain their configured values.
 | `emulator` | `sdk_root`, `system_image`, `sdk_dir` |
 | `xnulinux` | `host`, `user`, `key_file`, `jump`, `linux_host` |
 
-Cuttlefish and Emulator use the same `backend.enabled` entry, `android`. Adding an engine cannot replace an enabled
-Android engine. The host checks use the engine's configured account and read-only probes. An operator runs the
-suggested setup commands and handles licence acceptance.
+Cuttlefish and Emulator use the same `backend.enabled` entry, `android`, so an installation runs one of them. Adding
+the other is refused; send `"switch": true` to replace the enabled one. A switch, like a removal, is refused while the
+engine has open sessions, a pool size above zero in the file, or (Android) devices that still run: after the restart
+nothing would own them. Turn the pool off, restart, then switch or remove. A removal also refuses the last engine and
+moves `backend.kind`, `session.default_ios_engine` and `session.default_platform` off the removed engine. Nothing on the
+engine's machine is deleted. The host checks use the engine's configured account and read-only probes. An operator
+runs the suggested setup commands and handles licence acceptance.
 
 Mutations accept only the listed fields, reject writes controlled by environment overrides and validate the resulting
 configuration. The previous file is saved as `.bak` before replacing it. The installation audit records
-`config.engine.add`, `config.pool.set` and `config.device.defaults`. Successful saves return
+`config.engine.add`, `config.engine.switch`, `config.engine.remove`, `config.pool.set` and `config.device.defaults`. Successful saves return
 `{saved, restart_required, can_restart, restart_command}`. Call `POST /api/restart` to apply when `can_restart` is true,
 or run `restart_command` on the host. Compare the returned `started` stamp with `/api/info` to confirm the restart.
 The defaults write `session.default_platform`, `session.default_ios_engine`, `session.default_device` and
@@ -231,8 +236,11 @@ finishes successfully. Close this installation's Android sessions before fetchin
 `image_dir` per installation.
 
 Upload an APK with its original `.apk` extension, then open with
-`{"backend":"android","device":"Phone","upload":"up_…","run":true}`. `Tablet` uses a larger display on the same
-image. A session owns a fresh one-instance Cuttlefish group. Closing that session stops and removes its group.
+`{"backend":"android","device":"Phone","upload":"up_…","run":true}`. The models are screen sizes on the same image:
+`Phone` (the image's own size, the fastest), `Tablet` (1600 × 1000), `Phone (Full HD)` (1080 × 2400) and
+`Foldable (open)` (2208 × 1840). Bigger screens draw more pixels and run slower without a GPU. `/api/options` gives
+each model's size in `model_notes` and the image's release in `runtime_note` ("Android 17 · security patch
+2026-12-05"). A session owns a fresh one-instance Cuttlefish group. Closing that session stops and removes its group.
 APK package names come from the binary manifest. The API keeps the fields `bundle_id`, `bundle` and
 `prebuilt_bundle`; for Android they carry the package name. For example use
 `GET /api/sessions/{id}/applog?bundle=com.example.app` or

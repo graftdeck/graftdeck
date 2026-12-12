@@ -50,8 +50,9 @@ const DEVICE_BUILD ="Built for a real iPhone. It may not start in a simulator: b
 function runtimeField(engine, admin) {
   if (engine.name === "android") {
     const label = engine.runtime_note || (engine.runtime_checking ? "Checking…" : "Android image required");
-    const hint = engine.runtime_missing && admin ? '<a href="#/versions/android">Open Platforms › Android</a>' : esc(engine.runtime_error || "");
-    return field("Android image", `<input class="input" value="${esc(label)}" readonly>`, hint);
+    const hint = engine.runtime_missing && admin ? '<a href="#/versions/android">Open Platforms › Android</a>' :
+      engine.runtime_error ? esc(engine.runtime_error) : "Every Android device runs this one image. The screen size comes from the model.";
+    return field("Android version", `<input class="input" value="${esc(label)}" readonly>`, hint);
   }
   if (engine.runtimes?.length) {
     return field("iOS version", `<select class="input" name="runtime"><option value="">Engine default</option>${engine.runtimes.map(r =>
@@ -206,7 +207,8 @@ async function newDevice(preset = {}) {
     const ms = (eng().models || []).length ? eng().models : [def].filter(Boolean);
     const remembered = preferences.models?.[be()], current = fval(f, "device");
     const model = lastEngine === be() && ms.includes(current) ? current : ms.includes(remembered) ? remembered : def;
-    f.elements.device.innerHTML = ms.map(m => `<option ${m === model ? "selected" : ""}>${esc(m)}</option>`).join("");
+    const notes = eng().model_notes || {};
+    f.elements.device.innerHTML = ms.map(m => `<option value="${esc(m)}" ${m === model ? "selected" : ""}>${esc(m)}${notes[m] ? " — " + esc(notes[m]) : ""}</option>`).join("");
     lastEngine = be();
     $("#nsOwn", f).hidden = !canSkipPool(eng()) || selected?.src === "saved";
     $("#nsRuntime", f).innerHTML = runtimeField(eng(), can("instance"));

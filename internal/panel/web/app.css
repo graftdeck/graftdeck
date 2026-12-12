@@ -44,7 +44,7 @@ code, .mono { font-family: var(--mono); font-size: 12.5px; }
 svg { width: 16px; height: 16px; flex: none; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 6px; }
 .muted { color: var(--text-2); } .faint { color: var(--text-3); } .small { font-size: 12.5px; }
-.bad-text { color: var(--bad); } .ok-text { color: var(--ok); }
+.bad-text { color: var(--bad); } .ok-text { color: var(--ok); } .warn-text { color: var(--warn); }
 .sp { flex: 1; }
 .nowrap { white-space: nowrap; }
 .trunc { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
@@ -114,6 +114,8 @@ textarea.input { height: auto; min-height: 120px; padding: 8px 10px; font-family
 .choice b { display: block; font-weight: 600; } .choice span { display: block; color: var(--text-2); font-size: 12.5px; margin-top: 1px; }
 .choice:has(input:checked) { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); background: var(--accent-soft); }
 .choice:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
+.choice:has(input:disabled) { cursor: default; background: var(--raised); }
+.choice .chip { display: inline-flex; margin: 0 0 0 6px; vertical-align: 1px; font-size: 11.5px; height: 20px; }
 
 /* ---------- surfaces ---------- */
 .card { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; }

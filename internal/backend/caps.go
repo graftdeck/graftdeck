@@ -165,6 +165,11 @@ type Catalog interface {
 	Models(ctx context.Context) ([]string, error)
 }
 
+// ModelNoter describes each device model in a few words (its screen size), shown beside the model's name.
+type ModelNoter interface {
+	ModelNotes() map[string]string
+}
+
 // DeviceControl starts and stops a backend's devices outside sessions (the simulators page).
 type DeviceControl interface {
 	StartDevice(ctx context.Context, id string) error
@@ -185,6 +190,7 @@ type Runtime struct {
 	Build   string `json:"build,omitempty"`
 	Devices int    `json:"devices,omitempty"`
 	Note    string `json:"note,omitempty"`
+	Label   string `json:"label,omitempty"` // how people name it ("Android 17 · security patch 2026-12-05"), when known
 }
 
 // ToolchainInfo is what a backend builds and runs with: its Xcode (or Xcode-compatible SDK), runtimes and checks.

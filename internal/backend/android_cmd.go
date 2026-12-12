@@ -127,7 +127,14 @@ if [ -f "$p/.graftdeck-build" ]; then
 	if [ "$build" != ` + shellQuote(a.cfg.Build) + ` ]; then echo "fetched build is $build" >&2; exit 1; fi
 fi
 printf '%s
-' "$p"`
+' "$p"
+# The release and security patch, from the build's own record (misc_info.txt), for people choosing a device.
+if [ -f "$p/misc_info.txt" ]; then
+	v=$(grep -oE 'com[.]android[.]build[.]system[.]os_version:[^ ]+' "$p/misc_info.txt" | head -n 1 | cut -d: -f2)
+	s=$(grep -oE 'com[.]android[.]build[.]system[.]security_patch:[^ ]+' "$p/misc_info.txt" | head -n 1 | cut -d: -f2)
+	if [ -n "$v" ]; then printf 'Android %s%s\n' "$v" "${s:+ · security patch $s}"; fi
+fi
+exit 0`
 }
 
 func (a *Android) fetchCommand() string {

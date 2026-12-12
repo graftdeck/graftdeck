@@ -48,8 +48,10 @@ func defaultAndroidEmulator() AndroidEmulator {
 	return AndroidEmulator{
 		SystemImage: "system-images;android-36;google_apis_playstore;x86_64",
 		Profiles: map[string]AndroidEmulatorProfile{
-			"Phone":  {DeviceName: "pixel_7", Width: 1080, Height: 2400, Density: 420},
-			"Tablet": {DeviceName: "pixel_tablet", Width: 1600, Height: 1000, Density: 240},
+			"Phone":           {DeviceName: "pixel_7", Width: 1080, Height: 2400, Density: 420},
+			"Phone (Full HD)": {DeviceName: "pixel_7", Width: 1080, Height: 2400, Density: 420},
+			"Foldable (open)": {DeviceName: "pixel_fold", Width: 2208, Height: 1840, Density: 420},
+			"Tablet":          {DeviceName: "pixel_tablet", Width: 1600, Height: 1000, Density: 240},
 		},
 		GPU: "lavapipe", BootTimeout: "10m", BootPoll: "1s", ProbeTimeout: "5s", StopGrace: "10s",
 		ConsolePortBase: AndroidEmulatorFirstPort, ExtraArgs: []string{}, LogMaxBytes: 32 << 10,

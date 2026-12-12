@@ -11,7 +11,6 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
-	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -53,14 +52,7 @@ func (*Android) Name() string               { return "android" }
 func (a *Android) DefaultDevice() string    { return a.cfg.DefaultModel }
 func (*Android) DefaultBuildScheme() string { return "" }
 
-func (a *Android) Models(context.Context) ([]string, error) {
-	names := make([]string, 0, len(a.cfg.Models))
-	for name := range a.cfg.Models {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	return names, nil
-}
+func (a *Android) Models(context.Context) ([]string, error) { return a.sortedModels(), nil }
 
 func androidModelID(model string) string {
 	sum := sha256.Sum256([]byte(model))

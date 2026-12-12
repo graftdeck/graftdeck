@@ -283,3 +283,98 @@ func TestEngineSettingsAddsEverySupportedBackendKind(t *testing.T) {
 		})
 	}
 }
+
+type idleAndroid struct{ *fake }
+
+func (idleAndroid) Devices(context.Context) ([]backend.DeviceState, error) { return nil, nil }
+
+func TestEngineSettingsSwitchesTheAndroidEngineOnlyWhenNothingOfItRuns(t *testing.T) {
+	f := fixture(t)
+	writeTestConfig(t, f, `{"backend":{"kind":"x86sim","enabled":["x86sim","android"],"android":{"pool":{"size":1}}}}`)
+	post := func(path, body string) (int, string) {
+		w := f.call("POST", path, f.cookie, body)
+		return w.Code, w.Body.String()
+	}
+	const toEmulator = `{"kind":"emulator","system_image":"system-images;android-36;google_apis;x86_64"}`
+	if code, body := post("/api/engine-settings", toEmulator); code != http.StatusBadRequest || !strings.Contains(body, "switch the Android engine instead") {
+		t.Fatalf("adding a second Android engine without switching: %d %s", code, body)
+	}
+	switchTo := strings.Replace(toEmulator, `{`, `{"switch":true,`, 1)
+	// the check takes the switched draft, so the Emulator host can be checked before anything is turned off
+	if code, body := post("/api/engine-settings/check", switchTo); code != http.StatusOK {
+		t.Fatalf("check of a switch: %d %s", code, body)
+	}
+	if code, body := post("/api/engine-settings", switchTo); code != http.StatusBadRequest || !strings.Contains(body, "turn off ready devices for Android · Cuttlefish first") {
+		t.Fatalf("switch with a ready device: %d %s", code, body)
+	}
+	if code, body := post("/api/engine-settings", `{"kind":"xnulinux","switch":true,"host":"mac","user":"me"}`); code != http.StatusBadRequest || !strings.Contains(body, "only the Android engine can be switched") {
+		t.Fatalf("switch of a non-Android engine: %d %s", code, body)
+	}
+	writeTestConfig(t, f, `{"backend":{"kind":"x86sim","enabled":["x86sim","android"]}}`)
+	if err := f.Manager.Store.Create(&store.Session{ID: "droid", Org: f.org, Backend: "android", State: store.Ready}); err != nil {
+		t.Fatal(err)
+	}
+	if code, body := post("/api/engine-settings", switchTo); code != http.StatusBadRequest || !strings.Contains(body, "close the 1 open Android · Cuttlefish device(s)") {
+		t.Fatalf("switch with an open device: %d %s", code, body)
+	}
+	droid, _ := f.Manager.Store.Get("droid")
+	droid.State = store.Closed
+	if err := f.Manager.Store.Save(droid); err != nil {
+		t.Fatal(err)
+	}
+	f.Manager.Backends["android"] = &fake{} // lists running devices
+	if code, body := post("/api/engine-settings", switchTo); code != http.StatusBadRequest || !strings.Contains(body, "2 Android · Cuttlefish device(s) still run") {
+		t.Fatalf("switch while devices still run: %d %s", code, body)
+	}
+	f.Manager.Backends["android"] = idleAndroid{&fake{}}
+	if code, body := post("/api/engine-settings", switchTo); code != http.StatusOK {
+		t.Fatalf("switch: %d %s", code, body)
+	}
+	c, _, err := config.Load(f.ConfigFile)
+	if err != nil || c.Backend.Android.Engine != config.AndroidEmulatorEngine || strings.Join(c.Backend.Enabled, ",") != "x86sim,android" {
+		t.Fatalf("switch did not persist: %+v %v", c.Backend, err)
+	}
+}
+
+func TestEngineSettingsRemovesAnEngineAndMovesTheDefaultsThatNamedIt(t *testing.T) {
+	f := fixture(t)
+	writeTestConfig(t, f, `{"backend":{"kind":"xnulinux","enabled":["x86sim","android","xnulinux"],"android":{"pool":{"size":1}}},
+		"session":{"default_ios_engine":"xnulinux","default_platform":"android"}}`)
+	remove := func(name string) (int, string) {
+		w := f.call("POST", "/api/engine-settings/remove", f.cookie, `{"backend":"`+name+`"}`)
+		return w.Code, w.Body.String()
+	}
+	if code, body := remove("android"); code != http.StatusBadRequest || !strings.Contains(body, "turn off ready devices") {
+		t.Fatalf("remove with ready devices: %d %s", code, body)
+	}
+	if code, body := remove("nothing"); code != http.StatusBadRequest || !strings.Contains(body, "not enabled") {
+		t.Fatalf("remove of an unknown engine: %d %s", code, body)
+	}
+	if err := f.Manager.Store.Create(&store.Session{ID: "mac", Org: f.org, Backend: "xnulinux", State: store.Ready}); err != nil {
+		t.Fatal(err)
+	}
+	if code, body := remove("xnulinux"); code != http.StatusBadRequest || !strings.Contains(body, "close the 1 open") {
+		t.Fatalf("remove with an open device: %d %s", code, body)
+	}
+	mac, _ := f.Manager.Store.Get("mac")
+	mac.State = store.Closed
+	if err := f.Manager.Store.Save(mac); err != nil {
+		t.Fatal(err)
+	}
+	if code, body := remove("xnulinux"); code != http.StatusOK {
+		t.Fatalf("remove: %d %s", code, body)
+	}
+	c, _, err := config.Load(f.ConfigFile)
+	if err != nil || strings.Join(c.Backend.Enabled, ",") != "x86sim,android" || c.Backend.Kind != "x86sim" || c.Session.DefaultIOSEngine != "" ||
+		c.Session.DefaultPlatform != "android" {
+		t.Fatalf("remove did not persist or left a default on the removed engine: %+v %+v %v", c.Backend.Enabled, c.Session, err)
+	}
+	writeTestConfig(t, f, `{"backend":{"kind":"x86sim","enabled":["x86sim"]},"session":{"default_platform":"ios"}}`)
+	if code, body := remove("x86sim"); code != http.StatusBadRequest || !strings.Contains(body, "keep at least one engine") {
+		t.Fatalf("remove of the last engine: %d %s", code, body)
+	}
+	audit, _ := os.ReadFile(f.Audit.Path)
+	if !strings.Contains(string(audit), "config.engine.remove") {
+		t.Fatal("removal not audited")
+	}
+}

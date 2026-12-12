@@ -71,7 +71,7 @@ func TestAndroidLifecycleAndApps(t *testing.T) {
 	a, root := androidFixture(t)
 	a.cfg.InstanceBase = 2
 	models, err := a.Models(ctx)
-	if err != nil || strings.Join(models, ",") != "Phone,Tablet" {
+	if err != nil || strings.Join(models, ",") != "Phone,Tablet,Phone (Full HD),Foldable (open)" { // smallest screen first
 		t.Fatalf("models %v, %v", models, err)
 	}
 	if _, err := a.Create(ctx, "no", Target{Device: "unknown"}); err == nil {

@@ -1,0 +1,122 @@
+package backend
+
+import (
+	"fmt"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+)
+
+// androidScreen is a model's screen size. Zero means the image chooses (Cuttlefish without --display0).
+type androidScreen struct{ width, height, dpi int }
+
+func (s androidScreen) area() int { return s.width * s.height }
+
+func (s androidScreen) String() string {
+	if s.width == 0 {
+		return "the image's own screen size · fastest"
+	}
+	return fmt.Sprintf("%d × %d · %d dpi", s.width, s.height, s.dpi)
+}
+
+// parseCuttlefishDisplay reads the width, height and dpi of a --display0 value ("width=1080,height=2400,dpi=420").
+func parseCuttlefishDisplay(display string) androidScreen {
+	var s androidScreen
+	for _, part := range strings.Split(display, ",") {
+		key, value, _ := strings.Cut(strings.TrimSpace(part), "=")
+		n, err := strconv.Atoi(value)
+		if err != nil {
+			continue
+		}
+		switch key {
+		case "width":
+			s.width = n
+		case "height":
+			s.height = n
+		case "dpi":
+			s.dpi = n
+		}
+	}
+	if s.width <= 0 || s.height <= 0 {
+		return androidScreen{}
+	}
+	return s
+}
+
+func (a *Android) screen(model string) androidScreen {
+	if a.cfg.IsEmulator() {
+		p := a.cfg.Emulator.Profiles[model]
+		return androidScreen{p.Width, p.Height, p.Density}
+	}
+	return parseCuttlefishDisplay(a.cfg.Models[model])
+}
+
+// sortedModels lists the models smallest screen first (the image's own size before any), then by name, so the
+// fastest choice leads the list.
+func (a *Android) sortedModels() []string {
+	names := make([]string, 0, len(a.cfg.Models))
+	for name := range a.cfg.Models {
+		names = append(names, name)
+	}
+	sort.Slice(names, func(i, j int) bool {
+		x, y := a.screen(names[i]).area(), a.screen(names[j]).area()
+		if x != y {
+			return x < y
+		}
+		return names[i] < names[j]
+	})
+	return names
+}
+
+// ModelNotes gives each model's screen size, shown beside its name when a device is opened.
+func (a *Android) ModelNotes() map[string]string {
+	notes := make(map[string]string, len(a.cfg.Models))
+	for name := range a.cfg.Models {
+		notes[name] = a.screen(name).String()
+	}
+	return notes
+}
+
+var androidAPILevel = regexp.MustCompile(`^android-(\d+)`)
+
+// androidReleases maps API levels to the Android release they shipped in.
+var androidReleases = map[int]string{28: "9", 29: "10", 30: "11", 31: "12", 32: "12L", 33: "13", 34: "14", 35: "15", 36: "16", 37: "17"}
+
+// emulatorImageLabel names an SDK system image the way people say it:
+// "system-images;android-36;google_apis_playstore;x86_64" becomes "Android 16 (API 36) · Google Play".
+func emulatorImageLabel(spec string) string {
+	parts := strings.Split(spec, ";")
+	if len(parts) != 4 {
+		return ""
+	}
+	m := androidAPILevel.FindStringSubmatch(parts[1])
+	if m == nil {
+		return ""
+	}
+	level, _ := strconv.Atoi(m[1])
+	label := "Android API " + m[1]
+	if release, ok := androidReleases[level]; ok {
+		label = fmt.Sprintf("Android %s (API %d)", release, level)
+	}
+	switch parts[2] {
+	case "google_apis_playstore":
+		return label + " · Google Play"
+	case "google_apis":
+		return label + " · Google APIs"
+	case "default":
+		return label + " · AOSP"
+	}
+	return label + " · " + parts[2]
+}
+
+// cuttlefishImageLabel reads the line the image probe adds after the image's path ("Android 17 · security patch
+// 2026-12-05"); it is empty when the image carries no misc_info.txt.
+func cuttlefishImageLabel(detail string) string {
+	for _, line := range strings.Split(detail, "\n")[1:] {
+		if line = strings.TrimSpace(line); strings.HasPrefix(line, "Android ") {
+			return line
+		}
+	}
+	return ""
+}

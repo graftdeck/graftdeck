@@ -346,7 +346,8 @@ because the app on that session's device has the same fingerprint.
    Device means agreeing to the [Google Terms of Service](https://policies.google.com/terms)). If you enabled Android
    manually, use **Platforms › Android · Cuttlefish › Fetch or update**, or `graftdeck android-image fetch` (about 3 GB; the
    build is `backend.android.build`, an AOSP phone by default).
-4. **Run an app:** **New simulator**, engine `android`, model Phone or Tablet, upload an `.apk`.
+4. **Run an app:** **New device**, platform Android, pick a model (a screen size: Phone, Tablet, Phone (Full HD),
+   Foldable (open)), upload an `.apk`. Every Android device runs the one fetched image; New device shows its release.
 
 **Engines › android** checks each part and names the fix: `cvd`, `adb`, `/dev/kvm` access, the image. The live screen
 is the device's own H.264 stream decoded by the browser (WebCodecs: current Chrome, Edge, Firefox and Safari), with
@@ -410,6 +411,8 @@ merge these fields into `backend.android` in your configuration.
     "console_port_base": 5554,
     "profiles": {
       "Phone": {"device_name": "pixel_7", "width": 1080, "height": 2400, "density": 420},
+      "Phone (Full HD)": {"device_name": "pixel_7", "width": 1080, "height": 2400, "density": 420},
+      "Foldable (open)": {"device_name": "pixel_fold", "width": 2208, "height": 1840, "density": 420},
       "Tablet": {"device_name": "pixel_tablet", "width": 1600, "height": 1000, "density": 240}
     }
   }

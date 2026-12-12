@@ -20,7 +20,10 @@ function engineList() {
     <div id="enHost"></div><div id="enL">${skel(2)}</div></div>`;
   if ($("#enAdd")) $("#enAdd").onclick = () => engineSettingsDialog(addEngineDialog);
   every(3 * R(), async () => {
-    const [bs, devs] = await Promise.all([api("/api/backends"), api("/api/devices").catch(() => [])]);
+    const [bs, devs, settings] = await Promise.all([api("/api/backends"), api("/api/devices").catch(() => []), api(ENGINE_SETTINGS).catch(() => null)]);
+    const saved = settings ? settings.kinds.filter(k => k.enabled) : null;
+    const pending = (saved || []).filter(k => !bs.some(b => b.name === k.backend));
+    const leaving = name => saved && !saved.some(k => k.backend === name);
     const h = S.info?.host;
     $("#enHost").innerHTML = h ? `<div class="card" style="margin-bottom:16px"><div class="cbody" style="display:grid;gap:10px 28px;grid-template-columns:repeat(auto-fit,minmax(220px,1fr))">
       ${meterHTML("CPU", h.cpu_pct, h.cpu_pct.toFixed(0) + "%")}${meterHTML("Memory", h.mem_total_mb ? 100 * h.mem_used_mb / h.mem_total_mb : 0, mb(h.mem_used_mb) + " of " + mb(h.mem_total_mb))}
@@ -32,11 +35,24 @@ function engineList() {
       return `<a class="card simcard" href="#/engines/${esc(encodeURIComponent(b.name))}"><div class="top"><span class="ico">${ic("server")}</span><div style="min-width:0"><b>${esc(b.label || b.name)}</b><span class="s">${b.default ? "Installation default" : "Available for new devices"}</span></div><span class="sp"></span>${engChip(b)}</div>
         ${(b.health || {}).error ? `<div class="bad-text small" style="overflow-wrap:anywhere">${esc(b.health.error.slice(0, 260))}</div>` : facts ? `<dl class="kv small" style="grid-template-columns:130px minmax(0,1fr);gap:4px 12px">${facts}</dl>` : ""}
         ${pool ? `<div class="small muted" style="overflow-wrap:anywhere">Ready devices · ${pool}</div>` : ""}
-        <div class="foot">${on} running · ${d.length} device${d.length === 1 ? "" : "s"}</div></a>`; }).join("")}</div>` : `<div class="list">${empty("No engine is set up", "Choose Add engine to get started.")}</div>`;
+        ${leaving(b.name) ? `<div class="small warn-text">Removed: it stops after Graftdeck restarts.</div>` : ""}
+        <div class="foot">${on} running · ${d.length} device${d.length === 1 ? "" : "s"}</div></a>`; }).join("")}${pending.map(k => `<div class="card simcard"><div class="top"><span class="ico">${ic("server")}</span><div style="min-width:0"><b>${esc(k.label)}</b><span class="s">Saved · starts after Graftdeck restarts</span></div><span class="sp"></span>${tag("waiting", "warn")}</div>
+        <div class="small muted">${esc(ENGINE_GUIDE[k.id]?.text || "")}</div>
+        <div class="foot"><span class="sp"></span><button type="button" class="btn sm" data-rm="${esc(k.backend)}" data-label="${esc(k.label)}">Remove</button></div></div>`).join("")}</div>` : `<div class="list">${empty("No engine is set up", "Choose Add engine to get started.")}</div>`;
+    $$("[data-rm]", $("#enL")).forEach(b => b.onclick = () => removeEngine(b.dataset.rm, b.dataset.label));
   });
 }
 
 const ENGINE_SETTINGS = "/api/engine-settings";
+
+// removeEngine takes an engine out of the settings; it stops at the next restart. Nothing on its machine is deleted.
+async function removeEngine(name, label) {
+  if (!await ask(`Remove ${label}?`, "Graftdeck stops using this engine after a restart. Close its devices and turn off its ready devices first. Nothing on the engine’s machine is deleted, and you can add it again later.", "Remove")) return;
+  try {
+    const r = await api(ENGINE_SETTINGS + "/remove", {method: "POST", body: {backend: name}});
+    savedEngineSettings(openDialog({title: "Engine removed", body: ""}), r);
+  } catch (e) { toast(e.message, "bad"); }
+}
 
 async function engineSettingsDialog(open) {
   try { open(await api(ENGINE_SETTINGS)); } catch (e) { toast(e.message, "bad"); }
@@ -84,26 +100,75 @@ function savedEngineSettings(d, r) {
   };
 }
 
+// What each engine is for and what it needs, in the words of someone choosing one.
+const ENGINE_GUIDE = {
+  x86sim: {best: true, text: "iPhone and iPad simulators on this x86-64 machine. You bring your own Xcode archive (.xip); everything else downloads itself.",
+    next: ["Check host shows what this machine still needs.", "After the restart, finish Setup under Platforms › iOS (Xcode and an iOS version)."]},
+  cuttlefish: {best: true, text: "Android virtual devices from Google’s AOSP images. The image (about 3 GB) downloads itself. Needs KVM.",
+    next: ["Check host shows what this machine still needs (KVM, Cuttlefish).", "After the restart, fetch the Android image under Platforms › Android."]},
+  emulator: {text: "Google’s Android Emulator, as in Android Studio, with Google Play images. You install the Android SDK and accept its licence yourself. Not yet tried with a real SDK.",
+    next: ["Install the SDK packages and accept the licence with the commands Check host shows.", "Enter where the SDK is and which system image to use."]},
+  xnulinux: {experimental: true, text: "Real macOS and Xcode on a separate arm64 Linux machine (Apple Silicon or an ARM server), reached over SSH.",
+    next: ["That machine must already run xnulinux with a macOS disk made on a Mac.", "Enter its SSH details; Graftdeck never stores a password."]},
+};
+
+function engineChoice(data, kind) {
+  const using = data.kinds.find(k => k.enabled && k.backend === kind.backend && k.id !== kind.id);
+  if (kind.enabled) return {state: "In use", tone: "ok"};
+  if (kind.blocked && using) return {state: "Replaces " + using.label, tone: "warn", replaces: using};
+  if (kind.id === "xnulinux" && data.host_arch && data.host_arch !== "arm64") return {state: "Needs another machine", tone: "warn"};
+  return {state: ENGINE_GUIDE[kind.id]?.best ? "Recommended" : ENGINE_GUIDE[kind.id]?.experimental ? "Experimental" : "Available", tone: ""};
+}
+
+// engineAbout says, for the chosen engine, what happens and what has to be true first.
+function engineAbout(data, kind) {
+  const choice = engineChoice(data, kind), guide = ENGINE_GUIDE[kind.id] || {next: []};
+  const steps = [...guide.next], pool = choice.replaces && data.pools?.find(p => p.backend === kind.backend);
+  let warn = "";
+  if (kind.id === "xnulinux" && data.host_arch && data.host_arch !== "arm64") {
+    warn = `This machine is ${esc(data.host_arch === "amd64" ? "x86-64" : data.host_arch)}, so xnulinux cannot run here. Add it only if you have a separate arm64 Linux machine that already runs xnulinux.`;
+  }
+  if (choice.replaces) {
+    const open = data.open_devices?.[kind.backend] || 0;
+    warn = `This installation runs one Android engine. Switching replaces ${esc(choice.replaces.label)}: its devices go away and every new Android device uses ${esc(kind.label)}.`;
+    steps.unshift(...[
+      pool?.size ? `Turn off ready devices for ${choice.replaces.label} (Pool size 0) and restart Graftdeck.` : "",
+      open ? `Close the ${open} open Android device${open === 1 ? "" : "s"}.` : ""].filter(Boolean));
+    steps.push("Set ready devices again after the switch, under Engines › Android › Pool size.");
+  }
+  steps.push("Save, then restart Graftdeck to start the engine.");
+  return `${warn ? `<div class="banner warn">${ic("warn")}<span>${warn}</span></div>` : ""}
+    <ol class="small muted" style="margin:0 0 14px;padding-left:20px;display:grid;gap:4px">${steps.map(s => `<li>${esc(s)}</li>`).join("")}</ol>
+    ${pool?.size ? `<button type="button" class="btn sm" id="engPoolOff" style="margin-bottom:14px">Turn off ${esc(choice.replaces.label)} ready devices</button>` : ""}`;
+}
+
 function addEngineDialog(data) {
-  const available = data.kinds.filter(k => !k.enabled && !k.blocked);
-  const note = data.kinds.some(k => k.blocked) ? '<p class="muted small">This installation has one Android engine slot. It is already in use.</p>' : "";
-  if (!available.length) return openDialog({title: "Add engine", body: '<p>All available engines are enabled.</p>' + note,
+  const usable = data.kinds.filter(k => !k.enabled);
+  if (!usable.length) return openDialog({title: "Add engine", body: '<p>Every engine is in use. To change one, open it under Engines.</p>',
     footer: '<button type="button" class="btn primary" data-close>Done</button>'});
   let check;
   const request = f => {
     const kind = fval(f, "kind");
     const body = {kind};
+    if (data.kinds.find(k => k.id === kind)?.blocked) body.switch = true;
     for (const [name] of SETUP_FIELDS[kind] || []) {
       const value = fval(f, name);
       if (value !== (data[kind]?.[name] || "")) body[name] = value;
     }
     return body;
   };
+  const card = k => {
+    const c = engineChoice(data, k), g = ENGINE_GUIDE[k.id] || {};
+    return `<label class="choice"><input type="radio" name="kind" value="${esc(k.id)}" ${k.enabled ? "disabled" : ""}>
+      <b>${esc(k.label)} ${tag(c.state, c.tone)}</b><span>${esc(g.text || "")}</span></label>`;
+  };
   const d = formDialog({title: "Add engine", ok: "Save engine", size: "lg",
-    body: field("Engine kind", `<select class="input" name="kind">${data.kinds.map(k => `<option value="${esc(k.id)}" ${k.enabled || k.blocked ? "disabled" : ""}>${esc(k.label)}${k.enabled ? " (enabled)" : k.blocked ? " (Android slot in use)" : ""}</option>`).join("")}</select>`) +
-      note + '<div id="engFields"></div><div class="shead"><h2>Host checks</h2><span class="sp"></span><button type="button" class="btn sm" id="engCheck">Check host</button></div><div id="engChecks" aria-live="polite"></div>',
+    body: `<p class="muted small" style="margin-top:0">An engine is the software that runs devices. Pick what you want to run; Graftdeck checks this machine before anything is saved.</p>
+      <div class="choices col" role="radiogroup" aria-label="Engine" id="engKinds">${data.kinds.map(card).join("")}</div>
+      <div id="engAbout"></div><div id="engFields"></div>
+      <div class="shead"><h2>Host checks</h2><span class="sp"></span><button type="button" class="btn sm" id="engCheck">Check host</button></div><div id="engChecks" aria-live="polite"></div>`,
     submit: async (f, d) => { savedEngineSettings(d, await api(ENGINE_SETTINGS, {method: "POST", body: request(f)})); return false; }});
-  const f = $("form", d.el), fields = $("#engFields", f), out = $("#engChecks", f), button = $("#engCheck", f);
+  const f = $("form", d.el), fields = $("#engFields", f), out = $("#engChecks", f), button = $("#engCheck", f), about = $("#engAbout", f);
   const reset = () => { check?.abort(); out.textContent = ""; button.disabled = false; };
   const probe = async () => {
     reset();
@@ -116,12 +181,21 @@ function addEngineDialog(data) {
     } catch (e) { if (!controller.signal.aborted) out.textContent = e.message; }
     finally { if (check === controller) button.disabled = false; }
   };
-  const fill = () => { fields.innerHTML = engineSetupFields(data, fval(f, "kind")); probe(); };
+  const fill = () => {
+    const kind = data.kinds.find(k => k.id === fval(f, "kind")) || usable[0];
+    about.innerHTML = engineAbout(data, kind);
+    const ok = $("[data-ok]", d.el);
+    if (ok) ok.textContent = kind.blocked ? "Switch to " + kind.label.replace(/^Android · /, "") : "Save engine";
+    const off = $("#engPoolOff", about);
+    if (off) off.onclick = () => { d.close(); engineSettingsDialog(fresh => poolSizeDialog(fresh, kind.backend)); };
+    fields.innerHTML = engineSetupFields(data, kind.id);
+    probe();
+  };
   const close = d.close;
   d.close = () => { check?.abort(); close(); };
   onLeave(() => check?.abort());
-  f.elements.kind.value = available[0].id;
-  f.elements.kind.onchange = fill;
+  f.elements.kind.value = (usable.find(k => !k.blocked && engineChoice(data, k).tone !== "warn") || usable[0]).id;
+  $("#engKinds", f).onchange = fill;
   fields.oninput = reset;
   button.onclick = probe;
   fill();
@@ -176,11 +250,13 @@ async function engineOne(name, tab0) {
   const TABS = [["", "Overview"], ["devices", "Devices"], ...(ENGINE_TABS[name] || []).filter(t => !t[2] || t[2](b)).map(t => [t[0], t[1]])];
   const tab = TABS.some(t => t[0] === tab0) ? tab0 : "";
   const actions = (["x86sim", "android"].includes(name) && can("instance") ? `<button class="btn" id="enPool">Pool size</button>` : "") +
+    (can("instance") ? `<button class="btn" id="enRemove">${ic("trash")}<span class="lbl">Remove</span></button>` : "") +
     (b.device_ui ? `<button class="btn" id="enCon">${ic("ext")}<span class="lbl">Its own console</span></button>` : "");
   $("#page").innerHTML = `<div class="page">${phead(b.label || name, {back: ["#/engines", "Engines"], sub: engChip(b), actions})}
     ${tabsHTML("#/engines/" + encodeURIComponent(name), TABS, tab || "")}<div id="enImageJobs"></div><div id="enBody">${skel(3)}</div></div>`;
   if ($("#enPool")) $("#enPool").onclick = () => engineSettingsDialog(data => poolSizeDialog(data, name));
   if ($("#enCon")) $("#enCon").onclick = () => engineConsole(name);
+  if ($("#enRemove")) $("#enRemove").onclick = () => removeEngine(name, b.label || name);
   const el = $("#enBody");
   if (tab === "devices") return engDevices(name, b, el);
   const extra = (ENGINE_TABS[name] || []).find(t => t[0] === tab);

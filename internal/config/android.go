@@ -72,7 +72,9 @@ func defaultAndroid() Android {
 		Workspace: "~/.local/state/graftdeck/android", MaxInstances: 2, InstanceBase: 1,
 		BootTimeout: "10m", FetchTimeout: "2h", CPUs: 2, MemoryMB: 4096,
 		ADBHost: "localhost", ADBPortBase: DefaultAndroidADBPort, MaxFrameBytes: 16 << 20, LiveStreamsPerDevice: 3, LiveBitRate: 4000000, CrosvmSandbox: "auto", SystemdScope: "auto", KeepAwake: true,
-		Models: map[string]string{"Phone": "", "Tablet": "width=1600,height=1000,dpi=240"}, DefaultModel: "Phone",
+		// Screen sizes on the one Android image: bigger screens draw more pixels and run slower without a GPU.
+		Models: map[string]string{"Phone": "", "Phone (Full HD)": "width=1080,height=2400,dpi=420",
+			"Foldable (open)": "width=2208,height=1840,dpi=420", "Tablet": "width=1600,height=1000,dpi=240"}, DefaultModel: "Phone",
 		Pool:        AndroidPool{ReserveMB: 3072, CheckEvery: "30s", MeminfoPath: "/proc/meminfo"},
 		SnapshotDir: "/data/local/tmp", SnapshotBytes: 4 << 20, SnapshotRefs: 2048, SnapshotWait: "20s",
 	}

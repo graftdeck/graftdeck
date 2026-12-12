@@ -693,3 +693,47 @@ func TestEngineWithoutTheFeaturesAnswersUnsupported(t *testing.T) {
 		t.Fatalf("devices: %+v", m["devices"])
 	}
 }
+
+type labeledAndroidEngine struct{ *fake }
+
+func (labeledAndroidEngine) Toolchain(context.Context) (backend.ToolchainInfo, error) {
+	return backend.ToolchainInfo{Runtimes: []backend.Runtime{{Name: "Android", Build: "aosp-android-latest-release/aosp_cf_x86_64_only_phone-userdebug",
+		Label: "Android 17 · security patch 2026-12-05"}}}, nil
+}
+func (labeledAndroidEngine) ModelNotes() map[string]string {
+	return map[string]string{"Phone": "the image's own screen size · fastest"}
+}
+
+// New device names the Android release people know, not the image's build path, and says each model's screen size.
+func TestOptionsNameTheAndroidReleaseAndModelSizes(t *testing.T) {
+	f := fixture(t)
+	f.Manager.Backends["droid-options"] = labeledAndroidEngine{&fake{}}
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		var response struct {
+			Backends []struct {
+				Name            string
+				RuntimeNote     string            `json:"runtime_note"`
+				RuntimeChecking bool              `json:"runtime_checking"`
+				ModelNotes      map[string]string `json:"model_notes"`
+			}
+		}
+		w := f.call("GET", "/api/options", f.cookie, "")
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &response) != nil {
+			t.Fatalf("options: %d %s", w.Code, w.Body)
+		}
+		for _, b := range response.Backends {
+			if b.Name != "droid-options" || b.RuntimeChecking {
+				continue
+			}
+			if b.RuntimeNote != "Android 17 · security patch 2026-12-05" || b.ModelNotes["Phone"] != "the image's own screen size · fastest" {
+				t.Fatalf("android options: %+v", b)
+			}
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("runtime check did not finish: %s", w.Body)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}

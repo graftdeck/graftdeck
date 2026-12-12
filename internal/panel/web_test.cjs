@@ -445,20 +445,20 @@ test("Devices shows pool counts and opens the selected engine through the normal
 });
 
 test("Add engine checks the draft, saves only its fields, and offers the operator restart command", async () => {
-  const fields = {}, out = {}, check = {}, form = {elements: {kind: {}}};
-  const nodes = {form, "#engFields": fields, "#engChecks": out, "#engCheck": check};
-  const data = {kinds: [
-    {id: "x86sim", label: "iOS · x86sim", enabled: true},
-    {id: "emulator", label: "Android · Emulator"},
-    {id: "xnulinux", label: "macOS · xnulinux"},
-    {id: "cuttlefish", label: "Android · Cuttlefish", blocked: true},
+  const fields = {}, out = {}, check = {}, about = {}, kinds = {}, ok = {}, form = {elements: {kind: {}}};
+  const nodes = {form, "#engFields": fields, "#engChecks": out, "#engCheck": check, "#engAbout": about, "#engKinds": kinds, "[data-ok]": ok};
+  const data = {host_arch: "amd64", kinds: [
+    {id: "x86sim", backend: "x86sim", label: "iOS · x86sim", enabled: true},
+    {id: "cuttlefish", backend: "android", label: "Android · Cuttlefish"},
+    {id: "emulator", backend: "android", label: "Android · Emulator"},
+    {id: "xnulinux", backend: "xnulinux", label: "macOS · xnulinux"},
   ], emulator: {sdk_root: "/sdk", system_image: "default image", sdk_dir: ""}};
   Object.assign(form.elements, Object.fromEntries(Object.entries(data.emulator).map(([k, value]) => [k, {value}])));
   const calls = [];
   let dialog, result;
   const d = {el: {}, result: html => { result = html; }};
   const run = panel({data, AbortController, $: sel => nodes[sel], onLeave() {}, fval: (f, key) => f.elements[key]?.value || "",
-    field: (label, input) => label + input, copyable: s => "<pre>" + s.replaceAll("<", "&lt;") + "</pre>",
+    field: (label, input) => label + input, copyable: s => "<pre>" + s.replaceAll("<", "&lt;") + "</pre>", tag: (t, c) => `[${t}${c ? ":" + c : ""}]`,
     formDialog: opts => { dialog = opts; return d; },
     api: async (path, opts) => {
       calls.push({path, method: opts.method, body: {...opts.body}});
@@ -467,9 +467,20 @@ test("Add engine checks the draft, saves only its fields, and offers the operato
     },
   });
   run("addEngineDialog(data)");
-  assert.match(dialog.body, /Android · Cuttlefish \(Android slot in use\)/);
-  assert.match(dialog.body, /macOS · xnulinux/);
+  // every engine is a card that says what it is for and whether it fits this machine
+  assert.match(dialog.body, /value="x86sim" disabled>[\s\S]*iOS · x86sim \[In use:ok\]/);
+  assert.match(dialog.body, /Android · Cuttlefish \[Recommended\][\s\S]*downloads itself/);
+  assert.match(dialog.body, /macOS · xnulinux \[Needs another machine:warn\][\s\S]*separate arm64 Linux machine/);
+  // the first engine that fits is chosen; an x86-64 host is told plainly that xnulinux cannot run on it
+  assert.equal(form.elements.kind.value, "cuttlefish");
+  form.elements.kind.value = "xnulinux";
+  kinds.onchange();
+  assert.match(about.innerHTML, /This machine is x86-64, so xnulinux cannot run here/);
+  assert.equal(ok.textContent, "Save engine");
+  form.elements.kind.value = "emulator";
+  kinds.onchange();
   assert.match(fields.innerHTML, /SDK root[\s\S]*System image package/);
+  assert.match(about.innerHTML, /accept the licence/);
   form.elements.sdk_root.value = "/new-sdk";
   fields.oninput();
   await check.onclick();
@@ -477,11 +488,63 @@ test("Add engine checks the draft, saves only its fields, and offers the operato
   assert.equal(await dialog.submit(form, d), false);
   assert.match(result, /systemctl --user restart graftdeck/);
   assert.doesNotMatch(result, /id="engRestart"/);
-  assert.deepEqual(calls, [
+  const posts = calls.filter(c => c.body.kind === "emulator");
+  assert.deepEqual(posts.slice(-3), [
     {path: "/api/engine-settings/check", method: "POST", body: {kind: "emulator"}},
     {path: "/api/engine-settings/check", method: "POST", body: {kind: "emulator", sdk_root: "/new-sdk"}},
     {path: "/api/engine-settings", method: "POST", body: {kind: "emulator", sdk_root: "/new-sdk"}},
   ]);
+});
+
+test("Switching the Android engine says what goes away and what to do first", async () => {
+  const about = {}, ok = {}, form = {elements: {kind: {}}};
+  const nodes = {form, "#engFields": {}, "#engChecks": {}, "#engCheck": {}, "#engAbout": about, "#engKinds": {}, "[data-ok]": ok};
+  const data = {host_arch: "amd64", open_devices: {android: 1}, pools: [{backend: "android", label: "Android · Cuttlefish", size: 1}], kinds: [
+    {id: "cuttlefish", backend: "android", label: "Android · Cuttlefish", enabled: true},
+    {id: "emulator", backend: "android", label: "Android · Emulator", blocked: true},
+  ], emulator: {sdk_root: "", system_image: "img", sdk_dir: ""}};
+  form.elements.system_image = {value: "img"};
+  const calls = [];
+  let dialog;
+  const run = panel({data, AbortController, $: sel => nodes[sel], onLeave() {}, fval: (f, key) => f.elements[key]?.value || "",
+    field: (label, input) => label + input, copyable: s => s, tag: t => `[${t}]`, ic: s => s,
+    formDialog: opts => { dialog = opts; return {el: {}, result() {}}; },
+    api: async (path, opts) => { calls.push({path, body: {...opts.body}}); return {checks: []}; },
+  });
+  run("addEngineDialog(data)");
+  assert.match(dialog.body, /Android · Emulator \[Replaces Android · Cuttlefish\]/);
+  assert.equal(form.elements.kind.value, "emulator");
+  assert.equal(ok.textContent, "Switch to Emulator");
+  assert.match(about.innerHTML, /one Android engine[\s\S]*its devices go away/);
+  assert.match(about.innerHTML, /Turn off ready devices for Android · Cuttlefish \(Pool size 0\) and restart Graftdeck[\s\S]*Close the 1 open Android device\./);
+  assert.match(about.innerHTML, /id="engPoolOff"/);
+  await new Promise(r => setTimeout(r));
+  assert.deepEqual(calls[0], {path: "/api/engine-settings/check", body: {kind: "emulator", switch: true}});
+});
+
+test("Engines lists an engine saved for the next restart and removes it on request", async () => {
+  const list = {innerHTML: ""}, host = {}, removeButton = {dataset: {rm: "xnulinux", label: "macOS · xnulinux"}};
+  const calls = [];
+  let tick, asked;
+  const run = panel({S: {}, R: () => 1000, can: () => true, phead: () => "", skel: () => "", empty: s => s, tag: t => `[${t}]`, chip: s => s, meterHTML: () => "",
+    $: sel => ({"#page": {}, "#enHost": host, "#enL": list})[sel], $$: () => [removeButton], every: (ms, fn) => { tick = fn; },
+    ask: async (title, text) => { asked = title + " " + text; return true; }, toast() {},
+    openDialog: () => ({el: {}, result(html) { this.html = html; }}),
+    api: async (path, opts) => {
+      calls.push({path, method: opts?.method, body: opts?.body && {...opts.body}});
+      if (path === "/api/backends") return [{name: "x86sim", label: "iOS · x86sim", health: {checked: "2026-12-12T00:00:00Z"}}];
+      if (path === "/api/devices") return [];
+      if (path === "/api/engine-settings") return {kinds: [{id: "x86sim", backend: "x86sim", label: "iOS · x86sim", enabled: true}, {id: "xnulinux", backend: "xnulinux", label: "macOS · xnulinux", enabled: true}]};
+      return {can_restart: false, restart_command: "restart"};
+    },
+  });
+  run("engineList()");
+  await tick();
+  assert.match(list.innerHTML, /macOS · xnulinux[\s\S]*starts after Graftdeck restarts[\s\S]*data-rm="xnulinux"/);
+  await removeButton.onclick();
+  await new Promise(r => setTimeout(r));
+  assert.match(asked, /Remove macOS · xnulinux\?[\s\S]*Nothing on the engine’s machine is deleted/);
+  assert.deepEqual(calls.at(-1), {path: "/api/engine-settings/remove", method: "POST", body: {backend: "xnulinux"}});
 });
 
 test("Pool size estimates memory from both pools and saves the selected engine", async () => {

@@ -167,7 +167,10 @@ func (s *Server) options(w http.ResponseWriter, r *http.Request) {
 			for _, rt := range v.Runtimes {
 				if (strings.HasPrefix(rt.Name, "iOS ") || rt.Name == "Android") && rt.Note != "not available" {
 					label := rt.Name
-					if rt.Name == "Android" && rt.Build != "" {
+					switch {
+					case rt.Name == "Android" && rt.Label != "":
+						label = rt.Label // "Android 17 · security patch 2026-12-05"
+					case rt.Name == "Android" && rt.Build != "":
 						label = rt.Build
 					}
 					installed = append(installed, label)
@@ -190,6 +193,9 @@ func (s *Server) options(w http.ResponseWriter, r *http.Request) {
 				e["models"] = v.Val
 			}
 			e["models_error"], e["models_checking"] = v.Err, v.Checking
+		}
+		if n, ok := b.(backend.ModelNoter); ok {
+			e["model_notes"] = n.ModelNotes()
 		}
 		bs = append(bs, e)
 	}

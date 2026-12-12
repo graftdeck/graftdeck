@@ -266,6 +266,7 @@ func (s *Server) Handler() http.Handler {
 	h("GET /api/engine-settings", identity.PermInstance, s.engineSettings)
 	h("POST /api/engine-settings/check", identity.PermInstance, s.checkEngineSettings)
 	h("POST /api/engine-settings", identity.PermInstance, s.addEngine)
+	h("POST /api/engine-settings/remove", identity.PermInstance, s.removeEngine)
 	h("PUT /api/engine-settings/pools", identity.PermInstance, s.setPoolSize)
 	h("PUT /api/engine-settings/defaults", identity.PermInstance, s.setDeviceDefaults)
 	h("POST /api/engines/{name}/image/fetch", identity.PermInstance, s.fetchImage)

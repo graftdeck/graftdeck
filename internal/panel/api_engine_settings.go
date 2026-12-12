@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -18,6 +19,7 @@ import (
 
 	"graftdeck/internal/backend"
 	"graftdeck/internal/config"
+	"graftdeck/internal/store"
 )
 
 type engineKind struct {
@@ -85,8 +87,15 @@ func (s *Server) engineSettings(w http.ResponseWriter, r *http.Request) {
 	if s.Host != nil {
 		memory = s.Host.Read().MemTotalMB
 	}
+	open := map[string]int{}
+	if live, err := s.Manager.Store.List(true); err == nil {
+		for _, x := range live {
+			open[x.Backend]++
+		}
+	}
 	writeJSON(w, map[string]any{
 		"kinds": kinds, "pools": pools, "pool_memory": c.Panel.PoolMemory, "host_memory_mib": memory,
+		"host_arch": runtime.GOARCH, "open_devices": open,
 		"cuttlefish":     map[string]string{"build": android.Build, "image_dir": android.ImageDir, "sdk_dir": android.SDKDir},
 		"emulator":       map[string]string{"sdk_root": android.Emulator.SDKRoot, "system_image": android.Emulator.SystemImage, "sdk_dir": android.SDKDir},
 		"xnulinux":       map[string]string{"host": x.Host, "user": x.User, "key_file": x.KeyFile, "jump": x.Jump, "linux_host": x.LinuxHost},
@@ -104,6 +113,7 @@ type poolSetting struct {
 
 type addEngineRequest struct {
 	Kind        string  `json:"kind"`
+	Switch      bool    `json:"switch"` // replace the other Android engine in the one Android slot
 	Build       *string `json:"build"`
 	ImageDir    *string `json:"image_dir"`
 	SDKDir      *string `json:"sdk_dir"`
@@ -169,14 +179,21 @@ func (req addEngineRequest) apply(file []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if slices.Contains(current.Backend.Enabled, kind.Backend) {
-		if kind.Backend == "android" && kindForBackend("android", current).ID != kind.ID {
-			return nil, errors.New("this installation has one Android engine slot, and it is in use")
+	var changes []setting
+	switch {
+	case !slices.Contains(current.Backend.Enabled, kind.Backend):
+		// Without a file list, Parse supplies backend.kind. editSettings rejects environment-managed lists.
+		changes = append(changes, setting{"backend.enabled", append(current.Backend.Enabled, kind.Backend)})
+	case kind.Backend == "android" && kindForBackend("android", current).ID != kind.ID:
+		if !req.Switch {
+			return nil, errors.New("this installation has one Android engine slot, and it is in use: switch the Android engine instead")
 		}
+	default:
 		return nil, errors.New("this engine is already enabled")
 	}
-	// Without a file list, Parse supplies backend.kind. editSettings rejects environment-managed lists.
-	changes := []setting{{"backend.enabled", append(current.Backend.Enabled, kind.Backend)}}
+	if req.Switch && kind.Backend != "android" {
+		return nil, errors.New("only the Android engine can be switched")
+	}
 	for _, field := range []struct {
 		kind, key string
 		value     *string
@@ -358,9 +375,121 @@ func (s *Server) saveEngineSettings(w http.ResponseWriter, r *http.Request, acti
 
 func (s *Server) addEngine(w http.ResponseWriter, r *http.Request) {
 	var req addEngineRequest
-	if decodeSettings(w, r, &req) {
-		s.saveEngineSettings(w, r, "config.engine.add", req.Kind, nil, req.apply)
+	if !decodeSettings(w, r, &req) {
+		return
 	}
+	action := "config.engine.add"
+	if req.Switch {
+		action = "config.engine.switch"
+		file, err := config.ReadFile(s.ConfigFile)
+		if err == nil {
+			_, err = req.apply(file) // a request that cannot apply says why before anything is checked
+		}
+		if err == nil {
+			err = s.engineIdle(r.Context(), "android", "switching")
+		}
+		if err != nil {
+			badRequest(w, err.Error())
+			return
+		}
+	}
+	s.saveEngineSettings(w, r, action, req.Kind, nil, req.apply)
+}
+
+// engineIdle refuses to change an engine that still has devices: after the restart nothing would own them. The pool
+// size is read from the file, so turning ready devices off and restarting comes first.
+func (s *Server) engineIdle(ctx context.Context, name, doing string) error {
+	file, err := config.ReadFile(s.ConfigFile)
+	if err != nil {
+		return err
+	}
+	c, err := config.Parse(file)
+	if err != nil {
+		return err
+	}
+	label := kindForBackend(name, c).Label
+	if live, err := s.Manager.Store.List(true); err != nil {
+		return err
+	} else if n := len(slices.DeleteFunc(live, func(x *store.Session) bool { return x.Backend != name })); n > 0 {
+		return fmt.Errorf("close the %d open %s device(s) before %s this engine", n, label, doing)
+	}
+	size := 0
+	switch name {
+	case "android":
+		size = c.Backend.Android.Pool.Size
+	case "x86sim":
+		p, _ := c.ResolvedX86SimPool()
+		size = p.Size
+	}
+	if size > 0 {
+		return fmt.Errorf("turn off ready devices for %s first: set Pool size to 0, restart Graftdeck, then come back", label)
+	}
+	if name != "android" {
+		return nil
+	}
+	b, err := s.Manager.Backend(name)
+	lister, ok := b.(backend.DeviceLister)
+	if err != nil || !ok {
+		return nil // not running in this process: nothing of it is left to stop
+	}
+	ctx, cancel := context.WithTimeout(ctx, config.Dur(c.Panel.EngineTimeout))
+	defer cancel()
+	devices, err := lister.Devices(ctx)
+	if err != nil {
+		return fmt.Errorf("could not list %s devices: %w", label, err)
+	}
+	if len(devices) > 0 {
+		return fmt.Errorf("%d %s device(s) still run. A ready device stops a minute or so after a restart with Pool size 0; try again then", len(devices), label)
+	}
+	return nil
+}
+
+func (s *Server) removeEngine(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Backend string `json:"backend"`
+	}
+	if !decodeSettings(w, r, &req) {
+		return
+	}
+	file, err := config.ReadFile(s.ConfigFile)
+	if err == nil {
+		_, err = removeEngineSettings(file, req.Backend)
+	}
+	if err == nil {
+		err = s.engineIdle(r.Context(), req.Backend, "removing")
+	}
+	if err != nil {
+		badRequest(w, err.Error())
+		return
+	}
+	s.saveEngineSettings(w, r, "config.engine.remove", req.Backend, nil, func(file []byte) ([]byte, error) { return removeEngineSettings(file, req.Backend) })
+}
+
+// removeEngineSettings takes an engine out of backend.enabled and moves the defaults that named it to what is left.
+func removeEngineSettings(file []byte, name string) ([]byte, error) {
+	c, err := config.Parse(file)
+	if err != nil {
+		return nil, err
+	}
+	if !slices.Contains(c.Backend.Enabled, name) {
+		return nil, errors.New("this engine is not enabled")
+	}
+	left := slices.DeleteFunc(slices.Clone(c.Backend.Enabled), func(b string) bool { return b == name })
+	if len(left) == 0 {
+		return nil, errors.New("keep at least one engine: add another engine before removing this one")
+	}
+	changes := []setting{{"backend.enabled", left}}
+	if c.Backend.Kind == name {
+		changes = append(changes, setting{"backend.kind", left[0]})
+	}
+	if c.Session.DefaultIOSEngine == name {
+		changes = append(changes, setting{"session.default_ios_engine", ""})
+	}
+	ios := slices.ContainsFunc(left, func(b string) bool { return b != "android" })
+	if p := c.Session.DefaultPlatform; (p == "android" && name == "android") || (p == "ios" && !ios) {
+		changes = append(changes, setting{"session.default_platform", ""})
+	}
+	return editSettings(file, changes...)
 }
 
 func (s *Server) setPoolSize(w http.ResponseWriter, r *http.Request) {

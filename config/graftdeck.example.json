@@ -97,6 +97,8 @@
         "system_image": "system-images;android-36;google_apis_playstore;x86_64",
         "profiles": {
           "Phone": {"device_name": "pixel_7", "width": 1080, "height": 2400, "density": 420},
+          "Phone (Full HD)": {"device_name": "pixel_7", "width": 1080, "height": 2400, "density": 420},
+          "Foldable (open)": {"device_name": "pixel_fold", "width": 2208, "height": 1840, "density": 420},
           "Tablet": {"device_name": "pixel_tablet", "width": 1600, "height": 1000, "density": 240}
         },
         "gpu": "lavapipe",
@@ -153,7 +155,8 @@
       "crosvm_sandbox": "auto",
       "systemd_scope": "auto",
       "keep_awake": true,
-      "models": {"Phone": "", "Tablet": "width=1600,height=1000,dpi=240"},
+      "models": {"Phone": "", "Phone (Full HD)": "width=1080,height=2400,dpi=420",
+        "Foldable (open)": "width=2208,height=1840,dpi=420", "Tablet": "width=1600,height=1000,dpi=240"},
       "default_model": "Phone",
       "pool": {
         "size": 0,
