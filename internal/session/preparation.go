@@ -79,7 +79,7 @@ func (m *Manager) EnginePreparing(ctx context.Context, name string) *Preparing {
 	}
 	active := p.State == "running" || p.State == "paused"
 	progress := p.ChunksTotal > 0 && p.ChunksDone >= 0 && p.ChunksDone <= p.ChunksTotal
-	incomplete := p.Total > 0 && p.UpToDate >= 0 && p.UpToDate < p.Total && (p.Stale > 0 || p.Missing > 0)
+	incomplete := p.Total > 0 && p.UpToDate >= 0 && p.UpToDate < p.Total && (p.Stale > aotStaleTolerated(p.Total) || p.Missing > 0)
 	// The idle hub can retain the final progress of a completed run alongside stale inventory counts.
 	if !active && (p.State != "idle" || !incomplete || progress && p.ChunksDone == p.ChunksTotal) {
 		return nil
@@ -100,3 +100,8 @@ func (m *Manager) SessionPreparing(ctx context.Context, x *store.Session) *Prepa
 	}
 	return m.EnginePreparing(ctx, x.Backend)
 }
+
+// aotStaleTolerated is how many stale chunks still count as a prepared image. x86sim refreshes a few chunks by itself
+// after every simulator stops (its hot set is retrained), so an idle engine kept 1-6 of 1421 chunks stale for minutes
+// (Windows 11 test PC, 12 Dec 2026) and "preparing" never ended. Missing chunks always count.
+func aotStaleTolerated(total int) int { return max(15, total/100) }

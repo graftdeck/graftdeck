@@ -1122,3 +1122,27 @@ func TestAndroidHelperPinsTheRepositoryKey(t *testing.T) {
 		}
 	}
 }
+
+// An idle engine whose pre-translation keeps a few chunks stale is ready: x86sim refreshes them by itself after every
+// simulator stops, and on the Windows 11 test PC (12 Dec 2026) 1-6 of 1421 stayed stale until the wait gave up with
+// "Readiness wait made no progress" although both pools were up.
+func TestInstallerTreatsAFewStaleChunksAsReady(t *testing.T) {
+	dir, cfg := fakeDeviceConfig(t)
+	cfg.Backend.X86Sim.Pool.Size = 1
+	cfg.Backend.Android.Pool.Size = 0
+	cfg.Backend.Android.Scrcpy.Enabled = "off"
+	writeEffectiveConfig(t, cfg)
+	fakeCommand(t, dir, "x86sim", `[ "$*" = 'aot status' ] && echo 'scope hot budget 1616 MB; 1421 chunks: 1415 up to date, 6 stale, 0 missing'`)
+	fakeCommand(t, dir, "curl", `
+[ "$(cat)" = 'Authorization: Bearer local-test-key' ] || exit 2
+case "$*" in
+  *GET*pretranslation) echo '{"state":"idle","actions":["start"]}' ;;
+  *POST*pretranslation/start) echo '{"state":"running"}' ;;
+  *GET*x86sim/overview) echo '{"pool":{"size":1,"ready":1}}' ;;
+  *) exit 3 ;;
+esac`)
+	out := waitForDevices(t, dir, "--ready-timeout-seconds", "5")
+	if !strings.Contains(out, "Ready: 1 iPhone(s)") || strings.Contains(out, "no progress") {
+		t.Fatalf("a few stale chunks kept the install waiting:\n%s", out)
+	}
+}

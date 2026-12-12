@@ -404,7 +404,9 @@ while time.monotonic() < min(deadline, progress):
         complete = False
         if chunks:
             total, current, stale, missing = map(int, chunks.groups())
-            complete = total > 0 and total == current and stale == missing == 0
+            # x86sim refreshes a few chunks by itself after every simulator stops: up to 1% (at least 15) stale chunks
+            # count as prepared, missing ones never (an idle engine kept 1-6 of 1421 stale; a Windows 11 PC, 12 Dec 2026)
+            complete = total > 0 and missing == 0 and current + stale == total and stale <= max(15, total // 100)
         if not complete:
             state = panel(aot_route)
             hub_total = state.get('total')
