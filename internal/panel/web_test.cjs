@@ -108,22 +108,24 @@ test("New simulator follows inspected apps while keeping a manual engine choice 
   Object.defineProperty(elements.device, "innerHTML", {set(html) {
     this.value = html.match(/<option selected>([^<]+)/)?.[1] || html.match(/<option[^>]*>([^<]+)/)?.[1] || "";
   }});
-  const form = {elements}, radio = {}, hint = {}, banner = {}, warning = {}, runtime = {};
-  const nodes = {form, "#nsRuntime": runtime, "#nsReady": hint, "#nsDev": banner, "#nsDev span": warning};
+  const form = {elements, isConnected: true}, radio = {}, hint = {}, banner = {}, warning = {}, runtime = {}, preparing = {};
+  const nodes = {form, "#nsRuntime": runtime, "#nsReady": hint, "#nsDev": banner, "#nsDev span": warning, "#nsPreparing": preparing};
   const options = {
     backends: [
       {name: "x86sim", default: true, default_device: "iPhone 17 Pro", models: ["iPhone 17 Pro", "iPhone 17"],
+        preparing: {state: "running", chunks_done: 330, chunks_total: 597},
         pool: {size: 2, ready: 1, model: "iPhone 17 Pro", runtime: "iOS 27.2"}},
       {name: "android", default_device: "Phone"}, {name: "xnulinux", default_device: "iPhone 17"},
     ],
     projects: ["Weather", "Unknown"], sources: [{id: "server"}, {id: "git"}],
   };
-  let gitProbes = 0, submit, sessionBody;
-  const run = panel({AbortController, go() {}, formDialog: options => { submit = options.submit; return {el: {}, close() {}}; }, $: s => nodes[s],
+  let gitProbes = 0, submit, sessionBody, poll;
+  const run = panel({AbortController, go() {}, R: () => 10, conn: assert.ifError, setTimeout: fn => { poll = fn; },
+    formDialog: options => { submit = options.submit; return {el: {}, close() {}}; }, $: s => nodes[s],
     $$: s => s === "[name=src]" ? [radio] : [], field: (_label, control) => control, choices: () => "", can: () => false,
     fval: (f, name) => f.elements[name]?.value || "",
     api: async (path, request) => {
-      if (path === "/api/options") return options;
+      if (path === "/api/options") return structuredClone(options);
       if (path === "/api/apps") return {apps: [{id: "apk", kind: "app", platform: "android"}]};
       if (path === "/api/sessions") {
         sessionBody = request.body;
@@ -138,7 +140,9 @@ test("New simulator follows inspected apps while keeping a manual engine choice 
   assert.equal(elements.backend.value, "android");
   assert.equal(elements.device.value, "Phone");
   assert.equal(hint.hidden, true);
+  assert.equal(preparing.hidden, true);
   assert.match(form.innerHTML, /name="device" aria-describedby="nsReady"><\/select><div class="hint" id="nsReady"/);
+  assert.match(form.innerHTML, /id="nsPreparing" role="status" hidden/);
 
   elements.src.value = "server";
   elements.project.value = "Weather";
@@ -147,6 +151,8 @@ test("New simulator follows inspected apps while keeping a manual engine choice 
   assert.equal(elements.device.value, "iPhone 17 Pro");
   assert.equal(hint.hidden, false);
   assert.equal(hint.textContent, "A ready device is waiting: it opens in seconds.");
+  assert.equal(preparing.hidden, false);
+  assert.equal(preparing.textContent, "iOS is still being prepared on this engine (330 of 597 parts). Devices are slow until it finishes.");
   elements.device.value = "iPhone 17";
   elements.device.onchange();
   assert.equal(hint.hidden, true);
@@ -157,6 +163,7 @@ test("New simulator follows inspected apps while keeping a manual engine choice 
   assert.equal(elements.backend.value, "x86sim");
   elements.backend.value = "xnulinux";
   elements.backend.onchange();
+  assert.equal(preparing.hidden, true);
   elements.git.value = "https://git.example.test/AnotherPhone.git";
   elements.git_ref.value = "main";
   await elements.git.onchange().pending;
@@ -177,6 +184,13 @@ test("New simulator follows inspected apps while keeping a manual engine choice 
   radio.onchange();
   assert.equal(elements.backend.value, "x86sim");
   assert.equal(hint.hidden, false);
+  options.backends[0].preparing = {state: "running", chunks_done: 0, chunks_total: 0};
+  await poll();
+  assert.equal(preparing.textContent, "iOS is still being prepared on this engine. Devices are slow until it finishes.");
+  delete options.backends[0].preparing;
+  await poll();
+  assert.equal(preparing.hidden, true);
+  assert.equal(preparing.textContent, "");
   elements.file.files = [{name: "Phone.apk"}];
   elements.file.onchange();
   assert.equal(elements.backend.value, "android");

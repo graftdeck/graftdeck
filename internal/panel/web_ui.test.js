@@ -6,6 +6,37 @@ const vm = require("node:vm");
 const script = name => fs.readFileSync(`${__dirname}/web/js/${name}.js`, "utf8");
 const flush = () => new Promise(resolve => setImmediate(resolve));
 
+test("the session page updates and clears preparation progress without reconnecting a viewer's screen", async () => {
+  const response = {session: {state: "ready", backend: "x86sim", device: "iPhone"}, can_drive: false, caps: {live: true}};
+  const nodes = Object.fromEntries(["page", "simHead", "simPreparing", "simStage", "simUnmax", "simPane"].map(id => ["#" + id, {}]));
+  nodes["#page"].addEventListener = () => {};
+  let connected = 0;
+  const ui = {
+    document: {}, S: {timers: []}, page() {}, onLeave() {}, $: sel => nodes[sel], $$: () => [],
+    esc: x => String(x ?? ""), ic: String, chip: String, tag: String, ago: String, dt: () => "", can: () => false,
+    conn: assert.ifError, R: () => 1, setInterval: fn => fn,
+    api: async path => { assert.equal(path, "/api/sessions/one"); return structuredClone(response); },
+  };
+  vm.runInNewContext(script("simulators"), ui);
+  ui.liveScreen = () => { connected++; return () => {}; };
+  await ui.simOne("one", "info");
+  const notice = nodes["#simPreparing"], [refresh] = ui.S.timers;
+  assert.match(nodes["#page"].innerHTML, /id="simPreparing" role="status"[^>]* hidden/);
+  assert.equal(notice.hidden, true);
+  response.preparing = {state: "running", chunks_done: 330, chunks_total: 597};
+  await refresh();
+  assert.equal(notice.hidden, false);
+  assert.equal(notice.textContent, "iOS is still being prepared on this engine (330 of 597 parts). Devices are slow until it finishes.");
+  response.preparing.chunks_done = 405;
+  await refresh();
+  assert.match(notice.textContent, /405 of 597 parts/);
+  delete response.preparing;
+  await refresh();
+  assert.equal(notice.hidden, true);
+  assert.equal(notice.textContent, "");
+  assert.equal(connected, 1);
+});
+
 test("renewals ignore wall time, wait for live video and survive a failed refresh", async () => {
   const calls = [], frames = [], timers = new Map();
   let receive, now = 100, fail = false;

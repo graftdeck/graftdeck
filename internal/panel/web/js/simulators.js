@@ -94,6 +94,18 @@ function readyDeviceHint(engine, model, runtime) {
   return "A ready device is waiting: it opens in seconds.";
 }
 
+function showEnginePreparing(el, preparing) {
+  const {state, chunks_done: done, chunks_total: total} = preparing || {};
+  let text = "";
+  if (["running", "paused", "idle"].includes(state)) {
+    const progress = Number.isSafeInteger(done) && Number.isSafeInteger(total) && done >= 0 && done <= total && total > 0
+      ? ` (${done} of ${total} parts)` : "";
+    text = `iOS is still being prepared on this engine${progress}. Devices are slow until it finishes.`;
+  }
+  if (el.textContent !== text) el.textContent = text;
+  el.hidden = !text;
+}
+
 // newSimulator: pick the app (or none), the device and the image; it opens the simulator's screen at once
 async function newSimulator(preset = {}) {
   let selected;
@@ -142,8 +154,10 @@ async function newSimulator(preset = {}) {
     <div class="banner warn" id="nsDev" hidden>${ic("warn")}<span>${DEVICE_BUILD}</span></div>
     <div class="fields2">${field("Device", `<select class="input" name="device" aria-describedby="nsReady"></select><div class="hint" id="nsReady" aria-live="polite" hidden></div>`)}<div id="nsRuntime"></div></div>
     ${multi ? `<details><summary class="muted small" style="cursor:pointer;margin-bottom:10px">Advanced</summary>${field("Engine", `<select class="input" name="backend">${o.backends.map(b => `<option ${b.default ? "selected" : ""}>${esc(b.name)}</option>`).join("")}</select>`)}</details>` : ""}
+    <p class="muted small" id="nsPreparing" role="status" hidden></p>
     <p class="faint small">A simulator that was off takes a few minutes to start. You can follow it on the next screen.</p>`;
   const f = $("form", d.el), be = () => multi ? fval(f, "backend") : o.backends[0]?.name, eng = () => o.backends.find(x => x.name === be()) || {};
+  const preparation = $("#nsPreparing", f), showPreparing = () => showEnginePreparing(preparation, eng().preparing);
   const hint = () => {
     const el = $("#nsReady", f);
     el.textContent = readyDeviceHint(eng(), fval(f, "device"), fval(f, "runtime"));
@@ -156,6 +170,7 @@ async function newSimulator(preset = {}) {
     $("#nsRuntime", f).innerHTML = runtimeField(eng(), can("instance"));
     if (f.elements.runtime) f.elements.runtime.onchange = hint;
     hint();
+    showPreparing();
   };
   const showProblem = () => {
     const platform = selected.platform;
@@ -189,13 +204,28 @@ async function newSimulator(preset = {}) {
     }
     return item;
   };
+  let preparationPoll;
+  const pollPreparation = async () => {
+    if (d.closed || !f.isConnected) return;
+    try {
+      const latest = await api("/api/options");
+      if (d.closed || !f.isConnected) return;
+      for (const engine of o.backends) engine.preparing = latest.backends.find(b => b.name === engine.name)?.preparing;
+      showPreparing();
+    } catch (e) {
+      if (!d.closed && f.isConnected) conn(e);
+    } finally {
+      if (!d.closed && f.isConnected) schedulePreparation();
+    }
+  };
+  const schedulePreparation = () => { preparationPoll = setTimeout(pollPreparation, R()); };
   const close = d.close;
-  d.close = () => { selected?.controller.abort(); close(); };
+  d.close = () => { clearTimeout(preparationPoll); selected?.controller.abort(); close(); };
   $$("[name=src]", f).forEach(r => r.onchange = selectItem);
   for (const name of ["app", "file", "project", "git", "git_ref"]) f.elements[name].onchange = selectItem;
   f.elements.device.onchange = hint;
   if (multi) f.elements.backend.onchange = () => { selected.manual = true; fill(); showProblem(); };
-  fill(); selectItem();
+  fill(); selectItem(); schedulePreparation();
 }
 
 // ---------- the list ----------
@@ -337,7 +367,7 @@ async function simOne(id, tab0) {
   const TABS = [["activity", "Activity"], ["logs", "Logs"], ["apps", "Apps"], ["files", "Files"], ["info", "Info"], ...(S.info?.allow_exec && d.session.backend !== "android" ? [["shell", "Shell"]] : [])];
   let tab = TABS.some(t => t[0] === tab0) ? tab0 : "activity", key = "", liveFor = "", stopScreen;
   onLeave(() => { liveFor = ""; stopScreen?.(); });
-  $("#page").innerHTML = `<div id="simHead"></div><div class="simbody"><div class="stagewrap" id="simWrap"><div class="maxbar"><button class="btn sm" id="simUnmax">${ic("shrink")}Exit full screen</button><b class="trunc">${esc(simTitle(d.session))}</b><span class="muted small trunc">${esc(d.session.device)}</span></div><div class="stage" id="simStage"></div></div>
+  $("#page").innerHTML = `<div id="simHead"></div><div class="simbody"><div class="stagewrap" id="simWrap"><div class="maxbar"><button class="btn sm" id="simUnmax">${ic("shrink")}Exit full screen</button><b class="trunc">${esc(simTitle(d.session))}</b><span class="muted small trunc">${esc(d.session.device)}</span></div><p class="muted small" id="simPreparing" role="status" style="padding:8px 12px" hidden></p><div class="stage" id="simStage"></div></div>
     <div class="simside"><div class="tabs" role="tablist">${TABS.map(([k, l]) => `<button type="button" role="tab" data-tab="${k}">${l}</button>`).join("")}</div><div class="pane" id="simPane"></div></div></div>`;
   document.title = simTitle(d.session) + " · " + (S.info?.name || "Graftdeck");
   const act = async (fn, ok) => { try { const r = await fn(); if (ok) toast(ok); refresh(); return r; } catch (e) { toast(e.message, "bad"); } };
@@ -408,7 +438,8 @@ async function simOne(id, tab0) {
   S.simTab = setTab;
   $$("[data-tab]").forEach(b => b.onclick = () => setTab(b.dataset.tab));
   $("#page").addEventListener("click", e => { const g = e.target.closest("[data-goto]"); if (g) setTab(g.dataset.goto, g.dataset.query || ""); });
-  const draw = () => { const s = d.session, k = JSON.stringify([s.state, s.reason, s.stats?.recording, s.stats?.crash, d.progress, (d.jobs || []).map(j => j.state), d.can_drive]); if (k === key) return; key = k; head(); stage(); };
+  const preparation = $("#simPreparing");
+  const draw = () => { const s = d.session, k = JSON.stringify([s.state, s.reason, s.stats?.recording, s.stats?.crash, d.progress, (d.jobs || []).map(j => j.state), d.can_drive]); showEnginePreparing(preparation, d.preparing); if (k === key) return; key = k; head(); stage(); };
   const refresh = async () => { d = await api("/api/sessions/" + encodeURIComponent(id)); draw(); };
   onLeave(() => { if (S.es) { S.es.close(); S.es = null; } (S.paneTimers || []).forEach(clearInterval); S.paneTimers = []; });
   draw(); pane();

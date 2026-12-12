@@ -31,8 +31,7 @@ type pretransView struct {
 	Error        string `json:"error,omitempty"`          // the engine did not answer
 }
 
-// pretransTracker remembers, per engine, the last answer (a page polling every few seconds does not ask the engine
-// each time) and since when a running pre-translation's numbers have not moved.
+// pretransTracker remembers how long each engine's pre-translation has stood still.
 type pretransTracker struct {
 	mu sync.Mutex
 	m  map[string]*pretransSeen
@@ -40,17 +39,17 @@ type pretransTracker struct {
 
 type pretransSeen struct {
 	view     pretransView
-	at       time.Time // when the engine was last asked
+	at       time.Time // when the last sample was taken
 	mark     string    // the run's progress mark
 	since    time.Time // when that mark was first seen
 	reported bool      // the stall was logged
 }
 
-const pretransFresh = 2 * time.Second
-
-// pretranslationOf reads an engine's pre-translation (at most every pretransFresh) and judges whether it is stuck.
-func (s *Server) pretranslationOf(ctx context.Context, name string, pt backend.Pretranslator) pretransView {
+// pretranslationOf uses the same samples as session details to judge whether a run is stuck.
+func (s *Server) pretranslationOf(ctx context.Context, name string) pretransView {
+	p, now, err := s.Manager.Pretranslation(ctx, name)
 	s.pretrans.mu.Lock()
+	defer s.pretrans.mu.Unlock()
 	if s.pretrans.m == nil {
 		s.pretrans.m = map[string]*pretransSeen{}
 	}
@@ -59,18 +58,9 @@ func (s *Server) pretranslationOf(ctx context.Context, name string, pt backend.P
 		e = &pretransSeen{}
 		s.pretrans.m[name] = e
 	}
-	if time.Since(e.at) < pretransFresh {
-		v := e.view
-		s.pretrans.mu.Unlock()
-		return v
+	if !now.After(e.at) {
+		return e.view
 	}
-	s.pretrans.mu.Unlock()
-	cctx, cancel := context.WithTimeout(ctx, 20*time.Second)
-	p, err := pt.Pretranslation(cctx)
-	cancel()
-	now := time.Now()
-	s.pretrans.mu.Lock()
-	defer s.pretrans.mu.Unlock()
 	e.at = now
 	if err != nil {
 		e.view = pretransView{Supported: true, Pretranslation: backend.Pretranslation{State: "idle", Actions: []string{}}, Error: err.Error()}
@@ -108,8 +98,8 @@ func (s *Server) pretranslationOf(ctx context.Context, name string, pt backend.P
 func (s *Server) watchPretranslation(ctx context.Context) {
 	for _, n := range s.Manager.Names() {
 		if b, err := s.Manager.Backend(n); err == nil {
-			if pt, ok := b.(backend.Pretranslator); ok {
-				s.pretranslationOf(ctx, n, pt)
+			if _, ok := b.(backend.Pretranslator); ok {
+				s.pretranslationOf(ctx, n)
 			}
 		}
 	}
@@ -122,12 +112,12 @@ func (s *Server) pretranslation(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
-	pt, ok := b.(backend.Pretranslator)
+	_, ok := b.(backend.Pretranslator)
 	if !ok {
 		writeJSON(w, map[string]any{"supported": false})
 		return
 	}
-	writeJSON(w, s.pretranslationOf(r.Context(), n, pt))
+	writeJSON(w, s.pretranslationOf(r.Context(), n))
 }
 
 // pretranslationAction does one of the actions the engine's last answer listed (x86sim: start, stop).
@@ -150,12 +140,8 @@ func (s *Server) pretranslationAction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.audit(r, principalOf(r), "", "pretranslation."+action, n, nil)
-	s.pretrans.mu.Lock()
-	if e := s.pretrans.m[n]; e != nil {
-		e.at = time.Time{} // the next read asks the engine again
-	}
-	s.pretrans.mu.Unlock()
-	writeJSON(w, s.pretranslationOf(r.Context(), n, pt))
+	s.Manager.InvalidatePretranslation(n)
+	writeJSON(w, s.pretranslationOf(r.Context(), n))
 }
 
 const (
@@ -305,8 +291,8 @@ func (s *Server) engineOverview(w http.ResponseWriter, r *http.Request) {
 		}
 		out["capacity"] = c
 	}
-	if pt, ok := b.(backend.Pretranslator); ok {
-		out["pretranslation"] = s.pretranslationOf(r.Context(), n, pt)
+	if _, ok := b.(backend.Pretranslator); ok {
+		out["pretranslation"] = s.pretranslationOf(r.Context(), n)
 	} else {
 		out["pretranslation"] = map[string]any{"supported": false}
 	}
@@ -441,8 +427,8 @@ func (s *Server) sessionProgress(ctx context.Context, x *store.Session) []sessio
 				}
 			}
 		case session.StepInstall:
-			if pt, ok := b.(backend.Pretranslator); ok {
-				if p := s.pretranslationOf(ctx, x.Backend, pt); p.Error == "" && p.State == "running" {
+			if _, ok := b.(backend.Pretranslator); ok {
+				if p := s.pretranslationOf(ctx, x.Backend); p.Error == "" && p.State == "running" {
 					st.Note = fmt.Sprintf("%s is pre-translating and the install waits for it.", x.Backend)
 					if p.ChunksTotal > 0 { // a run that has just begun has no parts to count yet
 						st.Note = fmt.Sprintf("%s is pre-translating (%d of %d parts) and the install waits for it.", x.Backend, p.ChunksDone, p.ChunksTotal)

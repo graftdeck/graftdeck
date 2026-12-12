@@ -1,0 +1,102 @@
+package session
+
+import (
+	"context"
+	"sync"
+	"time"
+
+	"graftdeck/internal/backend"
+	"graftdeck/internal/logx"
+	"graftdeck/internal/store"
+)
+
+// Preparing reports image progress that any member can see. A zero total means the engine has not counted parts yet.
+type Preparing struct {
+	State       string `json:"state"`
+	ChunksDone  int    `json:"chunks_done"`
+	ChunksTotal int    `json:"chunks_total"`
+}
+
+type pretranslationEntry struct {
+	mu      sync.Mutex
+	status  backend.Pretranslation
+	checked time.Time
+	err     error
+}
+
+const pretransFresh = 2 * time.Second
+const pretransTimeout = 20 * time.Second
+
+// Pretranslation shares the existing Engines probe and its freshness window with session readers and agents.
+func (m *Manager) Pretranslation(ctx context.Context, name string) (backend.Pretranslation, time.Time, error) {
+	b, err := m.Backend(name)
+	if err != nil {
+		return backend.Pretranslation{}, time.Time{}, err
+	}
+	pt, ok := b.(backend.Pretranslator)
+	if !ok {
+		return backend.Pretranslation{}, time.Time{}, nil
+	}
+	value, _ := m.pretranslations.LoadOrStore(name, &pretranslationEntry{})
+	e := value.(*pretranslationEntry)
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if time.Since(e.checked) < pretransFresh {
+		return e.status, e.checked, e.err
+	}
+	// A browser disconnect must not turn a shared sample into an engine failure.
+	probe, cancel := context.WithTimeout(context.WithoutCancel(ctx), pretransTimeout)
+	p, err := pt.Pretranslation(probe)
+	if err == nil {
+		err = probe.Err()
+	}
+	timedOut := probe.Err() == context.DeadlineExceeded
+	cancel()
+	if err != nil && e.err == nil {
+		// Engine errors can contain host paths or raw command output.
+		logx.For("session").Warn("could not read pre-translation status", "event", "pretranslation.status", "backend", name,
+			"timeout", timedOut)
+	}
+	e.status, e.checked, e.err = p, time.Now(), err
+	return e.status, e.checked, e.err
+}
+
+// InvalidatePretranslation makes the next read sample the engine after a start or stop.
+func (m *Manager) InvalidatePretranslation(name string) {
+	if value, ok := m.pretranslations.Load(name); ok {
+		e := value.(*pretranslationEntry)
+		e.mu.Lock()
+		e.checked = time.Time{}
+		e.mu.Unlock()
+	}
+}
+
+// EnginePreparing exposes only the state and counts that explain a slow device.
+func (m *Manager) EnginePreparing(ctx context.Context, name string) *Preparing {
+	p, _, err := m.Pretranslation(ctx, name)
+	if err != nil {
+		return nil
+	}
+	active := p.State == "running" || p.State == "paused"
+	progress := p.ChunksTotal > 0 && p.ChunksDone >= 0 && p.ChunksDone <= p.ChunksTotal
+	incomplete := p.Total > 0 && p.UpToDate >= 0 && p.UpToDate < p.Total && (p.Stale > 0 || p.Missing > 0)
+	// The idle hub can retain the final progress of a completed run alongside stale inventory counts.
+	if !active && (p.State != "idle" || !incomplete || progress && p.ChunksDone == p.ChunksTotal) {
+		return nil
+	}
+	if active && progress {
+		return &Preparing{p.State, p.ChunksDone, p.ChunksTotal}
+	}
+	if incomplete {
+		return &Preparing{p.State, p.UpToDate, p.Total}
+	}
+	return &Preparing{State: p.State}
+}
+
+// SessionPreparing adds current engine progress to a session detail while a device is opening or in use.
+func (m *Manager) SessionPreparing(ctx context.Context, x *store.Session) *Preparing {
+	if x.State != store.Preparing && x.State != store.Ready {
+		return nil
+	}
+	return m.EnginePreparing(ctx, x.Backend)
+}

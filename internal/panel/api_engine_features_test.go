@@ -7,6 +7,8 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -14,6 +16,7 @@ import (
 
 	"graftdeck/internal/backend"
 	"graftdeck/internal/identity"
+	"graftdeck/internal/logx"
 	"graftdeck/internal/session"
 	"graftdeck/internal/store"
 )
@@ -24,6 +27,7 @@ type engine struct {
 	mu      sync.Mutex
 	pre     backend.Pretranslation
 	preErr  error
+	probes  int
 	actions []string
 	thumbs  int
 	app     backend.AppState
@@ -45,6 +49,7 @@ func (g *engine) Install(ctx context.Context, d backend.Device, app string) erro
 func (g *engine) Pretranslation(context.Context) (backend.Pretranslation, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	g.probes++
 	return g.pre, g.preErr
 }
 func (g *engine) PretranslationAction(_ context.Context, a string) error {
@@ -202,7 +207,7 @@ func TestPretranslationShowsAStuckRunAndStopsIt(t *testing.T) {
 	}
 	running := backend.Pretranslation{State: "running", Auto: true, ChunksDone: 6, ChunksTotal: 10, EtaMS: 90000, Workers: 3, Actions: []string{"stop"}, Mark: "6/10/70702/21.0"}
 	g.set(running)
-	e.s.pretrans.m["fake"].at = time.Time{} // do not wait out the two seconds an answer is kept
+	e.m.InvalidatePretranslation("fake")
 	if v := get(); v.State != "running" || v.Stalled || v.ChunksDone != 6 || v.ChunksTotal != 10 {
 		t.Fatalf("running: %+v", v)
 	}
@@ -210,13 +215,13 @@ func TestPretranslationShowsAStuckRunAndStopsIt(t *testing.T) {
 	time.Sleep(100 * time.Millisecond)
 	running.Mark = "6/10/71000/21.4"
 	g.set(running)
-	e.s.pretrans.m["fake"].at = time.Time{}
+	e.m.InvalidatePretranslation("fake")
 	if v := get(); v.Stalled {
 		t.Fatalf("a run that moves is called stuck: %+v", v)
 	}
 	// the same numbers for longer than panel.pretranslation_stall: stuck, and it says for how long
 	time.Sleep(100 * time.Millisecond)
-	e.s.pretrans.m["fake"].at = time.Time{}
+	e.m.InvalidatePretranslation("fake")
 	v := get()
 	if !v.Stalled || v.StalledForMS < 80 {
 		t.Fatalf("a run that stands still is not called stuck: %+v", v)
@@ -249,7 +254,7 @@ func TestPretranslationShowsAStuckRunAndStopsIt(t *testing.T) {
 	g.mu.Lock()
 	g.preErr = errors.New("x86sim serve GET /api/hub/aot/: connection refused")
 	g.mu.Unlock()
-	e.s.pretrans.m["fake"].at = time.Time{}
+	e.m.InvalidatePretranslation("fake")
 	if v := get(); !v.Supported || !strings.Contains(v.Error, "connection refused") || v.Stalled {
 		t.Fatalf("engine down: %+v", v)
 	}
@@ -259,6 +264,90 @@ func TestPretranslationShowsAStuckRunAndStopsIt(t *testing.T) {
 		if code, _, _ := e.send(t, dev, c[0], c[1], nil); code != 403 {
 			t.Fatalf("%s %s as a developer: %d", c[0], c[1], code)
 		}
+	}
+}
+
+func TestMemberPreparationProgress(t *testing.T) {
+	logs := t.TempDir()
+	if err := logx.Init(logs, "debug", "json"); err != nil {
+		t.Fatal(err)
+	}
+	f := fixture(t)
+	g := &engine{fake: &fake{}}
+	f.Manager.Backends["fake"] = g
+	_, viewer := f.member(t, identity.Viewer)
+	actor := store.Actor{Kind: "human", Org: f.org}
+	x, err := f.Manager.Up(t.Context(), actor, "fake", backend.Target{}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := func(cookie, path string) map[string]json.RawMessage {
+		t.Helper()
+		w := f.call("GET", path, cookie, "")
+		var result map[string]json.RawMessage
+		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &result) != nil {
+			t.Fatalf("%s: %d %s", path, w.Code, w.Body)
+		}
+		return result
+	}
+	check := func(want string, probes int) {
+		t.Helper()
+		for _, cookie := range []string{viewer, f.cookie} {
+			result := read(cookie, "/api/options")
+			var engines []map[string]json.RawMessage
+			if err := json.Unmarshal(result["backends"], &engines); err != nil || len(engines) != 1 {
+				t.Fatalf("options: %s", result["backends"])
+			}
+			if cookie == viewer {
+				for key := range engines[0] {
+					if key != "name" && key != "preparing" {
+						t.Fatalf("viewer options disclosed %q: %s", key, result["backends"])
+					}
+				}
+				if len(result) != 1 || string(engines[0]["name"]) != `"fake"` {
+					t.Fatalf("viewer options: %+v", result)
+				}
+			}
+			if got := string(engines[0]["preparing"]); got != want {
+				t.Fatalf("option preparing = %s, want %s", got, want)
+			}
+			if got := string(read(cookie, "/api/sessions/"+x.ID)["preparing"]); got != want {
+				t.Fatalf("session preparing = %s, want %s", got, want)
+			}
+		}
+		read(f.cookie, "/api/engines/fake/pretranslation")
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		if g.probes != probes {
+			t.Fatalf("engine probes = %d, want %d", g.probes, probes)
+		}
+	}
+	const private = "/engine/cache/another-device"
+	g.set(backend.Pretranslation{State: "running", ChunksDone: 330, ChunksTotal: 597, Message: private, Mark: private})
+	check(`{"state":"running","chunks_done":330,"chunks_total":597}`, 1)
+	// The hub can retain stale inventory counts beside the final progress of a completed run.
+	g.set(backend.Pretranslation{State: "idle", ChunksDone: 597, ChunksTotal: 597, UpToDate: 595, Total: 597, Stale: 2})
+	f.Manager.InvalidatePretranslation("fake")
+	check("", 2)
+	g.set(backend.Pretranslation{State: "idle", UpToDate: 595, Total: 597, Stale: 2})
+	f.Manager.InvalidatePretranslation("fake")
+	check(`{"state":"idle","chunks_done":595,"chunks_total":597}`, 3)
+	g.set(backend.Pretranslation{State: "paused", ChunksDone: -1, ChunksTotal: 597})
+	f.Manager.InvalidatePretranslation("fake")
+	check(`{"state":"paused","chunks_done":0,"chunks_total":0}`, 4)
+	g.mu.Lock()
+	g.preErr = errors.New(private)
+	g.mu.Unlock()
+	f.Manager.InvalidatePretranslation("fake")
+	check("", 5)
+	f.Manager.InvalidatePretranslation("fake")
+	check("", 6)
+	log, err := os.ReadFile(filepath.Join(logs, "graftdeck.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := bytes.Count(log, []byte(`"event":"pretranslation.status"`)); got != 1 || bytes.Contains(log, []byte(private)) {
+		t.Fatalf("pre-translation outage log count = %d, private data present = %t", got, bytes.Contains(log, []byte(private)))
 	}
 }
 

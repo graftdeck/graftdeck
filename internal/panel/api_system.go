@@ -125,9 +125,20 @@ func (s *Server) info(w http.ResponseWriter, r *http.Request) {
 // options feeds the new-session form: backends with their device models, the projects folder's projects.
 func (s *Server) options(w http.ResponseWriter, r *http.Request) {
 	var bs []map[string]any
+	canUse := principalOf(r).Can(identity.PermUse)
 	for _, n := range s.Manager.Names() {
+		e := map[string]any{"name": n}
+		if p := s.Manager.EnginePreparing(r.Context(), n); p != nil {
+			e["preparing"] = p
+		}
+		if !canUse {
+			// A viewer can read progress without receiving the app sources or device choices used to open a session.
+			bs = append(bs, e)
+			continue
+		}
 		b, _ := s.Manager.Backend(n)
-		e := map[string]any{"name": n, "default": n == s.Manager.Default, "default_device": s.Manager.DeviceDefault(n, s.DefaultDev), "models": []string{}, "runtimes": []any{}}
+		e["default"], e["default_device"] = n == s.Manager.Default, s.Manager.DeviceDefault(n, s.DefaultDev)
+		e["models"], e["runtimes"] = []string{}, []any{}
 		s.addPool(e, r, n, b)
 		if dr, ok := b.(backend.DeviceBuildRunner); ok && dr.RunsDeviceBuilds() {
 			e["device_builds"] = true // it installs apps built for a real iPhone (the dialog picks it for one)
@@ -167,6 +178,10 @@ func (s *Server) options(w http.ResponseWriter, r *http.Request) {
 			e["models_error"], e["models_checking"] = v.Err, v.Checking
 		}
 		bs = append(bs, e)
+	}
+	if !canUse {
+		writeJSON(w, map[string]any{"backends": bs})
+		return
 	}
 	projects := []string{}
 	if ents, err := os.ReadDir(s.ProjectsDir); err == nil {

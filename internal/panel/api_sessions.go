@@ -185,6 +185,9 @@ func (s *Server) session(w http.ResponseWriter, r *http.Request) {
 	if b, err := s.Manager.Backend(x.Backend); err == nil {
 		resp["caps"] = caps(b)
 	}
+	if p := s.Manager.SessionPreparing(r.Context(), x); p != nil {
+		resp["preparing"] = p
+	}
 	resp["progress"] = s.sessionProgress(r.Context(), x)
 	writeJSON(w, resp)
 }

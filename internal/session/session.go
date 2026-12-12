@@ -20,6 +20,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"graftdeck/internal/backend"
@@ -48,7 +49,8 @@ type Manager struct {
 	LinkTTL time.Duration
 	// LaunchCheck: how long after a launch Run asks the backend whether the app still runs (session.launch_check).
 	// An app that closed by then is reported as a crash with its reason, not as running. 0: no check.
-	LaunchCheck time.Duration
+	LaunchCheck     time.Duration
+	pretranslations sync.Map
 }
 
 // ErrNotSupported says the session's backend lacks a capability (a live screen on xnulinux, for example).

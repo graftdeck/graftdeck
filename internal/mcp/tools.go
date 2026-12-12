@@ -250,7 +250,7 @@ func Register(s *Server, d Deps) {
 			}})
 	}
 
-	s.Add(Tool{Name: "session_wait", ReadOnly: true, Description: "Wait for a session and return its state and any failure reason. The timeout can return preparing. Repeat session_wait while the state is preparing and call session_run only after the state is ready.",
+	s.Add(Tool{Name: "session_wait", ReadOnly: true, Description: "Wait for a session and return its state and any failure reason. The timeout can return preparing. Repeat session_wait while the state is preparing and call session_run only after the state is ready. The optional preparing object shows iOS engine progress that can slow a device.",
 		Schema: Object(map[string]any{"session": sessionArg(), "timeout_s": P("integer", "longest wait in seconds (default 120, at most 900)")}, "session"),
 		Run: func(ctx context.Context, c Caller, a map[string]any) ([]Content, error) {
 			id, err := own(c, a, false)
@@ -265,7 +265,11 @@ func Register(s *Server, d Deps) {
 					return nil, err
 				}
 				if x.State != store.Preparing && x.State != store.Closing || time.Now().After(end) {
-					return []Content{JSON(map[string]any{"session": id, "state": x.State, "reason": x.Reason, "device": x.Endpoints["device"]})}, nil
+					result := map[string]any{"session": id, "state": x.State, "reason": x.Reason, "device": x.Endpoints["device"]}
+					if p := m.SessionPreparing(ctx, x); p != nil {
+						result["preparing"] = p
+					}
+					return []Content{JSON(result)}, nil
 				}
 				select {
 				case <-ctx.Done():
@@ -275,7 +279,7 @@ func Register(s *Server, d Deps) {
 			}
 		}})
 
-	s.Add(Tool{Name: "session_get", ReadOnly: true, Description: "A session's record, its files (build logs, screenshots, recordings) and its last 30 timeline entries.",
+	s.Add(Tool{Name: "session_get", ReadOnly: true, Description: "A session's record, its files (build logs, screenshots, recordings) and its last 30 timeline entries. The optional preparing object shows iOS engine progress that can slow a device.",
 		Schema: Object(map[string]any{"session": sessionArg()}, "session"),
 		Run: func(ctx context.Context, c Caller, a map[string]any) ([]Content, error) {
 			id, err := own(c, a, false)
@@ -297,7 +301,11 @@ func Register(s *Server, d Deps) {
 					files[k] = append(files[k], filepath.Join(m.Store.Dir(id), k, e.Name()))
 				}
 			}
-			return []Content{JSON(map[string]any{"session": x, "files": files, "timeline": tl})}, nil
+			result := map[string]any{"session": x, "files": files, "timeline": tl}
+			if p := m.SessionPreparing(ctx, x); p != nil {
+				result["preparing"] = p
+			}
+			return []Content{JSON(result)}, nil
 		}})
 
 	s.Add(Tool{Name: "session_run", Description: "Copy the session's project again, build it for the simulator, install and launch it (as Xcode's Run). On a build failure the answer has the end of the build log. Blocks until the app runs (or fails).",

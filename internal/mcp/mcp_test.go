@@ -158,6 +158,60 @@ func TestSessionWaitAdvertisesThatPreparingRequiresAnotherCall(t *testing.T) {
 	}
 }
 
+type preparingBackend struct {
+	*fake
+	progress backend.Pretranslation
+}
+
+func (b *preparingBackend) Pretranslation(context.Context) (backend.Pretranslation, error) {
+	return b.progress, nil
+}
+
+func (*preparingBackend) PretranslationAction(context.Context, string) error { return nil }
+
+func TestSessionToolsReportEnginePreparationToViewers(t *testing.T) {
+	s, m, fb := newServer(t)
+	b := &preparingBackend{fake: fb, progress: backend.Pretranslation{
+		State: "running", ChunksDone: 330, ChunksTotal: 597, Message: "/private/cache",
+	}}
+	m.Backends["fake"] = b
+	x, err := m.Up(t.Context(), store.Actor{Kind: "human", Org: "o1"}, "fake", backend.Target{}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	viewer := agentTok("viewer", "View", identity.Viewer)
+	read := func(tool string) string {
+		t.Helper()
+		r := call(t, s, viewer, "tools/call", map[string]any{"name": tool, "arguments": map[string]any{"session": x.ID}})
+		body, failed := toolText(t, r)
+		var result map[string]json.RawMessage
+		if failed || json.Unmarshal([]byte(body), &result) != nil {
+			t.Fatalf("%s: %s", tool, body)
+		}
+		if value := result["preparing"]; value != nil {
+			var compact bytes.Buffer
+			if err := json.Compact(&compact, value); err != nil {
+				t.Fatal(err)
+			}
+			return compact.String()
+		}
+		return ""
+	}
+	const want = `{"state":"running","chunks_done":330,"chunks_total":597}`
+	for _, tool := range []string{"session_get", "session_wait"} {
+		if got := read(tool); got != want {
+			t.Fatalf("%s preparing = %s, want %s", tool, got, want)
+		}
+	}
+	b.progress = backend.Pretranslation{State: "idle", UpToDate: 597, Total: 597}
+	m.InvalidatePretranslation("fake")
+	for _, tool := range []string{"session_get", "session_wait"} {
+		if got := read(tool); got != "" {
+			t.Fatalf("%s reports preparation after completion: %s", tool, got)
+		}
+	}
+}
+
 // Roles: a developer token sees no installation tools and cannot drive another agent's session; device tools are
 // offered with "session" in place of the backend's "phone" and act on that session's device only.
 func TestDeveloperDrivesOnlyItsOwnSessions(t *testing.T) {
