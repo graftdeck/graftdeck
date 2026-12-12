@@ -807,6 +807,16 @@ func (x *X86Sim) refillPool(ctx context.Context) (state, output string, done boo
 		return "status failed", err.Error(), false
 	}
 	owned := recorded && x.matchesTemplate(ctx, owner, s)
+	if recorded && !owned && s.Template == "" && len(s.Members) == 0 && s.Model == "" && s.WatchModel == "" {
+		// The engine has no pool of this name at all (no template, no member): nothing of anyone's can be taken, so the
+		// stale record is dropped and the pool is made again. On the Windows test PC (12 Dec 2026) a pool deleted after
+		// a failed save stayed "ownership lost" for good and every session booted cold.
+		x.log.Warn("x86sim pool is gone: making it again", "event", "pool.state", "pool", x.pool.Name)
+		if state, output, done := x.disownPool(); !done {
+			return state, output, false
+		}
+		owner, recorded = x86simPoolOwner{}, false
+	}
 	if recorded && !owned {
 		return "template ownership lost", poolAdoption, false
 	}

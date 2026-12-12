@@ -931,3 +931,24 @@ func TestX86SimNoPoolTargetLeavesThePoolAlone(t *testing.T) {
 		t.Fatalf("pool=false touched the pool: %+v, %v", p, err)
 	}
 }
+
+// A pool that is entirely gone from the engine (no template, no member) is made again even though Graftdeck still has
+// its old ownership record: nothing of anyone's can be taken then. On the Windows test PC a pool deleted after a failed
+// save stayed "template ownership lost" and every session booted cold.
+func TestX86SimPoolIsMadeAgainWhenTheEngineLostIt(t *testing.T) {
+	f := fakeX86SimPool(t)
+	ctx := t.Context()
+	if state, diagnostic, _ := f.refillPool(ctx); state != "refill completed" || diagnostic != "" {
+		t.Fatalf("first up: %s %s", state, diagnostic)
+	}
+	if _, recorded := f.poolOwner(); !recorded {
+		t.Fatal("no ownership record after the first up")
+	}
+	f.write(t, "status", emptyProbePool) // deleted on the engine side (pool down --delete --force)
+	if state, diagnostic, _ := f.refillPool(ctx); state != "refill completed" || diagnostic != "" {
+		t.Fatalf("after the engine lost the pool: %s %s", state, diagnostic)
+	}
+	if p, err := f.PoolStatus(ctx); err != nil || p.Ready != 1 {
+		t.Fatalf("pool not back: %+v, %v", p, err)
+	}
+}
