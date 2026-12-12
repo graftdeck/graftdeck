@@ -701,7 +701,7 @@ func (labeledAndroidEngine) Toolchain(context.Context) (backend.ToolchainInfo, e
 		Label: "Android 17 · security patch 2026-12-05"}}}, nil
 }
 func (labeledAndroidEngine) ModelNotes() map[string]string {
-	return map[string]string{"Phone": "the image's own screen size · fastest"}
+	return map[string]string{"Phone": "default size · fastest"}
 }
 
 // New device names the Android release people know, not the image's build path, and says each model's screen size.
@@ -726,7 +726,7 @@ func TestOptionsNameTheAndroidReleaseAndModelSizes(t *testing.T) {
 			if b.Name != "droid-options" || b.RuntimeChecking {
 				continue
 			}
-			if b.RuntimeNote != "Android 17 · security patch 2026-12-05" || b.ModelNotes["Phone"] != "the image's own screen size · fastest" {
+			if b.RuntimeNote != "Android 17 · security patch 2026-12-05" || b.ModelNotes["Phone"] != "default size · fastest" {
 				t.Fatalf("android options: %+v", b)
 			}
 			return

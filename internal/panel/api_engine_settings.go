@@ -95,7 +95,7 @@ func (s *Server) engineSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, map[string]any{
 		"kinds": kinds, "pools": pools, "pool_memory": c.Panel.PoolMemory, "host_memory_mib": memory,
-		"host_arch": runtime.GOARCH, "open_devices": open,
+		"host_os": runtime.GOOS, "host_arch": runtime.GOARCH, "open_devices": open,
 		"cuttlefish":     map[string]string{"build": android.Build, "image_dir": android.ImageDir, "sdk_dir": android.SDKDir},
 		"emulator":       map[string]string{"sdk_root": android.Emulator.SDKRoot, "system_image": android.Emulator.SystemImage, "sdk_dir": android.SDKDir},
 		"xnulinux":       map[string]string{"host": x.Host, "user": x.User, "key_file": x.KeyFile, "jump": x.Jump, "linux_host": x.LinuxHost},

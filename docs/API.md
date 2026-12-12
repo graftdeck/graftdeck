@@ -238,7 +238,8 @@ finishes successfully. Close this installation's Android sessions before fetchin
 Upload an APK with its original `.apk` extension, then open with
 `{"backend":"android","device":"Phone","upload":"up_…","run":true}`. The models are screen sizes on the same image:
 `Phone` (the image's own size, the fastest), `Tablet` (1600 × 1000), `Phone (Full HD)` (1080 × 2400) and
-`Foldable (open)` (2208 × 1840). Bigger screens draw more pixels and run slower without a GPU. `/api/options` gives
+`Foldable (open)` (2208 × 1840). Cuttlefish draws on the CPU by default, so a size of its own costs more: an idle
+`Phone (Full HD)` kept two vCPUs busy (about 210 %) where `Phone` used about 15 % (Ryzen 9 5900X, WSL2). `/api/options` gives
 each model's size in `model_notes` and the image's release in `runtime_note` ("Android 17 · security patch
 2026-12-05"). A session owns a fresh one-instance Cuttlefish group. Closing that session stops and removes its group.
 APK package names come from the binary manifest. The API keeps the fields `bundle_id`, `bundle` and

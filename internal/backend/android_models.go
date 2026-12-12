@@ -15,7 +15,7 @@ func (s androidScreen) area() int { return s.width * s.height }
 
 func (s androidScreen) String() string {
 	if s.width == 0 {
-		return "the image's own screen size · fastest"
+		return "default size · fastest"
 	}
 	return fmt.Sprintf("%d × %d · %d dpi", s.width, s.height, s.dpi)
 }
@@ -69,11 +69,17 @@ func (a *Android) sortedModels() []string {
 	return names
 }
 
-// ModelNotes gives each model's screen size, shown beside its name when a device is opened.
+// ModelNotes gives each model's screen size, shown beside its name when a device is opened. Cuttlefish draws on the
+// CPU by default, so a size of its own costs more: an idle 1080 × 2400 device kept two vCPUs busy (about 210 %) where
+// the image's own size used about 15 % (a Ryzen 9 5900X under WSL2, 12 Dec 2026).
 func (a *Android) ModelNotes() map[string]string {
 	notes := make(map[string]string, len(a.cfg.Models))
 	for name := range a.cfg.Models {
-		notes[name] = a.screen(name).String()
+		s := a.screen(name)
+		notes[name] = s.String()
+		if s.width > 0 && !a.cfg.IsEmulator() {
+			notes[name] += " · uses more CPU"
+		}
 	}
 	return notes
 }

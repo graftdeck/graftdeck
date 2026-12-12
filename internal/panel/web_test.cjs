@@ -475,7 +475,14 @@ test("Add engine checks the draft, saves only its fields, and offers the operato
   assert.equal(form.elements.kind.value, "cuttlefish");
   form.elements.kind.value = "xnulinux";
   kinds.onchange();
-  assert.match(about.innerHTML, /This machine is x86-64, so xnulinux cannot run here/);
+  assert.match(about.innerHTML, /This machine runs Linux on x86-64, so xnulinux cannot run here/);
+  data.host_os = "darwin"; data.host_arch = "arm64";
+  kinds.onchange();
+  assert.match(about.innerHTML, /This machine runs macOS on arm64[\s\S]*Linux VM on an Apple Silicon Mac/);
+  data.host_os = "linux";
+  kinds.onchange();
+  assert.doesNotMatch(about.innerHTML, /cannot run here/);
+  data.host_arch = "amd64";
   assert.equal(ok.textContent, "Save engine");
   form.elements.kind.value = "emulator";
   kinds.onchange();
@@ -513,10 +520,16 @@ test("Switching the Android engine says what goes away and what to do first", as
   });
   run("addEngineDialog(data)");
   assert.match(dialog.body, /Android · Emulator \[Replaces Android · Cuttlefish\]/);
-  assert.equal(form.elements.kind.value, "emulator");
+  // a switch is never chosen for the operator
+  assert.equal(form.elements.kind.value, "");
+  assert.equal(ok.disabled, true);
+  assert.match(about.innerHTML, /Pick an engine above/);
+  form.elements.kind.value = "emulator";
+  nodes["#engKinds"].onchange();
+  assert.equal(ok.disabled, false);
   assert.equal(ok.textContent, "Switch to Emulator");
   assert.match(about.innerHTML, /one Android engine[\s\S]*its devices go away/);
-  assert.match(about.innerHTML, /Turn off ready devices for Android · Cuttlefish \(Pool size 0\) and restart Graftdeck[\s\S]*Close the 1 open Android device\./);
+  assert.match(about.innerHTML, /Turn off ready devices for Android · Cuttlefish \(Pool size 0\) and restart Graftdeck[\s\S]*Close the 1 open Android device\.[\s\S]*Save, then restart[\s\S]*Set ready devices again/);
   assert.match(about.innerHTML, /id="engPoolOff"/);
   await new Promise(r => setTimeout(r));
   assert.deepEqual(calls[0], {path: "/api/engine-settings/check", body: {kind: "emulator", switch: true}});

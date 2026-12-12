@@ -112,11 +112,15 @@ const ENGINE_GUIDE = {
     next: ["That machine must already run xnulinux with a macOS disk made on a Mac.", "Enter its SSH details; Graftdeck never stores a password."]},
 };
 
+// xnulinux runs on arm64 Linux itself; anywhere else it is reached over SSH on a machine of its own
+const xnulinuxHere = data => !data.host_arch || (data.host_os || "linux") === "linux" && data.host_arch === "arm64";
+const hostName = data => `${{linux: "Linux", darwin: "macOS", windows: "Windows"}[data.host_os] || data.host_os || "Linux"} on ${data.host_arch === "amd64" ? "x86-64" : data.host_arch}`;
+
 function engineChoice(data, kind) {
   const using = data.kinds.find(k => k.enabled && k.backend === kind.backend && k.id !== kind.id);
   if (kind.enabled) return {state: "In use", tone: "ok"};
   if (kind.blocked && using) return {state: "Replaces " + using.label, tone: "warn", replaces: using};
-  if (kind.id === "xnulinux" && data.host_arch && data.host_arch !== "arm64") return {state: "Needs another machine", tone: "warn"};
+  if (kind.id === "xnulinux" && !xnulinuxHere(data)) return {state: "Needs another machine", tone: "warn"};
   return {state: ENGINE_GUIDE[kind.id]?.best ? "Recommended" : ENGINE_GUIDE[kind.id]?.experimental ? "Experimental" : "Available", tone: ""};
 }
 
@@ -125,8 +129,8 @@ function engineAbout(data, kind) {
   const choice = engineChoice(data, kind), guide = ENGINE_GUIDE[kind.id] || {next: []};
   const steps = [...guide.next], pool = choice.replaces && data.pools?.find(p => p.backend === kind.backend);
   let warn = "";
-  if (kind.id === "xnulinux" && data.host_arch && data.host_arch !== "arm64") {
-    warn = `This machine is ${esc(data.host_arch === "amd64" ? "x86-64" : data.host_arch)}, so xnulinux cannot run here. Add it only if you have a separate arm64 Linux machine that already runs xnulinux.`;
+  if (kind.id === "xnulinux" && !xnulinuxHere(data)) {
+    warn = `This machine runs ${esc(hostName(data))}, so xnulinux cannot run here. Add it only if you have a separate arm64 Linux machine (or a Linux VM on an Apple Silicon Mac) that already runs xnulinux.`;
   }
   if (choice.replaces) {
     const open = data.open_devices?.[kind.backend] || 0;
@@ -134,9 +138,9 @@ function engineAbout(data, kind) {
     steps.unshift(...[
       pool?.size ? `Turn off ready devices for ${choice.replaces.label} (Pool size 0) and restart Graftdeck.` : "",
       open ? `Close the ${open} open Android device${open === 1 ? "" : "s"}.` : ""].filter(Boolean));
-    steps.push("Set ready devices again after the switch, under Engines › Android › Pool size.");
   }
   steps.push("Save, then restart Graftdeck to start the engine.");
+  if (choice.replaces) steps.push("Set ready devices again after the switch, under Engines › Android › Pool size.");
   return `${warn ? `<div class="banner warn">${ic("warn")}<span>${warn}</span></div>` : ""}
     <ol class="small muted" style="margin:0 0 14px;padding-left:20px;display:grid;gap:4px">${steps.map(s => `<li>${esc(s)}</li>`).join("")}</ol>
     ${pool?.size ? `<button type="button" class="btn sm" id="engPoolOff" style="margin-bottom:14px">Turn off ${esc(choice.replaces.label)} ready devices</button>` : ""}`;
@@ -182,9 +186,14 @@ function addEngineDialog(data) {
     finally { if (check === controller) button.disabled = false; }
   };
   const fill = () => {
-    const kind = data.kinds.find(k => k.id === fval(f, "kind")) || usable[0];
+    const kind = data.kinds.find(k => k.id === fval(f, "kind")), ok = $("[data-ok]", d.el);
+    if (ok) ok.disabled = !kind;
+    if (!kind) { // nothing is chosen for the operator when every choice replaces something or needs another machine
+      about.innerHTML = '<p class="muted small">Pick an engine above to see what it needs.</p>';
+      fields.innerHTML = "";
+      return reset();
+    }
     about.innerHTML = engineAbout(data, kind);
-    const ok = $("[data-ok]", d.el);
     if (ok) ok.textContent = kind.blocked ? "Switch to " + kind.label.replace(/^Android · /, "") : "Save engine";
     const off = $("#engPoolOff", about);
     if (off) off.onclick = () => { d.close(); engineSettingsDialog(fresh => poolSizeDialog(fresh, kind.backend)); };
@@ -194,7 +203,7 @@ function addEngineDialog(data) {
   const close = d.close;
   d.close = () => { check?.abort(); close(); };
   onLeave(() => check?.abort());
-  f.elements.kind.value = (usable.find(k => !k.blocked && engineChoice(data, k).tone !== "warn") || usable[0]).id;
+  f.elements.kind.value = usable.find(k => engineChoice(data, k).tone !== "warn")?.id || "";
   $("#engKinds", f).onchange = fill;
   fields.oninput = reset;
   button.onclick = probe;
