@@ -71,13 +71,31 @@ session_close {session}
   folder under Graftdeck's projects folder; an absolute path only for an installation admin).
 - **Sending your app**: `upload_start {name: "MyApp.zip", size}` returns an address; PUT the file there with your
   `Authorization` header and `Upload-Offset: 0` (chunks of at most 64 MB, each with the bytes already sent; a GET tells
-  where to resume). A project (.zip, .tar.gz) is built; a built `.app` (zipped) or `.ipa` is installed as it is.
+  where to resume). A project (.zip, .tar.gz) is built; a built `.app` (zipped), `.ipa` or `.apk` is installed as it is.
 - `session_run` copies the project again every time (only changed files rebuild), builds for the session's own
   simulator, installs and launches it. A build failure returns the end of the build log.
 - Every step has a deadline (`session.timeouts.*`); a dead simulator makes the session **lost** (the tools say so)
   instead of hanging.
 - One operation runs per session at a time (a second `session_run` during a build is refused with the running
   operation's name); device tools are not blocked by a build.
+
+### Android workflow
+
+Use `devices_models {backend:"android"}` to list models, then upload the original APK with
+`upload_start {name:"MyApp.apk", size}`. Open with `session_open {backend:"android", device:"Phone", upload}`
+and call `session_wait` until ready, then `session_run`. You can also set `run:true` to install and launch after
+boot. An administrator fetches the AOSP image under Engines › android or with `graftdeck android-image fetch`.
+
+Use `session_screenshot` to get the Android screen in pixels. Android input tools take
+`device_tap {session,x,y}`, `device_swipe {session,x1,y1,x2,y2,duration_ms}`,
+`device_key {session,key}` (for example `"Back"`, `"Enter"` or `"66"`), and `device_type {session,text}`
+(printable ASCII). `session_live_link` gives a person a browser link with touch and keys.
+`session_apps`, `session_app` and `session_app_log` preserve the `bundle_id` field. Pass the Android package
+name, such as `com.example.app`. Close the session to release its Cuttlefish instance.
+
+For an Android source project, supply the Gradle wrapper. Source builds are enabled when the administrator
+installs Android SDK components on the engine host, accepts the SDK licences themselves and sets
+`backend.android.sdk_dir`. Use a prebuilt APK when SDK builds are disabled.
 
 ## Tools
 

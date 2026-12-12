@@ -132,6 +132,14 @@ func (s *Server) Handler() http.Handler {
 		engineTimeout = s.EngineTimeout
 	}
 	mux := http.NewServeMux()
+	for _, name := range s.Manager.Names() {
+		b, _ := s.Manager.Backend(name)
+		if live, ok := b.(backend.SessionLiveRelay); ok {
+			h := live.LiveRelay(s.FrameAncestors())
+			mux.Handle("GET "+live.LiveRelayPath(), h)
+			mux.Handle("POST "+live.LiveRelayPath(), h)
+		}
+	}
 	sub, _ := fs.Sub(webFS, "web")
 	files := http.FileServer(http.FS(sub))
 	// The page names its script and styles with this process's start time, so a browser never runs an old build's
@@ -243,6 +251,7 @@ func (s *Server) Handler() http.Handler {
 	h("POST /api/engines/{name}/xcode/install", identity.PermInstance, s.xcodeInstall)
 	h("POST /api/engines/{name}/xcode/download", identity.PermInstance, s.xcodeDownload)
 	h("GET /api/engines/{name}/account", identity.PermInstance, s.appleAccount)
+	h("POST /api/engines/{name}/image/fetch", identity.PermInstance, s.fetchImage)
 	h("GET /api/engines/{name}/runtimes", identity.PermInstance, s.runtimes)
 	h("POST /api/engines/{name}/runtimes/{build}/{action}", identity.PermInstance, s.runtimeAction)
 	h("GET /api/engines/{name}/pretranslation", identity.PermInstance, s.pretranslation)
@@ -293,6 +302,14 @@ func (s *Server) pageHeaders(w http.ResponseWriter, r *http.Request) {
 		frames += " " + u.Scheme + "://" + u.Host
 		if s.localAliases() && s.DeviceURLDefault && loopback(u.Hostname()) {
 			connect = frames
+		}
+	}
+	for _, name := range s.Manager.Names() {
+		b, _ := s.Manager.Backend(name)
+		if live, ok := b.(backend.SessionLiveRelay); ok {
+			if u, err := url.Parse(live.LiveRelayBase()); err == nil && u.Host != "" {
+				frames += " " + u.Scheme + "://" + u.Host
+			}
 		}
 	}
 	h := w.Header()

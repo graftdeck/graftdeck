@@ -5,7 +5,7 @@
 const engState = b => { const h = b.health || {}; return h.error ? "failed" : !h.checked || h.checked.startsWith("0001") ? "checking" : "ready"; };
 const installedIOS = v => (v?.runtimes || []).filter(r => r.name.startsWith("iOS ") && r.note !== "not available");
 const engChip = b => chip(engState(b), {failed: "not answering", ready: "ready", checking: "checking"}[engState(b)]);
-const HEALTH_LABEL = {backend: "", host: "Host", macos: "macOS", runtimes: "Simulator versions", xcode: "Xcode", version: "Version", os: "System", cpus: "CPUs", memory: "Memory"};
+const HEALTH_LABEL = {cvd: "Cuttlefish", adb: "ADB", "/dev/kvm": "KVM", build: "Image build",backend: "", host: "Host", macos: "macOS", runtimes: "Simulator versions", xcode: "Xcode", version: "Version", os: "System", cpus: "CPUs", memory: "Memory"};
 
 function engineList() {
   $("#page").innerHTML = `<div class="page">${phead("Engines", {sub: "The machines that run the simulators"})}<div id="enHost"></div><div id="enL">${skel(2)}</div></div>`;
@@ -30,7 +30,7 @@ async function engineOne(name, tab0) {
   const TABS = [["", "Overview"], ["devices", "Devices"], ...(ENGINE_TABS[name] || []).filter(t => !t[2] || t[2](b)).map(t => [t[0], t[1]])];
   const tab = TABS.some(t => t[0] === tab0) ? tab0 : "";
   $("#page").innerHTML = `<div class="page">${phead(name, {back: ["#/engines", "Engines"], sub: engChip(b), actions: b.device_ui ? `<button class="btn" id="enCon">${ic("ext")}<span class="lbl">Its own console</span></button>` : ""})}
-    ${tabsHTML("#/engines/" + encodeURIComponent(name), TABS, tab || "")}<div id="enBody">${skel(3)}</div></div>`;
+    ${tabsHTML("#/engines/" + encodeURIComponent(name), TABS, tab || "")}<div id="enImageJobs"></div><div id="enBody">${skel(3)}</div></div>`;
   if ($("#enCon")) $("#enCon").onclick = () => engineConsole(name);
   const el = $("#enBody");
   if (tab === "devices") return engDevices(name, b, el);
@@ -42,13 +42,14 @@ async function engineOne(name, tab0) {
 const ENGINE_TABS = {xnulinux: [["macos", "macOS", b => b.caps?.hosted, engMac], ["log", "Log", b => b.caps?.hosted, engLog]]};
 
 function engOverview(name, b, el) {
+  if (name === "android") jobStrip($("#enImageJobs"), ["image.fetch"], () => { delete el.dataset.key; });
   const base = `/api/engines/${encodeURIComponent(name)}`;
   const act = async (a, msg) => { try { await api(`${base}/pretranslation/${encodeURIComponent(a)}`, {method: "POST"}); toast(msg); delete el.dataset.key; } catch (e) { toast(e.message, "bad"); } };
   const small = h => h.replace('class="empty"', 'class="empty small"');
   every(2 * R(), async () => {
     const [o, x] = await Promise.all([api(base + "/overview"), api(`/api/backends/${encodeURIComponent(name)}/extras`).catch(() => ({}))]);
     const h = o.health || {}, t = o.toolchain || {}, host = o.host || {}, cap = (o.capacity || {}).value, p = o.pretranslation || {}, links = (x.value || {}).links;
-    const key = JSON.stringify([h.error, h.ok, h.checking, t.error, t.checking, t.checks, t.xcode, t.version, t.runtimes, host, cap, p, links, o.setup_url]);
+    const key = JSON.stringify([h.error, h.ok, h.checking, t.error, t.checking, t.checks, t.xcode, t.version, t.runtimes, host, cap, p, links, o.setup_url, o.image_build]);
     if (el.dataset.key === key || $(".overlay")) return; el.dataset.key = key;
     const problems = t.problems || [], used = host.memory_mb ? host.memory_mb - host.free_mb : 0;
     const checkLabel = t.error ? "check failed" : t.checking && !t.checks ? "checking" : problems.length ? problems.length + " to review" : t.checks?.length ? "complete" : "no results";
@@ -72,6 +73,8 @@ function engOverview(name, b, el) {
         <div style="display:flex;flex-direction:column;gap:10px">${host.memory_mb ? meterHTML("Memory", 100 * used / host.memory_mb, mb(host.free_mb) + " free") : ""}
           ${cap && cap.cpus ? meterHTML("Load", 100 * cap.load / cap.cpus, cap.load.toFixed(1) + " of " + cap.cpus) : ""}
           ${cap ? `<div class="small muted">${cap.running} running${cap.starting ? ", " + cap.starting + " starting" : ""}${cap.waiting ? ", " + cap.waiting + " waiting" : ""} · ${cap.can_start ? "room for " + cap.room_for + " more" : "no room for another one now"}</div>` : ""}</div></div></div>
+      ${o.image_build ? `<div class="shead"><h2>Android image</h2><span class="sp"></span><button class="btn sm" id="enFetchImage">Fetch or update</button></div>
+        <div class="list"><div class="row"><span class="mono small">${esc(o.image_build)}</span></div></div>` : ""}
       ${pre}
       <div class="shead"><h2>Set-up</h2><span class="sp"></span>${tag(checkLabel, checkLabel === "complete" ? "ok" : "")}</div>
       ${setup}
@@ -80,6 +83,15 @@ function engOverview(name, b, el) {
         : `<div class="list">${small(empty(t.error ? "Could not check" : checkLabel === "checking" ? "Checking…" : t.checks?.length ? "Toolchain checks passed" : "No toolchain checks reported", esc(t.error || "")))}</div>`}
       ${links ? `<details style="margin-top:22px"><summary class="muted small" style="cursor:pointer">Links into this engine (${links.length})</summary><div class="list" style="margin-top:8px">${links.length ? links.map(l => `<div class="row" style="--cols:minmax(0,1fr) 110px auto"><div class="main"><div class="t"><b>${esc(l.label || "Link")}</b><span class="s">${esc(l.phone ? "One device" : "Every device")} · ${esc(l.role === "view" ? "watch" : "use")}</span></div></div>
           <div class="c">${l.expires ? esc(until(l.expires * 1000)) : "no end"}</div><div class="act"><button class="btn sm" data-lk="${esc(l.id)}">Revoke</button></div></div>`).join("") : small(empty("None"))}</div></details>` : ""}`;
+    if ($("#enFetchImage", el)) $("#enFetchImage", el).onclick = async e => {
+      e.currentTarget.disabled = true;
+      try {
+        const job = await api(base + "/image/fetch", {method: "POST"});
+        toast("Fetching the Android image…");
+        await waitJob(job.id);
+      } catch (err) { toast(err.message, "bad"); }
+      finally { delete el.dataset.key; }
+    };
     $$("[data-pre]", el).forEach(btn => btn.onclick = async () => { if (btn.dataset.pre === "stop" && !await ask("Stop the pre-translation?", "It can be started again at any time.", "Stop")) return; act(btn.dataset.pre, btn.dataset.pre === "stop" ? "Stopping…" : "Updating…"); });
     $$("[data-lk]", el).forEach(k => k.onclick = async () => { try { await api(`/api/backends/${encodeURIComponent(name)}/links/${encodeURIComponent(k.dataset.lk)}/revoke`, {method: "POST"}); delete el.dataset.key; toast("Revoked"); } catch (e) { toast(e.message, "bad"); } });
   });

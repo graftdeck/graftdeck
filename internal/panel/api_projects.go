@@ -94,7 +94,7 @@ func (s *Server) uploadChunk(w http.ResponseWriter, r *http.Request) {
 
 // appSources says which sources the Run dialog offers here.
 func (s *Server) appSources(projectsAvail bool) []map[string]string {
-	out := []map[string]string{{"id": "upload", "label": "Upload", "hint": "a project as .zip, or a built .app (zipped) or .ipa"}}
+	out := []map[string]string{{"id": "upload", "label": "Upload", "hint": "a project as .zip, a built .app (zipped), .ipa or .apk"}}
 	if _, err := exec.LookPath("git"); err == nil {
 		out = append(out, map[string]string{"id": "git", "label": "Git repository", "hint": "an https address, public or with a token in it"})
 	}

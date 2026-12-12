@@ -106,3 +106,35 @@ test("the bundled viewer reports readiness only if still live at paint time", as
   paints.shift()();
   assert.deepEqual(sent, ["graftdeck-live"]);
 });
+
+test("new simulator matches APKs and iOS apps to compatible engines", () => {
+  const ui = {page() {}, esc: x => String(x).replaceAll("<", "&lt;"), field: (...args) => args.join(" ")};
+  vm.runInNewContext(script("simulators"), ui);
+  const android = {name: "android", runtime_note: "<Cuttlefish>", runtime_missing: true};
+  const apple = {name: "xnulinux"};
+  assert.equal(ui.simulatorPlatform("upload", null, {name: "Test.APK"}), "android");
+  assert.equal(ui.simulatorPlatform("upload", null, {name: "Test.app.zip"}), "ios");
+  assert.equal(ui.simulatorPlatform("lib", {dataset: {kind: "app"}}, null), "simulator");
+  assert.match(ui.simulatorAppProblem(apple, "android"), /select the android engine/i);
+  assert.match(ui.simulatorAppProblem(android, "ios"), /requires an APK/i);
+  assert.equal(ui.simulatorAppProblem(android, "android"), "");
+  assert.equal(ui.simulatorAppProblem(android, ""), "");
+  const model = ui.runtimeField(android, true);
+  assert.match(model, /Android image/);
+  assert.match(model, /&lt;Cuttlefish>/);
+  assert.match(model, /engines\/android/);
+  assert.doesNotMatch(model, /iOS/);
+});
+
+test("Android-only onboarding links to the Cuttlefish image", async () => {
+  const ui = {page() {}, esc: x => x, ic: () => "", engState: () => "failed",
+    api: async path => ({
+      "/api/backends": [{name: "android", default: true}], "/api/tokens": {}, "/api/org": {}, "/api/sessions": [],
+    })[path]
+  };
+  vm.runInNewContext(script("simulators"), ui);
+  const el = {isConnected: true};
+  await ui.setupStrip(el);
+  assert.match(el.innerHTML, /href="#\/engines\/android">Fetch the Android image/);
+  assert.doesNotMatch(el.innerHTML, /Xcode|iOS/);
+});

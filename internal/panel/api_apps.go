@@ -17,10 +17,11 @@ import (
 // appItem is one upload as the Apps page shows it.
 type appItem struct {
 	ID        string     `json:"id"`
-	Name      string     `json:"name"`                // the uploaded file's name
-	Title     string     `json:"title"`               // the app's name under its icon, or the project's name
-	Kind      string     `json:"kind"`                // project | app ("" when nothing usable is in it)
-	Platform  string     `json:"platform"`            // a built app: simulator | device; "" for a project
+	Name      string     `json:"name"`     // the uploaded file's name
+	Title     string     `json:"title"`    // the app's name under its icon, or the project's name
+	Kind      string     `json:"kind"`     // project | app ("" when nothing usable is in it)
+	Platform  string     `json:"platform"` // a built app: simulator | device; "" for a project
+	Version   string     `json:"version,omitempty"`
 	BundleID  string     `json:"bundle_id"`           // a built app's bundle id
 	Size      int64      `json:"size"`                // bytes of the uploaded file
 	Created   time.Time  `json:"created"`             // when it was uploaded
@@ -60,7 +61,7 @@ func (s *Server) appItem(p identity.Principal, u projects.Upload) appItem {
 		Mine: u.Owner != "" && u.Owner == p.Subject()}
 	it.CanDelete = it.Mine || p.Can(identity.PermManage)
 	if i := u.Info; i != nil {
-		it.Kind, it.Platform, it.BundleID, it.Error = i.Kind, i.Platform, i.BundleID, i.Error
+		it.Kind, it.Platform, it.BundleID, it.Version, it.Error = i.Kind, i.Platform, i.BundleID, i.Version, i.Error
 		if i.Title != "" {
 			it.Title = i.Title
 		}

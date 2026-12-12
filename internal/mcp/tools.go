@@ -51,7 +51,7 @@ type Deps struct {
 }
 
 // Instructions tell an agent how to use Graftdeck in a few lines (sent at initialize).
-const Instructions = `Graftdeck gives you an iOS simulator and an Xcode build on a machine that may not be a Mac.
+const Instructions = `Graftdeck gives you iOS and Android app sessions on the enabled engines.
 Typical loop: session_open (backend, device, project folder) -> session_wait until ready -> session_run (sync, build,
 install, launch; returns the build log's tail on failure) -> look with device_snapshot (elements with refs, cheap) or
 session_screenshot (pixels) -> act with device_tap / device_type / device_swipe ... (every device_* tool acts on your
@@ -200,7 +200,7 @@ func Register(s *Server, d Deps) {
 		Schema: Object(map[string]any{
 			"backend": P("string", "backend name (status lists them); default: the default backend"),
 			"device":  P("string", "device model, e.g. \"iPhone 17 Pro\" (devices_models lists them); default: "+d.DefaultDevice),
-			"upload":  P("string", "an upload id from upload_start, once its file is sent: a project as .zip/.tar.gz, or a built .app (zipped) or .ipa"),
+			"upload":  P("string", "an upload id from upload_start, once its file is sent: a project as .zip/.tar.gz, or a built .app (zipped), .ipa or .apk"),
 			"git":     P("string", "an https git repository to fetch (shallow)"),
 			"git_ref": P("string", "branch or tag of git"),
 			"project": P("string", "a project folder on the server: a name under the projects folder ("+d.ProjectsDir+"); an absolute path only for an instance admin"),
@@ -212,7 +212,7 @@ func Register(s *Server, d Deps) {
 			src := projects.Source{Project: Str(a, "project"), Upload: Str(a, "upload"), Git: Str(a, "git"), GitRef: Str(a, "git_ref")}
 			dev := Str(a, "device")
 			if dev == "" {
-				dev = d.DefaultDevice
+				dev = m.DeviceDefault(Str(a, "backend"), d.DefaultDevice)
 			}
 			sess, built, err := m.PrepareSource(who(c), Str(a, "backend"), backend.Target{Device: dev}, func(reserve func() error) (string, *projects.Unpacked, error) {
 				return d.Uploads.ResolveForSession(ctx, d.CheckoutsDir, c.sessionOrg(c.P.Org), src, serverPath, reserve)
@@ -238,7 +238,7 @@ func Register(s *Server, d Deps) {
 
 	if d.Uploads != nil {
 		s.Add(Tool{Name: "upload_start", Description: "Start sending your app to Graftdeck: returns an upload id and the address to PUT the file to (chunks of at most 64 MB, each with the header Upload-Offset: <bytes already sent> and your Authorization header; a GET tells where to resume). Then pass the upload id to session_open.",
-			Schema: Object(map[string]any{"name": P("string", "file name: MyApp.zip, MyApp.tar.gz, MyApp.ipa or MyApp.app.zip"), "size": P("integer", "file size in bytes")}, "name", "size"),
+			Schema: Object(map[string]any{"name": P("string", "file name: MyApp.zip, MyApp.tar.gz, MyApp.ipa, MyApp.app.zip or MyApp.apk"), "size": P("integer", "file size in bytes")}, "name", "size"),
 			Run: func(ctx context.Context, c Caller, a map[string]any) ([]Content, error) {
 				u, err := d.Uploads.Start(c.sessionOrg(c.P.Org), c.P.Subject(), Str(a, "name"), int64(Int(a, "size", 0)))
 				if err != nil {
@@ -333,7 +333,7 @@ func Register(s *Server, d Deps) {
 			return []Content{{Type: "image", Data: base64.StdEncoding.EncodeToString(b), MimeType: "image/png"}, Text("saved: " + p)}, nil
 		}})
 
-	s.Add(Tool{Name: "session_apps", ReadOnly: true, Description: "Apps installed on the session's device (user apps first): bundle id, name, version, type.",
+	s.Add(Tool{Name: "session_apps", ReadOnly: true, Description: "Apps installed on the session's device (user apps first): bundle id (Android package name), name, version, type.",
 		Schema: Object(map[string]any{"session": sessionArg()}, "session"),
 		Run: func(ctx context.Context, c Caller, a map[string]any) ([]Content, error) {
 			id, err := own(c, a, false)
@@ -349,7 +349,7 @@ func Register(s *Server, d Deps) {
 
 	s.Add(Tool{Name: "session_app", Destructive: true, Description: "Launch, terminate or uninstall an app on the session's device.",
 		Schema: Object(map[string]any{"session": sessionArg(), "action": map[string]any{"type": "string", "enum": []string{"launch", "terminate", "uninstall"}},
-			"bundle_id": P("string", "the app's bundle identifier")}, "session", "action", "bundle_id"),
+			"bundle_id": P("string", "the app's iOS bundle identifier or Android package name")}, "session", "action", "bundle_id"),
 		Run: func(ctx context.Context, c Caller, a map[string]any) ([]Content, error) {
 			id, err := own(c, a, true)
 			if err != nil {
@@ -359,7 +359,7 @@ func Register(s *Server, d Deps) {
 		}})
 
 	s.Add(Tool{Name: "session_app_log", ReadOnly: true, Description: "The app's log (os_log and print output) and the crash report of its last run, newest lines last.",
-		Schema: Object(map[string]any{"session": sessionArg(), "bundle_id": P("string", "the app's bundle identifier"), "lines": P("integer", "how many lines (default 200)")}, "session", "bundle_id"),
+		Schema: Object(map[string]any{"session": sessionArg(), "bundle_id": P("string", "the app's iOS bundle identifier or Android package name"), "lines": P("integer", "how many lines (default 200)")}, "session", "bundle_id"),
 		Run: func(ctx context.Context, c Caller, a map[string]any) ([]Content, error) {
 			id, err := own(c, a, false)
 			if err != nil {
@@ -391,14 +391,25 @@ func Register(s *Server, d Deps) {
 			return []Content{JSON(tl)}, nil
 		}})
 
-	s.Add(Tool{Name: "session_live_link", Description: "An expiring browser link to the session's live screen with touch and keys, for a person to watch or take over. Needs the relay (panel.device_listen) and a backend with a device UI.",
+	s.Add(Tool{Name: "session_live_link", Description: "An expiring browser link to the session's live screen with touch and keys, for a person to watch or take over. Requires a backend with a live screen and a public relay URL.",
 		Schema: Object(map[string]any{"session": sessionArg()}, "session"),
 		Run: func(ctx context.Context, c Caller, a map[string]any) ([]Content, error) {
 			id, err := own(c, a, true)
 			if err != nil {
 				return nil, err
 			}
-			base := cmp.Or(c.DeviceURL, d.DevicePublicURL)
+			x, err := m.Store.Get(id)
+			if err != nil {
+				return nil, err
+			}
+			b, err := m.Backend(x.Backend)
+			if err != nil {
+				return nil, err
+			}
+			base, viewer := cmp.Or(c.DeviceURL, d.DevicePublicURL), d.DeviceViewerPath
+			if live, ok := b.(backend.SessionLiveRelay); ok {
+				base, viewer = cmp.Or(live.LiveRelayBase(), c.PanelURL, d.PanelURL), ""
+			}
 			if base == "" {
 				return nil, errors.New("no relay to the device UI is configured (panel.device_listen)")
 			}
@@ -410,7 +421,7 @@ func Register(s *Server, d Deps) {
 				return nil, err
 			}
 			path := l.Path // the screen alone in Graftdeck's viewer, as the panel shows it, when the relay serves one
-			if v, ok := relay.ViewerLink(d.DeviceViewerPath, l.Path); ok {
+			if v, ok := relay.ViewerLink(viewer, l.Path); ok {
 				path = v
 			}
 			u, err := backend.RelayURL(base, path)
@@ -649,7 +660,11 @@ func Register(s *Server, d Deps) {
 	// Device tools: the backends' own MCP tools that act on one device, bound to a session.
 	s.Dynamic = func(ctx context.Context) []Tool {
 		var out []Tool
-		seen := map[string]bool{}
+		type toolSource struct {
+			index   int
+			android bool
+		}
+		seen := map[string]toolSource{}
 		for _, n := range m.Names() {
 			lctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 			defs, err := m.DeviceTools(lctx, n)
@@ -659,11 +674,21 @@ func Register(s *Server, d Deps) {
 			}
 			for _, def := range defs {
 				name := "device_" + def.Name
-				if seen[name] {
+				t := deviceTool(m, name, def, n != "android" && slices.Contains(s.WatchTools, def.Name), who, own)
+				if source, ok := seen[name]; ok {
+					if n == "android" || source.android {
+						first := out[source.index]
+						first.Schema = map[string]any{"type": "object", "anyOf": []any{first.Schema, t.Schema}}
+						first.Description += " " + t.Description
+						if !t.ReadOnly {
+							first.ReadOnly, first.Raw = false, t.Raw
+						}
+						out[source.index] = first
+					}
 					continue
 				}
-				seen[name] = true
-				out = append(out, deviceTool(m, name, def, slices.Contains(s.WatchTools, def.Name), who, own))
+				seen[name] = toolSource{len(out), n == "android"}
+				out = append(out, t)
 			}
 		}
 		return out

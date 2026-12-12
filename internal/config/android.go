@@ -1,0 +1,113 @@
+package config
+
+import (
+	"fmt"
+	"net/url"
+	"path"
+	"strings"
+	"time"
+)
+
+const DefaultAndroidADBPort = 6520
+
+const DefaultAndroidBuild = "aosp-android-latest-release/aosp_cf_x86_64_only_phone-userdebug"
+
+type Android struct {
+	CVD           []string          `json:"cvd"`
+	ADB           []string          `json:"adb"`
+	Shell         []string          `json:"shell"`
+	ImageDir      string            `json:"image_dir"`
+	Build         string            `json:"build"`
+	Workspace     string            `json:"workspace"`
+	SDKDir        string            `json:"sdk_dir"`
+	MaxInstances  int               `json:"max_instances"`
+	InstanceBase  int               `json:"instance_base"`
+	BootTimeout   string            `json:"boot_timeout"`
+	FetchTimeout  string            `json:"fetch_timeout"`
+	CPUs          int               `json:"cpus"`
+	MemoryMB      int               `json:"memory_mb"`
+	ADBHost       string            `json:"adb_host"`
+	ADBPortBase   int               `json:"adb_port_base"`
+	LiveScreenURL string            `json:"live_screen_url"`
+	MaxFrameBytes int               `json:"max_frame_bytes"`
+	Models        map[string]string `json:"models"` // model name → Cuttlefish --display0, or "" for image defaults
+	DefaultModel  string            `json:"default_model"`
+}
+
+func defaultAndroid() Android {
+	return Android{
+		CVD: []string{"cvd"}, ADB: []string{"adb"}, Shell: []string{"sh", "-c"},
+		ImageDir: "~/.local/share/graftdeck/android", Build: DefaultAndroidBuild,
+		Workspace: "~/.local/state/graftdeck/android", MaxInstances: 2, InstanceBase: 1,
+		BootTimeout: "10m", FetchTimeout: "2h", CPUs: 2, MemoryMB: 4096,
+		ADBHost: "localhost", ADBPortBase: DefaultAndroidADBPort, MaxFrameBytes: 16 << 20,
+		Models: map[string]string{"Phone": "", "Tablet": "width=1600,height=1000,dpi=240"}, DefaultModel: "Phone",
+	}
+}
+
+func (a Android) validate() []string {
+	var errs []string
+	add := func(key, problem string) { errs = append(errs, "backend.android."+key+" "+problem) }
+	for key, value := range map[string][]string{"cvd": a.CVD, "adb": a.ADB, "shell": a.Shell} {
+		if len(value) == 0 || strings.TrimSpace(value[0]) == "" || strings.ContainsRune(strings.Join(value, ""), 0) {
+			add(key, "must be a command argv array")
+		}
+	}
+	for key, value := range map[string]string{"image_dir": a.ImageDir, "workspace": a.Workspace, "sdk_dir": a.SDKDir} {
+		if key == "sdk_dir" && value == "" {
+			continue
+		}
+		if (!path.IsAbs(value) && !strings.HasPrefix(value, "~/")) || path.Clean(value) == "/" || path.Clean(value) == "~" ||
+			strings.ContainsAny(value, "\x00\r\n") || strings.Contains("/"+value+"/", "/../") {
+			add(key, "must be an absolute engine path or a path below ~/")
+		}
+	}
+	if strings.TrimSpace(a.Build) == "" || strings.ContainsAny(a.Build, " \t\r\n\x00") {
+		add("build", "must be a Cuttlefish build spec (branch/target)")
+	}
+	for key, value := range map[string]string{"boot_timeout": a.BootTimeout, "fetch_timeout": a.FetchTimeout} {
+		if d, err := time.ParseDuration(value); err != nil || d <= 0 {
+			add(key, "must be a positive Go duration")
+		}
+	}
+	if a.MaxInstances < 1 || a.MaxInstances > 64 {
+		add("max_instances", "must be between 1 and 64")
+	}
+	if a.InstanceBase < 1 || a.InstanceBase > 65535 {
+		add("instance_base", "must be between 1 and 65535")
+	}
+	if a.ADBPortBase < 1 || a.ADBPortBase > 65535 || int64(a.ADBPortBase)+int64(a.InstanceBase)+int64(a.MaxInstances)-2 > 65535 {
+		add("adb_port_base", "must leave room for the configured instance range")
+	}
+	if a.ADBHost == "" || strings.ContainsAny(a.ADBHost, " /\\[]\t\r\n\x00") {
+		add("adb_host", "must be an ADB hostname or IP address")
+	}
+	if a.CPUs < 1 || a.CPUs > 256 {
+		add("cpus", "must be between 1 and 256")
+	}
+	if a.MemoryMB < 512 || a.MemoryMB > 1<<20 {
+		add("memory_mb", "must be between 512 and 1048576")
+	}
+	if a.MaxFrameBytes < 1 || a.MaxFrameBytes > 64<<20 {
+		add("max_frame_bytes", "must be between 1 and 67108864")
+	}
+	if _, ok := a.Models[a.DefaultModel]; a.DefaultModel == "" || !ok {
+		add("default_model", "must name a model from models")
+	}
+	for name, display := range a.Models {
+		if strings.TrimSpace(name) == "" || len(name) > 80 || strings.ContainsAny(name, "\x00\r\n") {
+			add("models", fmt.Sprintf("contains an invalid model name %q", name))
+		}
+		if len(display) > 1024 || strings.ContainsAny(display, "\x00\r\n") {
+			add("models", fmt.Sprintf("has an invalid display flag for %q", name))
+		}
+	}
+	if a.LiveScreenURL != "" {
+		u, err := url.Parse(a.LiveScreenURL)
+		if err != nil || u.Hostname() == "" || u.User != nil || (u.Scheme != "http" && u.Scheme != "https") ||
+			u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.ContainsAny(a.LiveScreenURL, "#\\") {
+			add("live_screen_url", "must be an HTTP(S) public relay base URL")
+		}
+	}
+	return errs
+}

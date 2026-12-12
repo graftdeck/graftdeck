@@ -51,7 +51,7 @@ Secrets travel in bodies, never in paths (the access log records paths).
 | Method | Path | Needs | |
 |---|---|---|---|
 | GET | `/api/sessions[?live=1]` | view | the organization's sessions with `can_drive` and `mine` |
-| POST | `/api/sessions` | use | `{backend, device, runtime, run, scheme}` and one of `{upload}`, `{git, git_ref}`, `{project}` → 202 job. For x86sim use an installed runtime build (e.g. `24B8117`) or version. Omit `runtime` for the engine's default. `scheme` applies to source builds with `run: true`. On x86sim, scheme selection is supported for builds that use its Xcode project or workspace builder. |
+| POST | `/api/sessions` | use | `{backend, device, runtime, run, scheme}` and one of `{upload}`, `{git, git_ref}`, `{project}` → 202 job. For x86sim use an installed runtime build (e.g. `24B8117`) or version. Android uses the configured Cuttlefish image. Omit `runtime` for the engine's default. `scheme` applies to source builds with `run: true`. On x86sim, scheme selection is supported for builds that use its Xcode project or workspace builder. |
 | POST | `/api/uploads` | use | `{name, size}` → `{upload: {id, size, received, done, …}, url, chunk}`: PUT the bytes to `url` (`/api/uploads/{upload.id}`) in parts of at most `chunk` bytes; `upload.id` is what `POST /api/sessions {upload}` takes |
 | PUT, GET | `/api/uploads/{uid}` | use | PUT a chunk with `Upload-Offset: <bytes sent>` (409 + the right offset when it differs); GET where to resume |
 | GET | `/api/apps` | use | the organization's library: `{apps: [{id, name, title, kind, platform, bundle_id, size, created, last_used, expires, owner_name, mine, can_delete, error}], keep_days, max_mb}` (see below) |
@@ -61,7 +61,7 @@ Secrets travel in bodies, never in paths (the access log records paths).
 | GET | `/api/sessions/{id}/thumb` | watch | `image/jpeg`: a small picture of the device's screen for lists (kept 3 s); 404 when the engine has none or the session is not ready |
 | POST | `/api/sessions/{id}/run` · `/screenshot` · `/record/{start\|stop}` · `/apps/{bundle}/{action}` · `/down` | drive | |
 | POST | `/api/sessions/{id}/exec` | drive + instance | `{cmd}` (only with `panel.allow_exec`) |
-| GET | `/api/options` | use | engines with device models, installed iOS versions in `runtime_note`, selectable x86sim runtime builds in `runtimes`, server projects, app sources |
+| GET | `/api/options` | use | engines with device models, installed iOS versions or the Android image build in `runtime_note`, selectable x86sim runtime builds in `runtimes`, server projects, app sources |
 | GET | `/api/jobs` · `/api/jobs/{jid}` | view | jobs of sessions you see (and installation jobs for admins), one with its log |
 | GET | `/api/info` | view | name, version, engines' health, session counts of your organization |
 | GET | `/api/agents/tools` | view | the MCP tools an agent with your role gets |
@@ -82,6 +82,7 @@ Secrets travel in bodies, never in paths (the access log records paths).
 | POST | `/api/engines/{name}/xcode/download` | `{version}` → 202 job |
 | GET | `/api/engines/{name}/runtimes[?fresh=1]` | the runtime catalogue (installed marked) |
 | POST | `/api/engines/{name}/runtimes/{build}/{fetch\|check-delete\|delete}` | → 202 job |
+| POST | `/api/engines/android/image/fetch` | fetch or update the configured AOSP Cuttlefish image → 202 job with kind `image.fetch` |
 | GET | `/api/engines/{name}/pretranslation` | the engine's pre-translation (below); `{"supported": false}` for an engine without one |
 | POST | `/api/engines/{name}/pretranslation/{action}` | one of the `actions` the GET lists (x86sim: `start`, `stop`) → the new state |
 | GET | `/api/engines/{name}/overview` | one engine on one screen (below) |
@@ -122,10 +123,48 @@ says the app is no longer running, the timeline's `app.launch` has `ok: false, c
 with "The app closed right after it opened: <reason>", and the session's `stats.crash` holds the reason until a later
 launch stays up. For a device build that could not load a library the message adds what to upload instead.
 
+### Android sessions
+
+Enable `android` in `backend.enabled` and optionally set `backend.kind` to `android`. The Android host needs
+Cuttlefish, ADB and read/write access to `/dev/kvm` as the engine user. Engines › android reports each check and
+its remediation, the device models and the configured image build. Fetch it explicitly from that page or run
+`graftdeck android-image fetch`. A fetch job streams progress and publishes the new image after Cuttlefish
+finishes successfully. Close this installation's Android sessions before fetching or updating. Use a dedicated
+`image_dir` per installation.
+
+Upload an APK with its original `.apk` extension, then open with
+`{"backend":"android","device":"Phone","upload":"up_…","run":true}`. `Tablet` uses a larger display on the same
+image. A session owns a fresh one-instance Cuttlefish group. Closing that session stops and removes its group.
+APK package names come from the binary manifest. The API keeps the fields `bundle_id`, `bundle` and
+`prebuilt_bundle`; for Android they carry the package name. For example use
+`GET /api/sessions/{id}/applog?bundle=com.example.app` or
+`POST /api/sessions/{id}/apps/com.example.app/terminate`. Android app logs follow the running app's PID.
+Use the screenshot route for PNG files.
+
+`POST /api/sessions/{id}/live` returns an expiring browser link through Graftdeck's Android screen relay. The
+viewer refreshes PNG frames from ADB and sends touch, swipe, key and printable ASCII text input for drive
+links. A share link made with `?role=view` carries watch permission. The viewer is served under
+`/android-live/` on the panel by default. An optional `backend.android.live_screen_url` sets a public base
+URL for the viewer when a reverse proxy forwards requests to that route.
+
+Source builds use a trusted Gradle project's `./gradlew --no-daemon assembleDebug` and require a single
+installable debug APK under `build/outputs/apk`. Install the Android SDK command-line tools, the project's
+platform and build-tools, accept the SDK licences yourself using `sdkmanager --licenses`, and set
+`backend.android.sdk_dir` to that SDK on the engine host. Setting this path enables user-supplied Gradle projects
+to execute under the Android engine account.
+
+The Android settings are in `backend.android`. `cvd` and `adb` are command argv arrays. `shell` is an argv
+prefix that receives one POSIX shell command, for example `["ssh","engine-host"]`. The image, SDK and workspace
+paths are on that host. `instance_base` and `max_instances` define the instance slots. ADB reaches a slot at
+`adb_host:adb_port_base + instance_number - 1`. Set a different base when forwarding ports. The remaining
+settings cover the build spec, boot and fetch deadlines, CPU and memory per device, maximum frame bytes, and
+model display settings. See `config/graftdeck.example.json` for defaults.
+
 **The library** (`GET /api/apps`): one entry per finished upload of your organization; every member who may open
 sessions sees them and runs them (`POST /api/sessions {upload: id}`), the uploader or an admin deletes them.
-`kind` is `project` or `app`; `platform` is `simulator` or `device` for a built app (from its Info.plist) and empty
-for a project; `title` is the app's name under its icon or the project's name; `error` says why an upload holds
+`kind` is `project` or `app`. `platform` is `simulator` or `device` for a built iOS app and `android` for an APK
+or recognized Gradle project. `title` is the app's display name or the project's name. An APK can include a
+`version` when the manifest contains a literal version name. `error` says why an upload holds
 nothing usable. `expires` is when it is removed unless used before (absent with `uploads.keep_days: 0`); starting a
 session from it counts as use. An upload is unpacked and recognized once, when its last chunk arrives.
 

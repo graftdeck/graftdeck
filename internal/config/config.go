@@ -88,11 +88,12 @@ type Config struct {
 		LaunchCheck string `json:"launch_check"`
 	} `json:"session"`
 
-	// Backend selects and configures the machine that runs Apple's tools (see internal/backend).
+	// Backend selects and configures the machines that run simulators (see internal/backend).
 	Backend struct {
-		Kind string `json:"kind"` // the default for new sessions: xnulinux | x86sim
+		Kind string `json:"kind"` // the default for new sessions: xnulinux | x86sim | android
 		// Enabled: every backend this installation runs (sessions pick one; the panel shows all). Default: [kind].
 		Enabled  []string `json:"enabled"`
+		Android  Android  `json:"android"`
 		XNULinux struct {
 			Host    string `json:"host"`     // hosted macOS address on the Linux host's xnu0 network
 			User    string `json:"user"`     // SSH user in the hosted macOS
@@ -286,6 +287,7 @@ func Default() Config {
 	c.Session.DeviceCheck = "15s"
 	c.Session.LaunchCheck = "5s"
 	c.Backend.Kind = "xnulinux"
+	c.Backend.Android = defaultAndroid()
 	c.Backend.XNULinux.Host = "192.168.77.37"
 	c.Backend.XNULinux.InputCleanup = DefaultInputCleanup
 	c.Backend.XNULinux.MaxFrameBytes = DefaultMaxFrameBytes
@@ -477,20 +479,21 @@ func (c Config) Validate() error {
 	default:
 		errs = append(errs, fmt.Sprintf("engine.runtime %q: use docker, nerdctl or podman", c.Engine.Runtime))
 	}
-	known := map[string]bool{"xnulinux": true, "x86sim": true}
+	known := map[string]bool{"xnulinux": true, "x86sim": true, "android": true}
 	if !known[c.Backend.Kind] {
-		errs = append(errs, fmt.Sprintf("backend.kind %q: use xnulinux or x86sim", c.Backend.Kind))
+		errs = append(errs, fmt.Sprintf("backend.kind %q: use xnulinux, x86sim or android", c.Backend.Kind))
 	}
 	kindOn := false
 	for _, b := range c.Backend.Enabled {
 		if !known[b] {
-			errs = append(errs, fmt.Sprintf("backend.enabled: %q is not a backend (xnulinux, x86sim)", b))
+			errs = append(errs, fmt.Sprintf("backend.enabled: %q is not a backend (xnulinux, x86sim, android)", b))
 		}
 		kindOn = kindOn || b == c.Backend.Kind
 	}
 	if !kindOn {
 		errs = append(errs, fmt.Sprintf("backend.kind %q must be one of backend.enabled %v", c.Backend.Kind, c.Backend.Enabled))
 	}
+	errs = append(errs, c.Backend.Android.validate()...)
 	if c.Versions.X86Sim.Version == "" {
 		errs = append(errs, "versions.x86sim.version is empty")
 	}

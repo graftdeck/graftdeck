@@ -92,6 +92,9 @@ func cmdServe(cfg config.Config, _ []string) error {
 		target := ""
 		for _, n := range m.Names() {
 			b, _ := m.Backend(n)
+			if _, local := b.(backend.SessionLiveRelay); local {
+				continue // session-scoped screens are mounted on the panel
+			}
 			if lv, ok := b.(backend.LiveViewer); ok && lv.DeviceUI() != "" {
 				target = lv.DeviceUI()
 				ectx, cancel := context.WithTimeout(ctx, time.Minute)
@@ -103,7 +106,7 @@ func cmdServe(cfg config.Config, _ []string) error {
 			}
 		}
 		if target == "" {
-			l.Warn("panel.device_listen is set but no enabled backend has a device UI", "event", "relay.target")
+			l.Warn("panel.device_listen is set but no enabled backend has an external device UI", "event", "relay.target")
 		} else {
 			u, err := url.Parse(target)
 			if err != nil {
@@ -174,7 +177,7 @@ func cmdMCP(cfg config.Config, args []string) error {
 	mcp.Register(ms, mcp.Deps{Manager: m, ConfigFile: config.Path(configFlag), LogsDir: cfg.Paths.Logs, XcodesDir: cfg.Paths.Xcodes,
 		CacheDir: cfg.Paths.Cache, ProjectsDir: cfg.Paths.Projects, DefaultDevice: cfg.Session.DefaultDevice,
 		DevicePublicURL: cfg.Panel.DevicePublicURL, PanelURL: cfg.Panel.PublicURL, Host: &hoststat.Reader{Dir: cfg.Paths.Home, TTL: 3 * time.Second},
-		AllowExec: cfg.Panel.AllowExec})
+		AllowExec: cfg.Panel.AllowExec, Uploads: newUploads(cfg), CheckoutsDir: cfg.Paths.Checkouts})
 	// this machine's own agent: an admin of the first organization (GRAFTDECK_ORG picks another); installation tools
 	// only with GRAFTDECK_MCP_ADMIN=1
 	p := identity.Principal{Kind: "local", Org: org, Role: identity.Admin, Via: "stdio"}

@@ -1,0 +1,420 @@
+package backend
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"image"
+	"image/png"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"graftdeck/internal/config"
+)
+
+const testPackage = "com.example.graftdeck"
+
+func androidFixture(t *testing.T) (*Android, string) {
+	t.Helper()
+	root := t.TempDir()
+	cfg := config.Default().Backend.Android
+	cvd, _ := filepath.Abs("testdata/android/cvd.sh")
+	adb, _ := filepath.Abs("testdata/android/adb.sh")
+	cfg.CVD = []string{"sh", cvd, root}
+	cfg.ADB = []string{"sh", adb, root}
+	cfg.ImageDir = filepath.Join(root, "image space ' test")
+	cfg.Workspace = filepath.Join(root, "workspace space ' test")
+	cfg.BootTimeout = "3s"
+	cfg.FetchTimeout = "5s"
+	writeAndroidFile(t, filepath.Join(cfg.ImageDir, "bin/launch_cvd"), []byte("fake tool"), 0o700)
+	writeAndroidFile(t, filepath.Join(cfg.ImageDir, "boot.img"), []byte("manual image"), 0o600)
+	var frame bytes.Buffer
+	if err := png.Encode(&frame, image.NewRGBA(image.Rect(0, 0, 2, 3))); err != nil {
+		t.Fatal(err)
+	}
+	writeAndroidFile(t, filepath.Join(root, "frame.png"), frame.Bytes(), 0o600)
+	return NewAndroid(cfg, filepath.Join(root, "local"), false, 4096), root
+}
+
+func writeAndroidFile(t *testing.T, path string, b []byte, mode os.FileMode) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, b, mode); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func startFakeAndroid(t *testing.T, a *Android, session, model string) Device {
+	t.Helper()
+	d, err := a.Create(t.Context(), session, Target{Device: model})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Boot(t.Context(), d); err != nil {
+		t.Fatal(err)
+	}
+	return d
+}
+
+func TestAndroidLifecycleAndApps(t *testing.T) {
+	ctx := t.Context()
+	a, root := androidFixture(t)
+	a.cfg.InstanceBase = 2
+	models, err := a.Models(ctx)
+	if err != nil || strings.Join(models, ",") != "Phone,Tablet" {
+		t.Fatalf("models %v, %v", models, err)
+	}
+	if _, err := a.Create(ctx, "no", Target{Device: "unknown"}); err == nil {
+		t.Fatal("unknown model accepted")
+	}
+	d1 := startFakeAndroid(t, a, "one", "Tablet")
+	// A second process uses the fleet rather than repeating the first process's reservation.
+	again := NewAndroid(a.cfg, a.state, a.syncGit, a.inspectBytes)
+	d2 := startFakeAndroid(t, again, "two", "")
+	if d1.ID == d2.ID || d2.Name != "Phone" {
+		t.Fatalf("unexpected leases %+v %+v", d1, d2)
+	}
+	if _, err := again.Create(ctx, "three", Target{}); err == nil || !strings.Contains(err.Error(), "limit") {
+		t.Fatalf("over capacity: %v", err)
+	}
+	if devices, err := a.Devices(ctx); err != nil || len(devices) != 2 || !devices[0].Running || !devices[1].Running {
+		t.Fatalf("devices = %+v, %v", devices, err)
+	}
+	src := filepath.Join(root, "-project with ' quote")
+	apk := filepath.Join(src, "Demo App.APK")
+	prebuilt, _ := os.ReadFile("../projects/testdata/android.apk")
+	writeAndroidFile(t, apk, prebuilt, 0o600)
+	writeAndroidFile(t, filepath.Join(src, ".git/config"), []byte("ignored"), 0o600)
+	remote, err := a.Sync(ctx, "one", src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(remote, ".git")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf(".git copied: %v", err)
+	}
+	if err := a.Install(ctx, d1, remote+"/Demo App.APK"); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Install(ctx, d1, remote+"/Demo.app"); err == nil || !strings.Contains(err.Error(), ".apk") {
+		t.Fatalf("iOS app accepted: %v", err)
+	}
+	writeAndroidFile(t, filepath.Join(root, "fail-install"), nil, 0o600)
+	if err := a.Install(ctx, d1, remote+"/Demo App.APK"); err == nil || !strings.Contains(err.Error(), "INVALID_APK") {
+		t.Fatalf("adb failure disappeared: %v", err)
+	}
+	if err := a.Launch(ctx, d1, testPackage); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Launch(ctx, d1, "com.bad; exit 1"); err == nil {
+		t.Fatal("invalid package accepted")
+	}
+	if apps, err := a.ListApps(ctx, d1); err != nil || len(apps) != 2 || apps[0].BundleID != testPackage || apps[0].Type != "User" || apps[1].Type != "System" {
+		t.Fatalf("apps = %+v %v", apps, err)
+	}
+	for _, follow := range []bool{false, true} {
+		var logs bytes.Buffer
+		if err := a.AppLog(ctx, d1, testPackage, 12, follow, &logs); err != nil || logs.String() != "App log line\n" {
+			t.Fatalf("log = %q %v", logs.String(), err)
+		}
+	}
+	if err := a.Terminate(ctx, d1, testPackage); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Uninstall(ctx, d1, testPackage); err != nil {
+		t.Fatal(err)
+	}
+	var frame bytes.Buffer
+	if err := a.Screenshot(ctx, d1, &frame); err != nil || frame.Len() == 0 {
+		t.Fatalf("screenshot length %d: %v", frame.Len(), err)
+	}
+	cfg := a.cfg
+	cfg.MaxFrameBytes = 8
+	bounded := NewAndroid(cfg, a.state, false, 4096)
+	if err := bounded.Screenshot(ctx, d1, &bytes.Buffer{}); err == nil || !strings.Contains(err.Error(), "exceeds 8 bytes") {
+		t.Fatalf("unbounded screenshot: %v", err)
+	}
+	writeAndroidFile(t, filepath.Join(root, "wrong-serial"), nil, 0o600)
+	if err := a.Screenshot(ctx, d1, &bytes.Buffer{}); err == nil || !strings.Contains(err.Error(), "does not belong") {
+		t.Fatalf("accepted another device's ADB transport: %v", err)
+	}
+	if err := a.Release(ctx, Device{ID: "external"}); err == nil {
+		t.Fatal("external group released")
+	}
+	if err := a.Release(ctx, d1); err != nil {
+		t.Fatal(err)
+	}
+	if err := again.Release(ctx, d1); err != nil {
+		t.Fatalf("retry releasing an absent group: %v", err)
+	}
+	if ds, err := again.Devices(ctx); err != nil || len(ds) != 1 || ds[0].ID != d2.ID {
+		t.Fatalf("release affected the second device: %+v, %v", ds, err)
+	}
+	if _, err := os.Stat(remote); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("release left the workspace: %v", err)
+	}
+	calls, _ := os.ReadFile(filepath.Join(root, "calls"))
+	for _, want := range []string{
+		"--nostart --num_instances=1 --base_instance_num=2", "--base_instance_num=3",
+		"--cpus=2 --memory_mb=4096 --serial_number=" + d1.ID,
+		"--display0=width=1600,height=1000,dpi=240", "adb connect localhost:6521", "adb connect localhost:6522",
+		"adb -t 2 logcat -v threadtime --pid=321 -t 12", "adb -t 2 logcat -v threadtime --pid=321 -T 12",
+		"cvd --group_name=" + d1.ID + " stop", "cvd --group_name=" + d1.ID + " remove",
+	} {
+		if !strings.Contains(string(calls), want) {
+			t.Errorf("missing command fragment %q", want)
+		}
+	}
+}
+
+func TestAndroidPartialCreateTimeoutAndReleaseRetry(t *testing.T) {
+	a, dir := androidFixture(t)
+	ctx := t.Context()
+	partial := filepath.Join(dir, "partial-create")
+	writeAndroidFile(t, partial, nil, 0o600)
+	d, err := a.Create(ctx, "partial", Target{})
+	if err == nil || d.ID == "" {
+		t.Fatalf("partial create lost its lease: %+v %v", d, err)
+	}
+	failRemove := filepath.Join(dir, "fail-remove")
+	writeAndroidFile(t, failRemove, nil, 0o600)
+	if err := a.Release(ctx, d); err == nil || !strings.Contains(err.Error(), "remove failed") {
+		t.Fatalf("release confirmed too early: %v", err)
+	}
+	os.Remove(failRemove)
+	if err := a.Release(ctx, d); err != nil {
+		t.Fatal(err)
+	}
+	os.Remove(partial)
+	d, err = a.Create(ctx, "slow", Target{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeAndroidFile(t, filepath.Join(dir, "never-boot"), nil, 0o600)
+	a.cfg.BootTimeout = "600ms"
+	if err := a.Boot(ctx, d); !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "sys.boot_completed") {
+		t.Fatalf("expected boot deadline, got %v", err)
+	}
+	if err := a.Release(ctx, d); err != nil {
+		t.Fatal(err)
+	}
+	writeAndroidFile(t, filepath.Join(dir, "bad-fleet"), nil, 0o600)
+	if _, err := a.Devices(ctx); err == nil || !strings.Contains(err.Error(), "no groups array") {
+		t.Fatalf("invalid fleet became empty fleet: %v", err)
+	}
+}
+
+func TestAndroidExplicitImageFetchAndHealth(t *testing.T) {
+	a, dir := androidFixture(t)
+	ctx := t.Context()
+	a.cfg.ImageDir = filepath.Join(dir, "empty")
+	a.cfg.Build = "one/known-build"
+	if _, err := a.Create(ctx, "not-yet", Target{}); err == nil || !strings.Contains(err.Error(), "android-image fetch") {
+		t.Fatalf("missing image did not stop create: %v", err)
+	}
+	facts, err := a.Health(ctx)
+	if err == nil || facts["cvd"] != "Cuttlefish test 1.57.15" || !strings.Contains(facts["adb"], "Android Debug Bridge") ||
+		!strings.Contains(facts["Android image"], a.cfg.ImageDir) || !strings.Contains(err.Error(), "android-image fetch") {
+		t.Fatalf("health = %v %v", facts, err)
+	}
+	calls, _ := os.ReadFile(filepath.Join(dir, "calls"))
+	if strings.Contains(string(calls), "cvd fetch") {
+		t.Fatal("image fetched implicitly")
+	}
+	var progress bytes.Buffer
+	if err := a.FetchImage(ctx, &progress); err != nil || !strings.Contains(progress.String(), "Downloading image 50%") {
+		t.Fatalf("image fetch: %q %v", progress.String(), err)
+	}
+	d := startFakeAndroid(t, a, "active", "Phone")
+	if err := a.FetchImage(ctx, &progress); err == nil || !strings.Contains(err.Error(), "close all Android sessions") {
+		t.Fatalf("updated image with active session: %v", err)
+	}
+	if err := a.Release(ctx, d); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(a.cfg.ImageDir, "current", "boot.img")
+	a.cfg.Build = "two/known-build"
+	fail := filepath.Join(dir, "fail-fetch")
+	writeAndroidFile(t, fail, nil, 0o600)
+	if err := a.FetchImage(ctx, &progress); err == nil {
+		t.Fatal("failed fetch returned success")
+	}
+	b, _ := os.ReadFile(target)
+	if string(b) != "one/known-build" {
+		t.Fatalf("failed update replaced the previous image: %q", b)
+	}
+	os.Remove(fail)
+	if err := a.FetchImage(ctx, &progress); err != nil {
+		t.Fatal(err)
+	}
+	b, _ = os.ReadFile(target)
+	if string(b) != a.cfg.Build {
+		t.Fatalf("update did not replace image: %q", b)
+	}
+	if dirs, err := os.ReadDir(a.cfg.ImageDir); err != nil || len(dirs) != 2 {
+		t.Fatalf("left staging files or old images: %v %v", dirs, err)
+	}
+	tc, err := a.Toolchain(ctx)
+	if err != nil || len(tc.Runtimes) != 1 || tc.Runtimes[0].Build != a.cfg.Build || tc.SDKReady {
+		t.Fatalf("image check = %+v %v", tc, err)
+	}
+}
+
+func TestAndroidGradleRequiresAcceptedSDK(t *testing.T) {
+	if _, err := exec.LookPath("unzip"); err != nil {
+		t.Skip("unzip is required to read the fake build's manifest")
+	}
+	a, root := androidFixture(t)
+	ctx := t.Context()
+	src := filepath.Join(root, "trusted source")
+	apk, _ := filepath.Abs("../projects/testdata/android.apk")
+	wrapper := `#!/bin/sh
+set -eu
+test "$1 $2" = '--no-daemon assembleDebug'
+test "$ANDROID_HOME" = "$ANDROID_SDK_ROOT"
+test -s "$ANDROID_HOME/licenses/android-sdk-license"
+mkdir -p app/build/outputs/apk/debug
+cp ` + shellQuote(apk) + ` app/build/outputs/apk/debug/demo-debug.apk
+echo 'BUILD SUCCESSFUL'
+`
+	writeAndroidFile(t, filepath.Join(src, "gradlew"), []byte(wrapper), 0o700)
+	if _, err := a.Build(ctx, "", Device{}, src, "", nil); err == nil || !strings.Contains(err.Error(), "accept the SDK licences yourself") {
+		t.Fatalf("source build without SDK: %v", err)
+	}
+	a.cfg.SDKDir = filepath.Join(root, "sdk ' dir")
+	if err := os.MkdirAll(filepath.Join(a.cfg.SDKDir, "platforms"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Build(ctx, "", Device{}, src, "", nil); err == nil || !strings.Contains(err.Error(), "accepted licences missing") {
+		t.Fatalf("source build without licences: %v", err)
+	}
+	writeAndroidFile(t, filepath.Join(a.cfg.SDKDir, "licenses/android-sdk-license"), []byte("accepted by test operator"), 0o600)
+	dir, err := a.Sync(ctx, "source", src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var logs bytes.Buffer
+	res, err := a.Build(ctx, "source", Device{}, dir, "", &logs)
+	if err != nil || res.BundleID != testPackage || !strings.HasSuffix(res.App, "/demo-debug.apk") || !strings.Contains(logs.String(), "BUILD SUCCESSFUL") {
+		t.Fatalf("build = %+v logs %q err %v", res, logs.String(), err)
+	}
+}
+
+func TestAndroidLiveRelayIsScopedAndRevocable(t *testing.T) {
+	a, root := androidFixture(t)
+	ctx := t.Context()
+	d := startFakeAndroid(t, a, "live", "")
+	other := startFakeAndroid(t, a, "other", "")
+	share, err := a.LiveLink(ctx, d, "session-share", time.Hour, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	drive, err := a.LiveLink(ctx, d, "session-drive", time.Hour, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Serve through a fresh backend to cover links minted by the CLI and stdio MCP.
+	relayEngine := NewAndroid(a.cfg, a.state, false, 4096)
+	h := relayEngine.LiveRelay([]string{"https://panel.example"})
+	request := func(method, link, action, payload string) *httptest.ResponseRecorder {
+		u, err := url.Parse(link)
+		if err != nil {
+			t.Fatal(err)
+		}
+		u.Path += action
+		r := httptest.NewRequest(method, u.String(), strings.NewReader(payload))
+		r.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w
+	}
+	if w := request(http.MethodGet, share.Path, "", ""); w.Code != 200 ||
+		!strings.Contains(w.Header().Get("Content-Security-Policy"), "script-src 'self'") ||
+		!strings.Contains(w.Header().Get("Content-Security-Policy"), "https://panel.example") ||
+		!strings.Contains(w.Body.String(), "viewer.js") {
+		t.Fatalf("viewer = %d %v %s", w.Code, w.Header(), w.Body)
+	}
+	if w := request(http.MethodGet, share.Path, "screen", ""); w.Code != 200 || w.Header().Get("Content-Type") != "image/png" || w.Header().Get("X-Graftdeck-Control") != "" {
+		t.Fatalf("watch frame = %d %v", w.Code, w.Header())
+	}
+	tap := `{"type":"tap","x":12,"y":34}`
+	if w := request(http.MethodPost, share.Path, "input", tap); w.Code != 403 {
+		t.Fatalf("watch-only input = %d", w.Code)
+	}
+	if w := request(http.MethodGet, strings.Replace(share.Path, d.ID, other.ID, 1), "screen", ""); w.Code != 404 {
+		t.Fatalf("share link crossed devices: %d", w.Code)
+	}
+	for _, input := range []string{
+		tap, `{"type":"swipe","x1":1,"y1":2,"x2":3,"y2":4,"duration_ms":200}`,
+		`{"type":"key","key":"Enter"}`, `{"type":"type","text":"'hi; $(exit 5)"}`,
+	} {
+		if w := request(http.MethodPost, drive.Path, "input", input); w.Code != 204 {
+			t.Fatalf("control input = %d %s", w.Code, w.Body)
+		}
+	}
+	if w := request(http.MethodPost, drive.Path, "input", `{"type":"tap","x":1}`); w.Code != 400 {
+		t.Fatalf("incomplete input = %d", w.Code)
+	}
+	b, _ := os.ReadFile(filepath.Join(root, "input"))
+	for _, want := range []string{"input tap 12 34", "input swipe 1 2 3 4 200", "input keyevent KEYCODE_ENTER", "input text 'hi;%s$(exit%s5)"} {
+		if !strings.Contains(string(b), want) {
+			t.Errorf("input %q absent from %q", want, b)
+		}
+	}
+	if err := a.RevokeLinks(ctx, d, "session"); err != nil {
+		t.Fatal(err)
+	}
+	if w := request(http.MethodPost, drive.Path, "input", tap); w.Code != 404 {
+		t.Fatalf("revoked input = %d", w.Code)
+	}
+	expired, err := a.LiveLink(ctx, d, "expired", time.Nanosecond, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w := request(http.MethodGet, expired.Path, "screen", ""); w.Code != 404 {
+		t.Fatalf("expired link access = %d", w.Code)
+	}
+	if _, err := a.CallDeviceTool(ctx, other, "tap", map[string]any{"x": 1, "y": 2}); err != nil {
+		t.Fatal(fmt.Errorf("device tool: %w", err))
+	}
+}
+
+func TestAndroidConcurrentCreatesReserveDifferentSlots(t *testing.T) {
+	a, root := androidFixture(t)
+	b := NewAndroid(a.cfg, a.state, false, 4096)
+	type result struct {
+		d   Device
+		err error
+	}
+	results := make(chan result, 2)
+	for i, engine := range []*Android{a, b} {
+		go func() {
+			d, err := engine.Create(t.Context(), fmt.Sprintf("concurrent-%d", i), Target{})
+			results <- result{d, err}
+		}()
+	}
+	first, second := <-results, <-results
+	if first.err != nil || second.err != nil || first.d.ID == second.d.ID {
+		t.Fatalf("leases = %+v %+v", first, second)
+	}
+	one, err := os.ReadFile(filepath.Join(root, "group-"+first.d.ID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	two, err := os.ReadFile(filepath.Join(root, "group-"+second.d.ID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Fields(string(one))[3] == strings.Fields(string(two))[3] {
+		t.Fatalf("both groups used the same slot: %s %s", one, two)
+	}
+}

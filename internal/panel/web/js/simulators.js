@@ -3,7 +3,7 @@
 // on the left, activity, logs, apps, files and info on the right).
 
 // appName is what a simulator runs: the uploaded file's or repository's name, else the project folder's
-const appName = s => { if (s.stats?.source) return s.stats.source.replace(/\.(app\.zip|zip|ipa|tar\.gz|tgz|tar|git)$/i, ""); const n = s.project ? s.project.split("/").pop() : "";
+const appName = s => { if (s.stats?.source) return s.stats.source.replace(/\.(app\.zip|zip|ipa|apk|tar\.gz|tgz|tar|git)$/i, ""); const n = s.project ? s.project.split("/").pop() : "";
   return n === "src" ? s.stats?.prebuilt_bundle || s.stats?.app || "Uploaded app" : n; }; // "src" is where an upload unpacks
 const simTitle = s => appName(s) || "Empty simulator";
 const actorName = s => (s.mine ? "You" : s.actor?.name || "") + (s.actor?.kind === "agent" ? " (agent)" : "");
@@ -35,6 +35,11 @@ async function thumb(id) {
 const DEVICE_BUILD ="Built for a real iPhone. It may not start in a simulator: build it for the simulator, or add the project instead.";
 
 function runtimeField(engine, admin) {
+  if (engine.name === "android") {
+    const label = engine.runtime_note || (engine.runtime_checking ? "Checking…" : "Cuttlefish image required");
+    const hint = engine.runtime_missing && admin ? '<a href="#/engines/android">Fetch the image under Engines</a>' : esc(engine.runtime_error || "");
+    return field("Android image", `<input class="input" value="${esc(label)}" readonly>`, hint);
+  }
   if (engine.runtimes?.length) {
     return field("iOS version", `<select class="input" name="runtime"><option value="">Engine default</option>${engine.runtimes.map(r =>
       `<option value="${esc(r.build)}">${esc(r.name)} (${esc(r.build)})</option>`).join("")}</select>`);
@@ -46,17 +51,36 @@ function runtimeField(engine, admin) {
   return field("iOS version", `<input class="input" value="${esc(label)}" readonly>`, hint);
 }
 
-// newSimulator: pick the app (or none), the device and the iOS version; it opens the simulator's screen at once
+function simulatorPlatform(source, option, file) {
+  if (source === "lib") return option?.dataset.plat || (option?.dataset.kind === "app" ? "simulator" : "");
+  if (source === "upload" && file) {
+    if (/\.apk$/i.test(file.name)) return "android";
+    if (/\.(ipa|app(?:\.zip)?)$/i.test(file.name)) return "ios";
+  }
+  return "";
+}
+
+function simulatorAppProblem(engine, platform) {
+  if (platform === "android" && engine.name !== "android") return "Select the android engine for an APK or Android project.";
+  if (platform && platform !== "android" && engine.name === "android") return "Android requires an APK or Gradle project. Select an iOS engine for this app.";
+  if (platform === "device" && !engine.device_builds) return "Built for a real iPhone. Select an engine that can convert device builds, build for the simulator, or upload the project.";
+  return "";
+}
+
+// newSimulator: pick the app (or none), the device and the image; it opens the simulator's screen at once
 async function newSimulator(preset = {}) {
   const d = formDialog({title: "New simulator", ok: "Open", size: "lg", body: `<div class="empty small"><span class="spin"></span></div>`,
     submit: async f => {
       const src = f.elements.src.value, be = fval(f, "backend") || o.backends[0]?.name;
+      const option = f.elements.app?.selectedOptions?.[0], file = f.elements.file.files[0];
+      const problem = simulatorAppProblem(o.backends.find(b => b.name === be) || {}, simulatorPlatform(src, option, file));
+      if (problem) throw new Error(problem);
       const body = {backend: be, device: fval(f, "device"), runtime: fval(f, "runtime"), run: src !== "none"};
       if (src === "lib") { body.upload = fval(f, "app"); if (!body.upload) throw new Error("Pick an app."); }
       if (src === "server") { body.project = fval(f, "project"); if (!body.project) throw new Error("Pick a project."); }
       if (src === "git") { body.git = fval(f, "git"); body.git_ref = fval(f, "git_ref"); if (!body.git) throw new Error("Enter the repository's address."); }
       if (src === "upload") {
-        const file = f.elements.file.files[0]; if (!file) throw new Error("Choose a file.");
+        if (!file) throw new Error("Choose a file.");
         const bar = $(".progress", f); bar.hidden = false;
         body.upload = await uploadFile(file, p => { $("i", bar).style.width = (100 * p).toFixed(1) + "%"; });
       }
@@ -70,13 +94,13 @@ async function newSimulator(preset = {}) {
   } catch (e) { if (!d.closed) $("form", d.el).innerHTML = `<p class="bad-text">${esc(e.message)}</p>`; return; }
   if (d.closed) return;
   const has = id => (o.sources || []).some(s => s.id === id);
-  const srcs = [...(apps.length ? [["lib", "From Apps", "an app you added"]] : []), ["upload", "Upload", ".ipa, .app or project (.zip)"], ...(has("git") ? [["git", "Git repository", "an https address"]] : []),
+  const srcs = [...(apps.length ? [["lib", "From Apps", "an app you added"]] : []), ["upload", "Upload", ".apk, .ipa, .app or project (.zip)"], ...(has("git") ? [["git", "Git repository", "an https address"]] : []),
     ...(has("server") && (o.projects || []).length ? [["server", "On the server", "a project folder"]] : []), ["none", "No app", "an empty simulator"]];
   const start = preset.app ? "lib" : preset.empty ? "none" : srcs[0][0], multi = o.backends.length > 1;
   $("form", d.el).innerHTML = `<div class="field"><span>App</span>${choices("src", srcs, start)}</div>
-    <div data-src="lib">${field("Which app", `<select class="input" name="app">${apps.map(a => `<option value="${esc(a.id)}" data-plat="${esc(a.platform || "")}" ${a.id === preset.app ? "selected" : ""}>${esc(a.title || a.name)}${a.kind === "project" ? " (project)" : a.platform === "device" ? " (device build)" : ""}</option>`).join("")}</select>`)}
+    <div data-src="lib">${field("Which app", `<select class="input" name="app">${apps.map(a => `<option value="${esc(a.id)}" data-plat="${esc(a.platform || "")}" data-kind="${esc(a.kind || "")}" ${a.id === preset.app ? "selected" : ""}>${esc(a.title || a.name)}${a.kind === "project" ? " (project)" : a.platform === "device" ? " (device build)" : ""}</option>`).join("")}</select>`)}
       <div class="banner warn" id="nsDev" hidden>${ic("warn")}<span>${DEVICE_BUILD}</span></div></div>
-    <div data-src="upload">${field("File", `<input class="input" name="file" type="file" accept=".zip,.ipa,.tar,.tgz,.gz" style="padding:6px">`, "A built .app (zipped), an .ipa, or a project folder as .zip. It is kept under Apps.")}<div class="progress" hidden style="margin-bottom:14px"><i style="width:0"></i></div></div>
+    <div data-src="upload">${field("File", `<input class="input" name="file" type="file" accept=".apk,.zip,.ipa,.tar,.tgz,.gz" style="padding:6px">`, "An .apk, an .ipa, a built .app (zipped), or a project folder as .zip. It is kept under Apps.")}<div class="progress" hidden style="margin-bottom:14px"><i style="width:0"></i></div></div>
     <div data-src="git"><div class="fields2">${field("Repository", `<input class="input" name="git" type="url" placeholder="https://github.com/you/app.git">`)}${field("Branch or tag", `<input class="input" name="git_ref" placeholder="main">`)}</div></div>
     <div data-src="server">${field("Project", `<select class="input" name="project">${(o.projects || []).map(p => `<option>${esc(p)}</option>`).join("")}</select>`)}</div>
     <div class="fields2">${field("Device", `<select class="input" name="device"></select>`)}<div id="nsRuntime"></div></div>
@@ -84,20 +108,29 @@ async function newSimulator(preset = {}) {
     <p class="faint small">A simulator that was off takes a few minutes to start. You can follow it on the next screen.</p>`;
   const f = $("form", d.el), be = () => multi ? fval(f, "backend") : o.backends[0]?.name, eng = () => o.backends.find(x => x.name === be()) || {};
   const fill = () => {
-    const ms = (eng().models || []).length ? eng().models : [o.default_device];
-    f.elements.device.innerHTML = ms.map(m => `<option ${m === o.default_device ? "selected" : ""}>${esc(m)}</option>`).join("");
+    const def = eng().default_device || o.default_device;
+    const ms = (eng().models || []).length ? eng().models : [def];
+    f.elements.device.innerHTML = ms.map(m => `<option ${m === def ? "selected" : ""}>${esc(m)}</option>`).join("");
     $("#nsRuntime", f).innerHTML = runtimeField(eng(), can("instance"));
   };
-  const show = () => { const v = f.elements.src.value; $$("[data-src]", f).forEach(el => { el.hidden = el.dataset.src !== v; });
-    const opt = f.elements.app?.selectedOptions?.[0], dev = v === "lib" && opt && opt.dataset.plat === "device";
-    // a device build runs only where the engine converts it: pick such an engine, and say so when none is chosen
-    if (dev && multi && !eng().device_builds) { const ok = o.backends.find(x => x.device_builds); if (ok) { f.elements.backend.value = ok.name; fill(); } }
-    const can = !dev || !!eng().device_builds;
-    $("#nsDev", f).hidden = !dev;
-    $("#nsDev span", f).textContent = can ? DEVICE_BUILD : "Built for a real iPhone: " + be() + " installs only simulator builds. Build it for the simulator, or upload the project.";
-    $("#nsDev", f).className = "banner " + (can ? "warn" : "bad"); };
-  $$("[name=src]", f).forEach(r => r.onchange = show); if (f.elements.app) f.elements.app.onchange = show; if (multi) f.elements.backend.onchange = () => { fill(); show(); };
-  fill(); show();
+  const show = (pickEngine = false) => {
+    const v = f.elements.src.value;
+    $$("[data-src]", f).forEach(el => { el.hidden = el.dataset.src !== v; });
+    const platform = simulatorPlatform(v, f.elements.app?.selectedOptions?.[0], f.elements.file.files[0]);
+    if (pickEngine && multi && simulatorAppProblem(eng(), platform)) {
+      const match = o.backends.find(b => !simulatorAppProblem(b, platform));
+      if (match) { f.elements.backend.value = match.name; fill(); }
+    }
+    const problem = simulatorAppProblem(eng(), platform), note = problem || (platform === "device" ? DEVICE_BUILD : "");
+    $("#nsDev", f).hidden = !note;
+    $("#nsDev span", f).textContent = note;
+    $("#nsDev", f).className = "banner " + (problem ? "bad" : "warn");
+  };
+  $$("[name=src]", f).forEach(r => r.onchange = () => show(true));
+  if (f.elements.app) f.elements.app.onchange = () => show(true);
+  f.elements.file.onchange = () => show(true);
+  if (multi) f.elements.backend.onchange = () => { fill(); show(); };
+  fill(); show(true);
 }
 
 // ---------- the list ----------
@@ -135,14 +168,17 @@ function simList(parts, q) {
 async function setupStrip(el) {
   const [bs, tok, org, hist] = await Promise.all([api("/api/backends"), api("/api/tokens"), api("/api/org"), api("/api/sessions")]);
   const healthy = bs.filter(b => engState(b) === "ready");
-  const hasRuntime = b => !b.toolchain?.error && installedIOS(b.toolchain?.value).length > 0;
+  const hasRuntime = b => !b.toolchain?.error && (b.name === "android"
+    ? (b.toolchain?.value?.runtimes || []).some(r => r.name === "Android")
+    : installedIOS(b.toolchain?.value).length > 0);
   const usable = healthy.filter(hasRuntime);
   const sdk = b => !b.toolchain?.error && b.toolchain?.value?.sdk_ready === true;
   const engine = usable.find(sdk) || usable[0] || healthy[0] || bs.find(b => b.default) || bs[0];
   const suffix = engine ? "/" + encodeURIComponent(engine.name) : "";
+  const android = engine?.name === "android";
   const steps = [[healthy.length > 0, "Check the engine host", "#/engines" + suffix],
-    [usable.length > 0, "Download an iOS runtime", "#/versions" + suffix],
-    [engine && sdk(engine), "Install Xcode (every simulator needs its parts)", "#/versions" + suffix],
+    [usable.length > 0, android ? "Fetch the Android image" : "Download an iOS runtime", (android ? "#/engines" : "#/versions") + suffix],
+    ...(android ? [] : [[engine && sdk(engine), "Install Xcode (every simulator needs its parts)", "#/versions" + suffix]]),
     [hist.some(s => s.stats?.app_launched === true || s.stats?.app && !s.stats.crash), "Run a first app", "#/simulators"],
     [(tok.agent || []).length + (tok.personal || []).length > 0, "Connect an agent", "#/agents"], [(org.members || []).length > 1, "Invite your team", "#/team"]];
   const left = steps.filter(s => !s[0]);
@@ -226,7 +262,7 @@ function liveScreen(el, id, device) {
 
 async function simOne(id, tab0) {
   let d = await api("/api/sessions/" + encodeURIComponent(id));
-  const TABS = [["activity", "Activity"], ["logs", "Logs"], ["apps", "Apps"], ["files", "Files"], ["info", "Info"], ...(S.info?.allow_exec ? [["shell", "Shell"]] : [])];
+  const TABS = [["activity", "Activity"], ["logs", "Logs"], ["apps", "Apps"], ["files", "Files"], ["info", "Info"], ...(S.info?.allow_exec && d.session.backend !== "android" ? [["shell", "Shell"]] : [])];
   let tab = TABS.some(t => t[0] === tab0) ? tab0 : "activity", key = "", liveFor = "", stopScreen;
   onLeave(() => { liveFor = ""; stopScreen?.(); });
   $("#page").innerHTML = `<div id="simHead"></div><div class="simbody"><div class="stagewrap" id="simWrap"><div class="maxbar"><button class="btn sm" id="simUnmax">${ic("shrink")}Exit full screen</button><b class="trunc">${esc(simTitle(d.session))}</b><span class="muted small trunc">${esc(d.session.device)}</span></div><div class="stage" id="simStage"></div></div>
@@ -326,16 +362,17 @@ function paneActivity(id, d, el) {
 }
 
 function paneLogs(id, d, el) {
+  const idLabel = d.session.backend === "android" ? "Package name" : "Bundle id";
   const app = S.query.get("app") || d.session.stats?.app || d.session.stats?.prebuilt_bundle || "", builds = (d.files?.logs || []).slice().reverse();
   el.innerHTML = `<div class="seg" style="margin-bottom:10px"><button type="button" data-lg="app" class="on">App</button><button type="button" data-lg="build">Build</button></div>
-    <div data-lgb="app">${d.caps?.applog ? `<div style="display:flex;gap:8px;margin-bottom:10px"><input class="input" id="lgB" value="${esc(app)}" placeholder="Bundle id, e.g. com.example.app" aria-label="Bundle id"><button class="btn" id="lgShow">Show</button><button class="btn" id="lgFollow">Follow</button></div>` : `<p class="muted">This engine has no app log.</p>`}</div>
+    <div data-lgb="app">${d.caps?.applog ? `<div style="display:flex;gap:8px;margin-bottom:10px"><input class="input" id="lgB" value="${esc(app)}" placeholder="${idLabel}, e.g. com.example.app" aria-label="${idLabel}"><button class="btn" id="lgShow">Show</button><button class="btn" id="lgFollow">Follow</button></div>` : `<p class="muted">This engine has no app log.</p>`}</div>
     <div data-lgb="build" hidden>${builds.length ? `<select class="input" id="lgF" style="margin-bottom:10px">${builds.map(f => `<option value="${esc(f.name)}">${esc(dt(f.time))} · ${bytes(f.bytes)}</option>`).join("")}</select>` : `<p class="muted">No build yet.</p>`}</div>
     <pre class="log" id="lgOut" hidden></pre>`;
   const out = $("#lgOut");
   const build = async () => { if (!$("#lgF")) return; out.hidden = false; out.textContent = await (await fetch(`/api/sessions/${encodeURIComponent(id)}/files/logs/${encodeURIComponent($("#lgF").value)}`)).text(); out.scrollTop = out.scrollHeight; };
   const stream = follow => {
     if (S.es) { S.es.close(); S.es = null; }
-    const b = $("#lgB").value.trim(); if (!b) return toast("Enter the app's bundle id", "bad");
+    const b = $("#lgB").value.trim(); if (!b) return toast("Enter the app's " + idLabel.toLowerCase(), "bad");
     out.hidden = false; out.textContent = "";
     const es = S.es = new EventSource(`/api/sessions/${encodeURIComponent(id)}/applog?bundle=${encodeURIComponent(b)}&lines=400${follow ? "&follow=1" : ""}`);
     es.onmessage = m => { const atEnd = out.scrollTop + out.clientHeight >= out.scrollHeight - 30; out.textContent += JSON.parse(m.data) + "\n"; if (atEnd) out.scrollTop = out.scrollHeight; };
@@ -383,7 +420,7 @@ function paneFiles(id, d, el) {
 function paneInfo(id, d, el) {
   const s = d.session, row = (k, v) => v ? `<dt>${esc(k)}</dt><dd>${v}</dd>` : "";
   el.innerHTML = `<dl class="kv" style="grid-template-columns:110px minmax(0,1fr)">${row("State", chip(s.state) + (s.reason ? ` <span class="muted">${esc(s.reason)}</span>` : ""))}${row("Device", esc(s.device))}${row("Engine", esc(s.backend) + (s.versions?.[s.backend] ? " " + esc(s.versions[s.backend]) : ""))}
-      ${row("App", esc(appName(s)))}${row("Bundle id", esc(s.stats?.app || s.stats?.prebuilt_bundle || ""))}${row("Opened by", esc(s.actor?.name || "") + (s.actor?.kind === "agent" ? " (agent)" : ""))}
+      ${row("App", esc(appName(s)))}${row(s.backend === "android" ? "Package name" : "Bundle id", esc(s.stats?.app || s.stats?.prebuilt_bundle || ""))}${row("Opened by", esc(s.actor?.name || "") + (s.actor?.kind === "agent" ? " (agent)" : ""))}
       ${row("Opened", esc(dt(s.created)))}${row("Ready", esc(dt(s.ready)))}${row("Last used", esc(dt(s.last_active)))}${row("Closed", esc(dt(s.closed)))}</dl>
     <details style="margin-top:16px"><summary class="muted small" style="cursor:pointer">For troubleshooting</summary><dl class="kv mono" style="grid-template-columns:110px minmax(0,1fr);margin-top:10px;font-size:12px">
       ${row("Session", esc(s.id))}${row("Device id", esc(s.endpoints?.device || ""))}${row("Project", esc(s.project || ""))}${row("Workspace", esc(s.endpoints?.workspace || ""))}

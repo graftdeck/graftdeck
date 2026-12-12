@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"flag"
@@ -166,7 +167,7 @@ func cmdDevices(cfg config.Config, args []string) error {
 func cmdUp(cfg config.Config, args []string) error {
 	fs := flag.NewFlagSet("up", flag.ContinueOnError)
 	be := fs.String("backend", "", "backend (default backend.kind): "+strings.Join(cfg.Backend.Enabled, ", "))
-	device := fs.String("device", cfg.Session.DefaultDevice, "simulator device model")
+	device := fs.String("device", "", "simulator device model")
 	runtime := fs.String("runtime", "", "simulator runtime identifier (x86sim: installed build or version; omit for the engine's default)")
 	project := fs.String("project", "", "project directory to sync into the session")
 	actor := fs.String("actor", "", "who opens it: agent:NAME | human:NAME | ci:NAME")
@@ -187,7 +188,7 @@ func cmdUp(cfg config.Config, args []string) error {
 	who.Org = ids.FirstOrg()
 	admission := &panel.Server{Identity: ids, Manager: m}
 	m.Admit = func(a store.Actor) error { return admission.AdmitSession(a.Org) }
-	s, err := m.Up(ctx, who, *be, backend.Target{Xcode: cfg.Session.DefaultXcode, Runtime: *runtime, Device: *device}, *project)
+	s, err := m.Up(ctx, who, *be, backend.Target{Xcode: cfg.Session.DefaultXcode, Runtime: *runtime, Device: cmp.Or(*device, m.DeviceDefault(*be, cfg.Session.DefaultDevice))}, *project)
 	if s != nil {
 		fmt.Println(s.ID)
 	}
@@ -303,9 +304,6 @@ func cmdLive(cfg config.Config, args []string) error {
 	if err != nil {
 		return err
 	}
-	if cfg.Panel.DevicePublicURL == "" {
-		return fmt.Errorf("panel.device_listen is not set: there is no relay to the device UI")
-	}
 	m, err := newManager(cfg)
 	if err != nil {
 		return err
@@ -313,18 +311,33 @@ func cmdLive(cfg config.Config, args []string) error {
 	ctx, cancel := ctxFor(2 * time.Minute)
 	defer cancel()
 	a := parseActor(actorFlag(fs))
+	s, err := m.Store.Get(id)
+	if err != nil {
+		return err
+	}
+	b, err := m.Backend(s.Backend)
+	if err != nil {
+		return err
+	}
+	base, viewer := cfg.Panel.DevicePublicURL, cfg.Panel.DeviceViewerPath
+	if lv, local := b.(backend.SessionLiveRelay); local {
+		base, viewer = cmp.Or(lv.LiveRelayBase(), cfg.Panel.PublicURL), ""
+	}
+	if base == "" {
+		return fmt.Errorf("no public URL configured for this device's relay")
+	}
 	l, err := m.LiveLink(ctx, a, id, "cli:"+a.Kind+":"+a.Name, true)
 	if err != nil {
 		return err
 	}
-	if _, err := backend.RelayURL(cfg.Panel.DevicePublicURL, l.Path); err != nil {
+	if _, err := backend.RelayURL(base, l.Path); err != nil {
 		return err
 	}
 	path := l.Path
-	if v, ok := relay.ViewerLink(cfg.Panel.DeviceViewerPath, l.Path); ok { // Graftdeck's own viewer: the screen alone
+	if v, ok := relay.ViewerLink(viewer, l.Path); ok { // Graftdeck's own viewer: the screen alone
 		path = v
 	}
-	u, err := backend.RelayURL(cfg.Panel.DevicePublicURL, path)
+	u, err := backend.RelayURL(base, path)
 	if err != nil {
 		return err
 	}

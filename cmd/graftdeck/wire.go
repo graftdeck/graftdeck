@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
@@ -17,6 +18,8 @@ import (
 // newBackend builds one backend from its config section.
 func newBackend(cfg config.Config, kind string) (backend.Backend, error) {
 	switch kind {
+	case "android":
+		return backend.NewAndroid(cfg.Backend.Android, filepath.Join(cfg.Paths.Home, "android"), cfg.Session.SyncGit, int64(cfg.Uploads.InspectBytes)), nil
 	case "xnulinux":
 		x := cfg.Backend.XNULinux
 		b := backend.NewXNULinux(x.Host, x.User, x.KeyFile, x.Jump, x.Workspace)
@@ -50,7 +53,7 @@ func newBackend(cfg config.Config, kind string) (backend.Backend, error) {
 		}
 		return b, nil
 	}
-	return nil, fmt.Errorf("backend %q is not known (xnulinux, x86sim)", kind)
+	return nil, fmt.Errorf("backend %q is not known (xnulinux, x86sim, android)", kind)
 }
 
 // newManager wires every enabled backend into one session manager.

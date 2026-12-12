@@ -48,6 +48,7 @@ func commands() []command {
 		{"record", "record the screen: record SESSION start [-max S] | stop", cmdRecord},
 		{"timeline", "the session's steps and its agents' MCP calls: timeline SESSION [-json]", cmdTimeline},
 		{"down", "close a session and archive it: down SESSION", cmdDown},
+		{"android-image", "fetch or update the configured Cuttlefish image: android-image fetch", cmdAndroidImage},
 		{"serve", "run the control panel, the device relay, the MCP endpoint and housekeeping", cmdServe},
 		{"mcp", "MCP server for AI agents on stdin/stdout (claude mcp add graftdeck -- graftdeck mcp)", cmdMCP},
 		{"users", "accounts on this machine: users list | reset EMAIL | admin EMAIL on|off | enable|disable EMAIL", cmdUsers},

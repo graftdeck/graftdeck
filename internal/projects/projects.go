@@ -75,8 +75,9 @@ type Upload struct {
 
 // Info is what a finished upload holds.
 type Info struct {
-	Kind     string `json:"kind,omitempty"`      // project | app
-	Title    string `json:"title,omitempty"`     // the app's name under its icon, or the project's name
+	Kind     string `json:"kind,omitempty"`  // project | app
+	Title    string `json:"title,omitempty"` // the app's name under its icon, or the project's name
+	Version  string `json:"version,omitempty"`
 	Platform string `json:"platform,omitempty"`  // a built app: simulator | device
 	BundleID string `json:"bundle_id,omitempty"` // a built app's bundle id
 	Error    string `json:"error,omitempty"`     // why nothing usable is in it
@@ -216,10 +217,16 @@ func (s *Store) Touch(org, id string) error {
 	return err
 }
 
+func (u Upload) needsInspection() bool {
+	// An APK stored before the engine was available has this old format error cached.
+	return u.Info == nil || strings.EqualFold(filepath.Ext(u.Name), ".apk") &&
+		u.Info.Error == u.Name+": send a .zip, .ipa, .tar or .tar.gz"
+}
+
 // Inspect unpacks a finished upload once and remembers what it holds (or why it holds nothing usable).
 func (s *Store) Inspect(org, id string) (Upload, error) {
 	u, err := s.Get(org, id)
-	if err != nil || u.Info != nil {
+	if err != nil || !u.needsInspection() {
 		return u, err
 	}
 	if !u.Done {
@@ -227,10 +234,10 @@ func (s *Store) Inspect(org, id string) (Upload, error) {
 	}
 	was := u.Active
 	x, xerr := s.Unpack(org, id)
-	if u, err = s.Get(org, id); err != nil || u.Info != nil {
+	if u, err = s.Get(org, id); err != nil || !u.needsInspection() {
 		return u, err
 	}
-	info := Info{Kind: x.Kind, Title: x.Title, Platform: x.Platform, BundleID: x.BundleID}
+	info := Info{Kind: x.Kind, Title: x.Title, Version: x.Version, Platform: x.Platform, BundleID: x.BundleID}
 	if xerr != nil {
 		info = Info{Error: xerr.Error()}
 	}
@@ -261,7 +268,7 @@ func (s *Store) List(org string) ([]Upload, error) {
 		if err != nil || !u.Done {
 			continue
 		}
-		if u.Info == nil {
+		if u.needsInspection() {
 			if u, err = s.Inspect(org, e.Name()); err != nil {
 				continue
 			}
@@ -383,7 +390,8 @@ type Unpacked struct {
 	Kind     string `json:"kind"`                // project | app
 	Scheme   string `json:"scheme,omitempty"`    // a project's scheme: its workspace's or project's name, or its package's
 	Title    string `json:"title,omitempty"`     // the app's name under its icon, or the project's name
-	Platform string `json:"platform,omitempty"`  // a built app: simulator | device (a build for a real iPhone)
+	Version  string `json:"version,omitempty"`
+	Platform string `json:"platform,omitempty"` // a built app: simulator | device (a build for a real iPhone)
 }
 
 // Unpack opens a complete upload into its src folder (once) and recognizes it.
@@ -421,6 +429,8 @@ func extract(file, name, dst string, lim Limits) error {
 	defer root.Close()
 	lower := strings.ToLower(name)
 	switch {
+	case strings.HasSuffix(lower, ".apk"):
+		return os.Link(file, filepath.Join(dst, name))
 	case strings.HasSuffix(lower, ".zip"), strings.HasSuffix(lower, ".ipa"):
 		return unzip(file, root, lim)
 	case strings.HasSuffix(lower, ".tar.gz"), strings.HasSuffix(lower, ".tgz"):
@@ -443,7 +453,7 @@ func extract(file, name, dst string, lim Limits) error {
 		defer f.Close()
 		return untar(f, root, lim)
 	}
-	return fmt.Errorf("%s: send a .zip, .ipa, .tar or .tar.gz", name)
+	return fmt.Errorf("%s: send an .apk, .zip, .ipa, .tar or .tar.gz", name)
 }
 
 func archivePath(name string) (string, error) {
@@ -663,6 +673,29 @@ func recognize(dir string, limit int64) (Unpacked, error) {
 		}
 		break
 	}
+	entries, err := fs.ReadDir(tree.FS(), root)
+	if err != nil {
+		return Unpacked{}, err
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.Type().IsRegular() && strings.EqualFold(filepath.Ext(name), ".apk") {
+			f, err := tree.Open(filepath.Join(root, name))
+			if err != nil {
+				return Unpacked{}, err
+			}
+			info, err := readAPK(f, limit)
+			f.Close()
+			if err != nil {
+				return Unpacked{}, fmt.Errorf("%s: %w", name, err)
+			}
+			if info.Title == "" {
+				info.Title = safeAPKTitle(name)
+			}
+			return Unpacked{Dir: filepath.Join(dir, root), App: name, BundleID: info.BundleID,
+				Kind: "app", Title: info.Title, Version: info.Version, Platform: info.Platform}, nil
+		}
+	}
 	// a built app: X.app at the top, or Payload/X.app (an .ipa)
 	for _, cand := range []string{root, filepath.Join(root, "Payload")} {
 		if fi, err := tree.Stat(cand); err != nil || !fi.IsDir() {
@@ -683,6 +716,10 @@ func recognize(dir string, limit int64) (Unpacked, error) {
 	}
 	ents, _ := fs.ReadDir(tree.FS(), root)
 	for _, e := range ents {
+		if e.Name() == "gradlew" && e.Type().IsRegular() {
+			title := filepath.Base(filepath.Join(dir, root))
+			return Unpacked{Dir: filepath.Join(dir, root), Kind: "project", Title: title, Platform: "android"}, nil
+		}
 		for _, m := range projectMarkers {
 			if strings.HasSuffix(e.Name(), m) {
 				scheme := detectScheme(tree, root, limit)
@@ -690,7 +727,7 @@ func recognize(dir string, limit int64) (Unpacked, error) {
 			}
 		}
 	}
-	return Unpacked{}, errors.New("no app or project found: send a project folder (Xcode project, workspace or Swift package), a built .app or an .ipa")
+	return Unpacked{}, errors.New("no app or project found: send a project folder (Xcode project, workspace or Swift package), a built .app, an .ipa or an .apk")
 }
 
 // ---------- git ----------

@@ -85,6 +85,16 @@ func (m *Manager) Names() []string {
 	return out
 }
 
+// DeviceDefault selects the engine's own model when the caller omits a device.
+func (m *Manager) DeviceDefault(name, fallback string) string {
+	if b, err := m.Backend(name); err == nil {
+		if d, ok := b.(interface{ DefaultDevice() string }); ok {
+			return d.DefaultDevice()
+		}
+	}
+	return fallback
+}
+
 func actorString(a store.Actor) string { return a.Kind + ":" + a.Name }
 
 func (m *Manager) logger(s *store.Session, actor store.Actor) (*slog.Logger, func()) {
@@ -143,6 +153,9 @@ func (m *Manager) Prepare(actor store.Actor, backendName string, t backend.Targe
 			return nil, fmt.Errorf("project %s is not a directory", project)
 		}
 	}
+	if t.Device == "" {
+		t.Device = m.DeviceDefault(backendName, "")
+	}
 	now := time.Now().UTC()
 	s := &store.Session{ID: store.NewID(), Actor: actor, Org: actor.Org, Owner: actor.Owner, Xcode: t.Xcode, Runtime: t.Runtime, Device: t.Device, Project: project,
 		Backend: b.Name(), Versions: m.Versions, State: store.Preparing, Created: now, LastActive: now,
@@ -168,8 +181,19 @@ func (m *Manager) PrepareSource(actor store.Actor, name string, t backend.Target
 		sess, reserveErr = m.Prepare(actor, name, t, "")
 		return reserveErr
 	})
-	if err == nil && app != nil && app.Kind == "app" {
-		err = m.DeviceBuildProblem(b, path.Base(app.App), app.Platform)
+	if err == nil && app != nil {
+		if app.Kind == "app" {
+			err = m.appCompatibility(b, path.Base(app.App), app.Platform)
+		} else if app.Platform == "android" && b.Name() != "android" {
+			err = fmt.Errorf("Android Gradle projects require the android engine; %s cannot build them", b.Name())
+		}
+	}
+	if err == nil && project != "" && (app == nil || app.Kind != "app") {
+		if checker, ok := b.(interface{ CheckBuildSource(context.Context) error }); ok {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			err = checker.CheckBuildSource(ctx)
+			cancel()
+		}
 	}
 	if err == nil && sess == nil {
 		sess, err = m.Prepare(actor, name, t, project)
@@ -237,9 +261,9 @@ func (m *Manager) Start(ctx context.Context, actor store.Actor, id string) (*sto
 	}
 	t := backend.Target{Xcode: s.Xcode, Runtime: s.Runtime, Device: s.Device}
 	start := time.Now()
-	d, err := b.Create(ctx, s.ID, t)
-	if err != nil {
-		return s, m.fail(s, l, "create", err)
+	d, createErr := b.Create(ctx, s.ID, t)
+	if createErr != nil && d.ID == "" {
+		return s, m.fail(s, l, "create", createErr)
 	}
 	leased, err := m.Store.Update(id, func(x *store.Session) error {
 		if x.State != store.Preparing {
@@ -259,6 +283,9 @@ func (m *Manager) Start(ctx context.Context, actor store.Actor, id string) (*sto
 		return s, errors.Join(err, m.releasePending(context.WithoutCancel(ctx), id))
 	}
 	s = leased
+	if createErr != nil {
+		return s, m.fail(s, l, "create", createErr)
+	}
 	l.Info("device created", "event", "device.created", "device", d.ID, logx.Since(start))
 	start = time.Now()
 	if err := b.Boot(ctx, d); err != nil {
@@ -388,6 +415,17 @@ func (m *Manager) SetPrebuilt(id, rel, bundleID string) error {
 // Run copies the project, builds it for the simulator, installs and launches it. The build log is kept.
 // DeviceBuildProblem says why an app built for a real iPhone cannot run on this engine, naming the engines that can;
 // nil when the app is not a device build or the engine converts one.
+func (m *Manager) appCompatibility(b backend.Backend, app, platform string) error {
+	apk := platform == "android" || strings.EqualFold(path.Ext(app), ".apk")
+	switch {
+	case apk && b.Name() != "android":
+		return fmt.Errorf("%s is an Android APK; select the android engine (%s installs iOS apps)", app, b.Name())
+	case !apk && b.Name() == "android":
+		return fmt.Errorf("%s is an iOS app; Android requires an .apk (use an iOS engine for .app or .ipa)", app)
+	}
+	return m.DeviceBuildProblem(b, app, platform)
+}
+
 func (m *Manager) DeviceBuildProblem(b backend.Backend, app, platform string) error {
 	if platform != "device" {
 		return nil
@@ -433,7 +471,7 @@ func (m *Manager) Run(ctx context.Context, actor store.Actor, id, scheme string,
 				platform = ai.Platform
 			}
 		}
-		if err := m.DeviceBuildProblem(o.b, path.Base(rel), platform); err != nil {
+		if err := m.appCompatibility(o.b, path.Base(rel), platform); err != nil {
 			l.Error("app not installed", "event", "app.install", "ok", false, "err", err.Error(), "reason", "device_build")
 			return backend.BuildResult{}, err
 		}

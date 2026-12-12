@@ -1,7 +1,10 @@
-// Package backend is the seam between Graftdeck's sessions and the machine that runs Apple's tools. Two backends exist:
+// Package backend is the seam between Graftdeck's sessions and the engines that run simulators:
 //
 //   - xnulinux: real macOS + real Xcode inside an ARM64 Linux (PAC, Linux 7.x) host; reached over SSH.
+//
 //   - x86sim:   Apple's iOS simulator on x86-64 Linux (Darling + dynarmic) with an Xcode-compatible build (Swift Build).
+//
+//   - android: AOSP Cuttlefish on Linux, driven by cvd and adb.
 //
 // A session never sees which one it got: it calls Build, Install, Launch, Screenshot, Exec through this interface.
 package backend
@@ -30,8 +33,8 @@ type Device struct {
 
 // BuildResult is a finished build.
 type BuildResult struct {
-	App      string // path of the .app on the backend
-	BundleID string // read from the app's Info.plist
+	App      string // path of the .app or .apk on the backend
+	BundleID string // iOS bundle identifier or Android package name
 	Duration time.Duration
 	LogPath  string // full build log on the backend
 }
@@ -42,7 +45,8 @@ type Backend interface {
 	// Health reports what the backend has (Xcode versions, runtimes, free memory) or why it cannot serve.
 	Health(ctx context.Context) (map[string]string, error)
 	// Create makes (or takes from a warm pool) a device for the target; it is not booted yet. The caller records
-	// the device right away, so an interrupted session never leaves an unowned device behind.
+	// the device right away, so an interrupted session never leaves an unowned device behind. Return the device ID alongside an error
+	// if a partial creation may require release.
 	Create(ctx context.Context, sessionID string, t Target) (Device, error)
 	// Boot starts a created device and waits until it is usable.
 	Boot(ctx context.Context, d Device) error

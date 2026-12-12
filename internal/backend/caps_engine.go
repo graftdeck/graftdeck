@@ -2,6 +2,7 @@ package backend
 
 import (
 	"context"
+	"io"
 	"time"
 )
 
@@ -106,4 +107,11 @@ type CapacityReporter interface {
 // device build ("Needs to Be Updated", seen on xnulinux 11 Dec 2026), so a session refuses one before it boots.
 type DeviceBuildRunner interface {
 	RunsDeviceBuilds() bool
+}
+
+// ImageFetcher updates the engine's configured VM image.
+type ImageFetcher interface {
+	ImageBuild() string
+	ImageFetchTimeout() time.Duration
+	FetchImage(ctx context.Context, w io.Writer) error
 }

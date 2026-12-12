@@ -3,6 +3,7 @@ package panel
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -90,7 +91,7 @@ func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.Device == "" {
-		req.Device = s.DefaultDev
+		req.Device = s.Manager.DeviceDefault(req.Backend, s.DefaultDev)
 	}
 	who := actor(r)
 	title := fmt.Sprintf("Open %s on %s", req.Device, nameOr(req.Backend, s.Manager.Default))
@@ -318,10 +319,6 @@ func (s *Server) down(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) live(w http.ResponseWriter, r *http.Request) {
-	if s.DevicePublicURL == "" {
-		fail(w, backend.ErrUnsupported{Backend: "panel", Op: "show a live screen", Why: "panel.device_listen is not set (the relay to the device UI)"})
-		return
-	}
 	ctx, cancel := context.WithTimeout(r.Context(), time.Minute)
 	defer cancel()
 	// drivers get touch and keys; whoever may only watch gets a watch-only link
@@ -329,6 +326,19 @@ func (s *Server) live(w http.ResponseWriter, r *http.Request) {
 	x, err := s.Manager.Store.Get(r.PathValue("id"))
 	if err != nil {
 		fail(w, err)
+		return
+	}
+	b, err := s.Manager.Backend(x.Backend)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	local, native := b.(backend.SessionLiveRelay)
+	base := s.deviceBase(r)
+	if native {
+		base = cmp.Or(local.LiveRelayBase(), s.base(r))
+	} else if base == "" {
+		fail(w, backend.ErrUnsupported{Backend: "panel", Op: "show a live screen", Why: "panel.device_listen is not set (the relay to the device UI)"})
 		return
 	}
 	share := r.URL.Query().Get("role") == "view"
@@ -367,13 +377,18 @@ func (s *Server) live(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "screen access changed")
 		return
 	}
-	u, err := s.viewerURL(s.deviceBase(r), l.Path)
+	var u string
+	if native {
+		u, err = backend.RelayURL(base, l.Path)
+	} else {
+		u, err = s.viewerURL(base, l.Path)
+	}
 	if err != nil {
 		fail(w, err)
 		return
 	}
 	writeJSON(w, map[string]any{"url": u, "expires": l.Expires, "ttl_seconds": time.Until(l.Expires).Seconds(),
-		"viewer": s.deviceViewerLink(l.Path) != l.Path, "control": control})
+		"viewer": native || s.deviceViewerLink(l.Path) != l.Path, "control": control})
 }
 
 func (s *Server) apps(w http.ResponseWriter, r *http.Request) {

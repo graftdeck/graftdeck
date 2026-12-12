@@ -81,6 +81,27 @@
     "enabled": [
       "xnulinux"
     ],
+    "android": {
+      "cvd": ["cvd"],
+      "adb": ["adb"],
+      "shell": ["sh", "-c"],
+      "image_dir": "~/.local/share/graftdeck/android",
+      "build": "aosp-android-latest-release/aosp_cf_x86_64_only_phone-userdebug",
+      "workspace": "~/.local/state/graftdeck/android",
+      "sdk_dir": "",
+      "max_instances": 2,
+      "instance_base": 1,
+      "boot_timeout": "10m",
+      "fetch_timeout": "2h",
+      "cpus": 2,
+      "memory_mb": 4096,
+      "adb_host": "localhost",
+      "adb_port_base": 6520,
+      "live_screen_url": "",
+      "max_frame_bytes": 16777216,
+      "models": {"Phone": "", "Tablet": "width=1600,height=1000,dpi=240"},
+      "default_model": "Phone"
+    },
     "xnulinux": {
       "host": "192.168.77.37",
       "user": "root",

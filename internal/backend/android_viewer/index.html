@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Android screen</title>
+  <link rel="stylesheet" href="viewer.css">
+  <script defer src="viewer.js"></script>
+</head>
+<body>
+  <main>
+    <p id="status" role="status">Opening Android screen…</p>
+    <img id="screen" alt="Android screen" draggable="false" hidden>
+  </main>
+  <form hidden>
+    <button type="button" data-key="Back">Back</button>
+    <button type="button" data-key="Home">Home</button>
+    <button type="button" data-key="AppSwitch">Overview</button>
+    <input id="text" aria-label="Text to type" maxlength="256" autocomplete="off">
+    <button type="submit">Type</button>
+  </form>
+</body>
+</html>

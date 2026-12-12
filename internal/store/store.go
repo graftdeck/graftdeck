@@ -383,3 +383,12 @@ func (s *Store) BeginRelease(id string) (func(), error) {
 	}
 	return unlock, err
 }
+
+// TryLockFile takes a process-scoped advisory lock on a private state file.
+func TryLockFile(path string) (unlock func(), busy bool, err error) {
+	unlock, err = lockFile(path, false)
+	if errors.Is(err, errLocked) {
+		return nil, true, nil
+	}
+	return unlock, false, err
+}

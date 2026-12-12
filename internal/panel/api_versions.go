@@ -456,3 +456,24 @@ func (s *Server) runtimeAction(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSONStatus(w, http.StatusAccepted, jb)
 }
+
+func (s *Server) fetchImage(w http.ResponseWriter, r *http.Request) {
+	b, ok := s.engine(w, r)
+	if !ok {
+		return
+	}
+	image, ok := b.(backend.ImageFetcher)
+	if !ok {
+		fail(w, backend.ErrUnsupported{Backend: b.Name(), Op: "fetch a VM image"})
+		return
+	}
+	build := image.ImageBuild()
+	jb := s.jobs.start("image.fetch", "", "Fetch Android image "+build, image.ImageFetchTimeout(), func(ctx context.Context, jb *job) (any, error) {
+		err := image.FetchImage(ctx, s.jobs.output(jb))
+		slow.forget("health/" + b.Name())
+		slow.forget("toolchain/" + b.Name())
+		return nil, err
+	})
+	s.audit(r, principalOf(r), "", "image.fetch", build, map[string]string{"engine": b.Name()})
+	writeJSONStatus(w, http.StatusAccepted, jb)
+}

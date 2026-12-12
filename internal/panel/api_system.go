@@ -127,7 +127,7 @@ func (s *Server) options(w http.ResponseWriter, r *http.Request) {
 	var bs []map[string]any
 	for _, n := range s.Manager.Names() {
 		b, _ := s.Manager.Backend(n)
-		e := map[string]any{"name": n, "default": n == s.Manager.Default, "models": []string{}, "runtimes": []any{}}
+		e := map[string]any{"name": n, "default": n == s.Manager.Default, "default_device": s.Manager.DeviceDefault(n, s.DefaultDev), "models": []string{}, "runtimes": []any{}}
 		if dr, ok := b.(backend.DeviceBuildRunner); ok && dr.RunsDeviceBuilds() {
 			e["device_builds"] = true // it installs apps built for a real iPhone (the dialog picks it for one)
 		}
@@ -139,8 +139,12 @@ func (s *Server) options(w http.ResponseWriter, r *http.Request) {
 			var installed []string
 			var choices []backend.Runtime
 			for _, rt := range v.Runtimes {
-				if strings.HasPrefix(rt.Name, "iOS ") && rt.Note != "not available" {
-					installed = append(installed, rt.Name)
+				if (strings.HasPrefix(rt.Name, "iOS ") || rt.Name == "Android") && rt.Note != "not available" {
+					label := rt.Name
+					if rt.Name == "Android" && rt.Build != "" {
+						label = rt.Build
+					}
+					installed = append(installed, label)
 					if b.Name() == "x86sim" && rt.Build != "" {
 						choices = append(choices, rt)
 					}
@@ -389,7 +393,9 @@ func (s *Server) backends(w http.ResponseWriter, r *http.Request) {
 		e := map[string]any{"name": n, "default": n == s.Manager.Default, "caps": caps(b), "health": s.backendHealth(n, b),
 			"toolchain": s.backendToolchain(n, b)}
 		if lv, ok := b.(backend.LiveViewer); ok && lv.DeviceUI() != "" {
-			e["device_ui"] = lv.DeviceUI()
+			if _, local := b.(backend.SessionLiveRelay); !local {
+				e["device_ui"] = lv.DeviceUI()
+			}
 		}
 		out = append(out, e)
 	}

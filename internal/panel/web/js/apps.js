@@ -1,11 +1,11 @@
 "use strict";
-// Apps: what the team uploaded (an .ipa, a built .app, a project). Add one by button or by dropping a file on the
+// Apps: what the team uploaded (an .apk, .ipa, a built .app, a project). Add one by button or by dropping a file on the
 // page; run it on a new simulator with one click.
 
-const APP_KIND = a => a.error ? ["Not recognized", "bad"] : a.kind === "project" ? ["Project", ""] : a.platform === "device" ? ["Device build", "warn"] : ["Simulator app", "ok"];
+const APP_KIND = a => a.error ? ["Not recognized", "bad"] : a.kind === "project" ? ["Project", ""] : a.platform === "android" ? ["Android APK", "ok"] : a.platform === "device" ? ["Device build", "warn"] : ["Simulator app", "ok"];
 
 page("apps", {title: "Apps", perm: "use", render() {
-  $("#page").innerHTML = `<div class="page" id="apPage">${phead("Apps", {sub: "Apps and projects your team added", actions: `<input type="file" id="apFile" accept=".zip,.ipa,.tar,.tgz,.gz" hidden><button class="btn primary" id="apAdd">${ic("plus")}<span class="lbl">Add app</span></button>`})}
+  $("#page").innerHTML = `<div class="page" id="apPage">${phead("Apps", {sub: "Apps and projects your team added", actions: `<input type="file" id="apFile" accept=".apk,.zip,.ipa,.tar,.tgz,.gz" hidden><button class="btn primary" id="apAdd">${ic("plus")}<span class="lbl">Add app</span></button>`})}
     <div id="apUp"></div><div id="apL">${skel(3)}</div><p class="faint small" id="apNote" style="margin-top:10px"></p></div>`;
   const cols = "minmax(0,2fr) 130px 90px minmax(0,1fr) auto";
   const draw = async () => {
@@ -14,10 +14,10 @@ page("apps", {title: "Apps", perm: "use", render() {
     $("#apNote").textContent = apps.length && r.keep_days ? `An app nobody runs for ${r.keep_days} days is removed.` : "";
     $("#apL").innerHTML = apps.length ? `<div class="list"><div class="row head" style="--cols:${cols}"><div>App</div><div>Kind</div><div>Size</div><div>Added</div><div></div></div>${apps.map(a => { const [k, c] = APP_KIND(a);
       return `<div class="row" style="--cols:${cols}"><div class="main"><span class="avatar" style="border-radius:8px;background:var(--raised);color:var(--text-2)">${ic(a.kind === "project" ? "folder" : "box")}</span><div class="t"><b>${esc(a.title || a.name)}</b>
-          <span class="s">${esc(a.error || a.bundle_id || a.name)}<span class="only-s"> · ${esc(k)}</span></span></div></div>
+          <span class="s">${esc(a.error || a.bundle_id || a.name)}${a.version ? " · " + esc(a.version) : ""}<span class="only-s"> · ${esc(k)}</span></span></div></div>
         <div class="c">${tag(k, c)}</div><div class="c">${bytes(a.size)}</div><div class="c">${esc(a.mine ? "You" : a.owner_name || "")} · ${esc(ago(a.created))}</div>
         <div class="act">${a.error ? "" : `<button class="btn sm" data-run="${esc(a.id)}">${ic("play")}Run</button>`}${a.can_delete ? moreBtn("app", {aid: a.id, title: a.title || a.name}) : ""}</div></div>`; }).join("")}</div>`
-      : `<div class="drop" id="apDrop"><b>No app yet</b>Drop an .ipa, a built .app (zipped) or a project folder as .zip here, or use "Add app".</div>`;
+      : `<div class="drop" id="apDrop"><b>No app yet</b>Drop an .apk, an .ipa, a built .app (zipped) or a project folder as .zip here, or use "Add app".</div>`;
     $$("[data-run]").forEach(b => b.onclick = () => newSimulator({app: b.dataset.run}));
     if ($("#apDrop")) $("#apDrop").onclick = () => $("#apFile").click();
   };

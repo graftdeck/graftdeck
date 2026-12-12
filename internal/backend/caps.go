@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net/http"
 	"sort"
 	"strings"
 	"time"
@@ -365,4 +366,12 @@ type HostedInput interface {
 // a screen that is refreshed while someone drives it.
 type HostedFramer interface {
 	HostedFrame(ctx context.Context, w io.Writer, quality int) error
+}
+
+// SessionLiveRelay serves session-scoped device pages directly through the panel.
+type SessionLiveRelay interface {
+	LiveViewer
+	LiveRelayPath() string
+	LiveRelayBase() string
+	LiveRelay(frameAncestors []string) http.Handler
 }

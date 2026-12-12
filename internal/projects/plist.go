@@ -22,6 +22,7 @@ func BundleID(app string) (string, error) {
 // AppInfo is what a built app's Info.plist says about it.
 type AppInfo struct {
 	BundleID string
+	Version  string // optional version name
 	Title    string // the name under its icon: CFBundleDisplayName, else CFBundleName, else the .app's name
 	Platform string // "simulator" or "device" (a build for a real iPhone), "" when the plist does not say
 }
@@ -37,6 +38,14 @@ func ProjectAppInfo(dir, app string, limit int64) (AppInfo, error) {
 		return AppInfo{}, err
 	}
 	defer tree.Close()
+	if strings.EqualFold(filepath.Ext(app), ".apk") {
+		f, err := tree.Open(app)
+		if err != nil {
+			return AppInfo{}, err
+		}
+		defer f.Close()
+		return readAPK(f, limit)
+	}
 	return readAppInfo(tree, app, limit)
 }
 
