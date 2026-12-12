@@ -15,8 +15,7 @@ func TestAndroidModelsLeadWithTheFastestScreenAndSayTheirSize(t *testing.T) {
 		t.Fatalf("order %s: the image's own size (and an unreadable size) come first, then by screen area", got)
 	}
 	notes := a.ModelNotes()
-	if notes["Phone"] != "default size · fastest" || notes["Mid"] != "1000 × 1000 · 300 dpi · uses more CPU" ||
-		notes["Big"] != "2000 × 2000 · 400 dpi · uses more CPU" {
+	if notes["Phone"] != "the image's default size" || notes["Mid"] != "1000 × 1000 · 300 dpi" || notes["Big"] != "2000 × 2000 · 400 dpi" {
 		t.Fatalf("notes %v", notes)
 	}
 	a.cfg.Engine = config.AndroidEmulatorEngine

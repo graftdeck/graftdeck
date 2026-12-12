@@ -15,7 +15,7 @@ func (s androidScreen) area() int { return s.width * s.height }
 
 func (s androidScreen) String() string {
 	if s.width == 0 {
-		return "default size · fastest"
+		return "the image's default size"
 	}
 	return fmt.Sprintf("%d × %d · %d dpi", s.width, s.height, s.dpi)
 }
@@ -52,8 +52,7 @@ func (a *Android) screen(model string) androidScreen {
 	return parseCuttlefishDisplay(a.cfg.Models[model])
 }
 
-// sortedModels lists the models smallest screen first (the image's own size before any), then by name, so the
-// fastest choice leads the list.
+// sortedModels lists the models smallest screen first (the image's own size before any), then by name.
 func (a *Android) sortedModels() []string {
 	names := make([]string, 0, len(a.cfg.Models))
 	for name := range a.cfg.Models {
@@ -69,17 +68,14 @@ func (a *Android) sortedModels() []string {
 	return names
 }
 
-// ModelNotes gives each model's screen size, shown beside its name when a device is opened. Cuttlefish draws on the
-// CPU by default, so a size of its own costs more: an idle 1080 × 2400 device kept two vCPUs busy (about 210 %) where
-// the image's own size used about 15 % (a Ryzen 9 5900X under WSL2, 12 Dec 2026).
+// ModelNotes gives each model's screen size, shown beside its name when a device is opened. It claims nothing about
+// speed: on a Ryzen 9 5900X under WSL2 (12 Dec 2026, same slot, 2 vCPUs, 3 GB) an idle 1080 × 2400 device used about
+// as much CPU six minutes after boot as the image's own 720 × 1348 (10.8 % against 12.2 %); both were near 200 % two
+// minutes after boot.
 func (a *Android) ModelNotes() map[string]string {
 	notes := make(map[string]string, len(a.cfg.Models))
 	for name := range a.cfg.Models {
-		s := a.screen(name)
-		notes[name] = s.String()
-		if s.width > 0 && !a.cfg.IsEmulator() {
-			notes[name] += " · uses more CPU"
-		}
+		notes[name] = a.screen(name).String()
 	}
 	return notes
 }

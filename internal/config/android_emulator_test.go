@@ -99,3 +99,25 @@ func TestAndroidEmulatorConfigRejectsInvalidValues(t *testing.T) {
 		})
 	}
 }
+
+// A file written before the screen sizes were added names only Phone and Tablet. The new models and their Emulator
+// profiles come from the defaults, so such an installation still starts after an upgrade.
+func TestAndroidEmulatorConfigFromBeforeTheScreenSizesStillParses(t *testing.T) {
+	c, err := Parse([]byte(`{"backend":{"enabled":["android"],"kind":"android","android":{"engine":"emulator",
+		"models":{"Phone":"","Tablet":"width=1600,height=1000,dpi=240"},
+		"emulator":{"profiles":{
+			"Phone":{"device_name":"pixel_7","width":1080,"height":2400,"density":420},
+			"Tablet":{"device_name":"pixel_tablet","width":1600,"height":1000,"density":240}}}}}}`))
+	if err != nil {
+		t.Fatalf("an older Emulator configuration no longer parses: %v", err)
+	}
+	a := c.Backend.Android
+	for _, model := range []string{"Phone", "Tablet", "Phone (Full HD)", "Foldable (open)"} {
+		if _, ok := a.Models[model]; !ok {
+			t.Errorf("model %q missing", model)
+		}
+		if _, ok := a.Emulator.Profiles[model]; !ok {
+			t.Errorf("Emulator profile %q missing", model)
+		}
+	}
+}

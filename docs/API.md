@@ -237,9 +237,10 @@ finishes successfully. Close this installation's Android sessions before fetchin
 
 Upload an APK with its original `.apk` extension, then open with
 `{"backend":"android","device":"Phone","upload":"up_…","run":true}`. The models are screen sizes on the same image:
-`Phone` (the image's own size, the fastest), `Tablet` (1600 × 1000), `Phone (Full HD)` (1080 × 2400) and
-`Foldable (open)` (2208 × 1840). Cuttlefish draws on the CPU by default, so a size of its own costs more: an idle
-`Phone (Full HD)` kept two vCPUs busy (about 210 %) where `Phone` used about 15 % (Ryzen 9 5900X, WSL2). `/api/options` gives
+`Phone` (the image's own size, 720 × 1348 on the current AOSP image), `Tablet` (1600 × 1000), `Phone (Full HD)` (1080 × 2400) and
+`Foldable (open)` (2208 × 1840). On a Ryzen 9 5900X under WSL2 (2 vCPUs, 3 GB each) every size booted in 55–56 s,
+used about 200 % CPU for the first minutes after boot and 11–14 % at rest six minutes later; Settings opened cold in
+1.2 s (Phone), 1.3 s (Tablet) and 1.7 s (Phone (Full HD)), one run each. `/api/options` gives
 each model's size in `model_notes` and the image's release in `runtime_note` ("Android 17 · security patch
 2026-12-05"). A session owns a fresh one-instance Cuttlefish group. Closing that session stops and removes its group.
 APK package names come from the binary manifest. The API keeps the fields `bundle_id`, `bundle` and
