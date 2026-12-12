@@ -202,3 +202,11 @@ test("the Android viewer falls back to screenshots and goes back to video", asyn
   assert.equal(screen.hidden, true);
   assert.equal(video.dataset.w, 720);
 });
+
+test("iOS versions name their build once", () => {
+  const ui = {page() {}, esc: x => String(x), field: (...args) => args.join(" ")};
+  vm.runInNewContext(script("simulators"), ui);
+  const html = ui.runtimeField({name: "x86sim", runtimes: [{name: "iOS 27.2 (24B8117)", build: "24B8117"}, {name: "iOS 26.1", build: "23B80"}]}, true);
+  assert.match(html, />iOS 27.2 \(24B8117\)<\/option>/);
+  assert.match(html, />iOS 26.1 \(23B80\)<\/option>/);
+});

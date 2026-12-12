@@ -31,6 +31,11 @@ test("onboarding links all unfinished steps and requires a successful app launch
     "/api/sessions": [{state: "failed"}, {state: "ready"}, {state: "ready", stats: {app: "example", crash: "SIGABRT"}}],
   };
   const run = panel({api: async p => data[p], el});
+  // before the engine's first check answers, no step is listed as missing
+  await run("setupStrip(el)");
+  assert.match(el.innerHTML, /Checking the engines/);
+  assert.doesNotMatch(el.innerHTML, /Download an iOS runtime|Install Xcode/);
+  backend.health = {checked: "2026-12-12T11:00:00Z", error: "not answering"};
   await run("setupStrip(el)");
   assert.match(el.innerHTML, /1 of 6 done/);
   assert.match(el.innerHTML, /href="#\/engines\/engine%2Ftest">Check the engine host/);

@@ -42,7 +42,8 @@ function runtimeField(engine, admin) {
   }
   if (engine.runtimes?.length) {
     return field("iOS version", `<select class="input" name="runtime"><option value="">Engine default</option>${engine.runtimes.map(r =>
-      `<option value="${esc(r.build)}">${esc(r.name)} (${esc(r.build)})</option>`).join("")}</select>`);
+      // x86sim's names carry the build already ("iOS 27.2 (24B8117)")
+      `<option value="${esc(r.build)}">${esc(r.name)}${String(r.name).includes(r.build) ? "" : ` (${esc(r.build)})`}</option>`).join("")}</select>`);
   }
   const label = engine.runtime_missing ? "Download an iOS runtime" : engine.runtime_note ||
     (engine.runtime_checking ? "Checking…" : "Could not read installed runtimes");
@@ -167,6 +168,13 @@ function simList(parts, q) {
 // The installation's first steps, for its admins, until each is done.
 async function setupStrip(el) {
   const [bs, tok, org, hist] = await Promise.all([api("/api/backends"), api("/api/tokens"), api("/api/org"), api("/api/sessions")]);
+  // Right after the service starts, the engines' first checks are still running: listing their steps as not done
+  // then sent people to install Xcode and iOS they already had (seen 12 Dec 2026). Wait for a first answer.
+  const unchecked = x => x?.checking && (!x.checked || String(x.checked).startsWith("0001"));
+  if (bs.some(b => unchecked(b.health) || unchecked(b.toolchain))) {
+    if (el.isConnected && !el.innerHTML) el.innerHTML = `<div class="banner">${ic("info")}<div>Checking the engines…</div></div>`;
+    return;
+  }
   const healthy = bs.filter(b => engState(b) === "ready");
   const hasRuntime = b => !b.toolchain?.error && (b.name === "android"
     ? (b.toolchain?.value?.runtimes || []).some(r => r.name === "Android")
