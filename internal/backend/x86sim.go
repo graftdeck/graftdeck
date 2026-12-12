@@ -219,8 +219,10 @@ func (x *X86Sim) Boot(ctx context.Context, d Device) error {
 		bin, id, secs, bin, id, secs, logf, logf)
 	bctx, stop := context.WithCancelCause(ctx)
 	defer stop(nil)
-	if x.BootOffGrace > 0 && x.Serve != nil {
-		go x.watchBoot(bctx, d.ID, stop)
+	if grace := x.BootOffGrace; grace > 0 && x.Serve != nil {
+		// the watcher can outlive Boot by a moment: it gets the grace as a value, not by reading x later (a data
+		// race under -race on Linux, 12 Dec 2026)
+		go x.watchBoot(bctx, d.ID, grace, stop)
 	}
 	out, code, err := x.sh(bctx, cmd, nil, nil)
 	var gave ErrBootGaveUp
@@ -261,8 +263,8 @@ func (e ErrBootGaveUp) Error() string {
 // watchBoot follows a booting device through x86sim's own state. A device that was starting and then stays off for
 // BootOffGrace was given up by x86sim; `wait home` would still wait for the whole BootWait (seen 11 Dec: x86sim wrote
 // "no frame 323 s into the boot, no new process for 62 s", the device went off, and the wait ran on for minutes).
-func (x *X86Sim) watchBoot(ctx context.Context, id string, stop context.CancelCauseFunc) {
-	every := max(x.BootOffGrace/6, time.Second)
+func (x *X86Sim) watchBoot(ctx context.Context, id string, grace time.Duration, stop context.CancelCauseFunc) {
+	every := max(grace/6, time.Second)
 	t := time.NewTicker(every)
 	defer t.Stop()
 	var up, off time.Time
@@ -289,7 +291,7 @@ func (x *X86Sim) watchBoot(ctx context.Context, id string, stop context.CancelCa
 			case up.IsZero(): // not started yet
 			case off.IsZero():
 				off = time.Now()
-			case time.Since(off) >= x.BootOffGrace:
+			case time.Since(off) >= grace:
 				x.log.Warn("the engine gave up on a boot", "event", "device.boot_gave_up", "device", id, "starting_for", off.Sub(up).Round(time.Second).String(), "off_for", time.Since(off).Round(time.Second).String())
 				stop(ErrBootGaveUp{Device: id, After: off.Sub(up), Off: time.Since(off)})
 				return
