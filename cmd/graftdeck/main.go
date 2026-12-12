@@ -71,6 +71,11 @@ func main() {
 		fmt.Fprintln(os.Stderr, "logs:", err)
 		os.Exit(2)
 	}
+	if before, after, err := raiseFileLimit(); err != nil {
+		slog.Warn("could not raise the open-file limit for builds", "event", "graftdeck.file_limit", "soft", before, "err", err.Error())
+	} else if after != before {
+		slog.Debug("open-file limit raised for builds", "event", "graftdeck.file_limit", "from", before, "to", after)
+	}
 	args := flag.Args()
 	if len(args) == 0 {
 		usage()
