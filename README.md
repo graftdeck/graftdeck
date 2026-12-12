@@ -8,7 +8,7 @@ One control panel and one MCP server over the open-source engines that run Apple
 virtual device, on Linux. Install it on a server or a PC, invite your team, and build, run, watch, touch and test iOS
 and Android apps, by hand or through AI agents, from any browser.
 
-[Quick start](#quick-start) · [The panel](#the-panel) · [Teams and access](#teams-and-access) ·
+[Built on](#built-on) · [Quick start](#quick-start) · [The panel](#the-panel) · [Teams and access](#teams-and-access) ·
 [For AI agents](#for-ai-agents) · [Engines](#engines) · [How it works](#how-it-works) ·
 [Apple's software and terms](#apples-software-and-terms) · [Documentation](#documentation)
 
@@ -24,7 +24,8 @@ Apple ships Xcode and its device simulators for Macs only. Two open-source proje
 [Cuttlefish](https://github.com/google/android-cuttlefish), AOSP's virtual device, runs Android with KVM. Each has its
 own setup, commands and interface.
 
-**Graftdeck puts one product on top of them.** Pick an app and a device, then press Run. A fresh simulator starts on
+**Graftdeck is the layer on top of them, not a replacement.** It adds what a team and its AI agents need around
+the engines and leaves the engines' work to the engines. Pick an app and a device, then press Run. A fresh simulator starts on
 the engine your host runs, the app is built (or installed directly if you uploaded a built app) and opens, and you get
 its live screen. Every build, tap, log line and actor is recorded.
 
@@ -44,6 +45,24 @@ its live screen. Every build, tap, log line and actor is recorded.
   MCP tools as an iPhone.
 - **No Apple software included.** Graftdeck ships nothing from Apple and asks for no Apple account. Android images
   are AOSP builds that Cuttlefish downloads from ci.android.com.
+
+## Built on
+
+Graftdeck stands on these projects. It runs each one as its own program, at a version it was tested with.
+
+| Project | What it does for Graftdeck | Licence |
+|---|---|---|
+| [x86sim](https://github.com/x86sim/x86sim) | Runs Apple's iOS simulator on x86-64 Linux: devices, the ready-device pool, builds without a Mac (`x86sim dev`), its live screen and its device tools for agents. Graftdeck drives its command line and its `serve` API. | GPL-3.0-or-later |
+| x86sim's own foundations | [Darling](https://github.com/darlinghq/darling) (macOS userland on Linux), [dynarmic](https://github.com/azahar-emu/dynarmic) (the ARM64 translator), [metal2vulkan](https://github.com/steelbrain/metal2vulkan) (Metal on Vulkan), [omarchy-apple-dev](https://github.com/joshuaswarren/omarchy-apple-dev) and [xtool](https://github.com/xtool-org/xtool) (the app toolchain), [rcodesign](https://github.com/indygreg/apple-platform-rs) (signing) and the others in [x86sim's credits](https://github.com/x86sim/x86sim#license-and-credits) | their own |
+| [Android Cuttlefish](https://github.com/google/android-cuttlefish) | Google's virtual Android device (with [crosvm](https://crosvm.dev)): Graftdeck creates, starts and removes devices through `cvd`. The phone images are AOSP builds from [ci.android.com](https://ci.android.com). | Apache-2.0 |
+| [Android platform tools](https://developer.android.com/tools/releases/platform-tools) | `adb` for installing apps, logs and input; Android's own `uiautomator` for the screen as text, `screenrecord` for the live screen when scrcpy is off | Apache-2.0 |
+| [scrcpy](https://github.com/Genymobile/scrcpy) | Its device server gives the panel's Android screen its smooth video and fast touch and keyboard input (pinned v5.0.1, checked by SHA-256) | Apache-2.0 |
+| xnulinux | Real macOS and Xcode on an arm64 Linux kernel (an experimental second iOS engine) | its own |
+| [FEX-Emu](https://github.com/FEX-Emu/FEX), [Lima](https://github.com/lima-vm/lima) | The lab's way to run x86sim on arm64 and its Linux VMs (experimental, unsupported) | MIT, Apache-2.0 |
+| [Model Context Protocol](https://modelcontextprotocol.io) | How agents talk to Graftdeck (Streamable HTTP, OAuth 2.1 authorization) | open specification |
+
+Graftdeck's own code uses Go's standard library only, and the panel is plain HTML, CSS and JavaScript (the browser's
+WebCodecs decodes the Android screen).
 
 ## Quick start
 
@@ -223,6 +242,9 @@ itself, and x86sim's Setup is done on its own page (Quick start, step 2).
 </tr>
 </table>
 
+Graftdeck is made to be plugged into the agent you already use. **Agents › Connect an agent** in the panel gives the
+finished line for each client, token included:
+
 ```bash
 # Claude Code: Agents › Connect an agent gives this line with the token in it (tested through --mcp-config)
 claude mcp add --transport http graftdeck http://<panel>/mcp --header "Authorization: Bearer <token>"
@@ -232,6 +254,13 @@ claude mcp add --transport http graftdeck http://<panel>/mcp --header "Authoriza
 # any MCP client: Streamable HTTP at http://<panel>/mcp with "Authorization: Bearer <token>"
 # or no token at all: the client opens the browser and you approve it (MCP authorization)
 ```
+
+**Paperclip** (not tested with Graftdeck yet): in Paperclip, Apps › Connect an app › Connect your own MCP server, paste
+`https://<panel>/mcp` and press Check link. Graftdeck publishes its sign-in (MCP authorization), so Paperclip offers
+"Sign in to continue" and you approve the organization and role in Graftdeck's page. Paperclip's
+[guide](https://github.com/paperclipai/paperclip/blob/main/doc/connections/GENERIC-REMOTE-MCP.md) lists private-network
+addresses among those it refuses, so give the panel an address Paperclip can reach (a Tailscale or Cloudflare
+tunnel, or a reverse proxy with HTTPS). Its agents then get Graftdeck's tools like any other connected app.
 
 ```
 upload_start {name: "MyApp.zip", size}   → an address to PUT the file to
@@ -443,7 +472,5 @@ go test -race ./...                      # fake engines cover accounts, roles, s
 
 Licence: to be decided before the first release.
 
-Graftdeck drives, and depends on the work of: [x86sim](https://github.com/x86sim/x86sim) (GPL-3.0-or-later, run as a
-separate program), [Android Cuttlefish](https://github.com/google/android-cuttlefish) (Apache-2.0, run as separate
-programs) and AOSP, xnulinux, [FEX-Emu](https://github.com/FEX-Emu/FEX) (the lab's arm64 path),
-[Darling](https://github.com/darlinghq/darling) and [Lima](https://github.com/lima-vm/lima) (the lab's VMs).
+Graftdeck drives, and depends on the work of, the projects in [Built on](#built-on). Each runs as a separate program
+under its own licence; nothing of theirs is compiled into Graftdeck.
