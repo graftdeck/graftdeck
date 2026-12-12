@@ -623,3 +623,37 @@ func TestAndroidEmulatorLinuxServiceRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// Current system images (API 35's Google Play image) have a data folder instead of userdata.img: the Emulator makes the
+// user data from it. One of the two is needed.
+func TestAndroidEmulatorImageWithADataFolder(t *testing.T) {
+	a, _ := androidEmulatorFixture(t)
+	image := emulatorTestImageDir(a)
+	if err := os.Remove(filepath.Join(image, "userdata.img")); err != nil {
+		t.Fatal(err)
+	}
+	vm := emulatorVM{a: a}
+	if _, err := vm.systemImage(t.Context()); err == nil || !strings.Contains(err.Error(), "userdata.img") {
+		t.Fatalf("an image with neither userdata.img nor data/ was accepted: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Join(image, "data"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if img, err := vm.systemImage(t.Context()); err != nil || img.api != "36" {
+		t.Fatalf("an image with a data folder: %+v, %v", img, err)
+	}
+}
+
+// The Emulator uses the Android SDK that Gradle builds use when it has no SDK of its own.
+func TestAndroidEmulatorUsesTheBuildSDKWithoutItsOwn(t *testing.T) {
+	a, _ := androidEmulatorFixture(t)
+	own := a.cfg.Emulator.SDKRoot
+	a.cfg.SDKDir = filepath.Join(t.TempDir(), "build-sdk")
+	if got := (emulatorVM{a}).sdkPath(); got != androidLocalPath(own) {
+		t.Fatalf("with its own sdk_root: %q, want %q", got, own)
+	}
+	a.cfg.Emulator.SDKRoot = ""
+	if got := (emulatorVM{a}).sdkPath(); got != a.cfg.SDKDir {
+		t.Fatalf("without sdk_root: %q, want sdk_dir %q", got, a.cfg.SDKDir)
+	}
+}

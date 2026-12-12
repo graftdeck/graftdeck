@@ -24,7 +24,15 @@ func androidLocalPath(value string) string {
 	return filepath.Clean(value)
 }
 
-func (v emulatorVM) sdkPath() string { return androidLocalPath(v.a.cfg.Emulator.SDKPath()) }
+// sdkPath is the Emulator's SDK: its own sdk_root, else the Android SDK Gradle builds use (backend.android.sdk_dir),
+// else the environment's or ~/Android/Sdk. Two settings for one SDK sent a test on the Windows PC (13 Dec 2026) to
+// ~/Android/Sdk although sdk_dir named the SDK.
+func (v emulatorVM) sdkPath() string {
+	if v.a.cfg.Emulator.SDKRoot == "" && v.a.cfg.SDKDir != "" {
+		return androidLocalPath(v.a.cfg.SDKDir)
+	}
+	return androidLocalPath(v.a.cfg.Emulator.SDKPath())
+}
 
 func (v emulatorVM) emulatorPath() string { return filepath.Join(v.sdkPath(), "emulator", "emulator") }
 func (v emulatorVM) adbPath() string      { return filepath.Join(v.sdkPath(), "platform-tools", "adb") }
@@ -79,8 +87,15 @@ func (v emulatorVM) systemImage(ctx context.Context) (emulatorImage, error) {
 	}
 	img := emulatorImage{dir: filepath.Join(parts...), tag: parts[2]}
 	root := filepath.Join(v.sdkPath(), img.dir)
-	for _, file := range []string{"system.img", "userdata.img", "ramdisk.img"} {
+	for _, file := range []string{"system.img", "ramdisk.img"} {
 		if err := emulatorImageFile(filepath.Join(root, file)); err != nil {
+			return emulatorImage{}, err
+		}
+	}
+	// Older images ship userdata.img; current ones (API 35's Google Play image, Windows test PC, 13 Dec 2026) ship a
+	// data folder that the Emulator turns into the device's user data.
+	if err := emulatorImageFile(filepath.Join(root, "userdata.img")); err != nil {
+		if fi, derr := os.Lstat(filepath.Join(root, "data")); derr != nil || !fi.IsDir() {
 			return emulatorImage{}, err
 		}
 	}
