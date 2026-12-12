@@ -43,10 +43,11 @@ X86SIM_VERSION="${GRAFTDECK_X86SIM_VERSION:-latest}" X86SIM_DIR="${GRAFTDECK_X86
 # whose symbol versions lldb lacks; seen 12 Dec 2026 on a fresh Ubuntu 24.04 WSL image), and libssl-dev (xtool's CXKit
 # includes openssl/pkcs7.h), liblzma-dev (xtool's unxip includes lzma.h: without it a fresh Ubuntu 24.04 WSL image failed
 # "'lzma.h' file not found", 12 Dec 2026), and zip, poppler-utils and libheif-examples (x86sim warns "zip / pdftocairo /
-# heif-convert is missing" without them). Not Ubuntu's libimobiledevice-dev: its 1.3.0 lacks idevice_events_subscribe, which xtool's
+# heif-convert is missing" without them), python3-venv and python3-pip (its pymobiledevice3 venv: "ensurepip is not
+# available" without them, same day) and the -dev packages a working 24.04 host had (bz2, sqlite3, libusb, uuid). Not Ubuntu's libimobiledevice-dev: its 1.3.0 lacks idevice_events_subscribe, which xtool's
 # SwiftyMobileDevice needs, and the build then fails where it would otherwise build its own copy (seen the same day).
 # GRAFTDECK_X86SIM_PACKAGES sets it.
-X86SIM_PACKAGES="${GRAFTDECK_X86SIM_PACKAGES:-binutils git unzip gnupg2 build-essential libcurl4-openssl-dev libedit2 libpython3-dev libsqlite3-0 libxml2-dev libncurses-dev libz3-dev pkg-config tzdata zlib1g-dev libncurses6 libssl-dev liblzma-dev zip poppler-utils libheif-examples}"
+X86SIM_PACKAGES="${GRAFTDECK_X86SIM_PACKAGES:-binutils git unzip gnupg2 build-essential libcurl4-openssl-dev libedit2 libpython3-dev libsqlite3-0 libxml2-dev libncurses-dev libz3-dev pkg-config tzdata zlib1g-dev libncurses6 libssl-dev liblzma-dev zip poppler-utils libheif-examples python3-venv python3-pip libbz2-dev libsqlite3-dev libusb-1.0-0-dev uuid-dev}"
 BACKEND=auto LISTEN="127.0.0.1:7390" DEVICE_LISTEN="127.0.0.1:7391" X86SIM_SERVE_PORT=7380
 SERVICE=1 DRY=0 BROWSER=1 CHECK=1 UPDATE_PORTS=0
 while [ $# -gt 0 ]; do

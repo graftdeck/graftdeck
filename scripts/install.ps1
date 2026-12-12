@@ -28,7 +28,7 @@ param(
   [switch]$NoBrowser,
   [switch]$NoPackages,
   [switch]$NoAutostart,
-  [string]$Packages = "binutils git unzip gnupg2 build-essential libcurl4-openssl-dev libedit2 libpython3-dev libsqlite3-0 libxml2-dev libncurses-dev libz3-dev pkg-config tzdata zlib1g-dev libncurses6 libssl-dev liblzma-dev zip poppler-utils libheif-examples curl bzip2 fuse3 python3 iproute2",
+  [string]$Packages = "binutils git unzip gnupg2 build-essential libcurl4-openssl-dev libedit2 libpython3-dev libsqlite3-0 libxml2-dev libncurses-dev libz3-dev pkg-config tzdata zlib1g-dev libncurses6 libssl-dev liblzma-dev zip poppler-utils libheif-examples python3-venv python3-pip libbz2-dev libsqlite3-dev libusb-1.0-0-dev uuid-dev curl bzip2 fuse3 python3 iproute2",
   [switch]$DryRun,
   [switch]$Uninstall
 )
@@ -465,14 +465,28 @@ try {
   if ($oldService.Code -eq 0 -and $oldService.Out -eq 'loaded') {
     Require (UserWsl @('timeout', '120s', 'systemctl', '--user', 'stop', 'graftdeck.service')) 'Stopping the Graftdeck service in this distro for the update' | Out-Null
   } elseif ($oldService.Code -ne 0 -and $oldService.Out -ne 'not-found') { Require $oldService 'Checking the Graftdeck service' | Out-Null }
+  if ($existing -and $existing.backend.x86sim.command) {
+    # x86sim serve outlives the service; stopped, Graftdeck starts it again on the port chosen below
+    $stopServe = UserWsl (@('timeout', '30s') + @($existing.backend.x86sim.command) + @('serve', 'stop'))
+    if ($stopServe.Code -ne 0) { Say "x86sim serve was not stopped (exit $($stopServe.Code)): $($stopServe.Out)" }
+  }
   try {
     $used = @{}
-    $listeners = Require (Wsl @('ss', '-H', '-ltn')) 'Checking listening ports in the WSL network'
+    # This install's own x86sim serve outlives the stopped service and keeps its port: that port stays this
+    # install's (a re-run on win-desk, 12 Dec 2026, moved it to the next port, which nothing then opened)
+    $ownServe = 0
+    if ($existing -and "$($existing.backend.x86sim.serve.listen)" -match ':([0-9]+)$') { $ownServe = [int]$Matches[1] }
+    $keep = @{}
+    $listeners = Require (Wsl @('ss', '-H', '-ltnp')) 'Checking listening ports in the WSL network'
     foreach ($line in ($listeners -split '\r?\n')) {
-      if ($line.TrimStart() -match '^\S+\s+\S+\s+\S+\s+\S+:([0-9]+)\s') { $used[[int]$Matches[1]] = $true }
+      if ($line.TrimStart() -match '^\S+\s+\S+\s+\S+\s+\S+:([0-9]+)\s') {
+        $port = [int]$Matches[1]
+        if ($port -eq $ownServe -and $line -match 'users:\(\("x86sim') { $keep[$port] = $true }
+        else { $used[$port] = $true }
+      }
     }
     foreach ($listener in [Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpListeners()) {
-      $used[$listener.Port] = $true
+      if (-not $keep.ContainsKey($listener.Port)) { $used[$listener.Port] = $true }
     }
     $ports = foreach ($preferred in $wanted) {
       $port = $preferred
@@ -629,8 +643,19 @@ try {
     $downloadBy = [DateTime]::UtcNow.AddSeconds($IOSWaitSeconds)
     $lastLine = ''
     $lastProgress = [DateTime]::UtcNow
+    $misses = 0
     while ([DateTime]::UtcNow -lt $downloadBy) {
-      $job = (Require (Panel 'GET' "/api/jobs/$($job.id)") 'Checking iOS download progress') | ConvertFrom-Json
+      # A busy WSL can drop one call (seen on win-desk while the runtime unpacked, 12 Dec 2026:
+      # Wsl/Service/WSAETIMEDOUT); the job goes on in the panel, so only several misses in a row end the wait.
+      $poll = Panel 'GET' "/api/jobs/$($job.id)"
+      if ($poll.Code -ne 0) {
+        $misses++
+        if ($misses -ge 6) { $null = Require $poll 'Checking iOS download progress' }
+        Start-Sleep -Seconds 10
+        continue
+      }
+      $misses = 0
+      $job = $poll.Out | ConvertFrom-Json
       $line = $job.log | Select-Object -Last 1
       if ($line -and $line -ne $lastLine) { Say $line; $lastLine = $line; $lastProgress = [DateTime]::UtcNow }
       if ($job.state -eq 'done') { Say "$($selected.name) is installed."; return $true }
