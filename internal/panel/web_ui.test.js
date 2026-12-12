@@ -138,3 +138,66 @@ test("Android-only onboarding links to the Cuttlefish image", async () => {
   assert.match(el.innerHTML, /href="#\/engines\/android">Fetch the Android image/);
   assert.doesNotMatch(el.innerHTML, /Xcode|iOS/);
 });
+
+test("the Android viewer falls back to screenshots and goes back to video", async () => {
+  const el = () => ({hidden: true, dataset: {}, addEventListener() {}, setPointerCapture() {},
+    getBoundingClientRect: () => ({left: 0, top: 0, width: 100, height: 100}), querySelectorAll: () => []});
+  const screen = el(), video = Object.assign(el(), {width: 0, height: 0, getContext: () => ({drawImage() {}})});
+  const status = el(), form = el(), text = el();
+  const calls = [], later = [], frames = [];
+  let streamOK = false;
+  const unit = [0, 0, 0, 1, 0x67, 0x42, 0xc0, 0x29, 0, 0, 0, 1, 0x68, 0xce, 0, 0, 1, 0x65, 0x88];
+  const body = chunks => ({getReader: () => ({read: async () => chunks.length ? {value: chunks.shift(), done: false} : {done: true},
+    cancel: async () => {}})});
+  const ui = {
+    location: {search: "?d=dev&t=TOKEN"}, URLSearchParams, Uint8Array, Math, JSON, Promise, Error, Number, String,
+    document: {querySelector: q => ({"#screen": screen, "#video": video, "#status": status, form, "#text": text})[q],
+      referrer: "", hidden: false},
+    parent: null, window: null, addEventListener() {},
+    performance: {now: () => 1}, AbortController, AbortSignal,
+    URL: {createObjectURL: () => "blob:x", revokeObjectURL() {}},
+    Image: class { decode() { return Promise.resolve(); } },
+    // the 1 s retry runs at once; the 15 s retry and the screenshot loop's next frame wait for the test; the 20 s
+    // first-picture timeout never fires
+    setTimeout: (fn, ms) => {
+      if (ms === 1000) setImmediate(fn); else if (ms === 15000) later.push(fn); else if (ms === 350) frames.push(fn);
+      return 0;
+    },
+    clearTimeout() {},
+    VideoDecoder: class {
+      constructor(o) { this.o = o; this.state = "unconfigured"; }
+      static async isConfigSupported() { return {supported: true}; }
+      configure() { this.state = "configured"; }
+      decode() { this.o.output({displayWidth: 720, displayHeight: 1348, close() {}}); }
+      close() { this.state = "closed"; }
+    },
+    EncodedVideoChunk: class { constructor(o) { Object.assign(this, o); } },
+    fetch: async url => {
+      const what = url.split("?")[0];
+      calls.push(what);
+      if (what === "screen") return {ok: true, status: 200, headers: {get: () => null}, blob: async () => ({})};
+      if (!streamOK) return {ok: true, status: 200, headers: {get: () => null}, body: body([])};
+      if (calls.filter(c => c === "stream").length > 5) return new Promise(() => {}); // stop after the good one
+      const framed = new Uint8Array(4 + unit.length);
+      framed.set([0, 0, 0, unit.length]);
+      framed.set(unit, 4);
+      return {ok: true, status: 200, headers: {get: h => h === "X-Graftdeck-Screen" ? "720x1348" : null}, body: body([framed])};
+    },
+  };
+  ui.window = ui;
+  ui.parent = ui;
+  vm.runInNewContext(fs.readFileSync(`${__dirname}/../backend/android_viewer/viewer.js`, "utf8"), ui);
+  for (let i = 0; i < 40; i++) await flush();
+  assert.deepEqual(calls.slice(0, 3), ["stream", "stream", "stream"]);
+  assert.ok(calls.includes("screen"), "screenshots fill in after three failed streams");
+  assert.equal(screen.hidden, false);
+  assert.equal(later.length >= 1, true, "the video is tried again later");
+  streamOK = true;
+  const before = calls.length;
+  later.shift()();
+  for (let i = 0; i < 40; i++) await flush();
+  assert.equal(calls[before], "stream");
+  assert.equal(video.hidden, false, "the video took over");
+  assert.equal(screen.hidden, true);
+  assert.equal(video.dataset.w, 720);
+});

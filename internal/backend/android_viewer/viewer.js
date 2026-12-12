@@ -9,6 +9,7 @@ const query = new URLSearchParams(location.search);
 query.delete("theme");
 const endpoint = name => name + "?" + query;
 let frameURL, driving = false, start, pending = Promise.resolve(), surface = screen, announced = false;
+let videoLive = false, screenshots = false;
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 // The first picture on img (screenshots) or canvas (video) shows it, hides the other, and tells the panel once.
@@ -33,6 +34,7 @@ function expired() {
 
 // Screenshots: about one frame every two seconds on a Cuttlefish without a GPU, so only without WebCodecs.
 async function refresh() {
+  if (videoLive) { screenshots = false; return; } // the video took over
   let next;
   try {
     const r = await fetch(endpoint("screen"), {signal: AbortSignal.timeout(12000)});
@@ -43,6 +45,7 @@ async function refresh() {
     const probe = new Image();
     probe.src = next;
     await probe.decode();
+    if (videoLive) { URL.revokeObjectURL(next); screenshots = false; return; }
     screen.src = next;
     showing(screen);
     if (frameURL) URL.revokeObjectURL(frameURL);
@@ -92,6 +95,7 @@ async function stream() {
         frame.close();
         if (!shown) {
           shown = true;
+          videoLive = true;
           clearTimeout(firstPicture);
           video.dataset.w = w || video.width;
           video.dataset.h = h || video.height;
@@ -129,6 +133,7 @@ async function stream() {
   } catch (err) {
     throw failed || err;
   } finally {
+    videoLive = false;
     clearTimeout(firstPicture);
     abort.abort();
     if (decoder && decoder.state !== "closed") decoder.close();
@@ -137,22 +142,22 @@ async function stream() {
   return "ended";
 }
 
-// Video while it works (a stream ends after three minutes and the next one opens); screenshots without WebCodecs or
-// after three failed streams in a row.
+// Video while it works (a stream ends after three minutes and the next one opens). Without WebCodecs: screenshots.
+// After three failed streams in a row screenshots fill in, and the video is tried again every 15 s: right after a
+// device booted, its first streams can fail (seen 12 Dec 2026), and giving up for good left a 0.5 fps screen.
 async function live() {
-  if ("VideoDecoder" in window && "EncodedVideoChunk" in window) {
-    for (let failures = 0; failures < 3;) {
-      try {
-        if (await stream() === "expired") return expired();
-        failures = 0;
-      } catch (err) {
-        failures++;
-        if (!announced) status.textContent = "Waiting for the Android screen…";
-        await sleep(1000);
-      }
+  if (!("VideoDecoder" in window && "EncodedVideoChunk" in window)) return refresh();
+  for (let failures = 0; ;) {
+    try {
+      if (await stream() === "expired") return expired();
+      failures = 0;
+    } catch (err) {
+      failures++;
+      if (failures >= 3 && !screenshots && !videoLive) { screenshots = true; refresh(); }
+      if (!announced) status.textContent = "Waiting for the Android screen…";
+      await sleep(failures < 3 ? 1000 : 15000);
     }
   }
-  refresh();
 }
 
 function send(event) {
