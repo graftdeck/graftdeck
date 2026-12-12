@@ -539,6 +539,11 @@ try {
     }
     $imd = Require (Wsl @('pkg-config', '--modversion', 'libimobiledevice-1.0')) 'Checking libimobiledevice'
     Say "Linux packages installed. libimobiledevice: $imd."
+    # Xcode runs "#!/bin/sh" script phases with macOS's /bin/sh, which is bash; Ubuntu's is dash, and CocoaPods'
+    # scripts (every React Native app) stop at "set: Illegal option -o pipefail" (a Windows 11 PC, 13 Dec 2026).
+    # This distro is Graftdeck's own, so its /bin/sh becomes bash (a dpkg diversion, which package updates keep).
+    $sh = 'if [ "$(readlink -f /bin/sh)" != /usr/bin/bash ]; then dpkg-divert --local --rename --divert /usr/bin/sh.distrib --add /usr/bin/sh >/dev/null && ln -sf bash /usr/bin/sh; fi; sh -c "set -o pipefail"'
+    Require (Wsl @('sh', '-c', $sh) -Root) 'Making /bin/sh bash, as on a Mac' | Out-Null
   }
 
   # Android (Cuttlefish) needs KVM inside WSL: Windows 11 gives it with nested virtualization on.

@@ -837,7 +837,17 @@ func TestX86SimToolchainChecksBuildTools(t *testing.T) {
 	flutterPath := filepath.Join(home, "flutter sdk/bin/flutter")
 	writeAndroidFile(t, flutterPath, []byte("#!/bin/sh\n"), 0o755)
 	t.Setenv("FLUTTER", flutterPath)
-	if got := check()[flutter]; got.Status != "ok" || !strings.Contains(got.Fix, "unversioned names") {
+	// Flutter on Linux has no iOS engine files until flutter precache --ios
+	if got := check()[flutter]; got.Status != "optional" || got.Fix != "flutter precache --ios" {
+		t.Fatalf("FLUTTER without iOS engine files: %+v", got)
+	}
+	for _, sdk := range []string{filepath.Join(home, "flutter sdk"), filepath.Dir(tools)} {
+		if err := os.MkdirAll(filepath.Join(sdk, "bin/cache/artifacts/engine/ios/Flutter.xcframework"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// x86sim calls the unversioned LLVM names: -18 alone is not enough yet
+	if got := check()[flutter]; got.Status != "optional" || !strings.Contains(got.Fix, "unversioned names") {
 		t.Fatalf("FLUTTER with Ubuntu's LLVM tools: %+v", got)
 	}
 	t.Setenv("FLUTTER", "")

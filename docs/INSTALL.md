@@ -339,6 +339,19 @@ optional checks for React Native and Expo apps and for Flutter apps.
   `llvm-install-name-tool`, `llvm-ar` and `rsync` on `PATH`. It also needs `llvm-lipo` when the iOS SDK lacks `lipo`.
   Flutter plugins that ship only a podspec also use CocoaPods. [x86sim's build guide][x86sim-build-apps]
 
+Two more things a Mac has and Ubuntu does not (found building a fresh React Native 0.89 app and a Flutter 3.50 app,
+13 Dec 2026):
+
+- **`/bin/sh` must be bash.** Xcode runs `#!/bin/sh` script phases with macOS's `/bin/sh`, which is bash; Ubuntu's is
+  dash, and CocoaPods' scripts (every React Native app) stop at `set: Illegal option -o pipefail`. The Windows installer
+  makes its own distro's `/bin/sh` bash. On a Linux host of your own:
+  `sudo dpkg-divert --local --rename --divert /usr/bin/sh.distrib --add /usr/bin/sh && sudo ln -sf bash /usr/bin/sh`
+  (this changes the shell of every `/bin/sh` script on that host).
+- **Flutter's iOS engine files.** Flutter on Linux downloads them only when asked: run `flutter precache --ios` once
+  (a build without them stops at "No xcframework found").
+- **React Native and Expo Debug builds load their JavaScript from Metro**, which Graftdeck starts for the session's
+  app (one app's Metro at a time on an engine, on port 8081).
+
 On Ubuntu 24.04, install the packages and link the LLVM tools that ship with `-18` names so x86sim can call them.
 
 ```bash

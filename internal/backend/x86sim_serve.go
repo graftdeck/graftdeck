@@ -705,6 +705,13 @@ if { command -v flutter >/dev/null || [ -n "${FLUTTER:-}" ]; } && command -v rsy
     elif command -v "$tool-18" >/dev/null; then flutter_status=versioned
     else flutter_status=optional; break; fi
   done
+  # Flutter on Linux has no iOS engine until flutter precache --ios (a build stopped at "No xcframework found")
+  if [ "$flutter_status" != optional ]; then
+    f=${FLUTTER:-$(command -v flutter)}
+    f=$(readlink -f "$f" 2>/dev/null || echo "$f") # ~/.local/bin/flutter is often a link into the SDK
+    root=${f%/*}; root=${root%/*}
+    [ -d "$root/bin/cache/artifacts/engine/ios/Flutter.xcframework" ] || flutter_status=precache
+  fi
 fi
 echo "flutter $flutter_status"
 
@@ -746,7 +753,11 @@ func parseBuildTools(out string) []Check {
 		case "flutter ok":
 			checks = append(checks, Check{Status: "ok", Name: "Flutter apps", Detail: "Flutter SDK, LLVM tools and rsync"})
 		case "flutter versioned":
-			checks = append(checks, Check{Status: "ok", Name: "Flutter apps", Detail: "Flutter SDK, LLVM tools (some with -18 names) and rsync", Fix: llvmLinkFix})
+			// x86sim calls the unversioned names: until they are linked, Flutter builds fail
+			checks = append(checks, Check{Status: "optional", Name: "Flutter apps", Detail: "Some LLVM tools are there only under -18 names", Fix: llvmLinkFix})
+		case "flutter precache":
+			checks = append(checks, Check{Status: "optional", Name: "Flutter apps", Detail: "Flutter has no iOS engine files yet: builds stop at \"No xcframework found\"",
+				Fix: "flutter precache --ios"})
 		case "flutter optional":
 			checks = append(checks, Check{Status: "optional", Name: "Flutter apps", Detail: "Source builds need the Flutter SDK, LLVM tools and rsync",
 				Fix: "Put flutter on PATH or set FLUTTER, then run sudo apt install llvm rsync. " + llvmLinkFix})
