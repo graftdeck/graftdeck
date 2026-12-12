@@ -70,7 +70,9 @@ jobs:
       - name: Release notes from CHANGELOG.md
         env:
           TAG: ${{ github.ref_name }}
-        run: scripts/release-notes.sh "$TAG" > release-notes.md
+        run: |
+          scripts/release-notes.sh "$TAG" > release-notes.md
+          scripts/release-notes.sh --title "$TAG" > release-title.txt
 
       - name: Build release files
         env:
@@ -99,7 +101,7 @@ jobs:
             exit 1
           fi
           printf '\nVerify downloads with SHA256SUMS or each file'"'"'s .sha256.\n' >> release-notes.md
-          flags=(--title "Graftdeck $TAG" --notes-file release-notes.md --generate-notes --verify-tag)
+          flags=(--title "$(cat release-title.txt)" --notes-file release-notes.md --generate-notes --verify-tag)
           if [[ "$TAG" == *-* ]]; then
             flags+=(--prerelease)
           fi

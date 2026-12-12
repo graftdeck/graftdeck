@@ -17,7 +17,10 @@ cd "$(dirname "$0")/.."
 mkdir -p "$OUT"
 sum() { if command -v sha256sum >/dev/null; then sha256sum "$1"; else shasum -a 256 "$1"; fi | awk '{print $1}'; }
 : > "$OUT/SHA256SUMS"
-for t in linux/amd64 linux/arm64 darwin/arm64 darwin/amd64; do
+# RELEASE_SKIP_BUILD=1 leaves the binaries out (the tests of the installer files use it).
+targets="linux/amd64 linux/arm64 darwin/arm64 darwin/amd64"
+[ -z "${RELEASE_SKIP_BUILD:-}" ] || targets=""
+for t in $targets; do
   os=${t%/*} arch=${t#*/} name="graftdeck-$os-$arch"
   echo "building $name"
   CGO_ENABLED=0 GOOS=$os GOARCH=$arch go build -trimpath -ldflags "-s -w -X main.version=$V" -o "$OUT/$name" ./cmd/graftdeck
@@ -26,11 +29,19 @@ for t in linux/amd64 linux/arm64 darwin/arm64 darwin/amd64; do
   echo "$h  $name" >> "$OUT/SHA256SUMS"
 done
 # The installers go with the binaries. REPO=OWNER/NAME (the GitHub repository the release is published in) becomes
-# their default source, so `install.sh` and `install.ps1` from a release need no --repo.
+# their default source, and the release's own version their default version, so `install.sh` and `install.ps1` from a
+# release install that release and need no --repo or --version (a release candidate too, which `latest` skips).
 REPO=${REPO:-}
 if [ -n "$REPO" ] && ! [[ $REPO =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then echo "bad REPO $REPO (OWNER/NAME)" >&2; exit 2; fi
+VTAG=v${V#v}
 for f in install.sh install.ps1; do
-  sed -e "s#GRAFTDECK_REPO:-}#GRAFTDECK_REPO:-$REPO}#" -e "s#\[string\]\$Repo = \"\"#[string]\$Repo = \"$REPO\"#" "scripts/$f" > "$OUT/$f"
+  if [ -n "$REPO" ]; then
+    sed -e "s#GRAFTDECK_REPO:-}#GRAFTDECK_REPO:-$REPO}#" -e "s#\[string\]\$Repo = \"\"#[string]\$Repo = \"$REPO\"#" \
+      -e "s#GRAFTDECK_VERSION:-latest}#GRAFTDECK_VERSION:-$VTAG}#" -e "s#\[string\]\$Version = \"latest\"#[string]\$Version = \"$VTAG\"#" \
+      "scripts/$f" > "$OUT/$f"
+  else
+    cp "scripts/$f" "$OUT/$f"
+  fi
   echo "$(sum "$OUT/$f")  $f" >> "$OUT/SHA256SUMS"
 done
 for f in build-libimobiledevice.sh install-android.sh; do

@@ -58,7 +58,17 @@ Graftdeck is a self-hosted layer over x86sim and Android Cuttlefish. Its browser
 
 ## Quick start
 
-Until the first release, install from a checkout. Clone the repository and build a `graftdeck-linux-amd64` binary with Go 1.27.5 or newer:
+Install a release candidate with its own installer (the [releases page](https://github.com/graftdeck/graftdeck/releases) has the newest):
+
+```powershell
+irm https://github.com/graftdeck/graftdeck/releases/download/v0.9.0-rc.3/install.ps1 | iex
+```
+
+```bash
+curl -fsSLO https://github.com/graftdeck/graftdeck/releases/download/v0.9.0-rc.3/install.sh && bash install.sh
+```
+
+Or install from a checkout. Clone the repository and build a `graftdeck-linux-amd64` binary with Go 1.27.5 or newer:
 
 ```bash
 git clone https://github.com/graftdeck/graftdeck.git
@@ -137,9 +147,24 @@ Android source builds also need an SDK configured on the engine host and permiss
 
 [Full host requirements](docs/INSTALL.md#requirements)
 
+### Recommended system
+
+| | Minimum | Recommended | Our test PC |
+| --- | --- | --- | --- |
+| Operating system | Windows 11 with WSL2, or x86-64 Ubuntu 24.04 | Same | Windows 11, WSL2 kernel 6.18 |
+| CPU | x86-64 with 8 threads, virtualization on in the BIOS/UEFI | 12 cores or more | Ryzen 9 5900X, 12 cores / 24 threads |
+| Memory | 16 GB | 32 GB, of which WSL2 may use 24 GB | 32 GB (WSL2 had its default half, 15.9 GB) |
+| Free disk | 60 GB on an SSD | 100 GB or more on an NVMe SSD | NVMe SSD |
+| GPU | Not needed: simulators draw on the CPU | A Vulkan 1.3 GPU on native Linux | RTX 4070 (WSL2 offers it as Vulkan 1.2, so unused) |
+
+On Windows, WSL2 gives Linux half of the PC's memory by default. With 24 GB or more, the installer raises that limit
+to all but 8 GB (`-WslMemoryGB` changes it). Each ready or running device needs memory of its own: about 3.5 GB per
+iPhone and 3 GB per Android device, plus about 6 GB for the host. The installer sizes the ready-device pools from what
+is left. A source build next to a running iPhone simulator can take up to 14 GB.
+
 ### Performance on WSL2
 
-Measured on 12 Dec 2026 on a Windows 11 PC with a Ryzen 9 5900X and 15.9 GB available to WSL2.
+Measured on 12 Dec 2026 on the test PC above, with 15.9 GB available to WSL2.
 
 | Operation | Measured time | Comparison |
 | --- | ---: | --- |
@@ -152,6 +177,10 @@ Measured on 12 Dec 2026 on a Windows 11 PC with a Ryzen 9 5900X and 15.9 GB avai
 The installer sized the pools from available memory and finished with `Ready: 1 iPhone(s) and 1 Android device(s) waiting.` A rerun on the configured host took about four minutes.
 
 The iOS screen rendered on the CPU at about 24 frames per second while paging. The WSL2 GPU path offered Vulkan 1.2, and x86sim requires Vulkan 1.3 for GPU rendering.
+
+An Android device boots in 55–56 s at any of its screen sizes, uses about 200 % CPU for the first minutes after boot
+and 11–14 % at rest after six minutes. Opening Settings then takes 1.2–1.7 s. The pools hide the boot: a ready device
+has already booted.
 
 ## Security model
 

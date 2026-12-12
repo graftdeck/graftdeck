@@ -887,10 +887,10 @@ func TestReleaseStampsTheRepository(t *testing.T) {
 			t.Fatalf("published %s differs or SHA256SUMS has the wrong checksum:\n%s", helper, sums)
 		}
 	}
-	// the stamped installer downloads from that repository with no --repo
+	// the stamped installer downloads its own release from that repository, with no --repo or --version
 	c := exec.CommandContext(t.Context(), "bash", filepath.Join(out, "install.sh"), "--backend", "none", "--no-service", "--dry-run")
 	c.Env = append(os.Environ(), "HOME="+t.TempDir())
-	if b, err := c.CombinedOutput(); err != nil || !strings.Contains(string(b), "https://github.com/someone/graftdeck/releases/latest/download/graftdeck-") {
+	if b, err := c.CombinedOutput(); err != nil || !strings.Contains(string(b), "https://github.com/someone/graftdeck/releases/download/v1.0.0/graftdeck-") {
 		t.Errorf("stamped installer: %v\n%s", err, b)
 	}
 	cmd = exec.CommandContext(t.Context(), "bash", "release.sh", "1.0.0", filepath.Join(dir, "bad"))

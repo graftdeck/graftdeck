@@ -16,7 +16,17 @@ See [Requirements](#requirements) for RAM and disk space. For arm64 Linux, see [
 
 ## 2. Install
 
-The commands below use the releases of [graftdeck/graftdeck](https://github.com/graftdeck/graftdeck); a fork uses its own `OWNER/NAME`. Until the first release is published, install from a checkout as in the README.
+The commands below use the releases of [graftdeck/graftdeck](https://github.com/graftdeck/graftdeck); a fork uses its own `OWNER/NAME`. The `latest` links take the newest stable release. Until the first stable release, use a release candidate's own installer: an installer downloaded from a release installs that release. For example, for `v0.9.0-rc.3`:
+
+```bash
+curl -fsSLO https://github.com/graftdeck/graftdeck/releases/download/v0.9.0-rc.3/install.sh && bash install.sh
+```
+
+```powershell
+irm https://github.com/graftdeck/graftdeck/releases/download/v0.9.0-rc.3/install.ps1 | iex
+```
+
+The [releases page](https://github.com/graftdeck/graftdeck/releases) lists every version. You can also install from a checkout as in the README.
 
 ### Linux
 
@@ -74,7 +84,7 @@ The installer fetches the newest stable iOS runtime (about 8 GB) by default. `-I
 
 Use the panel address printed at the end. It normally starts at `http://127.0.0.1:7390/` and chooses another port if occupied. The installer also chooses free ports for the live-screen relay and x86sim. It opens the panel on the Windows desktop. Over SSH, forward the panel and relay ports shown by the installer. On the first visit, use the setup code to create your owner account and team.
 
-A Startup entry starts the distro (and Graftdeck in it) when this Windows account signs in; this was not yet seen on a real sign-in. Use `-NoAutostart` to leave it out. On a machine where the installing Windows account never signs in, run the scheduled-task command printed by the installer from an administrator PowerShell and enter that account's password. `-NoKeepRunning` skips the idle-timeout changes in `%USERPROFILE%\.wslconfig`. Applying those changes restarts WSL, which briefly stops all running distros for this Windows user.
+A Startup entry starts the distro (and Graftdeck in it) when this Windows account signs in; this was not yet seen on a real sign-in. Use `-NoAutostart` to leave it out. On a machine where the installing Windows account never signs in, run the scheduled-task command printed by the installer from an administrator PowerShell and enter that account's password. `-NoKeepRunning` skips the idle-timeout changes in `%USERPROFILE%\.wslconfig`. The installer reads this PC's memory and free disk first: it stops when less than 25 GB is free where WSL keeps the distro (about 60 GB is recommended), and warns below 16 GB of memory. WSL2 gives Linux half of the PC's memory by default; on a PC with 24 GB or more, the installer sets `memory=` in `.wslconfig` to all but 8 GB unless a limit is already there. `-WslMemoryGB N` sets N GB, and `-WslMemoryGB 0` leaves `.wslconfig` memory alone. Applying those changes restarts WSL, which briefly stops all running distros for this Windows user.
 
 **Running from a file.** Keep `install.ps1`, `install.sh`, `build-libimobiledevice.sh` and `install-android.sh` together, or use `-Repo OWNER/NAME` to get the shell scripts from a release. Pass Windows paths in quotes.
 
@@ -95,6 +105,7 @@ Use `-NoPackages` if you manage the Linux dependencies yourself. `-Packages` rep
 | `-Xcode`, `-IOS`, `-IOSWaitSeconds`, `-XcodeTimeoutSeconds` | `GRAFTDECK_XCODE`, `GRAFTDECK_IOS`, `GRAFTDECK_IOS_WAIT_SECONDS`, `GRAFTDECK_XCODE_TIMEOUT_SECONDS` |
 | `-Android` | `GRAFTDECK_ANDROID` (`ask`, `auto`, `yes` or `no`) |
 | `-Pools`, `-PoolReserveMiB`, `-PoolIOSMiB`, `-PoolAndroidMiB` | `GRAFTDECK_POOLS`, `GRAFTDECK_POOL_RESERVE_MIB`, `GRAFTDECK_POOL_IOS_MIB`, `GRAFTDECK_POOL_ANDROID_MIB` |
+| `-WslMemoryGB` | `GRAFTDECK_WSL_MEMORY_GB` (`-1` automatic, `0` leave `.wslconfig` memory alone, or a number of GB) |
 | `-ReadyTimeoutSeconds`, `-ReadyPollSeconds`, `-ReadyProbeSeconds`, `-ReadyStallSeconds` | `GRAFTDECK_READY_TIMEOUT_SECONDS`, `GRAFTDECK_READY_POLL_SECONDS`, `GRAFTDECK_READY_PROBE_SECONDS`, `GRAFTDECK_READY_STALL_SECONDS` |
 | `-PanelPort`, `-DevicePort`, `-ServePort` | `GRAFTDECK_PANEL_PORT`, `GRAFTDECK_DEVICE_PORT`, `GRAFTDECK_SERVE_PORT` |
 | `-Packages`, `-LibimobiledeviceBase`, `-NoPackages` | `GRAFTDECK_X86SIM_PACKAGES`, `GRAFTDECK_LIBIMOBILEDEVICE_BASE`, `GRAFTDECK_NO_PACKAGES` |

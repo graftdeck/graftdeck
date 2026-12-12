@@ -25,6 +25,7 @@ param(
   [int]$PoolReserveMiB = 6144,
   [int]$PoolIOSMiB = 3584,
   [int]$PoolAndroidMiB = 3072,
+  [int]$WslMemoryGB = -1,
   [int]$ReadyTimeoutSeconds = 1500,
   [int]$ReadyPollSeconds = 5,
   [int]$ReadyProbeSeconds = 15,
@@ -50,7 +51,7 @@ $envNames = @{
   X86SimFrom='X86SIM_FROM'; X86SimUrl='X86SIM_URL'; X86SimRepo='X86SIM_REPO'; X86SimVersion='X86SIM_VERSION'
   X86SimDir='X86SIM_DIR'; LinuxUser='LINUX_USER'; UbuntuImageBase='UBUNTU_IMAGE_BASE'
   LibimobiledeviceBase='LIBIMOBILEDEVICE_BASE'; Xcode='XCODE'; RebuildXcode='REBUILD_XCODE'; IOS='IOS'; Android='ANDROID'; PanelPort='PANEL_PORT'
-  Pools='POOLS'; PoolReserveMiB='POOL_RESERVE_MIB'; PoolIOSMiB='POOL_IOS_MIB'; PoolAndroidMiB='POOL_ANDROID_MIB'
+  Pools='POOLS'; PoolReserveMiB='POOL_RESERVE_MIB'; PoolIOSMiB='POOL_IOS_MIB'; PoolAndroidMiB='POOL_ANDROID_MIB'; WslMemoryGB='WSL_MEMORY_GB'
   ReadyTimeoutSeconds='READY_TIMEOUT_SECONDS'; ReadyPollSeconds='READY_POLL_SECONDS'
   ReadyProbeSeconds='READY_PROBE_SECONDS'; ReadyStallSeconds='READY_STALL_SECONDS'
   DevicePort='DEVICE_PORT'; ServePort='SERVE_PORT'; IOSWaitSeconds='IOS_WAIT_SECONDS'; XcodeTimeoutSeconds='XCODE_TIMEOUT_SECONDS'
@@ -214,9 +215,30 @@ if (-not $Xcode) {
     Sort-Object LastWriteTime -Descending | Select-Object -First 1).FullName
 }
 if ($RebuildXcode -and (-not $Xcode -or $X86Sim -eq 'no')) { throw 'Use -RebuildXcode with an Xcode archive and x86sim enabled.' }
+
+# This PC's memory and free disk, read without administrator rights (WMI can refuse a non-admin SSH session).
+function HostMemoryGB {
+  try {
+    Add-Type -AssemblyName Microsoft.VisualBasic
+    return [int][math]::Floor((New-Object Microsoft.VisualBasic.Devices.ComputerInfo).TotalPhysicalMemory / 1GB)
+  } catch { return 0 }
+}
+$hostMemoryGB = HostMemoryGB
+$freeGB = -1; $wslDrive = '?'
+try {
+  $driveInfo = New-Object System.IO.DriveInfo ([IO.Path]::GetPathRoot($env:LOCALAPPDATA))
+  $wslDrive = $driveInfo.Name.TrimEnd('\'); $freeGB = [int][math]::Floor($driveInfo.AvailableFreeSpace / 1GB)
+} catch { }
+Say "This PC: $hostMemoryGB GB of memory, $freeGB GB free on $wslDrive (where WSL keeps the distro)."
+if ($freeGB -ge 0 -and $freeGB -lt 25) {
+  throw "Only $freeGB GB is free on $wslDrive. Graftdeck needs about 60 GB there (an iOS runtime takes about 27 GB, Xcode more while it unpacks). Free some space and run the installer again."
+}
+if ($freeGB -ge 25 -and $freeGB -lt 60) { Write-Warning "$freeGB GB is free on $wslDrive; about 60 GB is recommended (iOS runtime about 27 GB, Xcode, the Android image about 3 GB)." }
+if ($hostMemoryGB -gt 0 -and $hostMemoryGB -lt 16) { Write-Warning "This PC has $hostMemoryGB GB of memory; 16 GB is the minimum for an iPhone simulator, and 32 GB is recommended." }
 if ($DryRun) {
   Step 1 'WSL and Ubuntu'; Say "Check WSL2 and import Ubuntu 24.04 as $Distro if needed."
   Step 2 'Linux service'; Say "Configure systemd, linger and WSL idle timeouts (unless skipped)."
+  Say "WSL memory limit: -WslMemoryGB $WslMemoryGB (-1: all but 8 GB of this PC's $hostMemoryGB GB when 24 GB or more and no limit is set)."
   Step 3 'Linux packages'; Say 'Install the selected packages and build libimobiledevice 1.4 if needed (unless skipped).'
   Say "Android: $Android (ask: a yes/no question with Google's terms; yes or auto: Cuttlefish and adb when WSL has /dev/kvm)."
   Step 4 'Graftdeck'; Say 'Find three unused ports, install Graftdeck and x86sim, and verify the service.'
@@ -367,11 +389,26 @@ function Set-Ini([string]$path, [string]$section, [string]$key, [string]$value) 
   return $true
 }
 $restartWsl = $false
+$config = Join-Path $env:USERPROFILE '.wslconfig'
 if (-not $NoKeepRunning) {
-  $config = Join-Path $env:USERPROFILE '.wslconfig'
   $changed1 = Set-Ini $config 'general' 'instanceIdleTimeout' '-1'
   $changed2 = Set-Ini $config 'wsl2' 'vmIdleTimeout' '-1'
   $restartWsl = $changed1 -or $changed2
+}
+# WSL gives Linux half of this PC's memory by default. With 24 GB or more, the installer raises the limit to all
+# but 8 GB, unless a limit is already set in .wslconfig; -WslMemoryGB N sets N, -WslMemoryGB 0 leaves it alone.
+$wslMemorySet = (Test-Path -LiteralPath $config) -and [bool](Get-Content -LiteralPath $config | Where-Object { $_ -match '^\s*memory\s*=' })
+$wantGB = $WslMemoryGB
+if ($wantGB -lt 0) { $wantGB = if (-not $wslMemorySet -and $hostMemoryGB -ge 24) { $hostMemoryGB - 8 } else { 0 } }
+if ($wantGB -gt 0) {
+  if ($hostMemoryGB -gt 0 -and $wantGB -gt $hostMemoryGB - 4) { throw "-WslMemoryGB $wantGB leaves Windows less than 4 GB of this PC's $hostMemoryGB GB." }
+  if (Set-Ini $config 'wsl2' 'memory' "$($wantGB)GB") {
+    $restartWsl = $true
+    Say "WSL may now use up to $wantGB GB of this PC's $hostMemoryGB GB (half by default). Change it with -WslMemoryGB or in $config."
+  }
+} elseif ($WslMemoryGB -lt 0 -and -not $wslMemorySet -and $hostMemoryGB -gt 0) {
+  $half = [int][math]::Floor($hostMemoryGB / 2)
+  Write-Warning "WSL gets half of this PC's memory ($half GB). A simulator with a build needs about 14 GB: close other programs while you use Graftdeck."
 }
 $pid1 = Require (Wsl @('ps', '-p', '1', '-o', 'comm=')) 'Checking systemd'
 if ($pid1 -ne 'systemd') { Set-LinuxIni 'boot' 'systemd' 'true'; $restartDistro = $true }

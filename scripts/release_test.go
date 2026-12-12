@@ -47,9 +47,13 @@ func TestReleaseNotesComeFromTheVersionsChangelogSection(t *testing.T) {
 
 ## [Unreleased]
 
+Headline: Candidate headline
+
 - Not released yet.
 
 ## [1.2.0] - 2027-01-10
+
+Headline: Android screen sizes and faster pools
 
 ### Added
 
@@ -69,14 +73,43 @@ func TestReleaseNotesComeFromTheVersionsChangelogSection(t *testing.T) {
 	if err != nil || got != "### Added\n\n- Android screen sizes.\n" {
 		t.Fatalf("1.2.0 notes %q, %v", got, err)
 	}
+	// a wrapped paragraph and a wrapped list item become one line each (GitHub keeps line breaks in release notes)
+	wrapped := filepath.Join(t.TempDir(), "CHANGELOG.md")
+	if err := os.WriteFile(wrapped, []byte("## [2.0.0] - 2027-02-01\n\nHeadline: H\n\nA summary that\nwraps.\n\n### Added\n\n- **One.** First\n  line.\n- Two.\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("bash", "release-notes.sh", "2.0.0", wrapped).Output(); err != nil ||
+		string(out) != "A summary that wraps.\n\n### Added\n\n- **One.** First line.\n- Two.\n" {
+		t.Fatalf("unwrapped notes %q, %v", out, err)
+	}
 	if got, err := notes("1.1.0"); err != nil || got != "- Older.\n" {
 		t.Fatalf("the last section runs to the end of the file: %q, %v", got, err)
 	}
 	if _, err := notes("v1.3.0"); err == nil {
 		t.Fatal("a stable version without a CHANGELOG section was released with empty notes")
 	}
-	if got, err := notes("v1.3.0-rc.1"); err != nil || got != "Release candidate. Changes since the last release, from CHANGELOG.md:\n\n- Not released yet.\n" {
+	if got, err := notes("v1.3.0-rc.1"); err != nil || got != "- Not released yet.\n" {
 		t.Fatalf("a pre-release without a section takes the Unreleased notes: %q, %v", got, err)
+	}
+	title := func(version string) string {
+		out, err := exec.Command("bash", "release-notes.sh", "--title", version, changelog).Output()
+		if err != nil {
+			t.Fatalf("title %s: %v", version, err)
+		}
+		return string(out)
+	}
+	// the Headline line is the title and stays out of the notes
+	if got := title("v1.2.0"); got != "v1.2.0 - Android screen sizes and faster pools\n" {
+		t.Fatalf("title %q", got)
+	}
+	if got, _ := notes("1.2.0"); strings.Contains(got, "Headline") {
+		t.Fatalf("the headline is in the notes: %q", got)
+	}
+	if got := title("v1.1.0"); got != "Graftdeck v1.1.0\n" {
+		t.Fatalf("a section without a headline: %q", got)
+	}
+	if got := title("v1.3.0-rc.2"); got != "v1.3.0-rc.2 - Candidate headline\n" {
+		t.Fatalf("a candidate takes the Unreleased headline: %q", got)
 	}
 	empty := filepath.Join(t.TempDir(), "CHANGELOG.md")
 	if err := os.WriteFile(empty, []byte("# Changelog\n\n## [Unreleased]\n\n## [1.2.0] - 2027-01-10\n\n- Old.\n"), 0o600); err != nil {
@@ -200,5 +233,35 @@ func TestCoverageFloorFailsBelowTheFloor(t *testing.T) {
 	}
 	if out, err := check("80.0"); err == nil || !strings.Contains(out, "below the floor 80.0%") {
 		t.Fatalf("75%% against an 80%% floor passed: %s", out)
+	}
+}
+
+// A release's installers install that release from its repository: install.sh and install.ps1 downloaded from
+// v1.2.3-rc.1 need neither --repo nor --version (latest would skip a release candidate).
+func TestReleaseInstallersDefaultToTheirOwnRepositoryAndVersion(t *testing.T) {
+	out := t.TempDir()
+	cmd := exec.Command("bash", "release.sh", "1.2.3-rc.1", out)
+	cmd.Env = append(os.Environ(), "RELEASE_SKIP_BUILD=1", "REPO=example/graftdeck")
+	if b, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("release.sh: %v %s", err, b)
+	}
+	sh, _ := os.ReadFile(filepath.Join(out, "install.sh"))
+	ps, _ := os.ReadFile(filepath.Join(out, "install.ps1"))
+	for _, want := range []string{`REPO="${GRAFTDECK_REPO:-example/graftdeck}" VERSION="${GRAFTDECK_VERSION:-v1.2.3-rc.1}"`} {
+		if !strings.Contains(string(sh), want) {
+			t.Errorf("install.sh lacks %s", want)
+		}
+	}
+	for _, want := range []string{`[string]$Repo = "example/graftdeck"`, `[string]$Version = "v1.2.3-rc.1"`} {
+		if !strings.Contains(string(ps), want) {
+			t.Errorf("install.ps1 lacks %s", want)
+		}
+	}
+	sums, _ := os.ReadFile(filepath.Join(out, "SHA256SUMS"))
+	if !strings.Contains(string(sums), "  install.sh\n") || !strings.Contains(string(sums), "  install.ps1\n") {
+		t.Errorf("SHA256SUMS does not cover the installers:\n%s", sums)
+	}
+	if v, _ := os.ReadFile(filepath.Join(out, "VERSION")); string(v) != "1.2.3-rc.1\n" {
+		t.Errorf("VERSION %q", v)
 	}
 }

@@ -2,33 +2,44 @@
 
 All notable changes to Graftdeck are listed here. The format follows [Keep a Changelog](https://keepachangelog.com),
 and versions follow [Semantic Versioning](https://semver.org). Each release on GitHub also lists every merged pull
-request. [docs/RELEASING.md](docs/RELEASING.md) explains how this file is used.
+request. [docs/RELEASING.md](docs/RELEASING.md) explains how this file is used. Each version opens with a
+`Headline:` line, which becomes the release's title, and a short summary.
 
 ## [Unreleased]
 
+Headline: First public release candidate: ready device pools, MCP for agents, guided engines
+
+The first public release candidate. iPhone and Android devices open in about a second from ready pools, agents drive
+them over MCP with the screen as text, teams share them from the panel, and engines are added, switched and removed
+with guidance. Graftdeck is experimental: settings, the panel API and the MCP tools may still change before 1.0.
+
 ### Added
 
-- Ready device pools for iOS (x86sim) and Android (Cuttlefish): a session opens in about a second instead of booting.
-- The web panel: devices with live touch and keyboard, apps, agents, team and organization roles, Platforms, Engines
-  with a guided **Add engine**, an Android engine switch and engine removal.
-- The MCP server for agents (Claude Code, Codex and any Streamable HTTP client), with UI snapshots and taps by
-  element reference on iOS and Android.
-- Source builds and **Run again** that skips an unchanged install; XCTest and Android instrumentation tests with
-  JUnit XML; a GitHub Action for CI.
-- Saved x86sim device states.
-- Android screen sizes (Phone, Tablet, Phone (Full HD), Foldable (open)) and the image's release in **New device**.
-- One-command installers for Windows (WSL2) and Linux that size the pools from memory.
-- Google's Android Emulator as an optional engine (tested with fake SDK tools only).
+- **Ready device pools.** iOS (x86sim) and Android (Cuttlefish) keep booted devices waiting; a session is ready in
+  0.3–0.9 s instead of a 40–220 s boot (Windows 11, Ryzen 9 5900X, WSL2).
+- **MCP for agents.** Claude Code, Codex and any Streamable HTTP client open devices, read the screen as text, tap
+  elements by reference, build, run and test, with OAuth sign-in or an expiring token.
+- **The panel.** Live devices with touch and keyboard, apps, agents, teams with organizations and roles, Platforms
+  for Xcode and runtimes, and Engines with a guided **Add engine**, an Android engine switch and engine removal.
+- **Faster runs.** Source builds reuse work between sessions (HelloWorld 1.0–1.8 s incremental) and **Run again**
+  skips an unchanged install.
+- **Tests in CI.** XCTest and Android instrumentation tests with JUnit XML, and a GitHub Action.
+- **Saved x86sim device states**, and Android screen sizes (Phone, Tablet, Phone (Full HD), Foldable (open)) with the
+  image's Android release shown in **New device**.
+- **One-command installers** for Windows (WSL2) and Linux that size the pools from memory.
+- **Google's Android Emulator** as an optional engine (tested with fake SDK tools only).
 
 ### Fixed
 
-- MCP rejects invalid recording and power actions and config updates without text before changing the device or configuration.
+- **MCP actions are checked before they act.** `session_record` and `device_power` accept only `start` and `stop`
+  (a typo no longer stops a recording or a device), and `config_set` refuses a missing or empty text instead of
+  emptying the configuration.
 
 ### Security
 
-- OAuth: a registered loopback callback matches a requested one only when they differ in the port.
-- OAuth client metadata is fetched from public addresses only; NAT64, 6to4, Teredo and other non-public IPv6 ranges
-  are refused as well.
-- Builds use Go 1.27.5 or newer (GO-2026-7052 in net/http's HTTP/2).
+- **OAuth loopback callbacks** match a registered one only when they differ in the port.
+- **Client metadata** is fetched from public addresses only; NAT64, 6to4, Teredo and other non-public IPv6 ranges are
+  refused as well.
+- **Go 1.27.5 or newer** for builds (GO-2026-7052 in net/http's HTTP/2).
 
 [Unreleased]: https://github.com/graftdeck/graftdeck/commits/main
