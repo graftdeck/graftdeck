@@ -6,7 +6,8 @@ The mark is a device made of two joined halves: two engines, iOS and Android, gr
 | --- | --- |
 | `graftdeck-mark.svg` | The mark on light backgrounds |
 | `graftdeck-mark-dark.svg` | The mark on dark backgrounds |
-| `graftdeck-icon.svg`, `graftdeck-icon-512.png` | App and avatar icon (light mark on a dark tile) |
+| `graftdeck-icon.svg`, `graftdeck-icon-512.png` | App icon (light mark on a rounded dark tile) |
+| `graftdeck-avatar.svg`, `graftdeck-avatar-512.png` | Square avatar for GitHub and other profiles, which round the corners themselves |
 | `graftdeck-social.png` | GitHub social preview, 1280 × 640 |
 
 The panel draws the same mark inline and as its tab icon (`internal/panel/web/favicon.svg`), with the colours of the

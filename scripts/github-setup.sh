@@ -143,8 +143,10 @@ fi
 cat <<EOF
 
 By hand (GitHub has no API for these):
-  - Social preview: https://github.com/$REPO/settings > Social preview > upload docs/brand/graftdeck-social.png
-  - Organization picture: https://github.com/organizations/${REPO%%/*}/settings/profile > upload docs/brand/graftdeck-icon-512.png
+  - Social preview (shown for public repositories only): https://github.com/$REPO/settings > Social preview >
+    upload docs/brand/graftdeck-social.png
+  - Organization picture: https://github.com/organizations/${REPO%%/*}/settings/profile > upload
+    docs/brand/graftdeck-avatar-512.png
 EOF
 if [ "$warnings" -gt 0 ]; then
   printf '\n%d step(s) did not apply. On a private repository rulesets, secret scanning and private vulnerability\nreporting need a paid plan; run this again once the repository is public.\n' "$warnings" >&2
