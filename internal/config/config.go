@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -22,6 +23,83 @@ type Component struct {
 	Version string `json:"version"`
 	URL     string `json:"url,omitempty"`    // may contain {version}
 	SHA256  string `json:"sha256,omitempty"` // empty = not checked (warned by doctor)
+}
+
+// X86SimPool configures the pool name reserved for this installation.
+type X86SimPool struct {
+	Size           int    `json:"size"`
+	Name           string `json:"name"`
+	Model          string `json:"model"`
+	OS             string `json:"os"`
+	Reset          string `json:"reset"`
+	Lease          string `json:"lease"`
+	RefillEvery    string `json:"refill_every"`
+	CommandTimeout string `json:"command_timeout"`
+	UpTimeout      string `json:"up_timeout"`
+	OutputBytes    int    `json:"output_bytes"`
+}
+
+// ResolvedX86SimPool applies the session defaults after file and environment overrides.
+func (c Config) ResolvedX86SimPool() (pool X86SimPool, legacySize bool) {
+	pool = c.Backend.X86Sim.Pool
+	if pool.Model == "" {
+		pool.Model = c.Session.DefaultDevice
+	}
+	if pool.Size == 0 && c.Session.WarmPool > 0 {
+		pool.Size = c.Session.WarmPool
+		legacySize = true
+	}
+	return pool, legacySize
+}
+
+// X86SimPoolName reports whether a name can safely form an x86sim pool namespace.
+func X86SimPoolName(name string) bool { return x86simPoolName.MatchString(name) }
+
+var (
+	x86simPoolName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]*$`)
+	x86simPoolOS   = regexp.MustCompile(`^[0-9]+\.[0-9]+(\.[0-9]+)?$`)
+)
+
+func (c Config) validateX86SimPool() []string {
+	p, _ := c.ResolvedX86SimPool()
+	var errs []string
+	const prefix = "backend.x86sim.pool."
+	if c.Session.WarmPool < 0 {
+		errs = append(errs, "session.warm_pool must be nonnegative")
+	}
+	if p.Size < 0 {
+		errs = append(errs, prefix+"size must be nonnegative")
+	}
+	if !X86SimPoolName(p.Name) {
+		errs = append(errs, prefix+"name must start with a letter or digit and use only letters, digits, hyphens or underscores")
+	}
+	if (p.Size > 0 && p.Model == "") || (p.Model != "" && (strings.TrimSpace(p.Model) != p.Model || strings.HasPrefix(p.Model, "-") || strings.ContainsAny(p.Model, "\x00\r\n"))) {
+		errs = append(errs, prefix+"model must be a device model or use session.default_device")
+	}
+	if p.OS != "" && !x86simPoolOS.MatchString(p.OS) {
+		errs = append(errs, prefix+"os must be empty or an iOS version such as 27.2")
+	}
+	switch p.Reset {
+	case "erase", "apps", "restart":
+	default:
+		errs = append(errs, prefix+"reset must be erase, apps or restart")
+	}
+	for name, value := range map[string]string{
+		"refill_every": p.RefillEvery, "command_timeout": p.CommandTimeout, "up_timeout": p.UpTimeout,
+	} {
+		if d, err := time.ParseDuration(value); err != nil || d <= 0 {
+			errs = append(errs, prefix+name+" must be a positive duration")
+		}
+	}
+	if lease, err := time.ParseDuration(p.Lease); err != nil || lease < time.Second || lease%time.Second != 0 {
+		errs = append(errs, prefix+"lease must be a positive whole number of seconds (e.g. 15m)")
+	} else if check := Dur(c.Session.DeviceCheck); p.Size > 0 && (check <= 0 || lease <= check || lease-check <= Dur(p.CommandTimeout)) {
+		errs = append(errs, prefix+"lease must exceed session.device_check plus command_timeout, with a positive device_check")
+	}
+	if p.OutputBytes <= 0 {
+		errs = append(errs, prefix+"output_bytes must be positive")
+	}
+	return errs
 }
 
 // Config is the whole of Graftdeck's settings. Field names are the JSON keys; env overrides use
@@ -68,7 +146,7 @@ type Config struct {
 		MaxLifetime    string `json:"max_lifetime"`
 		BuildTailBytes int    `json:"build_tail_bytes"`
 		MaxConcurrent  int    `json:"max_concurrent"`
-		WarmPool       int    `json:"warm_pool"` // sessions kept booted and ready per default Xcode
+		WarmPool       int    `json:"warm_pool"` // legacy fallback for backend.x86sim.pool.size
 		// Deadlines of one step each (Go durations): a step past its deadline fails the run with that step named,
 		// instead of hanging (an install or launch on a dead simulator otherwise waits for ever).
 		Timeouts struct {
@@ -129,9 +207,10 @@ type Config struct {
 			ShellBin string `json:"shell_bin"`
 			// DenyTools: x86sim MCP device tools Graftdeck does not pass on to agents (host-level or destructive ones, and
 			// x86sim's own build pipeline: agents build with Graftdeck's session_run so the timeline stays whole).
-			DenyTools     []string `json:"deny_tools"`
-			WatchTools    []string `json:"watch_tools"`
-			MCPEventBytes int      `json:"mcp_event_bytes"`
+			DenyTools     []string   `json:"deny_tools"`
+			WatchTools    []string   `json:"watch_tools"`
+			MCPEventBytes int        `json:"mcp_event_bytes"`
+			Pool          X86SimPool `json:"pool"`
 			// LaunchArgs: `x86sim launch` options (default: replace a running copy, record the app's os_log).
 			LaunchArgs []string `json:"launch_args"`
 			// Serve: x86sim's own server (live screen, touch, keys, MCP for agents, the audit of agent calls).
@@ -304,6 +383,10 @@ func Default() Config {
 	c.Backend.X86Sim.BootWait = "30m"
 	c.Backend.X86Sim.BootOffGrace = "90s"
 	c.Backend.X86Sim.MCPEventBytes = DefaultMCPEventBytes
+	c.Backend.X86Sim.Pool = X86SimPool{
+		Name: "graftdeck", Reset: "erase", Lease: "15m", RefillEvery: "2m",
+		CommandTimeout: "5s", UpTimeout: "10m", OutputBytes: 1 << 20,
+	}
 	// sim_diagnose collects host logs as well as device logs.
 	c.Backend.X86Sim.WatchTools = []string{
 		"aot_status", "app_list", "app_logs", "app_state", "ax_audit", "ax_inspect",
@@ -313,7 +396,7 @@ func Default() Config {
 	}
 	c.Backend.X86Sim.DenyTools = []string{"sim_start", "sim_stop", "sim_restart", "sim_erase", "sim_clone", "sim_delete", "sim_upgrade",
 		"sim_fidelity", "sim_gpu", "sim_translator", "sim_pair", "feature_set", "features_preset", "share_start", "share_link",
-		"phone_park", "phone_release", "dev_build", "dev_run"}
+		"phone_take", "phone_park", "phone_release", "pool_status", "dev_build", "dev_run"}
 	c.Backend.X86Sim.LaunchArgs = []string{"--terminate-running-process", "--oslog"}
 	c.Backend.X86Sim.Serve.Listen = "127.0.0.1:7380"
 	c.Backend.X86Sim.Serve.TokensFile = "~/.config/x86sim/serve-tokens.json"
@@ -494,6 +577,7 @@ func (c Config) Validate() error {
 		errs = append(errs, fmt.Sprintf("backend.kind %q must be one of backend.enabled %v", c.Backend.Kind, c.Backend.Enabled))
 	}
 	errs = append(errs, c.Backend.Android.validate()...)
+	errs = append(errs, c.validateX86SimPool()...)
 	if c.Versions.X86Sim.Version == "" {
 		errs = append(errs, "versions.x86sim.version is empty")
 	}

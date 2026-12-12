@@ -242,3 +242,84 @@ func TestReapContinuesAfterBrokenBackend(t *testing.T) {
 		t.Fatal("freed unconfirmed device")
 	}
 }
+
+type reportingLeaseBackend struct {
+	fakeBackend
+	renewed []string
+	lost    string
+}
+
+func (b *reportingLeaseBackend) Capacity(context.Context) (backend.Capacity, error) {
+	none := 0
+	return backend.Capacity{CanStart: false, RoomFor: &none, Reasons: []string{"no memory for another boot"}}, nil
+}
+
+func (b *reportingLeaseBackend) RenewLease(_ context.Context, d backend.Device) error {
+	b.renewed = append(b.renewed, d.ID)
+	if d.ID == b.lost {
+		return backend.ErrDeviceLeaseLost
+	}
+	return nil
+}
+
+func TestDeviceChecksRenewOpenLeasesWithoutColdBootAdmission(t *testing.T) {
+	b := &reportingLeaseBackend{}
+	m := newTestManager(t, b)
+	ready := up(t, m)
+	dev := ready.Endpoints["device"]
+	b.devices = []backend.DeviceState{{ID: dev, Running: true}}
+	preparing, err := m.Prepare(agent, "", backend.Target{}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	closing := up(t, m)
+	for id, state := range map[string]store.State{preparing.ID: store.Preparing, closing.ID: store.Releasing} {
+		if _, err := m.Store.Update(id, func(s *store.Session) error {
+			s.State = state
+			s.Endpoints["device"] = "dev-" + id
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	b.lost = dev
+	for range 2 {
+		if _, err := m.CheckDevices(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		s, err := m.Store.Get(ready.ID)
+		if err != nil || s.State != store.Lost {
+			t.Fatalf("an expired lease followed a reused phone: %+v, %v", s, err)
+		}
+	}
+	count := map[string]int{}
+	for _, id := range b.renewed {
+		count[id]++
+	}
+	if len(count) != 2 || count[dev] != 2 || count["dev-"+preparing.ID] != 2 {
+		t.Fatalf("renewals = %v", b.renewed)
+	}
+}
+
+type reusedAuditBackend struct{ fakeBackend }
+
+func (*reusedAuditBackend) ReusesDeviceName(string) bool { return true }
+
+func TestTimelineDoesNotJoinAuditOnReusedDeviceName(t *testing.T) {
+	b := &reusedAuditBackend{}
+	m := newTestManager(t, b)
+	s := up(t, m)
+	b.audit = []backend.AuditEntry{{Time: time.Now().UTC(), Device: s.Endpoints["device"], Tool: "snapshot", Who: "another session"}}
+	timeline, err := m.Timeline(t.Context(), s.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(timeline) == 0 {
+		t.Fatal("session timeline lost its own events")
+	}
+	for _, e := range timeline {
+		if e.Event == "mcp.snapshot" {
+			t.Fatalf("device audit was attached to the wrong lease: %+v", e)
+		}
+	}
+}

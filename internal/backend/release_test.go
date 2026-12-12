@@ -12,7 +12,9 @@ import (
 func TestX86SimReleaseOfAGoneDeviceSucceeds(t *testing.T) {
 	dir := t.TempDir()
 	cli := filepath.Join(dir, "x86sim")
-	script := "#!/bin/sh\nif [ \"$1 $2\" = \"device delete\" ]; then printf '%s\\n' \"$MSG\" >&2; exit 1; fi\nexit 0\n"
+	// a device that failed to delete is still listed (`device list`: its name is the last column)
+	script := "#!/bin/sh\nif [ \"$1 $2\" = \"device delete\" ]; then printf '%s\\n' \"$MSG\" >&2; exit 1; fi\n" +
+		"if [ \"$1 $2\" = \"device list\" ]; then echo 'device-a64-s20261211143329a iPhone 17 Pro 1206x2622 iOS 27.2 s20261211143329a'; fi\nexit 0\n"
 	if err := os.WriteFile(cli, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}

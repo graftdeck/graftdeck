@@ -63,6 +63,7 @@
     "max_lifetime": "12h",
     "build_tail_bytes": 6000,
     "max_concurrent": 2,
+    // Legacy fallback for backend.x86sim.pool.size.
     "warm_pool": 0,
     "timeouts": {
       "sync": "5m",
@@ -168,6 +169,19 @@
       "boot_off_grace": "90s",
       "shell_bin": "x86sim",
       "mcp_event_bytes": 67108864,
+      "pool": {
+        "size": 0,
+        "name": "graftdeck",
+        // An empty model uses session.default_device. An empty os uses x86sim's default.
+        "model": "",
+        "os": "",
+        "reset": "erase",
+        "lease": "15m",
+        "refill_every": "2m",
+        "command_timeout": "5s",
+        "up_timeout": "10m",
+        "output_bytes": 1048576
+      },
       "watch_tools": [
         "aot_status",
         "app_list",
@@ -208,8 +222,10 @@
         "features_preset",
         "share_start",
         "share_link",
+        "phone_take",
         "phone_park",
         "phone_release",
+        "pool_status",
         "dev_build",
         "dev_run"
       ],

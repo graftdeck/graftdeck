@@ -272,6 +272,15 @@ built from source and ran on Windows 11 under WSL2 (12 Dec 2026).
 Ubuntu 26.04 is not usable yet: x86sim 0.12.9 installs Swift's Ubuntu 24.04 toolchain, which needs `libxml2.so.2` and
 Python 3.12 that 26.04 no longer has (reported to x86sim).
 
+### iOS ready devices
+
+Set `backend.x86sim.pool.size` to the number of booted iPhones to keep ready (default 0) and restart Graftdeck. Keep
+`backend.x86sim.pool.name` reserved for this installation (default `graftdeck`). A ready iPhone 17 Pro used about
+3.4 GB of memory on the WSL2 test host. Its ext4 filesystem made full copies of the template because it had no
+reflink support. The default reset, `erase`, re-clones the template between sessions because devices can pass
+between organizations. For a single-team installation, `apps` only uninstalls apps added during the lease and
+`restart` reboots, so either can leave Safari data, accounts, settings and other device state behind.
+
 ## 6b. Android (Cuttlefish)
 
 The android engine runs AOSP's Cuttlefish virtual device with KVM on the same host.

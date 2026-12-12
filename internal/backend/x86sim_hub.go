@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 )
@@ -25,7 +26,7 @@ func (x *X86Sim) AppState(ctx context.Context, d Device, bundleID string) (AppSt
 	if err := validBundleID(d.ID); err != nil {
 		return AppState{}, fmt.Errorf("device %w", err)
 	}
-	out, err := x.sim(ctx, nil, "--phone", d.ID, "app-state", bundleID, "--json")
+	out, err := x.deviceSim(ctx, d, "app-state", bundleID, "--json")
 	if err != nil {
 		return AppState{}, err
 	}
@@ -101,6 +102,16 @@ func (x *X86Sim) Thumbnail(ctx context.Context, d Device) ([]byte, bool, error) 
 	if err := validBundleID(d.ID); err != nil {
 		return nil, false, fmt.Errorf("device %w", err)
 	}
+	if x.ReusesDeviceName(d.ID) && leaseSession(ctx) == "" {
+		// The panel's current thumbnail cache is keyed on device name.
+		// Require a session-scoped request before returning a pooled image.
+		return nil, false, nil
+	}
+	ctx, done, err := x.poolDeviceContext(ctx, d.ID)
+	if err != nil {
+		return nil, false, err
+	}
+	defer done()
 	code, ct, b, err := x.raw(ctx, "/api/phones/"+d.ID+"/thumb.jpg", 4<<20)
 	if err != nil {
 		return nil, false, err
@@ -259,7 +270,11 @@ func (x *X86Sim) DeviceDetails(ctx context.Context) ([]DeviceDetail, error) {
 	if err := x.call(ctx, http.MethodGet, "/api/phones", nil, &raw); err != nil {
 		return nil, err
 	}
-	return parsePhoneDetails(raw)
+	ds, err := parsePhoneDetails(raw)
+	return slices.DeleteFunc(ds, func(d DeviceDetail) bool {
+		_, _, template := poolNamespace(d.ID)
+		return template
+	}), err
 }
 
 func parsePhoneDetails(b []byte) ([]DeviceDetail, error) {

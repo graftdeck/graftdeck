@@ -127,6 +127,12 @@ type Pooler interface {
 	PoolStatus(ctx context.Context) (PoolStatus, error)
 }
 
+// LeaseRenewer extends an open session's device lease. An engine can ignore
+// devices that have no expiring lease.
+type LeaseRenewer interface {
+	RenewLease(ctx context.Context, d Device) error
+}
+
 // PoolStatus is one engine's pool of ready devices.
 type PoolStatus struct {
 	Size    int    `json:"size"`              // devices the pool keeps (0: no pool)

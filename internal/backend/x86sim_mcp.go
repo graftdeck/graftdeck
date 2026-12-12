@@ -253,7 +253,9 @@ func deviceToolsFrom(r json.RawMessage, deny []string) ([]ToolDef, error) {
 	if err := json.Unmarshal(r, &l); err != nil {
 		return nil, err
 	}
-	denied := map[string]bool{}
+	// Pool leases belong to Graftdeck's session manager even when a custom
+	// deny_tools list replaces the defaults from an older installation.
+	denied := map[string]bool{"phone_take": true, "phone_release": true, "phone_park": true, "pool_status": true}
 	for _, d := range deny {
 		denied[d] = true
 	}
@@ -303,6 +305,11 @@ func (x *X86Sim) CallDeviceTool(ctx context.Context, d Device, name string, args
 		}
 		a["steps"] = steps
 	}
+	ctx, done, err := x.poolDeviceContext(ctx, d.ID)
+	if err != nil {
+		return nil, err
+	}
+	defer done()
 	return x.mcpCall(ctx, "tools/call", map[string]any{"name": name, "arguments": a})
 }
 

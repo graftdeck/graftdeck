@@ -254,3 +254,51 @@ func TestX86SimReleaseStopsLeftoverWaiters(t *testing.T) {
 		t.Fatal("a device id with shell syntax was used")
 	}
 }
+
+// x86sim 0.13.0 exits 3 from `device delete` when it deleted the device but left a root-owned work folder behind:
+// the session's close must not fail then; it must still fail when the device is still listed.
+func TestX86SimReleaseAcceptsADeleteThatOnlyLeftFilesBehind(t *testing.T) {
+	for _, tc := range []struct {
+		listed string
+		ok     bool
+	}{{"", true}, {"device-a64-sLEFT  iPhone 17 Pro  1206x2622  iOS  27.2  sLEFT", false}} {
+		dir := t.TempDir()
+		fake := filepath.Join(dir, "x86sim")
+		script := "#!/bin/bash\ncase \"$1 $2\" in\n" +
+			"'device delete') echo 'left: /home/a/.cache/x86sim/a64prefix-sLEFT.workdir holds a root-owned folder' >&2; exit 3 ;;\n" +
+			"'device list') echo '" + tc.listed + "' ;;\nesac\n"
+		os.WriteFile(fake, []byte(script), 0o755)
+		x := NewX86Sim([]string{fake}, []string{"bash", "-c"}, dir, time.Minute)
+		x.ShellBin = fake
+		err := x.Release(t.Context(), Device{ID: "sLEFT"})
+		if (err == nil) != tc.ok {
+			t.Fatalf("listed %q: Release err = %v, want ok %v", tc.listed, err, tc.ok)
+		}
+	}
+}
+
+// The AOT line on the Engines page: with no pre-translation since `x86sim serve` started the hub's state is empty, and
+// `x86sim aot status` (0.13.0's wording, a Windows 11 test PC, 12 Dec 2026) decides whether the image is complete.
+func TestX86SimAOTCheckFallsBackToAOTStatus(t *testing.T) {
+	for _, tc := range []struct {
+		state, status, want string
+	}{
+		{"done", "", "ok"},
+		{"building", "", "check"},
+		{"", "scope hot budget 1616 MB; 1427 chunks: 1427 up to date, 0 stale, 0 missing (0 libraries over budget stay lazy)", "ok"},
+		{"", "scope hot budget 1616 MB; 1427 chunks: 1400 up to date, 20 stale, 7 missing", "check"},
+		{"", "x86sim: no runtime", "check"},
+	} {
+		dir := t.TempDir()
+		fake := filepath.Join(dir, "x86sim")
+		os.WriteFile(fake, []byte("#!/bin/sh\n[ \"$1 $2\" = \"aot status\" ] && echo '"+tc.status+"'\nexit 0\n"), 0o755)
+		x := NewX86Sim([]string{fake}, []string{"sh", "-c"}, dir, time.Minute)
+		c := x.aotCheck(t.Context(), tc.state)
+		if c.Status != tc.want || c.Name != "AOT image" {
+			t.Errorf("state %q, status %q: %+v, want %s", tc.state, tc.status, c, tc.want)
+		}
+		if tc.want == "check" && tc.state == "" && strings.Contains(tc.status, "stale") && c.Fix == "" {
+			t.Errorf("an incomplete image needs a fix: %+v", c)
+		}
+	}
+}

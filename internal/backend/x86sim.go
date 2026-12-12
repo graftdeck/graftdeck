@@ -48,6 +48,8 @@ type X86Sim struct {
 	mcpOnce    sync.Once
 	mcpc       *mcpClient
 	log        *slog.Logger
+	pool       *x86simPool
+	poolStart  sync.Once
 }
 
 func NewX86Sim(command, shell []string, workspace string, bootWait time.Duration) *X86Sim {
@@ -187,6 +189,12 @@ func (x *X86Sim) Health(ctx context.Context) (map[string]string, error) {
 }
 
 func (x *X86Sim) Create(ctx context.Context, sessionID string, t Target) (Device, error) {
+	if t.Device == "" {
+		t.Device = x.DefaultDevice()
+	}
+	if d, ok := x.tryPool(ctx, sessionID, t); ok {
+		return d, nil
+	}
 	name := "s" + strings.ReplaceAll(sessionID, "-", "")
 	args := []string{"device", "create", "--model", t.Device}
 	if t.Runtime != "" {
@@ -207,6 +215,19 @@ func (x *X86Sim) Create(ctx context.Context, sessionID string, t Target) (Device
 // FEXServer that kept the caller's stdout/stderr (notes/upstream-issues.md #21, fixed locally), and `nerdctl exec` then
 // did not return for the whole boot_wait. Whether this is still needed with the FEX fix was not tested.
 func (x *X86Sim) Boot(ctx context.Context, d Device) error {
+	if phone, ok := x.pooledPhone(d.ID); ok {
+		ctx, done, err := x.poolDeviceContext(ctx, phone)
+		if err != nil {
+			return err
+		}
+		defer done()
+		seconds := strconv.FormatInt(max(1, int64(x.pool.quick/time.Second)), 10)
+		_, code, err := x.poolCommand(ctx, x.pool.quick, "--phone", phone, "wait", "home", seconds)
+		if err == nil && code != 0 {
+			err = fmt.Errorf("waiting for pooled phone %s to reach home exited %d", phone, code)
+		}
+		return err
+	}
 	ws, err := x.workspaceDir(ctx)
 	if err != nil {
 		return err
@@ -307,6 +328,14 @@ func (x *X86Sim) Release(ctx context.Context, d Device) error {
 	if err := validBundleID(d.ID); err != nil {
 		return fmt.Errorf("device %w", err)
 	}
+	if phone, ok := x.pooledPhone(d.ID); ok {
+		return x.releasePoolDevice(ctx, phone)
+	}
+	if pool, _, _ := poolNamespace(d.ID); pool != "" {
+		// A device left behind after a pool rename belongs to its old pool.
+		// Neither it nor a template is ever deleted through session release.
+		return nil
+	}
 	// pgrep also matches this shell (its own command line holds the patterns): skip $$
 	_, _, _ = x.sh(ctx, fmt.Sprintf(`for p in $(pgrep -f -- %s; pgrep -f -- %s); do [ "$p" != "$$" ] && kill "$p" 2>/dev/null; done; true`, shellQuote("--phone "+d.ID+" wait"), shellQuote("start "+shellQuote(d.ID)+" --wait")), nil, nil)
 	_, err := x.sim(ctx, nil, "device", "delete", d.ID, "--stop")
@@ -315,7 +344,29 @@ func (x *X86Sim) Release(ctx context.Context, d Device) error {
 	if err != nil && strings.Contains(err.Error(), `no device "`+d.ID+`"`) {
 		return nil
 	}
+	if err != nil && !x.deviceListed(ctx, d.ID) {
+		// x86sim 0.13.0 deletes the device and still exits 3 when it leaves a root-owned overlayfs work folder behind
+		// ("left: …a64prefix-<name>.workdir holds a root-owned folder", a Windows 11 test PC, 12 Dec 2026): the device
+		// is gone, so the release is done; what was left is x86sim's to clean up and is logged, not a failed close.
+		x.log.Warn("x86sim deleted the device but reported leftovers", "event", "device.release_leftovers", "device", d.ID, "err", truncate(err.Error(), 600))
+		return nil
+	}
 	return err
+}
+
+// deviceListed says whether `x86sim device list` still shows the device (its name is the last column). No answer
+// counts as listed, so a failed delete is never taken for a finished one.
+func (x *X86Sim) deviceListed(ctx context.Context, id string) bool {
+	out, err := x.sim(ctx, nil, "device", "list")
+	if err != nil {
+		return true
+	}
+	for _, l := range strings.Split(out, "\n") {
+		if f := strings.Fields(l); len(f) > 0 && f[len(f)-1] == id {
+			return true
+		}
+	}
+	return false
 }
 
 func projectTar(ctx context.Context, parent, base string, syncGit bool) *exec.Cmd {
@@ -426,7 +477,7 @@ with open(plist,"rb") as f: print(plistlib.load(f)["CFBundleIdentifier"])`
 }
 
 func (x *X86Sim) Install(ctx context.Context, d Device, app string) error {
-	_, err := x.sim(ctx, nil, "--phone", d.ID, "install", app)
+	_, err := x.deviceSim(ctx, d, "install", app)
 	return err
 }
 
@@ -436,8 +487,8 @@ func (x *X86Sim) Launch(ctx context.Context, d Device, bundleID string) error {
 	}
 	// config backend.x86sim.launch_args: by default a new build replaces the running one (as Xcode's Run does) and the
 	// app's os_log is recorded, so `logs BUNDLEID` (the panel's app log, session_app_log) has it
-	args := append(append([]string{"--phone", d.ID, "launch"}, x.LaunchArgs...), bundleID)
-	_, err := x.sim(ctx, nil, args...)
+	args := append(append([]string{"launch"}, x.LaunchArgs...), bundleID)
+	_, err := x.deviceSim(ctx, d, args...)
 	return err
 }
 
@@ -463,7 +514,7 @@ func (x *X86Sim) Screenshot(ctx context.Context, d Device, w io.Writer) (err err
 		}
 		err = errors.Join(err, e)
 	}()
-	if _, err = x.sim(ctx, nil, "--phone", d.ID, "screenshot", tmp); err != nil {
+	if _, err = x.deviceSim(ctx, d, "screenshot", tmp); err != nil {
 		return err
 	}
 	_, code, err = x.sh(ctx, "cat "+shellQuote(tmp), nil, w)

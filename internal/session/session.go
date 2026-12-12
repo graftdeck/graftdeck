@@ -89,7 +89,9 @@ func (m *Manager) Names() []string {
 func (m *Manager) DeviceDefault(name, fallback string) string {
 	if b, err := m.Backend(name); err == nil {
 		if d, ok := b.(interface{ DefaultDevice() string }); ok {
-			return d.DefaultDevice()
+			if model := d.DefaultDevice(); model != "" {
+				return model
+			}
 		}
 	}
 	return fallback
@@ -261,6 +263,7 @@ func (m *Manager) Start(ctx context.Context, actor store.Actor, id string) (*sto
 	}
 	t := backend.Target{Xcode: s.Xcode, Runtime: s.Runtime, Device: s.Device}
 	start := time.Now()
+	ctx = backend.WithLeaseSession(ctx, id)
 	d, createErr := b.Create(ctx, s.ID, t)
 	if createErr != nil && d.ID == "" {
 		return s, m.fail(s, l, "create", createErr)
@@ -461,6 +464,7 @@ func (m *Manager) Run(ctx context.Context, actor store.Actor, id, scheme string,
 	}
 	defer o.done()
 	s, l := o.s, o.l
+	ctx = backend.WithLeaseSession(ctx, id)
 	if rel, _ := s.Stats[StatPrebuiltApp].(string); rel != "" { // a device build on an engine that cannot install one
 		if scheme != "" {
 			return backend.BuildResult{}, errors.New("prebuilt apps have no build scheme; leave scheme empty")
@@ -662,7 +666,7 @@ func (m *Manager) Screenshot(ctx context.Context, actor store.Actor, id string) 
 	defer o.done()
 	var buf bytes.Buffer
 	start := time.Now()
-	sctx, cancel := step(ctx, m.Timeouts.Screenshot)
+	sctx, cancel := step(backend.WithLeaseSession(ctx, id), m.Timeouts.Screenshot)
 	defer cancel()
 	if err := stepErr(sctx, "screenshot", m.Timeouts.Screenshot, o.b.Screenshot(sctx, o.d, &buf)); err != nil {
 		o.l.Error("screenshot failed", "event", "screenshot", "ok", false, "err", err.Error())
@@ -687,7 +691,7 @@ func (m *Manager) Apps(ctx context.Context, id string) ([]backend.App, error) {
 	if !ok {
 		return nil, ErrNotSupported{b.Name(), "the app list"}
 	}
-	actx, cancel := step(ctx, m.Timeouts.AppAction)
+	actx, cancel := step(backend.WithLeaseSession(ctx, id), m.Timeouts.AppAction)
 	defer cancel()
 	apps, err := am.ListApps(actx, backend.Device{ID: s.Endpoints["device"]})
 	return apps, stepErr(actx, "app_action", m.Timeouts.AppAction, err)
@@ -701,7 +705,7 @@ func (m *Manager) AppAction(ctx context.Context, actor store.Actor, id, action, 
 	}
 	defer o.done()
 	am, _ := o.b.(backend.AppManager)
-	actx, cancel := step(ctx, m.Timeouts.AppAction)
+	actx, cancel := step(backend.WithLeaseSession(ctx, id), m.Timeouts.AppAction)
 	defer cancel()
 	start := time.Now()
 	switch action {
@@ -743,7 +747,7 @@ func (m *Manager) AppLog(ctx context.Context, id, bundleID string, lines int, fo
 	if !ok {
 		return ErrNotSupported{b.Name(), "the app log"}
 	}
-	return al.AppLog(ctx, backend.Device{ID: s.Endpoints["device"]}, bundleID, lines, follow, w)
+	return al.AppLog(backend.WithLeaseSession(ctx, id), backend.Device{ID: s.Endpoints["device"]}, bundleID, lines, follow, w)
 }
 
 // LiveLink hands out an expiring link to the session's live screen (touch, keys, buttons); it is revoked at Down.
@@ -817,7 +821,7 @@ func (m *Manager) liveLink(ctx context.Context, actor store.Actor, id, who, suff
 	if err := lv.RevokeLinks(ctx, d, revoke); err != nil {
 		logx.For("session").Warn("revoking the previous live link failed", "event", "live.revoke", "session_id", id, "err", err.Error())
 	}
-	link, err := lv.LiveLink(ctx, d, label, ttl, control)
+	link, err := lv.LiveLink(backend.WithLeaseSession(ctx, id), d, label, ttl, control)
 	if err != nil {
 		return link, err
 	}
@@ -846,7 +850,7 @@ func (m *Manager) RecordStart(ctx context.Context, actor store.Actor, id string,
 	if !ok {
 		return ErrNotSupported{o.b.Name(), "screen recording"}
 	}
-	if err := rec.RecordStart(ctx, o.d, maxSecs); err != nil {
+	if err := rec.RecordStart(backend.WithLeaseSession(ctx, id), o.d, maxSecs); err != nil {
 		o.l.Error("recording failed", "event", "record.start", "ok", false, "err", err.Error())
 		return err
 	}
@@ -874,7 +878,7 @@ func (m *Manager) RecordStop(ctx context.Context, actor store.Actor, id string) 
 	if err != nil {
 		return "", err
 	}
-	err = rec.RecordStop(ctx, o.d, f)
+	err = rec.RecordStop(backend.WithLeaseSession(ctx, id), o.d, f)
 	f.Close()
 	fi, _ := os.Stat(p)
 	if err != nil || fi == nil || fi.Size() == 0 {
@@ -961,7 +965,7 @@ func (m *Manager) releasePending(ctx context.Context, id string) error {
 		}
 		rctx, cancel := step(ctx, m.Timeouts.Release)
 		defer cancel()
-		if err := stepErr(rctx, "release", m.Timeouts.Release, b.Release(rctx, d)); err != nil {
+		if err := stepErr(rctx, "release", m.Timeouts.Release, b.Release(backend.WithLeaseSession(rctx, id), d)); err != nil {
 			return err
 		}
 	}
@@ -1037,8 +1041,36 @@ func (m *Manager) CheckDevices(ctx context.Context) ([]string, error) {
 	}
 	states := map[string]map[string]backend.DeviceState{}
 	var changes []string
+	// Renew first so a slow device list cannot consume the check's deadline
+	// before sessions with leases have had a chance to extend them.
+	unconfirmed := map[string]bool{}
 	for _, s := range live {
-		if s.State != store.Ready && s.State != store.Lost {
+		dev := s.Endpoints["device"]
+		if dev == "" || s.State == store.Releasing || s.State == store.Closing {
+			continue
+		}
+		b, err := m.Backend(s.Backend)
+		if err != nil {
+			continue
+		}
+		if renewer, ok := b.(backend.LeaseRenewer); ok {
+			err := renewer.RenewLease(backend.WithLeaseSession(ctx, s.ID), backend.Device{ID: dev})
+			if err == nil {
+				continue
+			}
+			unconfirmed[s.ID] = true
+			if errors.Is(err, backend.ErrDeviceLeaseLost) {
+				if s.State == store.Ready {
+					m.setDeviceState(s, store.Lost, "device.lease_lost", err.Error())
+					changes = append(changes, s.ID+": lost (lease ended)")
+				}
+			} else {
+				logx.For("session").Warn("device lease renewal failed", "event", "device.lease_renew", "session_id", s.ID, "device", dev, "err", err.Error())
+			}
+		}
+	}
+	for _, s := range live {
+		if unconfirmed[s.ID] || (s.State != store.Ready && s.State != store.Lost) {
 			continue
 		}
 		dev := s.Endpoints["device"]
@@ -1142,7 +1174,10 @@ func (m *Manager) Timeline(ctx context.Context, id string) ([]Entry, error) {
 		return false
 	}
 	if b, err := m.Backend(s.Backend); err == nil {
-		if au, ok := b.(backend.Auditor); ok {
+		reused, _ := b.(interface{ ReusesDeviceName(string) bool })
+		// The engine audit identifies a phone by name. A lease may have
+		// expired before Graftdeck closed the session record.
+		if au, ok := b.(backend.Auditor); ok && (reused == nil || !reused.ReusesDeviceName(s.Endpoints["device"])) {
 			if es, err := au.Audit(ctx); err == nil {
 				end := time.Now().UTC().Add(time.Minute)
 				if s.Closed != nil {
@@ -1302,7 +1337,7 @@ func (m *Manager) CallDeviceTool(ctx context.Context, actor store.Actor, id, too
 	l, done := m.logger(s, actor)
 	defer done()
 	start := time.Now()
-	r, err := dt.CallDeviceTool(ctx, backend.Device{ID: s.Endpoints["device"]}, tool, args)
+	r, err := dt.CallDeviceTool(backend.WithLeaseSession(ctx, id), backend.Device{ID: s.Endpoints["device"]}, tool, args)
 	isErr := false
 	if err == nil {
 		var res struct {
@@ -1387,7 +1422,7 @@ func (m *Manager) releaseLeftovers(ctx context.Context) int {
 		}
 		l, finish := m.logger(s, store.Actor{Kind: "system", Name: "reaper"})
 		rctx, cancel := step(ctx, m.Timeouts.Release)
-		err = b.Release(rctx, backend.Device{ID: dev})
+		err = b.Release(backend.WithLeaseSession(rctx, s.ID), backend.Device{ID: dev})
 		cancel()
 		if err != nil {
 			l.Warn("releasing a failed session's device failed", "event", "device.release", "device", dev, "err", err.Error())

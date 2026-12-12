@@ -97,3 +97,55 @@ func TestSaveKeepsABackupAndRefusesBadFiles(t *testing.T) {
 		t.Fatalf("backup %q", b)
 	}
 }
+
+func TestX86SimPoolConfig(t *testing.T) {
+	c, err := Parse(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, legacy := c.ResolvedX86SimPool()
+	if legacy || p.Size != 0 || p.Name != "graftdeck" || p.Model != c.Session.DefaultDevice || p.OS != "" ||
+		p.Reset != "erase" || p.Lease != "15m" || p.RefillEvery != "2m" || p.CommandTimeout != "5s" ||
+		p.UpTimeout != "10m" || p.OutputBytes != 1<<20 {
+		t.Fatalf("resolved defaults %+v (legacy %v)", p, legacy)
+	}
+	t.Setenv("GRAFTDECK_SESSION_DEFAULT_DEVICE", "iPhone from environment")
+	c, err = Parse([]byte(`{"session":{"default_device":"iPhone from file","warm_pool":2}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, legacy = c.ResolvedX86SimPool()
+	if !legacy || p.Size != 2 || p.Model != "iPhone from environment" {
+		t.Fatalf("legacy pool %+v (legacy %v)", p, legacy)
+	}
+	t.Setenv("GRAFTDECK_BACKEND_X86SIM_POOL_SIZE", "1")
+	c, err = Parse([]byte(`{"session":{"warm_pool":2},"backend":{"x86sim":{"pool":{"model":"iPhone 17","os":"27.2","reset":"restart"}}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, legacy = c.ResolvedX86SimPool()
+	if legacy || p.Size != 1 || p.Model != "iPhone 17" || p.OS != "27.2" || p.Reset != "restart" {
+		t.Fatalf("overridden pool %+v (legacy %v)", p, legacy)
+	}
+}
+
+func TestX86SimPoolValidation(t *testing.T) {
+	for key, value := range map[string]string{
+		"size": "-1", "name": `"--force"`, "model": `"iPhone\n17"`,
+		"os": `"27.2 --force"`, "reset": `"none"`, "lease": `"20s"`,
+		"refill_every": `"0s"`, "command_timeout": `"soon"`, "up_timeout": `"-1s"`, "output_bytes": "0",
+	} {
+		file := `{"backend":{"x86sim":{"pool":{"size":1,"` + key + `":` + value + `}}}}`
+		if _, err := Parse([]byte(file)); err == nil || !strings.Contains(err.Error(), "backend.x86sim.pool."+key) {
+			t.Errorf("%s: %v", key, err)
+		}
+	}
+	if _, err := Parse([]byte(`{"session":{"warm_pool":-1}}`)); err == nil || !strings.Contains(err.Error(), "session.warm_pool") {
+		t.Fatalf("invalid legacy size: %v", err)
+	}
+	for _, reset := range []string{"apps", "restart", "erase"} {
+		if _, err := Parse([]byte(`{"backend":{"x86sim":{"pool":{"reset":"` + reset + `"}}}}`)); err != nil {
+			t.Errorf("reset %s: %v", reset, err)
+		}
+	}
+}

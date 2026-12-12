@@ -14,6 +14,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"graftdeck/internal/store"
 )
 
 // X86SimServe is x86sim's own server (`x86sim serve`): the device UI (live screen with touch, keys and buttons), the MCP
@@ -188,6 +190,22 @@ type linkResp struct {
 // LiveLink makes an expiring control link for one device (live screen, touch, keys), or for the whole device UI when
 // d.ID is empty, labelled so it can be revoked.
 func (x *X86Sim) LiveLink(ctx context.Context, d Device, label string, ttl time.Duration, control bool) (LiveLink, error) {
+	ctx, done, err := x.poolDeviceContext(ctx, d.ID)
+	if err != nil {
+		return LiveLink{}, err
+	}
+	defer done()
+	if deadline, pooled := ctx.Value(poolDeadlineKey{}).(time.Time); pooled {
+		// The engine sets the expiry when it receives the request. Leave time
+		// for that call so even a link from a crashed Graftdeck expires first.
+		ttl = min(ttl, time.Until(deadline)-x.pool.quick)
+		if ttl < time.Second {
+			return LiveLink{}, errors.New("x86sim pool lease is too close to expiry for a live link")
+		}
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, x.pool.quick)
+		defer cancel()
+	}
 	var r linkResp
 	role := "view"
 	if control {
@@ -242,7 +260,8 @@ func (x *X86Sim) RevokeLinks(ctx context.Context, d Device, label string) error 
 	var errs []string
 	for _, l := range links {
 		lb := strings.TrimPrefix(l.Label, "link:")
-		if (l.Phone == d.ID || l.Phone == "device-a64-"+d.ID) && (lb == label || strings.HasPrefix(lb, label+"-")) {
+		if strings.TrimPrefix(l.Phone, "device-a64-") == strings.TrimPrefix(d.ID, "device-a64-") &&
+			(lb == label || strings.HasPrefix(lb, label+"-")) {
 			if err := x.RevokeLink(ctx, l.ID); err != nil {
 				errs = append(errs, err.Error())
 			}
@@ -260,7 +279,14 @@ func (x *X86Sim) Devices(ctx context.Context) ([]DeviceState, error) {
 	if err := x.call(ctx, http.MethodGet, "/api/phones", nil, &r); err != nil {
 		return nil, err
 	}
-	return parsePhones(r)
+	ds, err := parsePhones(r)
+	out := ds[:0]
+	for _, d := range ds {
+		if _, _, template := poolNamespace(d.ID); !template {
+			out = append(out, d)
+		}
+	}
+	return out, err
 }
 
 func parsePhones(b []byte) ([]DeviceState, error) {
@@ -333,7 +359,7 @@ func parseAudit(b []byte) ([]AuditEntry, error) {
 
 // ListApps, Terminate and Uninstall use x86sim's simctl-like commands.
 func (x *X86Sim) ListApps(ctx context.Context, d Device) ([]App, error) {
-	out, err := x.sim(ctx, nil, "--phone", d.ID, "listapps", "--json")
+	out, err := x.deviceSim(ctx, d, "listapps", "--json")
 	if err != nil {
 		return nil, err
 	}
@@ -344,7 +370,7 @@ func (x *X86Sim) Terminate(ctx context.Context, d Device, bundleID string) error
 	if err := validBundleID(bundleID); err != nil {
 		return err
 	}
-	_, err := x.sim(ctx, nil, "--phone", d.ID, "terminate", bundleID)
+	_, err := x.deviceSim(ctx, d, "terminate", bundleID)
 	return err
 }
 
@@ -352,7 +378,7 @@ func (x *X86Sim) Uninstall(ctx context.Context, d Device, bundleID string) error
 	if err := validBundleID(bundleID); err != nil {
 		return err
 	}
-	_, err := x.sim(ctx, nil, "--phone", d.ID, "uninstall", bundleID)
+	_, err := x.deviceSim(ctx, d, "uninstall", bundleID)
 	return err
 }
 
@@ -363,11 +389,22 @@ func (x *X86Sim) AppLog(ctx context.Context, d Device, bundleID string, lines in
 	if err := validBundleID(bundleID); err != nil {
 		return err
 	}
+	ctx, done, err := x.poolDeviceContext(ctx, d.ID)
+	if err != nil {
+		return err
+	}
+	defer done()
 	args := fmt.Sprintf("%s --phone %s logs %s --lines %d", shellQuote(x.shellBin()), shellQuote(d.ID), shellQuote(bundleID), lines)
 	if follow {
 		limit := int(x.LogFollow.Seconds())
 		if limit <= 0 {
 			limit = 600
+		}
+		if deadline, pooled := ctx.Value(poolDeadlineKey{}).(time.Time); pooled {
+			limit = min(limit, int(time.Until(deadline).Seconds()))
+			if limit < 1 {
+				return errors.New("x86sim pool lease is too close to expiry to follow app logs")
+			}
 		}
 		// coreutils timeout bounds the follower; a host without it (macOS in tests) follows until the exec ends
 		args = fmt.Sprintf("$(command -v timeout >/dev/null && echo timeout %d) %s --follow", limit, args)
@@ -384,6 +421,20 @@ func (x *X86Sim) AppLog(ctx context.Context, d Device, bundleID string, lines in
 
 // RecordStart records the screen in the background into the session workspace; RecordStop stops it and streams the MP4.
 func (x *X86Sim) RecordStart(ctx context.Context, d Device, maxSecs int) error {
+	ctx, done, err := x.poolDeviceContext(ctx, d.ID)
+	if err != nil {
+		return err
+	}
+	defer done()
+	if deadline, pooled := ctx.Value(poolDeadlineKey{}).(time.Time); pooled {
+		limit := int((time.Until(deadline) - x.pool.quick).Seconds())
+		if maxSecs <= 0 || maxSecs > limit {
+			maxSecs = limit
+		}
+		if maxSecs < 1 {
+			return errors.New("x86sim pool lease is too close to expiry to record")
+		}
+	}
 	p, err := x.recordPath(ctx, d)
 	if err != nil {
 		return err
@@ -393,6 +444,11 @@ func (x *X86Sim) RecordStart(ctx context.Context, d Device, maxSecs int) error {
 }
 
 func (x *X86Sim) RecordStop(ctx context.Context, d Device, w io.Writer) error {
+	ctx, done, err := x.poolDeviceContext(ctx, d.ID)
+	if err != nil {
+		return err
+	}
+	defer done()
 	if _, err := x.sim(ctx, nil, "--phone", d.ID, "record", "stop"); err != nil {
 		return err
 	}
@@ -414,7 +470,15 @@ func (x *X86Sim) recordPath(ctx context.Context, d Device) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return path.Join(ws, ".record-"+d.ID+".mp4"), nil
+	key := d.ID
+	if _, pooled := x.pooledPhone(d.ID); pooled {
+		id := leaseSession(ctx)
+		if !store.ValidID(id) {
+			return "", errors.New("recording a pooled phone requires a valid session ID")
+		}
+		key = id
+	}
+	return path.Join(ws, ".record-"+key+".mp4"), nil
 }
 
 var (
@@ -497,8 +561,7 @@ func (x *X86Sim) Toolchain(ctx context.Context) (ToolchainInfo, error) {
 		}
 		if err := x.call(ctx, http.MethodGet, "/api/hub/state", nil, &st); err == nil {
 			ti.Version = "x86sim " + st.Update.Version
-			ti.Checks = append(ti.Checks, Check{Status: map[bool]string{true: "ok", false: "check"}[st.AOT.Progress.State == "done"],
-				Name: "AOT image", Detail: "pre-translated code: " + st.AOT.Progress.State})
+			ti.Checks = append(ti.Checks, x.aotCheck(ctx, st.AOT.Progress.State))
 		}
 	}
 	// x86sim's own checks do not cover what its screen recording needs (seen 11 Dec: "ffmpeg: No such file")
@@ -650,4 +713,35 @@ func RelayURL(base, link string) (string, error) {
 	origin.Path, _ = url.PathUnescape(origin.RawPath)
 	origin.RawQuery, origin.ForceQuery = ref.RawQuery, ref.ForceQuery
 	return origin.String(), nil
+}
+
+var aotChunksRe = regexp.MustCompile(`(\d+) chunks: (\d+) up to date, (\d+) stale, (\d+) missing`)
+
+// aotCheck tells whether the pre-translated image is complete. The hub's progress state is only set once a
+// pre-translation ran since `x86sim serve` started; with none it is empty although the image may be whole (seen on a
+// Windows 11 test PC, 12 Dec 2026: "pre-translated code: " with `x86sim aot status` reporting 1427 of 1427 up to
+// date). Then `x86sim aot status` decides. Devices run much slower without the image (each program is translated as
+// it runs), so an incomplete one is worth a line on the Engines page.
+func (x *X86Sim) aotCheck(ctx context.Context, state string) Check {
+	c := Check{Name: "AOT image", Status: "check", Detail: "pre-translated code: " + state}
+	if state == "done" {
+		c.Status = "ok"
+		return c
+	}
+	if state != "" {
+		return c // building, paused or failed: the hub's own word
+	}
+	out, err := x.sim(ctx, nil, "aot", "status")
+	m := aotChunksRe.FindStringSubmatch(out)
+	if err != nil || m == nil {
+		c.Detail = "pre-translated code: unknown (x86sim aot status gave no chunk counts)"
+		return c
+	}
+	c.Detail = fmt.Sprintf("pre-translated code: %s of %s chunks up to date, %s stale, %s missing", m[2], m[1], m[3], m[4])
+	if m[3] == "0" && m[4] == "0" {
+		c.Status = "ok"
+	} else {
+		c.Fix = "x86sim aot build (or Engines › Pre-translation): devices run slower until it is complete"
+	}
+	return c
 }
