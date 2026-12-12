@@ -261,7 +261,7 @@ func Default() Config {
 	c.Engine.Image = "graftdeck/toolchain"
 	c.Engine.Security = []string{"seccomp=unconfined", "apparmor=unconfined"}
 	c.Versions.Base = Component{Version: "ubuntu:24.04"}
-	c.Versions.X86Sim = Component{Version: "0.12.6", URL: "https://github.com/x86sim/x86sim/releases/download/v{version}/x86sim-{version}-x86_64.AppImage"}
+	c.Versions.X86Sim = Component{Version: "0.12.9", URL: "https://github.com/x86sim/x86sim/releases/download/v{version}/x86sim-{version}-x86_64.AppImage"}
 	c.Versions.Swift = Component{Version: "6.4.3"}
 	c.Versions.LibPlist = Component{Version: "2.7.0", URL: "https://github.com/libimobiledevice/libplist/releases/download/{version}/libplist-{version}.tar.bz2"}
 	c.Versions.LibIMDGlue = Component{Version: "1.3.2", URL: "https://github.com/libimobiledevice/libimobiledevice-glue/releases/download/{version}/libimobiledevice-glue-{version}.tar.bz2"}

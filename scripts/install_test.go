@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"testing"
@@ -289,6 +290,36 @@ func TestInstallerDownloadsFromGitHubReleases(t *testing.T) {
 			strings.Count(string(out), "--proto-redir =https") != 3 {
 			t.Errorf("%s: %v\n%s", version, err, out)
 		}
+	}
+}
+
+// Without --x86sim-version the installer takes the x86sim release Graftdeck was tested with, not x86sim's newest:
+// x86sim shipped six releases between 10 and 12 Dec 2026, and `latest` would install one nobody ran Graftdeck with.
+func TestInstallerTakesTheTestedX86SimByDefault(t *testing.T) {
+	src, err := os.ReadFile("install.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := regexp.MustCompile(`(?m)^X86SIM_TESTED=(v[0-9]+\.[0-9]+\.[0-9]+)$`).FindSubmatch(src)
+	if m == nil {
+		t.Fatal("install.sh names no X86SIM_TESTED=vX.Y.Z")
+	}
+	tested := string(m[1])
+	run := func(env ...string) string {
+		cmd := exec.CommandContext(t.Context(), "bash", "install.sh", "--repo", "someone/graftdeck", "--backend", "x86sim",
+			"--x86sim", "yes", "--no-service", "--dry-run")
+		cmd.Env = append(append(os.Environ(), "HOME="+t.TempDir()), env...)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("%v\n%s", err, out)
+		}
+		return string(out)
+	}
+	if out := run(); !strings.Contains(out, "https://github.com/x86sim/x86sim/releases/download/"+tested+"/SHA256SUMS") {
+		t.Errorf("default is not the tested %s:\n%s", tested, out)
+	}
+	if out := run("GRAFTDECK_X86SIM_VERSION=latest"); !strings.Contains(out, "https://github.com/x86sim/x86sim/releases/latest/download/SHA256SUMS") {
+		t.Errorf("latest is no longer one setting away:\n%s", out)
 	}
 }
 

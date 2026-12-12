@@ -14,7 +14,7 @@
 #   2. installs it to PREFIX (default ~/.local/bin) and creates GRAFTDECK_HOME (default ~/.graftdeck)
 #   3. installs x86sim when this host runs it (x86-64 Linux) and none is found (--x86sim auto; yes reinstalls, no
 #      skips): the AppImage from x86sim's GitHub releases (--x86sim-repo, default x86sim/x86sim; --x86sim-version,
-#      default latest), a mirror folder holding SHA256SUMS and the AppImage (--x86sim-url) or a local file
+#      default the tested release in X86SIM_TESTED, or latest), a mirror folder holding SHA256SUMS and the AppImage (--x86sim-url) or a local file
 #      (--x86sim-from), checked against SHA256SUMS. It goes to DIR/x86sim.AppImage (--x86sim-dir, default
 #      ~/.local/share/graftdeck/x86sim; a version-less name, so x86sim's self-update replaces it in place), linked as
 #      PREFIX/x86sim. GRAFTDECK_X86SIM_REPO, _VERSION, _URL and _DIR set the defaults. x86sim's own Setup (it checks
@@ -39,7 +39,10 @@ set -euo pipefail
 FROM="" URL="${GRAFTDECK_BASE_URL:-}" PREFIX="$HOME/.local/bin" HOME_DIR="${GRAFTDECK_HOME:-$HOME/.graftdeck}"
 REPO="${GRAFTDECK_REPO:-}" VERSION="${GRAFTDECK_VERSION:-latest}"
 X86SIM=auto X86SIM_FROM="" X86SIM_URL="${GRAFTDECK_X86SIM_URL:-}" X86SIM_REPO="${GRAFTDECK_X86SIM_REPO:-x86sim/x86sim}"
-X86SIM_VERSION="${GRAFTDECK_X86SIM_VERSION:-latest}" X86SIM_DIR="${GRAFTDECK_X86SIM_DIR:-$HOME/.local/share/graftdeck/x86sim}"
+# The x86sim release this Graftdeck was tested with end to end (a Windows 11 PC, 12 Dec 2026). x86sim ships often
+# (six releases from 10 to 12 Dec 2026), so `latest` can be a version nobody ran Graftdeck with; it stays one flag away.
+X86SIM_TESTED=v0.12.9
+X86SIM_VERSION="${GRAFTDECK_X86SIM_VERSION:-$X86SIM_TESTED}" X86SIM_DIR="${GRAFTDECK_X86SIM_DIR:-$HOME/.local/share/graftdeck/x86sim}"
 # What x86sim's Xcode setup and app builds need from Debian/Ubuntu: Swift's own list for Ubuntu 24.04 (swiftlang/swift-docker
 # 6.2/ubuntu/24.04/Dockerfile; its versioned libgcc/libstdc++ -dev packages as build-essential, which every release has) and the narrow curses library its lldb links (without it x86sim aliases the wide one,
 # whose symbol versions lldb lacks; seen 12 Dec 2026 on a fresh Ubuntu 24.04 WSL image), and libssl-dev (xtool's CXKit
