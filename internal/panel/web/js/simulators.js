@@ -113,7 +113,8 @@ async function newSimulator(preset = {}) {
     submit: async f => {
       if (!selected) throw new Error("Simulator options are still loading.");
       const item = selectItem(), {src, file, inputs} = item;
-      const body = {...inputs, run: src !== "none"};
+      const body = {...inputs, run: src !== "none" && src !== "saved"};
+      if (src === "saved" && !body.state) throw new Error("Pick a saved state.");
       if (src === "lib" && !body.upload) throw new Error("Pick an app.");
       if (src === "server" && !body.project) throw new Error("Pick a project.");
       if (src === "git" && !body.git) throw new Error("Enter the repository's address.");
@@ -130,31 +131,36 @@ async function newSimulator(preset = {}) {
         if (item !== selectItem()) throw new Error("The app changed. Open the simulator again.");
         if (platform) follow(platform);
       }
-      const problem = simulatorAppProblem(eng(), item.platform);
-      if (problem) throw new Error(problem);
-      Object.assign(body, {backend: eng().name, device: fval(f, "device"), runtime: fval(f, "runtime")});
+      if (src !== "saved") {
+        const problem = simulatorAppProblem(eng(), item.platform);
+        if (problem) throw new Error(problem);
+        Object.assign(body, {backend: eng().name, device: fval(f, "device"), runtime: fval(f, "runtime")});
+      }
       const j = await api("/api/sessions", {method: "POST", body});
       go("#/simulators/" + encodeURIComponent(j.session_id));
     }});
-  let o, apps = [];
+  let o, apps = [], states = [];
   try {
     [o, apps] = await Promise.all([api("/api/options"), api("/api/apps").then(r => (r.apps || []).filter(a => !a.error), () => [])]);
+    if (o.backends.some(b => b.name === "x86sim")) states = await api("/api/states").then(r => r.states || [], () => []);
     for (let i = 0; !d.closed && i < 6 && o.backends.some(b => b.runtime_checking || b.models_checking && !(b.models || []).length); i++) { await new Promise(r => setTimeout(r, 1500)); o = await api("/api/options"); }
   } catch (e) { if (!d.closed) $("form", d.el).innerHTML = `<p class="bad-text">${esc(e.message)}</p>`; return; }
   if (d.closed) return;
   const has = id => (o.sources || []).some(s => s.id === id);
   const srcs = [...(apps.length ? [["lib", "From Apps", "an app you added"]] : []), ["upload", "Upload", ".apk, .ipa, .app or project (.zip)"], ...(has("git") ? [["git", "Git repository", "an https address"]] : []),
-    ...(has("server") && (o.projects || []).length ? [["server", "On the server", "a project folder"]] : []), ["none", "No app", "an empty simulator"]];
-  const start = preset.app ? "lib" : preset.empty ? "none" : srcs[0][0], multi = o.backends.length > 1;
-  $("form", d.el).innerHTML = `<div class="field"><span>App</span>${choices("src", srcs, start)}</div>
+    ...(has("server") && (o.projects || []).length ? [["server", "On the server", "a project folder"]] : []), ["none", "No app", "an empty simulator"],
+    ...(states.length ? [["saved", "A saved state", "apps, data and settings"]] : [])];
+  const start = states.some(s => s.id === preset.state) ? "saved" : preset.app ? "lib" : preset.empty ? "none" : srcs[0][0], multi = o.backends.length > 1;
+  $("form", d.el).innerHTML = `<div class="field"><span>Start from</span>${choices("src", srcs, start)}</div>
+    ${states.length ? `<div data-src="saved">${field("Saved state", `<select class="input" name="state">${states.map(s => `<option value="${esc(s.id)}" ${s.id === preset.state ? "selected" : ""}>${esc(s.title)} · ${esc(s.model)} · iOS ${esc(s.ios_version)}</option>`).join("")}</select>`)}</div>` : ""}
     <div data-src="lib">${field("Which app", `<select class="input" name="app">${apps.map(a => `<option value="${esc(a.id)}" data-plat="${esc(a.platform || "")}" data-kind="${esc(a.kind || "")}" ${a.id === preset.app ? "selected" : ""}>${esc(a.title || a.name)}${a.kind === "project" ? " (project)" : a.platform === "device" ? " (device build)" : ""}</option>`).join("")}</select>`)}</div>
     <div data-src="upload">${field("File", `<input class="input" name="file" type="file" accept=".apk,.zip,.ipa,.tar,.tgz,.gz" style="padding:6px">`, "An .apk, an .ipa, a built .app (zipped), or a project folder as .zip. It is kept under Apps.")}<div class="progress" hidden style="margin-bottom:14px"><i style="width:0"></i></div></div>
     <div data-src="git"><div class="fields2">${field("Repository", `<input class="input" name="git" type="url" placeholder="https://github.com/you/app.git">`)}${field("Branch or tag", `<input class="input" name="git_ref" placeholder="main">`)}</div></div>
     <div data-src="server">${field("Project", `<select class="input" name="project">${(o.projects || []).map(p => `<option>${esc(p)}</option>`).join("")}</select>`)}</div>
-    <div class="banner warn" id="nsDev" hidden>${ic("warn")}<span>${DEVICE_BUILD}</span></div>
+    <div id="nsTarget"><div class="banner warn" id="nsDev" hidden>${ic("warn")}<span>${DEVICE_BUILD}</span></div>
     <div class="fields2">${field("Device", `<select class="input" name="device" aria-describedby="nsReady"></select><div class="hint" id="nsReady" aria-live="polite" hidden></div>`)}<div id="nsRuntime"></div></div>
     ${multi ? `<details><summary class="muted small" style="cursor:pointer;margin-bottom:10px">Advanced</summary>${field("Engine", `<select class="input" name="backend">${o.backends.map(b => `<option ${b.default ? "selected" : ""}>${esc(b.name)}</option>`).join("")}</select>`)}</details>` : ""}
-    <p class="muted small" id="nsPreparing" role="status" hidden></p>
+    <p class="muted small" id="nsPreparing" role="status" hidden></p></div>
     <p class="faint small">A simulator that was off takes a few minutes to start. You can follow it on the next screen.</p>`;
   const f = $("form", d.el), be = () => multi ? fval(f, "backend") : o.backends[0]?.name, eng = () => o.backends.find(x => x.name === be()) || {};
   const preparation = $("#nsPreparing", f), showPreparing = () => showEnginePreparing(preparation, eng().preparing);
@@ -186,7 +192,7 @@ async function newSimulator(preset = {}) {
     showProblem();
   };
   const inspect = (body, signal) => api("/api/apps/platform", {method: "POST", body, signal}).then(x => x.platform, () => "");
-  const sourceInputs = src => src === "lib" ? {upload: fval(f, "app")} : src === "server" ? {project: fval(f, "project")} :
+  const sourceInputs = src => src === "saved" ? {state: fval(f, "state")} : src === "lib" ? {upload: fval(f, "app")} : src === "server" ? {project: fval(f, "project")} :
     src === "git" ? {git: fval(f, "git"), git_ref: fval(f, "git_ref")} : {};
   const selectItem = () => {
     const src = f.elements.src.value, inputs = sourceInputs(src), file = src === "upload" ? f.elements.file.files[0] : null;
@@ -195,6 +201,7 @@ async function newSimulator(preset = {}) {
     selected?.controller.abort();
     const item = selected = {src, inputs, key, file, controller: new AbortController()};
     $$("[data-src]", f).forEach(el => { el.hidden = el.dataset.src !== src; });
+    $("#nsTarget", f).hidden = src === "saved";
     follow(simulatorPlatform(src, f.elements.app?.selectedOptions?.[0], file));
     if (inputs.project) {
       item.pending = inspect(inputs, item.controller.signal).then(platform => {
@@ -223,6 +230,7 @@ async function newSimulator(preset = {}) {
   d.close = () => { clearTimeout(preparationPoll); selected?.controller.abort(); close(); };
   $$("[name=src]", f).forEach(r => r.onchange = selectItem);
   for (const name of ["app", "file", "project", "git", "git_ref"]) f.elements[name].onchange = selectItem;
+  if (f.elements.state) f.elements.state.onchange = selectItem;
   f.elements.device.onchange = hint;
   if (multi) f.elements.backend.onchange = () => { selected.manual = true; fill(); showProblem(); };
   fill(); selectItem(); schedulePreparation();
@@ -377,12 +385,23 @@ async function simOne(id, tab0) {
       <div class="t"><b class="trunc" style="display:block">${esc(simTitle(s))}</b><span class="trunc">${esc(s.device)} · ${esc(actorName({...s, mine: d.mine}))} · ${esc(ago(s.created))}</span></div>${chip(s.state)}${on && !drive ? tag("watch only") : ""}
       <div class="actions">${on && drive ? `${s.project ? `<button class="btn" id="aRun" title="Build, install and open the app again">${ic("play")}<span class="lbl">Run again</span></button>` : ""}
         <button class="btn" id="aShot" title="Screenshot">${ic("camera")}<span class="lbl">Screenshot</span></button>
+        ${d.caps?.saved_states ? `<button class="btn" id="aSaveState">Save state</button>` : ""}
         ${d.caps?.record ? `<button class="btn ${rec ? "danger" : ""}" id="aRec" title="${rec ? "Stop recording" : "Record the screen"}">${ic(rec ? "stop" : "rec")}<span class="lbl">${rec ? "Stop recording" : "Record"}</span></button>` : ""}
         ${d.caps?.live ? `<button class="btn" id="aShare" title="A link to this screen">${ic("share")}<span class="lbl">Share</span></button>` : ""}` : ""}
         ${on ? `<button class="btn icon" id="aMax" title="Full screen" aria-label="Full screen">${ic("expand")}</button>` : ""}
         ${drive && ["ready", "lost", "preparing"].includes(s.state) ? `<button class="btn danger" id="aStop">${ic("stop")}<span class="lbl">Stop</span></button>` : ""}</div></div>`;
     if ($("#aRun")) $("#aRun").onclick = () => act(() => api(`/api/sessions/${encodeURIComponent(id)}/run`, {method: "POST", body: {}}), "Running again…");
     if ($("#aShot")) $("#aShot").onclick = () => act(() => api(`/api/sessions/${encodeURIComponent(id)}/screenshot`, {method: "POST"}), "Screenshot saved under Files");
+    if ($("#aSaveState")) $("#aSaveState").onclick = () => formDialog({title: "Save state",
+      body: field("Title", '<input class="input" name="title" required>') +
+        '<p class="muted small">Your organization can start simulators with this device’s apps, accounts and settings. The clipboard is cleared and the device restarts after copying.</p><p class="muted small" role="status" hidden>Saving and restarting the device. This can take several minutes.</p>',
+      submit: async f => {
+        const status = $('[role="status"]', f); status.hidden = false;
+        try {
+          const state = await api(`/api/sessions/${encodeURIComponent(id)}/state`, {method: "POST", body: {title: fval(f, "title")}});
+          toast(`State saved · ${bytes(state.size_bytes)}`); refresh();
+        } finally { status.hidden = true; }
+      }});
     if ($("#aRec")) $("#aRec").onclick = () => act(() => api(`/api/sessions/${encodeURIComponent(id)}/record/${rec ? "stop" : "start"}`, {method: "POST", body: {}}), rec ? "Recording saved under Files" : "Recording…");
     if ($("#aShare")) $("#aShare").onclick = async () => { try { const r = await api(`/api/sessions/${encodeURIComponent(id)}/live?role=view`, {method: "POST"});
       openDialog({title: "Share this screen", body: `<p style="margin-bottom:10px">Anyone with this link can watch this simulator until ${esc(tm(r.expires))}. No account needed.</p>${copyable(r.url)}`, footer: `<button class="btn primary" type="button" data-close>Done</button>`});

@@ -102,6 +102,18 @@ For an Android source project, supply the Gradle wrapper. Source builds are enab
 installs Android SDK components on the engine host, accepts the SDK licences themselves and sets
 `backend.android.sdk_dir`. Use a prebuilt APK when SDK builds are disabled.
 
+## Reuse a prepared device
+
+On x86sim, prepare a ready device once, then call `state_save {session, title}`. The call clears the device
+clipboard, stops the device during the copy and restarts it to the home screen. The result includes the state
+ID, model, iOS version, size in bytes, author and time. Full copies on hosts without reflinks can take several
+minutes. The state includes any accounts signed in on the device and is available to the current organization.
+
+Call `states_list` to find a state, then `session_open {state: "<id>"}` and `session_wait` as usual. The saved
+model and runtime are used automatically. Explicit choices must match the state. Each session gets its own
+device. Developers can save a session they can drive and call `state_delete {state: "<id>"}` for states in their
+organization. Viewers can list states. Android saved states are not supported yet.
+
 ## Run tests
 
 Open a session with your project or built app/test bundle. Wait for `ready`, then call

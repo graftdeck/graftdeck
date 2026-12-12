@@ -231,11 +231,14 @@ func (s *Server) Handler() http.Handler {
 
 	h("GET /api/sessions", identity.PermView, s.sessions)
 	h("POST /api/sessions", identity.PermUse, s.createSession)
+	h("GET /api/states", identity.PermView, s.savedStates)
+	h("DELETE /api/states/{state}", identity.PermUse, s.deleteState)
 	sess(mux, "GET /api/sessions/{id}", false, s.session)
 	sess(mux, "GET /api/sessions/{id}/events", false, s.events)
 	sess(mux, "GET /api/sessions/{id}/timeline", false, s.timeline)
 	sess(mux, "GET /api/sessions/{id}/files/{kind}/{name}", false, s.file)
 	sess(mux, "POST /api/sessions/{id}/run", true, s.run)
+	sess(mux, "POST /api/sessions/{id}/state", true, s.saveState)
 	sess(mux, "POST /api/sessions/{id}/test", true, s.runTest)
 	sess(mux, "GET /api/sessions/{id}/test", false, s.testResult)
 	sess(mux, "GET /api/sessions/{id}/test/{run}/{file}", false, s.testArtifact)
@@ -430,13 +433,13 @@ func fail(w http.ResponseWriter, err error) {
 	var ns session.ErrNotSupported
 	var un backend.ErrUnsupported
 	switch {
-	case errors.As(err, &busy):
+	case errors.As(err, &busy), errors.Is(err, backend.ErrSavedStateLimit), errors.Is(err, backend.ErrSavedStateBusy):
 		code = http.StatusConflict
 	case errors.As(err, &ns), errors.As(err, &un):
 		code = http.StatusNotImplemented
-	case errors.Is(err, os.ErrNotExist), strings.HasPrefix(err.Error(), "no session "):
+	case errors.Is(err, os.ErrNotExist), errors.Is(err, backend.ErrSavedStateNotFound), strings.HasPrefix(err.Error(), "no session "):
 		code = http.StatusNotFound
-	case strings.Contains(err.Error(), " is not enabled"), strings.Contains(err.Error(), "not ready"), strings.Contains(err.Error(), "lost its device"),
+	case errors.Is(err, backend.ErrSavedStateTitle), strings.Contains(err.Error(), " is not enabled"), strings.Contains(err.Error(), "not ready"), strings.Contains(err.Error(), "lost its device"),
 		strings.Contains(err.Error(), "bundle id"), strings.Contains(err.Error(), "unknown app action"), strings.Contains(err.Error(), "already "):
 		code = http.StatusBadRequest
 	}
@@ -503,6 +506,9 @@ func (s *Server) Housekeeping(ctx context.Context, stuckAfter, keep time.Duratio
 			}
 			if n := s.pruneUploads(); n > 0 {
 				l.Info("removed old uploads and checkouts", "event", "prune.uploads", "count", n)
+			}
+			if err := s.pruneSavedStates(ctx); err != nil {
+				l.Warn("saved state housekeeping failed", "event", "state.prune", "err", err.Error())
 			}
 			lastPrune = time.Now()
 		}

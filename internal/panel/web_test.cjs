@@ -11,7 +11,7 @@ function panel(globals = {}) {
     esc: s => String(s ?? "").replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll('"', "&quot;"),
     ...globals,
   });
-  for (const file of ["engines", "simulators", "versions", "agents"]) {
+  for (const file of ["engines", "simulators", "versions", "agents", "apps"]) {
     vm.runInContext(fs.readFileSync(path.join(__dirname, "web/js", file + ".js"), "utf8"), context, {filename: file + ".js"});
   }
   return expression => vm.runInContext(expression, context);
@@ -108,8 +108,8 @@ test("New simulator follows inspected apps while keeping a manual engine choice 
   Object.defineProperty(elements.device, "innerHTML", {set(html) {
     this.value = html.match(/<option selected>([^<]+)/)?.[1] || html.match(/<option[^>]*>([^<]+)/)?.[1] || "";
   }});
-  const form = {elements, isConnected: true}, radio = {}, hint = {}, banner = {}, warning = {}, runtime = {}, preparing = {};
-  const nodes = {form, "#nsRuntime": runtime, "#nsReady": hint, "#nsDev": banner, "#nsDev span": warning, "#nsPreparing": preparing};
+  const form = {elements, isConnected: true}, radio = {}, hint = {}, banner = {}, warning = {}, runtime = {}, preparing = {}, target = {};
+  const nodes = {form, "#nsRuntime": runtime, "#nsReady": hint, "#nsDev": banner, "#nsDev span": warning, "#nsPreparing": preparing, "#nsTarget": target};
   const options = {
     backends: [
       {name: "x86sim", default: true, default_device: "iPhone 17 Pro", models: ["iPhone 17 Pro", "iPhone 17"],
@@ -127,6 +127,7 @@ test("New simulator follows inspected apps while keeping a manual engine choice 
     api: async (path, request) => {
       if (path === "/api/options") return structuredClone(options);
       if (path === "/api/apps") return {apps: [{id: "apk", kind: "app", platform: "android"}]};
+      if (path === "/api/states") return {states: [{id: "ready-device", title: "Signed <in>", model: "iPhone 17 Pro", ios_version: "27.2"}]};
       if (path === "/api/sessions") {
         sessionBody = request.body;
         return {session_id: "session"};
@@ -196,6 +197,13 @@ test("New simulator follows inspected apps while keeping a manual engine choice 
   assert.equal(elements.backend.value, "android");
   assert.equal(hint.hidden, true);
   assert.equal(run('readyDeviceHint({pool: {ready: 0, model: "Phone"}}, "Phone", "")'), "");
+  assert.match(form.innerHTML, /Signed &lt;in> · iPhone 17 Pro · iOS 27\.2/);
+  elements.src.value = "saved";
+  elements.state = {value: "ready-device"};
+  radio.onchange();
+  assert.equal(target.hidden, true);
+  await submit(form);
+  assert.deepEqual({...sessionBody}, {state: "ready-device", run: false});
 });
 
 test("app upload returns the reused library ID even if the final response is lost", async () => {
@@ -215,6 +223,23 @@ test("app upload returns the reused library ID even if the final response is los
     });
     assert.equal(await run("uploadFile(file)"), "existing-app");
   }
+});
+
+test("Apps shows saved state details to viewers without offering changes", async () => {
+  const pages = {}, nodes = {"#page": {}, "#apStates": {}};
+  const run = panel({
+    page: (key, def) => { pages[key] = def; }, $: s => nodes[s], $$: () => [],
+    can: perm => perm === "view", phead: s => s, skel: () => "", dt: s => s, bytes: n => n + " B",
+    api: async url => {
+      assert.equal(url, "/api/states");
+      return {states: [{id: "example", title: "Signed <in>", model: "iPhone 17 Pro", ios_version: "27.2",
+        size_bytes: 1048576, saved_by: "Ada", saved_at: "2026-12-12"}]};
+    },
+  });
+  assert.equal(pages.apps.perm, "view");
+  await pages.apps.render();
+  assert.match(nodes["#apStates"].innerHTML, /Signed &lt;in>.*iPhone 17 Pro · iOS 27\.2 · 1048576 B · Ada · 2026-12-12/s);
+  assert.doesNotMatch(nodes["#apStates"].innerHTML, /<button/);
 });
 
 test("engine pool line shows readiness and shows disabled settings only to admins", () => {

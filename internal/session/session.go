@@ -147,6 +147,10 @@ func (e AdmissionError) Unwrap() error { return e.Err }
 // Prepare checks the request and records a new session (state preparing) without touching the backend, so a caller
 // (the panel, an agent's MCP call) has its id at once and can follow Start.
 func (m *Manager) Prepare(actor store.Actor, backendName string, t backend.Target, project string) (*store.Session, error) {
+	return m.prepare(actor, backendName, t, project, "")
+}
+
+func (m *Manager) prepare(actor store.Actor, backendName string, t backend.Target, project, savedState string) (*store.Session, error) {
 	b, err := m.Backend(backendName)
 	if err != nil {
 		return nil, err
@@ -166,6 +170,9 @@ func (m *Manager) Prepare(actor store.Actor, backendName string, t backend.Targe
 	s := &store.Session{ID: store.NewID(), Actor: actor, Org: actor.Org, Owner: actor.Owner, Xcode: t.Xcode, Runtime: t.Runtime, Device: t.Device, Project: project,
 		Backend: b.Name(), Versions: m.Versions, State: store.Preparing, Created: now, LastActive: now,
 		Endpoints: map[string]string{}, Stats: map[string]any{}}
+	if savedState != "" {
+		s.Stats[statSavedState] = savedState
+	}
 	if err := m.Store.Reserve(s, m.MaxConcurrent, m.Admit); err != nil {
 		return nil, AdmissionError{err}
 	}
@@ -177,6 +184,10 @@ func (m *Manager) Prepare(actor store.Actor, backendName string, t backend.Targe
 
 // PrepareSource reserves the slot before a clone and records the app before boot.
 func (m *Manager) PrepareSource(actor store.Actor, name string, t backend.Target, resolve func(reserve func() error) (string, *projects.Unpacked, error), source ...projects.Source) (*store.Session, *projects.Unpacked, error) {
+	return m.prepareSource(actor, name, t, "", resolve, source...)
+}
+
+func (m *Manager) prepareSource(actor store.Actor, name string, t backend.Target, savedState string, resolve func(reserve func() error) (string, *projects.Unpacked, error), source ...projects.Source) (*store.Session, *projects.Unpacked, error) {
 	b, err := m.Backend(name)
 	if err != nil {
 		return nil, nil, err
@@ -184,7 +195,7 @@ func (m *Manager) PrepareSource(actor store.Actor, name string, t backend.Target
 	var sess *store.Session
 	project, app, err := resolve(func() error {
 		var reserveErr error
-		sess, reserveErr = m.Prepare(actor, name, t, "")
+		sess, reserveErr = m.prepare(actor, name, t, "", savedState)
 		return reserveErr
 	})
 	if err == nil && app != nil {
@@ -204,7 +215,7 @@ func (m *Manager) PrepareSource(actor store.Actor, name string, t backend.Target
 		}
 	}
 	if err == nil && sess == nil {
-		sess, err = m.Prepare(actor, name, t, project)
+		sess, err = m.prepare(actor, name, t, project, savedState)
 	}
 	sourceKey := ""
 	if len(source) != 0 {
@@ -280,9 +291,22 @@ func (m *Manager) Start(ctx context.Context, actor store.Actor, id string) (*sto
 	t := backend.Target{Xcode: s.Xcode, Runtime: s.Runtime, Device: s.Device}
 	start := time.Now()
 	ctx = backend.WithLeaseSession(ctx, id)
-	d, createErr := b.Create(ctx, s.ID, t)
+	var d backend.Device
+	var createErr error
+	var restored backend.StateSaver
+	createStep := "create"
+	if state, _ := s.Stats[statSavedState].(string); state != "" {
+		createStep = "restore"
+		restored, err = stateSaver(b)
+		if err != nil {
+			return s, m.fail(s, l, "restore", err)
+		}
+		d, createErr = restored.RestoreState(ctx, s.Org, state, s.ID, t)
+	} else {
+		d, createErr = b.Create(ctx, s.ID, t)
+	}
 	if createErr != nil && d.ID == "" {
-		return s, m.fail(s, l, "create", createErr)
+		return s, m.fail(s, l, createStep, createErr)
 	}
 	leased, err := m.Store.Update(id, func(x *store.Session) error {
 		if x.State != store.Preparing {
@@ -303,7 +327,7 @@ func (m *Manager) Start(ctx context.Context, actor store.Actor, id string) (*sto
 	}
 	s = leased
 	if createErr != nil {
-		return s, m.fail(s, l, "create", createErr)
+		return s, m.fail(s, l, createStep, createErr)
 	}
 	l.Info("device created", "event", "device.created", "device", d.ID, logx.Since(start))
 	start = time.Now()
@@ -317,6 +341,11 @@ func (m *Manager) Start(ctx context.Context, actor store.Actor, id string) (*sto
 			cancel()
 		}
 		return s, m.fail(s, l, "boot", err)
+	}
+	if restored != nil {
+		if err := restored.ClearRestoredClipboard(ctx, d); err != nil {
+			return s, m.fail(s, l, "clear restored clipboard", err)
+		}
 	}
 	l.Info("device booted", "event", "device.booted", "device", d.ID, logx.Since(start))
 	if s.Project != "" {
@@ -1163,8 +1192,9 @@ func (m *Manager) CheckDevices(ctx context.Context) ([]string, error) {
 			unconfirmed[s.ID] = true
 			if errors.Is(err, backend.ErrDeviceLeaseLost) {
 				if s.State == store.Ready {
-					m.setDeviceState(s, store.Lost, "device.lease_lost", err.Error())
-					changes = append(changes, s.ID+": lost (lease ended)")
+					if m.setDeviceState(s, store.Lost, "device.lease_lost", err.Error()) {
+						changes = append(changes, s.ID+": lost (lease ended)")
+					}
 				}
 			} else {
 				logx.For("session").Warn("device lease renewal failed", "event", "device.lease_renew", "session_id", s.ID, "device", dev, "err", err.Error())
@@ -1201,20 +1231,28 @@ func (m *Manager) CheckDevices(ctx context.Context) ([]string, error) {
 		}
 		switch {
 		case s.State == store.Ready && !running:
-			m.setDeviceState(s, store.Lost, "device.lost", "device is "+state)
-			changes = append(changes, s.ID+": lost ("+state+")")
+			if m.setDeviceState(s, store.Lost, "device.lost", "device is "+state) {
+				changes = append(changes, s.ID+": lost ("+state+")")
+			}
 		case s.State == store.Lost && running:
-			m.setDeviceState(s, store.Ready, "device.back", "device is running again")
-			changes = append(changes, s.ID+": ready again")
+			if m.setDeviceState(s, store.Ready, "device.back", "device is running again") {
+				changes = append(changes, s.ID+": ready again")
+			}
 		}
 	}
 	return changes, nil
 }
 
-func (m *Manager) setDeviceState(s *store.Session, to store.State, event, why string) {
+func (m *Manager) setDeviceState(s *store.Session, to store.State, event, why string) bool {
+	// A save powers the device off temporarily while holding the release lock.
+	unlock, err := m.Store.BeginRelease(s.ID)
+	if err != nil {
+		return false
+	}
+	defer unlock()
 	from := s.State
 	x, err := m.Store.Update(s.ID, func(x *store.Session) error {
-		if x.State != from {
+		if x.State != from || !x.LastActive.Equal(s.LastActive) {
 			return errors.New("changed meanwhile")
 		}
 		x.State, x.Reason = to, ""
@@ -1225,7 +1263,7 @@ func (m *Manager) setDeviceState(s *store.Session, to store.State, event, why st
 		return nil
 	})
 	if err != nil {
-		return
+		return false
 	}
 	l, done := m.logger(x, store.Actor{Kind: "system", Name: "device-check"})
 	defer done()
@@ -1234,6 +1272,7 @@ func (m *Manager) setDeviceState(s *store.Session, to store.State, event, why st
 	} else {
 		l.Info("device back", "event", event, "device", x.Endpoints["device"])
 	}
+	return true
 }
 
 // Entry is one line of a session's timeline: an Graftdeck event or an agent's call through the backend's MCP server.

@@ -38,8 +38,9 @@ func caps(b backend.Backend) map[string]bool {
 	_, tc := b.(backend.Toolchain)
 	_, hosted := b.(backend.HostedOS)
 	_, tests := b.(backend.TestRunner)
+	_, saved := b.(backend.StateSaver)
 	return map[string]bool{"hosted": hosted, "apps": apps, "devices": devs, "live": live && lv.DeviceUI() != "", "audit": audit, "applog": applog,
-		"record": rec, "tests": tests, "models": models, "device_control": ctl, "toolchain": tc}
+		"record": rec, "tests": tests, "models": models, "device_control": ctl, "toolchain": tc, "saved_states": saved}
 }
 
 func (s *Server) sessions(w http.ResponseWriter, r *http.Request) {
@@ -84,6 +85,7 @@ func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
 		Backend string `json:"backend"`
 		Device  string `json:"device"`
 		Runtime string `json:"runtime"`
+		State   string `json:"state"`
 		projects.Source
 		Run    bool   `json:"run"` // build and run the project once the device is up
 		Scheme string `json:"scheme"`
@@ -92,18 +94,28 @@ func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
 		badRequest(w, "body: "+err.Error())
 		return
 	}
-	if req.Device == "" {
-		req.Device = s.Manager.DeviceDefault(req.Backend, s.DefaultDev)
-	}
 	who := actor(r)
-	title := fmt.Sprintf("Open %s on %s", req.Device, nameOr(req.Backend, s.Manager.Default))
-	sess, built, err := s.Manager.PrepareSource(who, req.Backend, backend.Target{Device: req.Device, Runtime: req.Runtime}, func(reserve func() error) (string, *projects.Unpacked, error) {
+	target := backend.Target{Device: req.Device, Runtime: req.Runtime}
+	resolve := func(reserve func() error) (string, *projects.Unpacked, error) {
 		return s.Uploads.ResolveForSession(r.Context(), s.CheckoutsDir, who.Org, req.Source, s.projectPath, reserve)
-	}, req.Source) // the source (not the fresh checkout path) keys the reusable build workspace
+	}
+	var sess *store.Session
+	var built *projects.Unpacked
+	var err error
+	if req.State != "" {
+		sess, built, err = s.Manager.PrepareSavedSource(who, req.Backend, target, req.State, resolve, req.Source)
+	} else {
+		if target.Device == "" {
+			target.Device = s.Manager.DeviceDefault(req.Backend, s.DefaultDev)
+		}
+		sess, built, err = s.Manager.PrepareSource(who, req.Backend, target, resolve, req.Source)
+	}
 	if err != nil {
 		var admission session.AdmissionError
 		var limit store.LimitError
 		switch {
+		case errors.Is(err, backend.ErrSavedStateNotFound):
+			fail(w, err)
 		case errors.As(err, &limit):
 			writeError(w, http.StatusConflict, err.Error())
 		case errors.As(err, &admission):
@@ -120,6 +132,7 @@ func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	title := fmt.Sprintf("Open %s on %s", sess.Device, sess.Backend)
 	project := sess.Project
 	if req.Run && project != "" { // its build, install and launch are expected from the start (the steps a person sees)
 		_ = s.Manager.SetStat(sess.ID, session.StatAutoRun, true)

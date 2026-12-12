@@ -199,6 +199,16 @@
       "fidelity": "high",
       "shell_bin": "x86sim",
       "mcp_event_bytes": 67108864,
+      "saved": {
+        "max_per_org": 10,
+        // Decimal GB across Graftdeck's saved states on this engine.
+        "max_total_gb": 60,
+        "max_title_bytes": 200,
+        // Empty uses saved-x86sim under paths.home. Device copies live on the engine.
+        "metadata_dir": "",
+        "command_timeout": "30s",
+        "copy_timeout": "10m"
+      },
       "pool": {
         "size": 0,
         // Empty derives a name from paths.home.
@@ -260,6 +270,7 @@
         "phone_park",
         "phone_release",
         "pool_status",
+        "sim_saved",
         "dev_build",
         "dev_run"
       ],

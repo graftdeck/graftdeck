@@ -44,6 +44,7 @@ its live screen. Every build, tap, log line and actor is recorded.
   (Cuttlefish, or Google's Android Emulator that you install yourself) opens from the same New simulator dialog,
   takes an `.apk`, and has the same live screen, logs and MCP tools as an iPhone, including the screen as text
   (`device_snapshot`) and taps by element reference.
+- **Saved iOS device states.** Save an x86sim device with its apps, accounts and settings, then open a fresh copy from **New simulator** or MCP.
 - **Ready devices.** Engines keep devices booted (`backend.x86sim.pool`, `backend.android.pool`; the installers size
   them from the host's memory and wait until they are up), so a session starts in about a second. Measured on a Ryzen 9 5900X under WSL2 (12 Dec 2026), session open to ready
   through MCP by an agent (Codex CLI): Android 0.27 s from a ready spare (39–46 s cold), iPhone 0.54 s from x86sim's

@@ -7,10 +7,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -42,11 +44,60 @@ type X86SimPool struct {
 	LockRetry   string `json:"lock_retry"`
 	UpTimeout   string `json:"up_timeout"`
 	OutputBytes int    `json:"output_bytes"`
+	// ConfigurePool also initializes cold-device settings for serve and stdio.
+	Saved X86SimSaved `json:"-"`
+}
+
+type X86SimSaved struct {
+	MaxPerOrg      int    `json:"max_per_org"`
+	MaxTotalGB     int64  `json:"max_total_gb"`
+	MaxTitleBytes  int    `json:"max_title_bytes"`
+	MetadataDir    string `json:"metadata_dir"`
+	CommandTimeout string `json:"command_timeout"`
+	CopyTimeout    string `json:"copy_timeout"`
+}
+
+func (c Config) resolvedX86SimSaved() X86SimSaved {
+	s := c.Backend.X86Sim.Saved
+	s.MetadataDir = expandHome(s.MetadataDir)
+	if s.MetadataDir == "" {
+		s.MetadataDir = filepath.Join(expandHome(c.Paths.Home), "saved-x86sim")
+		if absolute, err := filepath.Abs(s.MetadataDir); err == nil {
+			s.MetadataDir = absolute
+		}
+	}
+	return s
+}
+
+func (s X86SimSaved) validate() []string {
+	var errs []string
+	const prefix = "backend.x86sim.saved."
+	if s.MaxPerOrg <= 0 {
+		errs = append(errs, prefix+"max_per_org must be positive")
+	}
+	if s.MaxTotalGB <= 0 || s.MaxTotalGB > math.MaxInt64/1_000_000_000 {
+		errs = append(errs, prefix+"max_total_gb must be positive and fit in bytes")
+	}
+	if s.MaxTitleBytes <= 0 {
+		errs = append(errs, prefix+"max_title_bytes must be positive")
+	}
+	if !filepath.IsAbs(s.MetadataDir) {
+		errs = append(errs, prefix+"metadata_dir must be an absolute path")
+	}
+	for _, v := range []struct{ key, duration string }{
+		{"command_timeout", s.CommandTimeout}, {"copy_timeout", s.CopyTimeout},
+	} {
+		if Dur(v.duration) <= 0 {
+			errs = append(errs, prefix+v.key+" must be a positive duration")
+		}
+	}
+	return errs
 }
 
 // ResolvedX86SimPool applies the session defaults after file and environment overrides.
 func (c Config) ResolvedX86SimPool() (pool X86SimPool, legacySize bool) {
 	pool = c.Backend.X86Sim.Pool
+	pool.Saved = c.resolvedX86SimSaved()
 	if pool.Name == "" {
 		home := expandHome(c.Paths.Home)
 		if absolute, err := filepath.Abs(home); err == nil {
@@ -265,10 +316,11 @@ type Config struct {
 			ShellBin string `json:"shell_bin"`
 			// DenyTools: x86sim MCP device tools Graftdeck does not pass on to agents (host-level or destructive ones, and
 			// x86sim's own build pipeline: agents build with Graftdeck's session_run so the timeline stays whole).
-			DenyTools     []string   `json:"deny_tools"`
-			WatchTools    []string   `json:"watch_tools"`
-			MCPEventBytes int        `json:"mcp_event_bytes"`
-			Pool          X86SimPool `json:"pool"`
+			DenyTools     []string    `json:"deny_tools"`
+			WatchTools    []string    `json:"watch_tools"`
+			MCPEventBytes int         `json:"mcp_event_bytes"`
+			Pool          X86SimPool  `json:"pool"`
+			Saved         X86SimSaved `json:"saved"`
 			// LaunchArgs: `x86sim launch` options (default: replace a running copy, record the app's os_log).
 			LaunchArgs []string `json:"launch_args"`
 			// Serve: x86sim's own server (live screen, touch, keys, MCP for agents, the audit of agent calls).
@@ -458,6 +510,10 @@ func Default() Config {
 		Reset: "apps", Lease: "15m", RefillEvery: "2m", TakeWait: "20s",
 		CommandTimeout: "5s", LockRetry: "25ms", UpTimeout: "10m", OutputBytes: 1 << 20,
 	}
+	c.Backend.X86Sim.Saved = X86SimSaved{
+		MaxPerOrg: 10, MaxTotalGB: 60, MaxTitleBytes: 200,
+		CommandTimeout: "30s", CopyTimeout: "10m",
+	}
 	// sim_diagnose collects host logs as well as device logs.
 	c.Backend.X86Sim.WatchTools = []string{
 		"aot_status", "app_list", "app_logs", "app_state", "ax_audit", "ax_inspect",
@@ -467,7 +523,7 @@ func Default() Config {
 	}
 	c.Backend.X86Sim.DenyTools = []string{"sim_start", "sim_stop", "sim_restart", "sim_erase", "sim_clone", "sim_delete", "sim_upgrade",
 		"sim_fidelity", "sim_gpu", "sim_translator", "sim_pair", "feature_set", "features_preset", "share_start", "share_link",
-		"phone_take", "phone_park", "phone_release", "pool_status", "dev_build", "dev_run"}
+		"phone_take", "phone_park", "phone_release", "pool_status", "dev_build", "dev_run", "sim_saved"}
 	c.Backend.X86Sim.LaunchArgs = []string{"--terminate-running-process", "--oslog"}
 	c.Backend.X86Sim.Serve.Listen = "127.0.0.1:7380"
 	c.Backend.X86Sim.Serve.TokensFile = "~/.config/x86sim/serve-tokens.json"
@@ -590,6 +646,10 @@ func expandHome(p string) string {
 }
 
 func (c *Config) fillPaths() {
+	// x86sim's native tool acts on an engine-wide catalog, including from a batch.
+	if !slices.Contains(c.Backend.X86Sim.DenyTools, "sim_saved") {
+		c.Backend.X86Sim.DenyTools = append(c.Backend.X86Sim.DenyTools, "sim_saved")
+	}
 	for _, p := range []*string{&c.Paths.Home, &c.Paths.Xcodes, &c.Paths.Cache, &c.Paths.Sessions, &c.Paths.Logs,
 		&c.Paths.Projects, &c.Paths.Uploads, &c.Paths.Checkouts, &c.Panel.TokenFile, &c.Backend.XNULinux.KeyFile} {
 		*p = expandHome(*p)
@@ -654,6 +714,7 @@ func (c Config) Validate() error {
 	}
 	errs = append(errs, c.Backend.Android.validate()...)
 	errs = append(errs, c.validateX86SimPool()...)
+	errs = append(errs, c.resolvedX86SimSaved().validate()...)
 	if c.Versions.X86Sim.Version == "" {
 		errs = append(errs, "versions.x86sim.version is empty")
 	}

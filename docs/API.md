@@ -52,6 +52,9 @@ Secrets travel in bodies, never in paths (the access log records paths).
 |---|---|---|---|
 | GET | `/api/sessions[?live=1]` | view | the organization's sessions with `can_drive` and `mine` |
 | POST | `/api/sessions` | use | `{backend, device, runtime, run, scheme}` and one of `{upload}`, `{git, git_ref}`, `{project}` → 202 job. For x86sim use an installed runtime build (e.g. `24B8117`) or version. Android uses the configured Cuttlefish image. Omit `runtime` for the engine's default. `scheme` applies to source builds with `run: true`. On x86sim, scheme selection is supported for builds that use its Xcode project or workspace builder. |
+| GET | `/api/states` | view | `{states: [{id, title, backend, model, runtime, ios_version, size_bytes, saved_by, saved_at}]}` for the current organization |
+| POST | `/api/sessions/{id}/state` | drive | `{title}` → 201 saved state. The request waits for x86sim to copy the device and restart it to the home screen. |
+| DELETE | `/api/states/{state}` | use | 200 `{ok: true}` after deleting a state in the current organization |
 | POST | `/api/uploads` | use | `{name, size}` → `{upload: {id, size, received, done, …}, url, chunk}`: PUT the bytes to `url` (`/api/uploads/{upload.id}`) in parts of at most `chunk` bytes; `upload.id` is what `POST /api/sessions {upload}` takes |
 | PUT, GET | `/api/uploads/{uid}` | use | PUT a chunk with `Upload-Offset: <bytes sent>` (409 + the right offset when it differs); GET where to resume |
 | GET | `/api/apps` | use | the organization's library: `{apps: [{id, name, title, kind, platform, bundle_id, size, created, last_used, expires, owner_name, mine, can_delete, error}], keep_days, max_mb}` (see below) |
@@ -68,6 +71,21 @@ Secrets travel in bodies, never in paths (the access log records paths).
 | GET | `/api/jobs` · `/api/jobs/{jid}[?wait=1]` | view | jobs of sessions you see (and installation jobs for admins), one with its log. `wait=1` waits up to `panel.refresh` for a running job to finish |
 | GET | `/api/info` | view | name, version, engines' health, session counts of your organization |
 | GET | `/api/agents/tools` | view | the MCP tools an agent with your role gets |
+
+Pass `{state: "<id>"}` to `POST /api/sessions` to open a device from a saved state. The state supplies the x86sim
+engine, model and runtime. If the request supplies a model or runtime as well, it must match. An app or project
+can still be attached to the session. Unknown IDs and IDs from another organization both return 404. Android
+saved states are not supported yet. The saved-device commands use x86sim 0.13.0.
+
+Save clears the source device's clipboard before copying. Restore clears the clipboard before the new session
+becomes ready. The copy contains the device's apps, data, accounts
+and settings. Restored devices have a new name and UDID and can outlive deletion of either the source device or
+the saved state. Graftdeck audits successful saves and deletes as `state.save` and `state.delete`.
+
+`backend.x86sim.saved` defaults to 10 states per organization and 60 decimal GB for Graftdeck's saved states on
+the engine. A limit returns 409. x86sim reports apparent size rounded up to MiB. On filesystems that lack
+reflinks, a rejected save can temporarily use space during the copy. Housekeeping removes states of deleted
+organizations.
 
 ## Installation (installation admins)
 

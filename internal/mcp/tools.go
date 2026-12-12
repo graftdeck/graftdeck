@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"graftdeck/internal/audit"
 	"graftdeck/internal/backend"
 	"graftdeck/internal/config"
 	"graftdeck/internal/hoststat"
@@ -48,6 +49,7 @@ type Deps struct {
 	AllowExec        bool
 	Uploads          *projects.Store // apps and projects sent by agents (upload_start); nil: no uploads
 	CheckoutsDir     string          // where git repositories are fetched ("" : no git)
+	Audit            *audit.Log
 }
 
 // Instructions tell an agent how to use Graftdeck in a few lines (sent at initialize).
@@ -70,6 +72,19 @@ func Register(s *Server, d Deps) {
 	m := d.Manager
 	who := func(c Caller) store.Actor {
 		return store.Actor{Kind: "agent", Name: c.Name(), Org: c.sessionOrg(c.P.Org), Owner: c.P.Subject()}
+	}
+	stateAudit := d.Audit
+	if stateAudit == nil && d.ConfigFile != "" {
+		if cfg, _, err := config.Load(d.ConfigFile); err == nil {
+			stateAudit = &audit.Log{Path: filepath.Join(cfg.Paths.Home, "audit.jsonl")}
+		} else {
+			logx.For("mcp").Warn("saved state audit path unavailable", "event", "audit.config", "err", err.Error())
+		}
+	}
+	auditState := func(c Caller, action, id string) {
+		if err := stateAudit.Add(audit.Entry{Org: who(c).Org, Actor: c.P.Subject(), Name: c.Name(), Action: action, Target: id}); err != nil {
+			logx.For("mcp").Warn("audit entry not written", "event", "audit.write", "action", action, "err", err.Error())
+		}
 	}
 	// own reads the "session" argument and checks the caller may see it (control=false) or drive it: its own
 	// sessions, or every session of its organization for an admin.
@@ -196,10 +211,12 @@ func Register(s *Server, d Deps) {
 			return []Content{JSON(brief(visible(c, l)))}, nil
 		}})
 
-	s.Add(Tool{Name: "session_open", Description: "Open a session: a fresh simulator on a backend with your app: an upload (upload_start), a git repository, or a project folder on the server. Returns at once with the session id; the device boots in the background (minutes on a cold machine): call session_wait.",
+	s.Add(Tool{Name: "session_open", Description: "Open a fresh simulator or restore a saved device state from your organization. Optionally attach an upload (upload_start), git repository, or server project. Returns a session id while the device boots in the background. Call session_wait.",
 		Schema: Object(map[string]any{
 			"backend": P("string", "backend name (status lists them); default: the default backend"),
 			"device":  P("string", "device model, e.g. \"iPhone 17 Pro\" (devices_models lists them); default: "+d.DefaultDevice),
+			"runtime": P("string", "runtime build or version (defaults to the saved state's runtime when using state)"),
+			"state":   P("string", "saved device state id from states_list (x86sim)"),
 			"upload":  P("string", "an upload id from upload_start, once its file is sent: a project as .zip/.tar.gz, or a built .app (zipped), .ipa or .apk"),
 			"git":     P("string", "an https git repository to fetch (shallow)"),
 			"git_ref": P("string", "branch or tag of git"),
@@ -210,13 +227,22 @@ func Register(s *Server, d Deps) {
 			// Only an instance admin (including explicitly elevated stdio) may name any folder.
 			serverPath := func(p string) (string, error) { return projectPath(d.ProjectsDir, p, !c.P.InstanceAdmin) }
 			src := projects.Source{Project: Str(a, "project"), Upload: Str(a, "upload"), Git: Str(a, "git"), GitRef: Str(a, "git_ref")}
-			dev := Str(a, "device")
-			if dev == "" {
-				dev = m.DeviceDefault(Str(a, "backend"), d.DefaultDevice)
-			}
-			sess, built, err := m.PrepareSource(who(c), Str(a, "backend"), backend.Target{Device: dev}, func(reserve func() error) (string, *projects.Unpacked, error) {
+			engine, id := Str(a, "backend"), Str(a, "state")
+			target := backend.Target{Device: Str(a, "device"), Runtime: Str(a, "runtime")}
+			resolve := func(reserve func() error) (string, *projects.Unpacked, error) {
 				return d.Uploads.ResolveForSession(ctx, d.CheckoutsDir, c.sessionOrg(c.P.Org), src, serverPath, reserve)
-			}, src) // the source (not the fresh checkout path) keys the reusable build workspace
+			}
+			var sess *store.Session
+			var built *projects.Unpacked
+			var err error
+			if id != "" {
+				sess, built, err = m.PrepareSavedSource(who(c), engine, target, id, resolve, src)
+			} else {
+				if target.Device == "" {
+					target.Device = m.DeviceDefault(engine, d.DefaultDevice)
+				}
+				sess, built, err = m.PrepareSource(who(c), engine, target, resolve, src)
+			}
 			if err != nil {
 				return nil, err
 			}
@@ -232,8 +258,54 @@ func Register(s *Server, d Deps) {
 					_, _ = m.Run(bctx, who(c), sess.ID, "", nil)
 				}
 			}()
-			return []Content{JSON(map[string]any{"session": sess.ID, "state": sess.State, "backend": sess.Backend, "device": dev,
+			return []Content{JSON(map[string]any{"session": sess.ID, "state": sess.State, "backend": sess.Backend, "device": sess.Device,
 				"next": "session_wait with this session"})}, nil
+		}})
+
+	s.Add(Tool{Name: "states_list", ReadOnly: true, Description: "List saved device states in your organization.",
+		Schema: Object(map[string]any{}),
+		Run: func(ctx context.Context, c Caller, a map[string]any) ([]Content, error) {
+			states, err := m.ListSavedStates(who(c).Org)
+			if err != nil {
+				return nil, err
+			}
+			return []Content{JSON(states)}, nil
+		}})
+	s.Add(Tool{Name: "state_save", Description: "Save a ready x86sim device for your organization. Clears its clipboard, stops it to copy its apps and data, then restarts it. This can take several minutes.",
+		Schema: Object(map[string]any{"session": sessionArg(), "title": P("string", "name shown to your organization")}, "session", "title"),
+		Run: func(ctx context.Context, c Caller, a map[string]any) ([]Content, error) {
+			id, err := own(c, a, true)
+			if err != nil {
+				return nil, err
+			}
+			title, err := Need(a, "title")
+			if err != nil {
+				return nil, err
+			}
+			state, err := m.SaveState(ctx, who(c), id, title, c.sessionOrg(""))
+			if state.ID != "" {
+				auditState(c, "state.save", state.ID)
+			}
+			if err != nil {
+				if state.ID != "" {
+					err = fmt.Errorf("saved state %s: %w", state.ID, err)
+				}
+				return nil, err
+			}
+			return []Content{JSON(state)}, nil
+		}})
+	s.Add(Tool{Name: "state_delete", Destructive: true, Description: "Delete a saved device state from your organization's catalog. Existing devices restored from it keep running.",
+		Schema: Object(map[string]any{"state": P("string", "id from states_list")}, "state"),
+		Run: func(ctx context.Context, c Caller, a map[string]any) ([]Content, error) {
+			id, err := Need(a, "state")
+			if err != nil {
+				return nil, err
+			}
+			if err := m.DeleteState(ctx, who(c).Org, id); err != nil {
+				return nil, err
+			}
+			auditState(c, "state.delete", id)
+			return []Content{JSON(map[string]bool{"ok": true})}, nil
 		}})
 
 	if d.Uploads != nil {
@@ -824,6 +896,8 @@ func capList(b backend.Backend) []string {
 	add(rec, "recording")
 	_, au := b.(backend.Auditor)
 	add(au, "agent-audit")
+	_, saved := b.(backend.StateSaver)
+	add(saved, "saved-states")
 	return out
 }
 

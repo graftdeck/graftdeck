@@ -143,3 +143,28 @@ type PoolStatus struct {
 	Runtime string `json:"runtime,omitempty"` // the OS version or image build
 	Note    string `json:"note,omitempty"`    // why it is short of Size (memory, a failed boot), in one sentence
 }
+
+// SavedState describes a reusable device in one organization's catalog.
+type SavedState struct {
+	ID         string    `json:"id"`
+	Title      string    `json:"title"`
+	Backend    string    `json:"backend"`
+	Model      string    `json:"model"`
+	Runtime    string    `json:"runtime"`
+	IOSVersion string    `json:"ios_version"`
+	SizeBytes  int64     `json:"size_bytes"`
+	SavedBy    string    `json:"saved_by"`
+	SavedAt    time.Time `json:"saved_at"`
+}
+
+type StateSaver interface {
+	// SaveState restarts the source device even when copying fails. A returned
+	// ID means the copy was committed, including if the restart then failed.
+	SaveState(ctx context.Context, device Device, org, title, savedBy string) (SavedState, error)
+	ListSavedStates(org string) ([]SavedState, error)
+	FindSavedState(org, id string, target Target) (SavedState, error)
+	RestoreState(ctx context.Context, org, id, sessionID string, target Target) (Device, error)
+	ClearRestoredClipboard(ctx context.Context, device Device) error
+	DeleteState(ctx context.Context, org, id string) error
+	PruneSavedStates(ctx context.Context, orgExists func(string) (bool, error)) error
+}

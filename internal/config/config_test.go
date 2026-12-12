@@ -279,3 +279,41 @@ func TestProjectWorkspaceRetention(t *testing.T) {
 		})
 	}
 }
+
+func TestX86SimSavedConfiguration(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	defaults, err := Parse(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool, _ := defaults.ResolvedX86SimPool()
+	s := pool.Saved
+	if s.MaxPerOrg != 10 || s.MaxTotalGB != 60 || s.MaxTitleBytes != 200 || s.CommandTimeout != "30s" || s.CopyTimeout != "10m" ||
+		s.MetadataDir != filepath.Join(defaults.Paths.Home, "saved-x86sim") {
+		t.Fatalf("saved defaults: %+v", s)
+	}
+	t.Setenv("GRAFTDECK_BACKEND_X86SIM_SAVED_MAX_TOTAL_GB", "8")
+	c, err := Parse([]byte(`{"backend":{"x86sim":{"deny_tools":["other"],"saved":{"max_per_org":3,"metadata_dir":"~/catalog"}}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool, _ = c.ResolvedX86SimPool()
+	if pool.Saved.MaxPerOrg != 3 || pool.Saved.MaxTotalGB != 8 || pool.Saved.MetadataDir != filepath.Join(os.Getenv("HOME"), "catalog") {
+		t.Fatalf("saved overrides: %+v", pool.Saved)
+	}
+	if got := strings.Join(c.Backend.X86Sim.DenyTools, ","); got != "other,sim_saved" {
+		t.Fatalf("custom list bypassed saved state isolation: %q", got)
+	}
+	t.Setenv("GRAFTDECK_BACKEND_X86SIM_SAVED_MAX_TOTAL_GB", "0")
+	if _, err := Parse(nil); err == nil || !strings.Contains(err.Error(), "saved.max_total_gb") {
+		t.Fatalf("zero disk limit accepted: %v", err)
+	}
+	t.Setenv("GRAFTDECK_BACKEND_X86SIM_SAVED_MAX_TOTAL_GB", "8")
+	for _, setting := range []string{`"max_per_org":0`, `"max_title_bytes":0`, `"metadata_dir":"relative"`, `"copy_timeout":"0"`, `"command_timeout":"eventually"`} {
+		key, _, _ := strings.Cut(setting, ":")
+		file := `{"backend":{"x86sim":{"saved":{` + setting + `}}}}`
+		if _, err := Parse([]byte(file)); err == nil || !strings.Contains(err.Error(), "saved."+strings.Trim(key, `"`)) {
+			t.Fatalf("accepted %s: %v", setting, err)
+		}
+	}
+}
