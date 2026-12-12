@@ -66,10 +66,13 @@ bash scripts/install.sh --from graftdeck-linux-amd64    # or --url BASE: a folde
 irm https://github.com/OWNER/graftdeck/releases/latest/download/install.ps1 | iex
 ```
 
-On Windows, the installer creates a dedicated `Graftdeck` Ubuntu 24.04 distro and starts it at Windows sign-in. If
+On Windows, the installer creates a dedicated `Graftdeck` Ubuntu 24.04 distro and adds a Startup entry that starts it
+when this Windows account signs in (for a machine where that account never signs in, it prints an administrator
+command for a start-up task instead). If
 WSL2 needs to be enabled, approve the Windows prompt, restart, and sign in again so setup can resume. It prepares
-x86sim, downloads the latest stable iOS runtime and, when WSL has KVM (Windows 11 with virtualization on), installs
-Android (Cuttlefish) and its phone image (`-Android auto|yes|no`). For simulator input and the SDK, download your own
+x86sim and downloads the latest stable iOS runtime. It then asks whether to install Android (Cuttlefish and its
+phone image, when WSL has KVM: Windows 11 with virtualization on), showing Google's terms for the image first;
+`-Android yes` answers in advance, and over SSH it is left out unless you pass it. For simulator input and the SDK, download your own
 `Xcode_<version>.xip` from [Apple Developer Downloads](https://developer.apple.com/download/all/) with a free Apple ID.
 Run the command again after the download, or select the file in the panel's **Xcode & iOS** page. The installer checks
 Downloads by default. Set `$env:GRAFTDECK_XCODE` to choose a different file and `$env:GRAFTDECK_IOS` to choose a build
@@ -84,8 +87,8 @@ Installer options:
   `--x86sim-version latest|vX.Y.Z` (default `latest`), `--x86sim-url BASE` (a mirror folder holding `SHA256SUMS` and the
   AppImage), `--x86sim-from FILE` (a local AppImage), and `--x86sim-dir DIR` (default
   `~/.local/share/graftdeck/x86sim`).
-- **Windows:** `install.ps1 -Xcode PATH -IOS latest -Android auto -Distro Graftdeck` sets the Xcode archive, iOS
-  runtime, Android and distro. Use `-Uninstall` to remove the distro and its sign-in entry.
+- **Windows:** `install.ps1 -Xcode PATH -IOS latest -Android ask -Distro Graftdeck` sets the Xcode archive, iOS
+  runtime, Android (`ask`, `yes`, `auto` or `no`) and distro. Use `-Uninstall` to remove the distro and its sign-in entry.
 - **Android on Linux:** `--android` enables the engine; its system parts need root once:
   `sudo bash scripts/install-android.sh "$USER"` (Cuttlefish from Google's apt repository, adb, the `kvm`,
   `cvdnetwork` and `render` groups), then log in again and fetch the image in **Engines › android** (Fetch or update).
@@ -284,7 +287,8 @@ One installation can run several (`backend.enabled`); a session picks one.
   outlived a restart of Graftdeck.
 - The image comes from Google's build server (ci.android.com). When it is downloaded, Google states that using the
   Android Virtual Device means agreeing to the [Google Terms of Service](https://policies.google.com/terms); the
-  installers say so before they install Android, and `-Android no` (Windows) leaves it out.
+  installers say so before they install Android, and the Windows installer asks first (`-Android yes` answers in
+  advance).
 - In WSL2, crosvm's sandbox cannot start; `backend.android.crosvm_sandbox: auto` turns it off there only.
 - Devices boot without a lock screen and with the screen kept on (`keep_awake`). The image is AOSP: no Google Play.
 

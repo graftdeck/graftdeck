@@ -19,7 +19,7 @@ param(
   [string]$LibimobiledeviceBase = "",
   [string]$Xcode = "",
   [string]$IOS = "latest",
-  [string]$Android = "auto",
+  [string]$Android = "ask",
   [int]$PanelPort = 0,
   [int]$DevicePort = 0,
   [int]$ServePort = 0,
@@ -155,7 +155,7 @@ if ($Uninstall) {
 if ($Repo -and $Repo -notmatch '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$') { throw 'Use -Repo OWNER/NAME.' }
 if ($Version -notmatch '^[A-Za-z0-9][A-Za-z0-9._+-]*$') { throw 'Use -Version latest or a release tag.' }
 if ($X86Sim -notin @('auto', 'yes', 'no')) { throw 'Use -X86Sim auto, yes or no.' }
-if ($Android -notin @('auto', 'yes', 'no')) { throw 'Use -Android auto, yes or no.' }
+if ($Android -notin @('ask', 'auto', 'yes', 'no')) { throw 'Use -Android ask, auto, yes or no.' }
 if ($IOS -notin @('latest', 'none') -and $IOS -cnotmatch '^[0-9]{2}[A-Z][0-9A-Za-z]{2,10}$') { throw 'Use -IOS latest, none or an iOS build such as 24B8117.' }
 foreach ($port in @($PanelPort, $DevicePort, $ServePort)) {
   if ($port -ne 0 -and ($port -lt 1024 -or $port -gt 65535)) { throw 'Use a port from 1024 to 65535, or 0 for automatic selection.' }
@@ -188,7 +188,7 @@ if ($DryRun) {
   Step 1 'WSL and Ubuntu'; Say "Check WSL2 and import Ubuntu 24.04 as $Distro if needed."
   Step 2 'Linux service'; Say "Configure systemd, linger and WSL idle timeouts (unless skipped)."
   Step 3 'Linux packages'; Say 'Install the selected packages and build libimobiledevice 1.4 if needed (unless skipped).'
-  Say "Android: $Android (Cuttlefish and adb when WSL has /dev/kvm)."
+  Say "Android: $Android (ask: a yes/no question with Google's terms; yes or auto: Cuttlefish and adb when WSL has /dev/kvm)."
   Step 4 'Graftdeck'; Say 'Find three unused ports, install Graftdeck and x86sim, and verify the service.'
   Step 5 'Xcode'; Say "Archive: $Xcode"
   Step 6 'iOS and Android'; Say "Runtime: $IOS. Android image: when Android is installed."
@@ -421,16 +421,30 @@ try {
 
   # Android (Cuttlefish) needs KVM inside WSL: Windows 11 gives it with nested virtualization on.
   $androidOn = $false
-  if ($Android -ne 'no') {
+  $terms = 'Android images come from Google (ci.android.com). Google says: by using this Android Virtual Device you agree to the Google Terms of Service (https://policies.google.com/terms).'
+  $wantAndroid = $Android
+  if ($wantAndroid -eq 'ask') {
+    # Downloading the image means agreeing to Google's terms, so the person installing says yes to it: here, or
+    # with -Android yes (auto: whenever WSL has KVM). Without a desktop to ask on (SSH), Android is left out.
+    if (-not [Environment]::UserInteractive -or $env:SSH_CONNECTION -or $env:SSH_TTY) {
+      Say "Android is not installed: $terms To install it, run again with -Android yes (or `$env:GRAFTDECK_ANDROID = 'yes')."
+      $wantAndroid = 'no'
+    } else {
+      Say $terms
+      $answer = Read-Host 'Install Android (Cuttlefish) too? It downloads about 3 GB. [y/N]'
+      $wantAndroid = if ($answer -match '^\s*(y|yes|e|evet)\s*$') { 'auto' } else { 'no' }
+      if ($wantAndroid -eq 'no') { Say 'Android skipped. Run again with -Android yes to add it later.' }
+    }
+  }
+  if ($wantAndroid -ne 'no') {
     $kvm = Wsl @('test', '-c', '/dev/kvm')
     if ($kvm.Code -ne 0) {
       $note = 'Android needs /dev/kvm in WSL (nested virtualization: Windows 11 and virtualization on in the firmware).'
-      if ($Android -eq 'yes') { throw $note }
+      if ($wantAndroid -eq 'yes') { throw $note }
       Say "$note Android skipped."
     } else {
       Say 'Installing Android (Cuttlefish and adb from Google''s apt repository).'
-      # cvd fetch prints this when it downloads the image; it is said before anything is installed (-Android no skips it)
-      Say 'Android images come from Google (ci.android.com). Google says: by using this Android Virtual Device you agree to the Google Terms of Service (https://policies.google.com/terms). Use -Android no to skip Android.'
+      if ($Android -ne 'ask') { Say $terms }
       $helper = StageScript 'install-android.sh'
       Require (Wsl @('timeout', '--kill-after=15s', '1800s', 'bash', $helper, $user) -Root -Live) 'Installing Android' | Out-Null
       # a running user manager keeps the groups it started with, and the service gets them from it (seen on a Windows 11 test PC,

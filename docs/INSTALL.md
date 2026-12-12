@@ -60,13 +60,20 @@ If WSL2 needs to be enabled, approve the Windows elevation prompt, restart Windo
 
 Download your own `Xcode_<version>.xip` from [Apple Developer Downloads](https://developer.apple.com/download/all/) with a free Apple ID. The installer picks the most recently modified `Xcode_*.xip` from Downloads. To choose a different file, set `$env:GRAFTDECK_XCODE = 'C:\path with spaces\Xcode_27.2.xip'` before running the one-line command. You can also rerun the installer after downloading Xcode, or use **Xcode & iOS** in the panel. If the SDK build fails, the installer prints the end of its log and tries extracting the Apple components for simulator input and built apps. Source builds require the full SDK. You handle any Apple licence prompts yourself.
 
-**Android.** With `-Android auto` (the default) the installer checks for `/dev/kvm` in WSL. When it is there, it runs `install-android.sh` as root in the distro (Cuttlefish from Google's apt repository, adb, the `kvm`, `cvdnetwork` and `render` groups), restarts the Linux user's service manager so the service gets those groups, enables the android engine and downloads the phone image (about 3 GB) through the panel. `-Android yes` stops with the reason when KVM is missing; `-Android no` skips Android.
+**Android.** By default (`-Android ask`) the installer shows Google's terms for the Android image (from
+ci.android.com: using the Android Virtual Device means agreeing to the Google Terms of Service) and asks whether to
+install Android. Over SSH, where it cannot ask, it leaves Android out and says how to add it. `-Android yes` (or
+`$env:GRAFTDECK_ANDROID = 'yes'`) answers in advance and stops with the reason when WSL has no `/dev/kvm`; `-Android
+auto` installs it whenever KVM is there; `-Android no` never does. Installing it runs `install-android.sh` as root in
+the distro (Cuttlefish from Google's apt repository, adb, the `kvm`, `cvdnetwork` and `render` groups), restarts the
+Linux user's service manager so the service gets those groups, enables the android engine and downloads the phone
+image (about 3 GB) through the panel.
 
 The installer fetches the newest stable iOS runtime (about 8 GB) by default. `-IOS BUILD` selects a specific iOS build, and `-IOS none` skips the download. Follow an ongoing download in **Xcode & iOS**. Once Setup, the runtime and the Apple components are ready, choose **New simulator** in the panel.
 
 Use the panel address printed at the end. It normally starts at `http://127.0.0.1:7390/` and chooses another port if occupied. The installer also chooses free ports for the live-screen relay and x86sim. It opens the panel on the Windows desktop. Over SSH, forward the panel and relay ports shown by the installer. On the first visit, use the setup code to create your owner account and team.
 
-Graftdeck starts when you sign in to Windows. Use `-NoAutostart` to disable that Startup entry. On a machine where the installing Windows account never signs in, run the scheduled-task command printed by the installer from an administrator PowerShell and enter that account's password. `-NoKeepRunning` skips the idle-timeout changes in `%USERPROFILE%\.wslconfig`. Applying those changes restarts WSL, which briefly stops all running distros for this Windows user.
+A Startup entry starts the distro (and Graftdeck in it) when this Windows account signs in; this was not yet seen on a real sign-in. Use `-NoAutostart` to leave it out. On a machine where the installing Windows account never signs in, run the scheduled-task command printed by the installer from an administrator PowerShell and enter that account's password. `-NoKeepRunning` skips the idle-timeout changes in `%USERPROFILE%\.wslconfig`. Applying those changes restarts WSL, which briefly stops all running distros for this Windows user.
 
 **Running from a file.** Keep `install.ps1`, `install.sh`, `build-libimobiledevice.sh` and `install-android.sh` together, or use `-Repo OWNER/NAME` to get the shell scripts from a release. Pass Windows paths in quotes.
 
@@ -85,7 +92,7 @@ Use `-NoPackages` if you manage the Linux dependencies yourself. `-Packages` rep
 | `-From`, `-Url`, `-Repo`, `-Version` | `GRAFTDECK_FROM`, `GRAFTDECK_BASE_URL`, `GRAFTDECK_REPO`, `GRAFTDECK_VERSION` |
 | `-X86Sim`, `-X86SimFrom`, `-X86SimUrl`, `-X86SimRepo`, `-X86SimVersion`, `-X86SimDir` | `GRAFTDECK_X86SIM`, `GRAFTDECK_X86SIM_FROM`, `GRAFTDECK_X86SIM_URL`, `GRAFTDECK_X86SIM_REPO`, `GRAFTDECK_X86SIM_VERSION`, `GRAFTDECK_X86SIM_DIR` |
 | `-Xcode`, `-IOS`, `-IOSWaitSeconds`, `-XcodeTimeoutSeconds` | `GRAFTDECK_XCODE`, `GRAFTDECK_IOS`, `GRAFTDECK_IOS_WAIT_SECONDS`, `GRAFTDECK_XCODE_TIMEOUT_SECONDS` |
-| `-Android` | `GRAFTDECK_ANDROID` (`auto`, `yes` or `no`) |
+| `-Android` | `GRAFTDECK_ANDROID` (`ask`, `auto`, `yes` or `no`) |
 | `-PanelPort`, `-DevicePort`, `-ServePort` | `GRAFTDECK_PANEL_PORT`, `GRAFTDECK_DEVICE_PORT`, `GRAFTDECK_SERVE_PORT` |
 | `-Packages`, `-LibimobiledeviceBase`, `-NoPackages` | `GRAFTDECK_X86SIM_PACKAGES`, `GRAFTDECK_LIBIMOBILEDEVICE_BASE`, `GRAFTDECK_NO_PACKAGES` |
 | `-NoKeepRunning`, `-NoAutostart`, `-NoBrowser`, `-DryRun`, `-Uninstall` | `GRAFTDECK_NO_KEEP_RUNNING`, `GRAFTDECK_NO_AUTOSTART`, `GRAFTDECK_NO_BROWSER`, `GRAFTDECK_DRY_RUN`, `GRAFTDECK_UNINSTALL` |
