@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"graftdeck/internal/config"
+	"graftdeck/internal/logx"
 )
 
 type scrcpyDeviceKey struct{ state, device string }
@@ -17,7 +18,11 @@ type scrcpyDeviceKey struct{ state, device string }
 var androidScrcpySessions = struct {
 	sync.Mutex
 	devices map[scrcpyDeviceKey]*androidScrcpySession
-}{devices: make(map[scrcpyDeviceKey]*androidScrcpySession)}
+	budgets map[scrcpyDeviceKey]*scrcpyVideoBudget
+}{
+	devices: make(map[scrcpyDeviceKey]*androidScrcpySession),
+	budgets: make(map[scrcpyDeviceKey]*scrcpyVideoBudget),
+}
 
 type scrcpyViewer struct {
 	owner   string
@@ -71,7 +76,13 @@ func (a *Android) acquireScrcpy(ctx context.Context, d Device, start scrcpyStart
 			pointers: make(map[scrcpyPointerKey]scrcpyPointer),
 		}
 		m.devices[key] = s
-		go s.run(key, d, a.cfg.MaxFrameBytes, start)
+		// Reconnects and device-side restarts share one allowance until release.
+		budget := m.budgets[key]
+		if budget == nil {
+			budget = &scrcpyVideoBudget{rate: cfg.VideoBytesPerSecond, burst: cfg.VideoBurstBytes}
+			m.budgets[key] = budget
+		}
+		go s.run(key, d, a.cfg.MaxFrameBytes, budget, start)
 	}
 	s.refs++
 	if s.idle != nil {
@@ -115,8 +126,10 @@ func (a *Android) acquireScrcpy(ctx context.Context, d Device, start scrcpyStart
 
 func (a *Android) stopScrcpy(ctx context.Context, d Device) error {
 	m := &androidScrcpySessions
+	key := scrcpyDeviceKey{a.state, d.ID}
 	m.Lock()
-	s := m.devices[scrcpyDeviceKey{a.state, d.ID}]
+	s := m.devices[key]
+	delete(m.budgets, key)
 	if s != nil {
 		s.cancel()
 	}
@@ -131,7 +144,7 @@ func (a *Android) stopScrcpy(ctx context.Context, d Device) error {
 	return nil
 }
 
-func (s *androidScrcpySession) run(key scrcpyDeviceKey, d Device, maxFrame int, start scrcpyStart) {
+func (s *androidScrcpySession) run(key scrcpyDeviceKey, d Device, maxFrame int, budget *scrcpyVideoBudget, start scrcpyStart) {
 	startCtx, cancel := context.WithTimeout(s.ctx, config.Dur(s.cfg.StartTimeout))
 	sockets, err := start(s.ctx, startCtx, d)
 	video := scrcpyVideo{}
@@ -153,7 +166,7 @@ func (s *androidScrcpySession) run(key scrcpyDeviceKey, d Device, maxFrame int, 
 			s.cancel()
 		}()
 
-		err = s.readVideo(sockets.video, &video, maxFrame, true)
+		err = s.readVideo(sockets.video, &video, maxFrame, budget, true)
 		if err == nil {
 			_ = sockets.video.SetReadDeadline(time.Time{})
 		}
@@ -166,9 +179,13 @@ func (s *androidScrcpySession) run(key scrcpyDeviceKey, d Device, maxFrame int, 
 	close(s.ready)
 
 	if err == nil {
-		err = s.readVideo(sockets.video, &video, maxFrame, false)
+		err = s.readVideo(sockets.video, &video, maxFrame, budget, false)
 	}
-	keepFailure := s.ctx.Err() == nil && s.startErr != nil && !errors.Is(s.startErr, errScrcpyMissing)
+	if errors.Is(err, errScrcpyVideoBudget) {
+		logx.For("android").Warn("scrcpy video stopped", "event", "android.scrcpy.video_budget", "device", d.ID, "reason", err.Error())
+	}
+	keepFailure := s.ctx.Err() == nil && s.startErr != nil &&
+		!errors.Is(s.startErr, errScrcpyMissing) && !errors.Is(s.startErr, errScrcpyVideoBudget)
 	s.cancel()
 	s.endErr = err
 	// Readers and writers are woken by cancellation. Wait for cleanup before
@@ -190,7 +207,7 @@ func (s *androidScrcpySession) run(key scrcpyDeviceKey, d Device, maxFrame int, 
 	close(s.done)
 }
 
-func (s *androidScrcpySession) readVideo(r io.Reader, video *scrcpyVideo, maxFrame int, first bool) error {
+func (s *androidScrcpySession) readVideo(r io.Reader, video *scrcpyVideo, maxFrame int, budget *scrcpyVideoBudget, first bool) error {
 	if first {
 		var codec [4]byte
 		if _, err := io.ReadFull(r, codec[:]); err != nil {
@@ -201,7 +218,7 @@ func (s *androidScrcpySession) readVideo(r io.Reader, video *scrcpyVideo, maxFra
 		}
 	}
 	for {
-		p, err := readScrcpyPacket(r, maxFrame)
+		p, err := readScrcpyPacket(r, maxFrame, budget)
 		if err != nil {
 			return err
 		}
@@ -265,7 +282,7 @@ func (s *androidScrcpySession) subscribe(ctx context.Context, owner string) (<-c
 	if reset {
 		// RESET_VIDEO restarts the encoder and produces config and a key
 		// frame even when nothing on the device screen is changing.
-		if err := s.send(ctx, []byte{scrcpyResetVideo}); err != nil {
+		if err := s.send(ctx, []byte{scrcpyResetVideo}, nil); err != nil {
 			s.mu.Lock()
 			s.resetPending = false
 			s.mu.Unlock()
@@ -296,7 +313,7 @@ func (s *androidScrcpySession) withControl(ctx context.Context, fn func() error)
 	return fn()
 }
 
-func (s *androidScrcpySession) writeControl(ctx context.Context, data []byte) error {
+func (s *androidScrcpySession) writeControl(ctx context.Context, data []byte, check func() bool) error {
 	deadline := time.Now().Add(config.Dur(s.cfg.ControlTimeout))
 	if until, ok := ctx.Deadline(); ok {
 		deadline = minTime(deadline, until)
@@ -305,7 +322,26 @@ func (s *androidScrcpySession) writeControl(ctx context.Context, data []byte) er
 		s.cancel()
 		return errors.New("scrcpy control socket closed")
 	}
+	// Interrupt a blocked write on revocation and finish setting the deadline
+	// before the next writer can take the gate.
+	interrupted := make(chan struct{})
+	stop := context.AfterFunc(ctx, func() {
+		_ = s.control.SetWriteDeadline(time.Now())
+		close(interrupted)
+	})
+	defer func() {
+		if !stop() {
+			<-interrupted
+		}
+	}()
+	if err := checkAndroidInput(ctx, check); err != nil {
+		return err
+	}
 	if n, err := s.control.Write(data); err != nil || n != len(data) {
+		if n == 0 && ctx.Err() != nil {
+			return ctx.Err()
+		}
+		// A partial message leaves the control protocol out of sync.
 		s.cancel()
 		return errors.New("scrcpy control write failed")
 	}
@@ -319,6 +355,6 @@ func minTime(a, b time.Time) time.Time {
 	return a
 }
 
-func (s *androidScrcpySession) send(ctx context.Context, wire []byte) error {
-	return s.withControl(ctx, func() error { return s.writeControl(ctx, wire) })
+func (s *androidScrcpySession) send(ctx context.Context, wire []byte, check func() bool) error {
+	return s.withControl(ctx, func() error { return s.writeControl(ctx, wire, check) })
 }

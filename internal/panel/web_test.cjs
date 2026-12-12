@@ -118,15 +118,19 @@ test("New simulator follows inspected apps while keeping a manual engine choice 
     ],
     projects: ["Weather", "Unknown"], sources: [{id: "server"}, {id: "git"}],
   };
-  let finishGit;
-  const run = panel({AbortController, formDialog: () => ({el: {}, close() {}}), $: s => nodes[s],
+  let gitProbes = 0, submit, sessionBody;
+  const run = panel({AbortController, go() {}, formDialog: options => { submit = options.submit; return {el: {}, close() {}}; }, $: s => nodes[s],
     $$: s => s === "[name=src]" ? [radio] : [], field: (_label, control) => control, choices: () => "", can: () => false,
     fval: (f, name) => f.elements[name]?.value || "",
     api: async (path, request) => {
       if (path === "/api/options") return options;
       if (path === "/api/apps") return {apps: [{id: "apk", kind: "app", platform: "android"}]};
+      if (path === "/api/sessions") {
+        sessionBody = request.body;
+        return {session_id: "session"};
+      }
       assert.equal(path, "/api/apps/platform");
-      if (request.body.git) return new Promise(resolve => { finishGit = resolve; });
+      if (request.body.git) { gitProbes++; return {platform: "android"}; }
       return {platform: request.body.project === "Weather" ? "ios" : ""};
     },
   });
@@ -149,23 +153,24 @@ test("New simulator follows inspected apps while keeping a manual engine choice 
 
   elements.src.value = "git";
   elements.git.value = "https://git.example.test/Phone.git";
-  const first = radio.onchange();
+  await radio.onchange().pending;
+  assert.equal(elements.backend.value, "x86sim");
   elements.backend.value = "xnulinux";
   elements.backend.onchange();
-  finishGit({platform: "android"});
-  await first.pending;
-  assert.equal(elements.backend.value, "xnulinux");
-  assert.match(warning.textContent, /Select the android engine/);
-
   elements.git.value = "https://git.example.test/AnotherPhone.git";
-  const second = elements.git.onchange();
-  finishGit({platform: "android"});
-  await second.pending;
-  assert.equal(elements.backend.value, "android");
+  elements.git_ref.value = "main";
+  await elements.git.onchange().pending;
+  assert.equal(elements.backend.value, "xnulinux");
+  assert.equal(warning.textContent, "");
+  await submit(form);
+  assert.equal(sessionBody.backend, "xnulinux");
+  assert.equal(sessionBody.git, elements.git.value);
+  assert.equal(sessionBody.git_ref, "main");
+  assert.equal(gitProbes, 0);
   elements.src.value = "server";
   elements.project.value = "Unknown";
   await radio.onchange().pending;
-  assert.equal(elements.backend.value, "android");
+  assert.equal(elements.backend.value, "xnulinux");
 
   elements.src.value = "upload";
   elements.file.files = [{name: "Weather.ipa"}];

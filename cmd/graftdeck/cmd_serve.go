@@ -41,6 +41,15 @@ func cmdServe(cfg config.Config, _ []string) error {
 	if err != nil {
 		return err
 	}
+	if x, ok := m.Backends["x86sim"].(*backend.X86Sim); ok {
+		x.SetPoolSingleOrganization(func() string {
+			orgs := ids.Orgs()
+			if len(orgs) == 1 {
+				return orgs[0].ID
+			}
+			return ""
+		})
+	}
 	l := logx.For("serve")
 	cfgFile := config.Path(configFlag)
 	host := &hoststat.Reader{Dir: cfg.Paths.Home, TTL: 3 * time.Second}

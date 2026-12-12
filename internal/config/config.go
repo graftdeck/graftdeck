@@ -3,6 +3,7 @@
 package config
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -35,6 +36,7 @@ type X86SimPool struct {
 	Lease          string `json:"lease"`
 	RefillEvery    string `json:"refill_every"`
 	CommandTimeout string `json:"command_timeout"`
+	LockRetry      string `json:"lock_retry"`
 	UpTimeout      string `json:"up_timeout"`
 	OutputBytes    int    `json:"output_bytes"`
 }
@@ -42,6 +44,14 @@ type X86SimPool struct {
 // ResolvedX86SimPool applies the session defaults after file and environment overrides.
 func (c Config) ResolvedX86SimPool() (pool X86SimPool, legacySize bool) {
 	pool = c.Backend.X86Sim.Pool
+	if pool.Name == "" {
+		home := expandHome(c.Paths.Home)
+		if absolute, err := filepath.Abs(home); err == nil {
+			home = absolute
+		}
+		sum := sha256.Sum256([]byte(home))
+		pool.Name = fmt.Sprintf("graftdeck-%x", sum[:6])
+	}
 	if pool.Model == "" {
 		pool.Model = c.Session.DefaultDevice
 	}
@@ -82,10 +92,10 @@ func (c Config) validateX86SimPool() []string {
 	switch p.Reset {
 	case "erase", "apps", "restart":
 	default:
-		errs = append(errs, prefix+"reset must be erase, apps or restart")
+		errs = append(errs, prefix+"reset must be erase, apps or restart (apps and restart are single-organization modes)")
 	}
 	for name, value := range map[string]string{
-		"refill_every": p.RefillEvery, "command_timeout": p.CommandTimeout, "up_timeout": p.UpTimeout,
+		"refill_every": p.RefillEvery, "command_timeout": p.CommandTimeout, "lock_retry": p.LockRetry, "up_timeout": p.UpTimeout,
 	} {
 		if d, err := time.ParseDuration(value); err != nil || d <= 0 {
 			errs = append(errs, prefix+name+" must be a positive duration")
@@ -393,8 +403,8 @@ func Default() Config {
 	c.Backend.X86Sim.Fidelity = "high"
 	c.Backend.X86Sim.MCPEventBytes = DefaultMCPEventBytes
 	c.Backend.X86Sim.Pool = X86SimPool{
-		Name: "graftdeck", Reset: "erase", Lease: "15m", RefillEvery: "2m",
-		CommandTimeout: "5s", UpTimeout: "10m", OutputBytes: 1 << 20,
+		Reset: "erase", Lease: "15m", RefillEvery: "2m",
+		CommandTimeout: "5s", LockRetry: "25ms", UpTimeout: "10m", OutputBytes: 1 << 20,
 	}
 	// sim_diagnose collects host logs as well as device logs.
 	c.Backend.X86Sim.WatchTools = []string{

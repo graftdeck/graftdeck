@@ -428,3 +428,19 @@ func TestAnUploadRunsForEveryMemberAndStaysInUse(t *testing.T) {
 		t.Fatalf("unrecognized: %v", err)
 	}
 }
+
+func TestDeduplicationKeepsExtractionFormat(t *testing.T) {
+	s := &Store{Root: t.TempDir(), Limits: DefaultLimits}
+	data := zipOf(t, []entry{{name: "Package.swift", body: `let package = Package(name: "Weather")`}})
+	wrong := send(t, s, "user:1", "Weather.tar", data)
+	proper := send(t, s, "user:2", "Weather.zip", data)
+	if proper.ID == wrong.ID {
+		t.Fatal("uploads with different extraction formats shared an entry")
+	}
+	if x, err := s.Unpack(proper.Org, proper.ID); err != nil || x.Platform != "ios" {
+		t.Fatalf("zip extraction = %+v, %v", x, err)
+	}
+	if duplicate := send(t, s, "user:3", "Renamed.IPA", data); duplicate.ID != proper.ID {
+		t.Fatal("equivalent zip extraction formats did not share an entry")
+	}
+}

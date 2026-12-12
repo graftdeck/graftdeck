@@ -72,7 +72,9 @@ case "$1 $2" in
     if test -f up_error; then cat up_error >&2; exit 1; fi
     cp free status ;;
   "pool down") cp empty status ;;
-  "device create"|"device delete"|"--phone gdprobe-1") exit 0 ;;
+  "device create"|"device delete"|"--phone gdprobe-1"|"--phone device-a64-gdprobe-1")
+    if test "$3" = logs; then echo following; sleep 10; fi
+    exit 0 ;;
   *) exit 89 ;;
 esac
 `, 0o700)
@@ -107,7 +109,9 @@ func (f *poolFixture) write(t *testing.T, name, content string) {
 
 func (f *poolFixture) markOwned(t *testing.T) {
 	t.Helper()
-	writePoolFile(t, f.poolOwnershipPath(), f.pool.OS, 0o600)
+	if err := f.writePoolOwner(x86simPoolOwner{Template: "gdprobe-template", OS: f.pool.OS}); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func (f *poolFixture) calls(t *testing.T) []string {
@@ -223,7 +227,7 @@ func TestX86SimPoolMaintenance(t *testing.T) {
 	if state, _, _ := f.refillPool(ctx); state != "configured pool name is in use" {
 		t.Fatalf("existing user pool was adopted: %s", state)
 	}
-	if f.ownsPool() || len(f.calls(t)) != 1 {
+	if _, owned := f.poolOwner(); owned || len(f.calls(t)) != 1 {
 		t.Fatalf("unowned pool was changed: %v", f.calls(t))
 	}
 	f.write(t, "status", strings.Replace(emptyProbePool, `"waiting":[]`, `"waiting":[{"phone":"other-1"}]`, 1))
@@ -257,8 +261,8 @@ func TestX86SimPoolMaintenance(t *testing.T) {
 			t.Fatalf("unexpected grow: %q", call)
 		}
 	}
-	if !slices.Equal(down, []string{"pool|down|--pool|gdprobe|--delete"}) || f.ownsPool() {
-		t.Fatalf("down %v, still owned %v", down, f.ownsPool())
+	if _, owned := f.poolOwner(); !slices.Equal(down, []string{"pool|down|--pool|gdprobe|--delete"}) || owned {
+		t.Fatalf("down %v, still owned %v", down, owned)
 	}
 }
 
@@ -303,8 +307,10 @@ func TestX86SimPoolExpiredSessionCannotUseOrReleaseReusedPhone(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := f.Release(current, d); err == nil {
-		t.Error("release ran while a current request could still access the phone")
+	bounded, cancel := context.WithTimeout(current, 150*time.Millisecond)
+	defer cancel()
+	if err := f.Release(bounded, d); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("release with a current request should wait until its deadline: %v", err)
 	}
 	finish()
 	if calls := f.calls(t); slices.ContainsFunc(calls, func(c string) bool { return strings.HasPrefix(c, "pool|release") }) {
@@ -461,5 +467,172 @@ func TestX86SimPoolRefillsOnNextTick(t *testing.T) {
 	case <-done:
 	case <-time.After(time.Second):
 		t.Fatal("refill loop ignored cancellation")
+	}
+}
+
+func TestX86SimPoolResetWithoutOrganizationCallback(t *testing.T) {
+	f := fakeX86SimPool(t)
+	f.pool.Reset = "apps"
+	f.markOwned(t)
+	f.write(t, "status", freeProbePool)
+	f.write(t, "after_take", strings.Replace(leasedProbePool("probe"), `"reset":"erase"`, `"reset":"apps"`, 1))
+	ctx := WithLeaseSession(t.Context(), "probe")
+	d, ok := f.tryPool(ctx, "probe", Target{Device: f.pool.Model})
+	if !ok {
+		t.Fatal("expected a pooled lease")
+	}
+	if err := f.Release(ctx, d); err != nil {
+		t.Fatal(err)
+	}
+	for _, command := range []string{"take", "release"} {
+		if !slices.ContainsFunc(f.calls(t), func(call string) bool {
+			return strings.HasPrefix(call, "pool|"+command+"|") && strings.Contains(call+"|", "|--reset|erase|")
+		}) {
+			t.Errorf("%s did not request erase", command)
+		}
+	}
+}
+
+func TestX86SimPoolFailedUpLeavesNoOwner(t *testing.T) {
+	f := fakeX86SimPool(t)
+	f.write(t, "up_error", "fixture startup failed")
+	if state, _, _ := f.refillPool(t.Context()); state != "up exited 1" {
+		t.Fatalf("unexpected startup result: %s", state)
+	}
+	if _, err := os.Lstat(f.poolOwnershipPath()); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("failed startup left an ownership file: %v", err)
+	}
+}
+
+type poolFollowStarted chan struct{}
+
+func (started poolFollowStarted) Write(p []byte) (int, error) {
+	select {
+	case started <- struct{}{}:
+	default:
+	}
+	return len(p), nil
+}
+
+func TestX86SimPoolReleaseCancelsFollow(t *testing.T) {
+	f := fakeX86SimPool(t)
+	f.ShellBin = f.Command[0]
+	f.markOwned(t)
+	f.write(t, "status", leasedProbePool("probe"))
+	ctx, cancel := context.WithTimeout(WithLeaseSession(t.Context(), "probe"), 4*time.Second)
+	defer cancel()
+	started := make(poolFollowStarted, 1)
+	followed := make(chan error, 1)
+	d := Device{ID: "device-a64-gdprobe-1"}
+	go func() { followed <- f.AppLog(ctx, d, "com.example.app", 10, true, started) }()
+	select {
+	case <-started:
+	case err := <-followed:
+		t.Fatalf("log follow ended before release: %v, calls %v", err, f.calls(t))
+	case <-ctx.Done():
+		t.Fatal("log follow did not start")
+	}
+	release, stop := context.WithTimeout(ctx, time.Second)
+	defer stop()
+	// The CLI can release a phone while serve is following a log.
+	releaser := NewX86Sim(f.Command, f.Shell, f.Workspace, f.BootWait)
+	releaser.ConfigurePool(f.cfg)
+	if err := releaser.Release(release, d); err != nil {
+		t.Fatalf("release with a followed log: %v", err)
+	}
+	select {
+	case err := <-followed:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-release.Done():
+		t.Fatal("log follow did not finish")
+	}
+}
+
+func TestX86SimPoolRequiresRecordedTemplate(t *testing.T) {
+	f := fakeX86SimPool(t)
+	writePoolFile(t, f.poolOwnershipPath(), `{"template":"another-template","os":"27.2"}`, 0o600)
+	f.write(t, "status", freeProbePool)
+	f.write(t, "after_take", leasedProbePool("probe"))
+	_, _ = f.tryPool(t.Context(), "probe", Target{Device: f.pool.Model})
+	f.write(t, "status", freeProbePool)
+	f.pool.Size = 2
+	f.refillPool(t.Context())
+	f.pool.Size = 0
+	f.refillPool(t.Context())
+	for _, call := range f.calls(t) {
+		if !strings.HasPrefix(call, "pool|status|") {
+			t.Errorf("pool operation without a matching template: %s", call)
+		}
+	}
+}
+
+func TestX86SimPoolResetTracksTheOrganizationAtBothEnds(t *testing.T) {
+	for _, tc := range []struct {
+		name, atTake, atRelease, takeReset, releaseReset string
+	}{
+		{"same organization", "first", "first", "restart", "restart"},
+		{"organization added", "first", "", "restart", "erase"},
+		{"sole organization changed", "first", "second", "restart", "erase"},
+		{"became single organization", "", "first", "erase", "erase"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := fakeX86SimPool(t)
+			f.pool.Reset = "restart"
+			org := tc.atTake
+			f.SetPoolSingleOrganization(func() string { return org })
+			f.markOwned(t)
+			f.write(t, "status", freeProbePool)
+			f.write(t, "after_take", strings.Replace(leasedProbePool("probe"), `"reset":"erase"`, `"reset":"`+tc.takeReset+`"`, 1))
+			ctx := WithLeaseSession(t.Context(), "probe")
+			d, ok := f.tryPool(ctx, "probe", Target{Device: f.pool.Model})
+			if !ok {
+				t.Fatal("expected a pooled lease")
+			}
+			org = tc.atRelease
+			if err := f.Release(ctx, d); err != nil {
+				t.Fatal(err)
+			}
+			calls := f.calls(t)
+			for command, reset := range map[string]string{"take": tc.takeReset, "release": tc.releaseReset} {
+				if !slices.ContainsFunc(calls, func(call string) bool {
+					return strings.HasPrefix(call, "pool|"+command+"|") && strings.Contains(call+"|", "|--reset|"+reset+"|")
+				}) {
+					t.Errorf("%s did not request %s: %v", command, reset, calls)
+				}
+			}
+		})
+	}
+}
+
+func TestX86SimPoolErasesPreviousWeakResetBeforeReuse(t *testing.T) {
+	f := fakeX86SimPool(t)
+	f.pool.Reset = "apps"
+	org := "first"
+	f.SetPoolSingleOrganization(func() string { return org })
+	f.markOwned(t)
+	f.write(t, "status", freeProbePool)
+	f.write(t, "after_take", strings.Replace(leasedProbePool("first"), `"reset":"erase"`, `"reset":"apps"`, 1))
+	target := Target{Device: f.pool.Model}
+	if _, ok := f.tryPool(t.Context(), "first", target); !ok {
+		t.Fatal("expected the first pooled lease")
+	}
+
+	// The engine can free a lease on expiry while Graftdeck is down.
+	f.write(t, "status", freeProbePool)
+	f.write(t, "after_take", leasedProbePool("second"))
+	org = ""
+	if d, ok := f.tryPool(t.Context(), "second", target); ok {
+		t.Fatalf("reused a member before it was erased: %+v", d)
+	}
+	if !slices.Contains(f.calls(t), "pool|release|gdprobe-1|--pool|gdprobe|--reset|erase") {
+		t.Fatal("the previous weak lease was never erased")
+	}
+
+	f.write(t, "status", freeProbePool)
+	f.write(t, "after_take", leasedProbePool("third"))
+	if _, ok := f.tryPool(t.Context(), "third", target); !ok {
+		t.Fatal("erased member did not rejoin the pool")
 	}
 }

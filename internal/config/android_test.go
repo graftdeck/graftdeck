@@ -39,6 +39,21 @@ func TestAndroidPoolAndSnapshotOverrides(t *testing.T) {
 	}
 }
 
+func TestAndroidStreamLimitDefaultsAndOverrides(t *testing.T) {
+	c, err := Parse(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a := c.Backend.Android; a.LiveStreamsPerDevice != 3 || a.LiveStreamsPerDevice >= 2*a.MaxInstances {
+		t.Fatalf("default streams per device = %d for %d instances", a.LiveStreamsPerDevice, a.MaxInstances)
+	}
+	t.Setenv("GRAFTDECK_BACKEND_ANDROID_LIVE_STREAMS_PER_DEVICE", "1")
+	c, err = Parse(nil)
+	if err != nil || c.Backend.Android.LiveStreamsPerDevice != 1 {
+		t.Fatalf("stream cap override = %d (%v)", c.Backend.Android.LiveStreamsPerDevice, err)
+	}
+}
+
 func TestAndroidConfigRejectsInvalidValues(t *testing.T) {
 	for name, field := range map[string]string{
 		"cvd": `"cvd":[]`, "adb": `"adb":[""]`, "shell": `"shell":[]`,
@@ -48,7 +63,7 @@ func TestAndroidConfigRejectsInvalidValues(t *testing.T) {
 		"cpus": `"cpus":0`, "memory_mb": `"memory_mb":128`, "adb_host": `"adb_host":"host/path"`,
 		"adb_port_base": `"adb_port_base":65535`, "live_screen_url": `"live_screen_url":"https://user:password@relay.example"`,
 		"default_model": `"default_model":"none"`, "max_frame_bytes": `"max_frame_bytes":-1`,
-		"live_bit_rate": `"live_bit_rate":5000`, "crosvm_sandbox": `"crosvm_sandbox":"maybe"`, "systemd_scope": `"systemd_scope":"always"`,
+		"live_bit_rate": `"live_bit_rate":5000`, "live_streams_per_device": `"live_streams_per_device":0`, "crosvm_sandbox": `"crosvm_sandbox":"maybe"`, "systemd_scope": `"systemd_scope":"always"`,
 		"pool.size": `"pool":{"size":3}`, "pool.model": `"pool":{"model":"unknown"}`,
 		"pool.reserve_mb": `"pool":{"reserve_mb":-1}`, "pool.check_every": `"pool":{"check_every":"0s"}`,
 		"pool.meminfo_path": `"pool":{"meminfo_path":"proc/meminfo"}`, "snapshot_dir": `"snapshot_dir":"/data/../data"`,

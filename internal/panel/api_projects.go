@@ -108,17 +108,17 @@ func (s *Server) appPlatform(w http.ResponseWriter, r *http.Request) {
 	org := principalOf(r).Org
 	var platform string
 	switch {
-	case src.Upload != "" && s.Uploads != nil:
+	case src.Upload != "":
+		if s.Uploads == nil {
+			break
+		}
 		if u, _, err := s.Uploads.Status(org, src.Upload); err == nil && u.Done {
 			if u, err = s.Uploads.Inspect(org, u.ID); err == nil && u.Info != nil {
 				platform = u.Info.Platform
 			}
 		}
 	case src.Git != "":
-		if _, x, err := s.Uploads.Resolve(r.Context(), s.CheckoutsDir, org, src, s.projectPath); err == nil && x != nil {
-			platform = x.Platform
-			x.RemoveCheckout()
-		}
+		// Git sources are inspected by the session after admission.
 	case src.Project != "":
 		if dir, err := s.projectPath(src.Project); err == nil {
 			if x, err := projects.Recognize(dir); err == nil {

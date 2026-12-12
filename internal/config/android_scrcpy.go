@@ -30,6 +30,9 @@ type AndroidScrcpy struct {
 	ControlTimeout  string `json:"control_timeout"`
 	MoveInterval    string `json:"move_interval"`
 	ViewerBuffer    int    `json:"viewer_buffer"`
+
+	VideoBytesPerSecond int `json:"video_bytes_per_second"`
+	VideoBurstBytes     int `json:"video_burst_bytes"`
 }
 
 func defaultAndroidScrcpy() AndroidScrcpy {
@@ -40,7 +43,7 @@ func defaultAndroidScrcpy() AndroidScrcpy {
 		Server: "scrcpy/scrcpy-server-v{version}", MaxFPS: 60, StartTimeout: "10s",
 		DeviceServer: "/data/local/tmp/graftdeck-scrcpy.jar", ServerMaxBytes: 4 << 20, DownloadTimeout: "15s",
 		IdleGrace: "3s", ConnectRetry: "100ms", RetryAfter: "15s", ControlTimeout: "2s",
-		MoveInterval: "16ms", ViewerBuffer: 4,
+		MoveInterval: "16ms", ViewerBuffer: 4, VideoBytesPerSecond: 16 << 20, VideoBurstBytes: 16 << 20,
 	}
 }
 
@@ -94,6 +97,12 @@ func (s AndroidScrcpy) validate(add func(string, string)) {
 	}
 	if s.VideoBitRate != 0 && (s.VideoBitRate < 100000 || s.VideoBitRate > 100000000) {
 		addErr("video_bit_rate", "must be 0 (inherit live_bit_rate) or between 100000 and 100000000")
+	}
+	if s.VideoBytesPerSecond < 1 || s.VideoBytesPerSecond > 64<<20 {
+		addErr("video_bytes_per_second", "must be between 1 and 67108864")
+	}
+	if s.VideoBurstBytes < 16 || s.VideoBurstBytes > 64<<20 {
+		addErr("video_burst_bytes", "must be between 16 and 67108864")
 	}
 	if s.ServerMaxBytes < 1 || s.ServerMaxBytes > 64<<20 {
 		addErr("server_max_bytes", "must be between 1 and 67108864")

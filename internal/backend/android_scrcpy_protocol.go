@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"time"
 )
 
 // scrcpy v5.0.1 Streamer.java and app/src/demuxer.c use one codec ID,
@@ -23,7 +24,29 @@ type scrcpyPacket struct {
 	data        []byte
 }
 
-func readScrcpyPacket(r io.Reader, limit int) (scrcpyPacket, error) {
+var errScrcpyVideoBudget = errors.New("scrcpy video byte-rate budget exceeded")
+
+type scrcpyVideoBudget struct {
+	rate, burst int
+	bytes       float64
+	last        time.Time
+}
+
+func (b *scrcpyVideoBudget) take(n int, now time.Time) bool {
+	if b.last.IsZero() {
+		b.bytes = float64(b.burst)
+	} else {
+		b.bytes = min(float64(b.burst), b.bytes+now.Sub(b.last).Seconds()*float64(b.rate))
+	}
+	b.last = now
+	if b.bytes < float64(n) {
+		return false
+	}
+	b.bytes -= float64(n)
+	return true
+}
+
+func readScrcpyPacket(r io.Reader, limit int, budget *scrcpyVideoBudget) (scrcpyPacket, error) {
 	var head [12]byte
 	if _, err := io.ReadFull(r, head[:]); err != nil {
 		return scrcpyPacket{}, err
@@ -31,6 +54,9 @@ func readScrcpyPacket(r io.Reader, limit int) (scrcpyPacket, error) {
 	flags := binary.BigEndian.Uint64(head[:8])
 	n := binary.BigEndian.Uint32(head[8:])
 	if flags&scrcpySessionFlag != 0 {
+		if budget != nil && !budget.take(len(head), time.Now()) {
+			return scrcpyPacket{}, errScrcpyVideoBudget
+		}
 		w := binary.BigEndian.Uint32(head[4:])
 		if w == 0 || w > 65535 || n == 0 || n > 65535 {
 			return scrcpyPacket{}, errors.New("invalid scrcpy video dimensions")
@@ -39,6 +65,10 @@ func readScrcpyPacket(r io.Reader, limit int) (scrcpyPacket, error) {
 	}
 	if n == 0 || uint64(n) > uint64(limit) || limit < 1 {
 		return scrcpyPacket{}, fmt.Errorf("scrcpy packet size %d is out of bounds", n)
+	}
+	// The header gives the cost before allocating or reading any media bytes.
+	if budget != nil && !budget.take(len(head)+int(n), time.Now()) {
+		return scrcpyPacket{}, errScrcpyVideoBudget
 	}
 	data := make([]byte, int(n))
 	if _, err := io.ReadFull(r, data); err != nil {

@@ -1,6 +1,7 @@
 package config
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -104,9 +105,9 @@ func TestX86SimPoolConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	p, legacy := c.ResolvedX86SimPool()
-	if legacy || p.Size != 0 || p.Name != "graftdeck" || p.Model != c.Session.DefaultDevice || p.OS != "" ||
+	if legacy || p.Size != 0 || !strings.HasPrefix(p.Name, "graftdeck-") || p.Model != c.Session.DefaultDevice || p.OS != "" ||
 		p.Reset != "erase" || p.Lease != "15m" || p.RefillEvery != "2m" || p.CommandTimeout != "5s" ||
-		p.UpTimeout != "10m" || p.OutputBytes != 1<<20 {
+		p.LockRetry != "25ms" || p.UpTimeout != "10m" || p.OutputBytes != 1<<20 {
 		t.Fatalf("resolved defaults %+v (legacy %v)", p, legacy)
 	}
 	t.Setenv("GRAFTDECK_SESSION_DEFAULT_DEVICE", "iPhone from environment")
@@ -133,7 +134,7 @@ func TestX86SimPoolValidation(t *testing.T) {
 	for key, value := range map[string]string{
 		"size": "-1", "name": `"--force"`, "model": `"iPhone\n17"`,
 		"os": `"27.2 --force"`, "reset": `"none"`, "lease": `"20s"`,
-		"refill_every": `"0s"`, "command_timeout": `"soon"`, "up_timeout": `"-1s"`, "output_bytes": "0",
+		"refill_every": `"0s"`, "command_timeout": `"soon"`, "lock_retry": `"0s"`, "up_timeout": `"-1s"`, "output_bytes": "0",
 	} {
 		file := `{"backend":{"x86sim":{"pool":{"size":1,"` + key + `":` + value + `}}}}`
 		if _, err := Parse([]byte(file)); err == nil || !strings.Contains(err.Error(), "backend.x86sim.pool."+key) {
@@ -163,5 +164,24 @@ func TestX86SimFidelitySetting(t *testing.T) {
 		if bad := err != nil && strings.Contains(err.Error(), "backend.x86sim.fidelity"); bad == ok {
 			t.Errorf("fidelity %q: %v", v, err)
 		}
+	}
+}
+
+func TestX86SimPoolDefaultNameFollowsHome(t *testing.T) {
+	name := func(home, override string) string {
+		t.Helper()
+		c, err := Parse([]byte(fmt.Sprintf(`{"paths":{"home":%q},"backend":{"x86sim":{"pool":{"name":%q}}}}`, home, override)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		p, _ := c.ResolvedX86SimPool()
+		return p.Name
+	}
+	first := name("/tmp/gd-first", "")
+	if first != name("/tmp/gd-first", "") || first == name("/tmp/gd-second", "") || !X86SimPoolName(first) {
+		t.Fatalf("invalid or shared default pool name %q", first)
+	}
+	if got := name("/tmp/gd-first", "testing"); got != "testing" {
+		t.Fatalf("explicit pool name = %q", got)
 	}
 }

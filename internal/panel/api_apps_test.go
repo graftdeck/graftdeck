@@ -346,14 +346,24 @@ func TestAppUploadDeduplicatesByBytesWithinOrganization(t *testing.T) {
 	}
 }
 
-func TestAppPlatformInspectsServerAndGitSources(t *testing.T) {
+func TestAppPlatformInspectsLocalSourcesWithoutGit(t *testing.T) {
 	f := fixture(t)
 	_, developer := f.member(t, identity.Developer)
 	if err := os.MkdirAll(filepath.Join(f.ProjectsDir, "Weather", "Weather.xcodeproj"), 0700); err != nil {
 		t.Fatal(err)
 	}
+	data := zipWith(t, map[string][]byte{"Weather.xcodeproj/project.pbxproj": nil})
+	u, err := f.Uploads.Start(f.org, "user:"+f.owner.ID, "Weather.zip", int64(len(data)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Uploads.Append(f.org, u.ID, 0, bytes.NewReader(data)); err != nil {
+		t.Fatal(err)
+	}
 	bin := t.TempDir()
+	t.Setenv("GD_GIT_CALLS", filepath.Join(bin, "calls"))
 	script := `#!/bin/sh
+printf '%s\n' "$1" >> "$GD_GIT_CALLS"
 if [ "$1" = clone ]; then
   for dst do :; done
   mkdir -p "$dst"
@@ -370,9 +380,10 @@ fi
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	for _, tc := range []struct{ body, platform string }{
 		{`{"project":"Weather"}`, "ios"},
+		{`{"upload":"` + u.ID + `"}`, "ios"},
 		{`{"project":"../Weather"}`, ""},
-		{`{"git":"https://git.example.test/Weather.git"}`, "ios"},
-		{`{"git":"https://git.example.test/Phone.git"}`, "android"},
+		{`{"git":"https://git.example.test/Weather.git"}`, ""},
+		{`{"git":"https://git.example.test/Phone.git"}`, ""},
 		{`{"git":"https://git.example.test/Unknown.git"}`, ""},
 	} {
 		w := f.call("POST", "/api/apps/platform", developer, tc.body)
@@ -381,8 +392,8 @@ fi
 			t.Errorf("%s: %d %s, want %q", tc.body, w.Code, w.Body, tc.platform)
 		}
 	}
-	if entries, err := os.ReadDir(filepath.Join(f.CheckoutsDir, f.org)); err != nil || len(entries) != 0 {
-		t.Fatalf("Git preview left checkouts: %v %v", entries, err)
+	if b, err := os.ReadFile(filepath.Join(bin, "calls")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("platform preview ran git: %q (%v)", b, err)
 	}
 }
 

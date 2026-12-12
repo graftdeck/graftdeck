@@ -13,24 +13,27 @@ const DefaultAndroidADBPort = 6520
 const DefaultAndroidBuild = "aosp-android-latest-release/aosp_cf_x86_64_only_phone-userdebug"
 
 type Android struct {
-	Scrcpy        AndroidScrcpy     `json:"scrcpy"`
-	CVD           []string          `json:"cvd"`
-	ADB           []string          `json:"adb"`
-	Shell         []string          `json:"shell"`
-	ImageDir      string            `json:"image_dir"`
-	Build         string            `json:"build"`
-	Workspace     string            `json:"workspace"`
-	SDKDir        string            `json:"sdk_dir"`
-	MaxInstances  int               `json:"max_instances"`
-	InstanceBase  int               `json:"instance_base"`
-	BootTimeout   string            `json:"boot_timeout"`
-	FetchTimeout  string            `json:"fetch_timeout"`
-	CPUs          int               `json:"cpus"`
-	MemoryMB      int               `json:"memory_mb"`
-	ADBHost       string            `json:"adb_host"`
-	ADBPortBase   int               `json:"adb_port_base"`
-	LiveScreenURL string            `json:"live_screen_url"`
-	MaxFrameBytes int               `json:"max_frame_bytes"`
+	Scrcpy        AndroidScrcpy `json:"scrcpy"`
+	CVD           []string      `json:"cvd"`
+	ADB           []string      `json:"adb"`
+	Shell         []string      `json:"shell"`
+	ImageDir      string        `json:"image_dir"`
+	Build         string        `json:"build"`
+	Workspace     string        `json:"workspace"`
+	SDKDir        string        `json:"sdk_dir"`
+	MaxInstances  int           `json:"max_instances"`
+	InstanceBase  int           `json:"instance_base"`
+	BootTimeout   string        `json:"boot_timeout"`
+	FetchTimeout  string        `json:"fetch_timeout"`
+	CPUs          int           `json:"cpus"`
+	MemoryMB      int           `json:"memory_mb"`
+	ADBHost       string        `json:"adb_host"`
+	ADBPortBase   int           `json:"adb_port_base"`
+	LiveScreenURL string        `json:"live_screen_url"`
+	MaxFrameBytes int           `json:"max_frame_bytes"`
+
+	LiveStreamsPerDevice int `json:"live_streams_per_device"`
+
 	LiveBitRate   int               `json:"live_bit_rate"`  // the live screen's H.264 bits per second (screenrecord)
 	CrosvmSandbox string            `json:"crosvm_sandbox"` // auto (off in WSL, where it cannot start), on or off
 	SystemdScope  string            `json:"systemd_scope"`  // auto: devices start in a user systemd scope of their own (they outlive a restart of Graftdeck), or off
@@ -66,7 +69,7 @@ func defaultAndroid() Android {
 		ImageDir: "~/.local/share/graftdeck/android", Build: DefaultAndroidBuild,
 		Workspace: "~/.local/state/graftdeck/android", MaxInstances: 2, InstanceBase: 1,
 		BootTimeout: "10m", FetchTimeout: "2h", CPUs: 2, MemoryMB: 4096,
-		ADBHost: "localhost", ADBPortBase: DefaultAndroidADBPort, MaxFrameBytes: 16 << 20, LiveBitRate: 4000000, CrosvmSandbox: "auto", SystemdScope: "auto", KeepAwake: true,
+		ADBHost: "localhost", ADBPortBase: DefaultAndroidADBPort, MaxFrameBytes: 16 << 20, LiveStreamsPerDevice: 3, LiveBitRate: 4000000, CrosvmSandbox: "auto", SystemdScope: "auto", KeepAwake: true,
 		Models: map[string]string{"Phone": "", "Tablet": "width=1600,height=1000,dpi=240"}, DefaultModel: "Phone",
 		Pool:        AndroidPool{ReserveMB: 3072, CheckEvery: "30s", MeminfoPath: "/proc/meminfo"},
 		SnapshotDir: "/data/local/tmp", SnapshotBytes: 4 << 20, SnapshotRefs: 2048, SnapshotWait: "20s",
@@ -145,6 +148,9 @@ func (a Android) validate() []string {
 	}
 	if a.MaxFrameBytes < 1 || a.MaxFrameBytes > 64<<20 {
 		add("max_frame_bytes", "must be between 1 and 67108864")
+	}
+	if a.LiveStreamsPerDevice < 1 || a.LiveStreamsPerDevice > 128 {
+		add("live_streams_per_device", "must be between 1 and 128")
 	}
 	if a.LiveBitRate < 100000 || a.LiveBitRate > 100000000 {
 		add("live_bit_rate", "must be between 100000 and 100000000")

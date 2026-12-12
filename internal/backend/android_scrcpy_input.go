@@ -55,6 +55,16 @@ func (e androidInput) validate() error {
 	return nil
 }
 
+func checkAndroidInput(ctx context.Context, check func() bool) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if check != nil && !check() {
+		return errAndroidInputGrant
+	}
+	return ctx.Err()
+}
+
 func (a *Android) dispatchAndroidInput(ctx context.Context, d Device, e androidInput, owner string, check func() bool, start scrcpyStart) error {
 	if err := e.validate(); err != nil {
 		return err
@@ -72,10 +82,7 @@ func (a *Android) dispatchAndroidInput(ctx context.Context, d Device, e androidI
 		s, release, startErr = a.acquireScrcpy(ctx, d, start)
 		if startErr == nil {
 			defer release()
-			if check != nil && !check() {
-				return errAndroidInputGrant
-			}
-			return s.input(ctx, e, owner)
+			return s.input(ctx, e, owner, check)
 		}
 	}
 	if e.Type == "pointer" {
@@ -92,21 +99,24 @@ func (a *Android) dispatchAndroidInput(ctx context.Context, d Device, e androidI
 	if err != nil {
 		return err
 	}
-	if check != nil && !check() {
-		return errAndroidInputGrant
-	}
 	switch e.Type {
 	case "rotate":
-		return a.rotateAndroidADB(ctx, t)
+		return a.rotateAndroidADB(ctx, t, check)
 	case "paste":
-		return a.pasteAndroidADB(ctx, t, e.Text)
+		return a.pasteAndroidADB(ctx, t, e.Text, check)
 	default:
+		if err := checkAndroidInput(ctx, check); err != nil {
+			return err
+		}
 		_, err := a.output(ctx, "Android input", a.inputCommand(t, args))
 		return err
 	}
 }
 
-func (a *Android) rotateAndroidADB(ctx context.Context, t string) error {
+func (a *Android) rotateAndroidADB(ctx context.Context, t string, check func() bool) error {
+	if err := checkAndroidInput(ctx, check); err != nil {
+		return err
+	}
 	mode, err := a.output(ctx, "Android rotation", a.guest(t, "wm", "user-rotation"))
 	if err != nil {
 		return err
@@ -125,11 +135,14 @@ func (a *Android) rotateAndroidADB(ctx context.Context, t string) error {
 	if err != nil || n < 0 || n > 3 {
 		return errors.New("invalid Android rotation")
 	}
+	if err := checkAndroidInput(ctx, check); err != nil {
+		return err
+	}
 	_, err = a.output(ctx, "rotate Android display", a.guest(t, "wm", "user-rotation", "lock", strconv.Itoa((n+1)%4)))
 	return err
 }
 
-func (a *Android) pasteAndroidADB(ctx context.Context, t, value string) error {
+func (a *Android) pasteAndroidADB(ctx context.Context, t, value string, check func() bool) error {
 	for _, ch := range value {
 		if ch != '\n' && ch != '\t' && (ch < 32 || ch > 126) {
 			return errors.New("Android paste needs scrcpy for Unicode text")
@@ -159,13 +172,16 @@ func (a *Android) pasteAndroidADB(ctx context.Context, t, value string) error {
 		i = end
 	}
 	line := a.scrcpyADB(t, "shell", "-T", "sh")
+	if err := checkAndroidInput(ctx, check); err != nil {
+		return err
+	}
 	if err := a.runCommand(ctx, "Android paste using adb", line, strings.NewReader(script.String()), nil, 0); err != nil {
 		return errors.New("Android paste using adb failed")
 	}
 	return nil
 }
 
-func (s *androidScrcpySession) input(ctx context.Context, e androidInput, owner string) error {
+func (s *androidScrcpySession) input(ctx context.Context, e androidInput, owner string, check func() bool) error {
 	switch e.Type {
 	case "key":
 		code := androidKeys[e.Key].code
@@ -173,13 +189,13 @@ func (s *androidScrcpySession) input(ctx context.Context, e androidInput, owner 
 			n, _ := strconv.ParseUint(e.Key, 10, 32)
 			code = uint32(n)
 		}
-		return s.send(ctx, append(scrcpyKey(scrcpyDown, code), scrcpyKey(scrcpyUp, code)...))
+		return s.send(ctx, append(scrcpyKey(scrcpyDown, code), scrcpyKey(scrcpyUp, code)...), check)
 	case "type":
-		return s.send(ctx, scrcpyText(e.Text))
+		return s.send(ctx, scrcpyText(e.Text), check)
 	case "paste":
-		return s.send(ctx, scrcpyPaste(e.Text))
+		return s.send(ctx, scrcpyPaste(e.Text), check)
 	case "rotate":
-		return s.send(ctx, []byte{scrcpyRotate})
+		return s.send(ctx, []byte{scrcpyRotate}, check)
 	case "pointer":
 		action := byte(scrcpyUp)
 		switch e.Action {
@@ -188,7 +204,7 @@ func (s *androidScrcpySession) input(ctx context.Context, e androidInput, owner 
 		case "move":
 			action = scrcpyMove
 		}
-		return s.touch(ctx, scrcpyPointerKey{owner, e.PointerID}, action, scrcpyPoint{*e.X, *e.Y}, scrcpySize{e.Width, e.Height}, true)
+		return s.touch(ctx, scrcpyPointerKey{owner, e.PointerID}, action, scrcpyPoint{*e.X, *e.Y}, scrcpySize{e.Width, e.Height}, true, check)
 	case "tap":
 		return s.withControl(ctx, func() error {
 			if len(s.pointers) >= 10 {
@@ -197,10 +213,10 @@ func (s *androidScrcpySession) input(ctx context.Context, e androidInput, owner 
 			p, size := s.legacyPoint(*e.X, *e.Y)
 			s.nextPointer++
 			down, up := scrcpyTouch(scrcpyDown, s.nextPointer, p, size), scrcpyTouch(scrcpyUp, s.nextPointer, p, size)
-			return s.writeControl(ctx, append(down, up...))
+			return s.writeControl(ctx, append(down, up...), check)
 		})
 	case "swipe":
-		return s.swipe(ctx, e)
+		return s.swipe(ctx, e, check)
 	}
 	return errors.New("invalid Android scrcpy input")
 }
@@ -241,7 +257,7 @@ func (s *androidScrcpySession) hasPointerViewer(owner string) bool {
 	return false
 }
 
-func (s *androidScrcpySession) touch(ctx context.Context, key scrcpyPointerKey, action byte, point scrcpyPoint, size scrcpySize, browser bool) error {
+func (s *androidScrcpySession) touch(ctx context.Context, key scrcpyPointerKey, action byte, point scrcpyPoint, size scrcpySize, browser bool, check func() bool) error {
 	return s.withControl(ctx, func() error {
 		p, active := s.pointers[key]
 		current := s.videoSize()
@@ -262,7 +278,7 @@ func (s *androidScrcpySession) touch(ctx context.Context, key scrcpyPointerKey, 
 		if action == scrcpyUp && size != current {
 			point = scaleScrcpyPoint(p.point, p.size, current)
 		}
-		if err := s.writeControl(ctx, scrcpyTouch(action, p.id, point, current)); err != nil {
+		if err := s.writeControl(ctx, scrcpyTouch(action, p.id, point, current), check); err != nil {
 			return err
 		}
 		if action == scrcpyUp {
@@ -288,7 +304,7 @@ func (s *androidScrcpySession) releasePointers(owner string) {
 				continue
 			}
 			point := scaleScrcpyPoint(p.point, p.size, size)
-			if err := s.writeControl(ctx, scrcpyTouch(scrcpyUp, p.id, point, size)); err != nil {
+			if err := s.writeControl(ctx, scrcpyTouch(scrcpyUp, p.id, point, size), nil); err != nil {
 				return err
 			}
 			delete(s.pointers, key)
@@ -297,7 +313,7 @@ func (s *androidScrcpySession) releasePointers(owner string) {
 	})
 }
 
-func (s *androidScrcpySession) swipe(ctx context.Context, e androidInput) error {
+func (s *androidScrcpySession) swipe(ctx context.Context, e androidInput, check func() bool) error {
 	duration := e.DurationMS
 	if duration == 0 {
 		duration = 250
@@ -308,7 +324,7 @@ func (s *androidScrcpySession) swipe(ctx context.Context, e androidInput) error 
 	key := scrcpyPointerKey{owner: owner}
 	start, size := s.legacyPoint(*e.X1, *e.Y1)
 	end, _ := s.legacyPoint(*e.X2, *e.Y2)
-	if err := s.touch(ctx, key, scrcpyDown, start, size, false); err != nil {
+	if err := s.touch(ctx, key, scrcpyDown, start, size, false, check); err != nil {
 		return err
 	}
 	defer s.releasePointers(owner)
@@ -324,14 +340,14 @@ func (s *androidScrcpySession) swipe(ctx context.Context, e androidInput) error 
 		case <-s.ctx.Done():
 			return s.ctx.Err()
 		case <-span.C:
-			return s.touch(ctx, key, scrcpyUp, end, size, false)
+			return s.touch(ctx, key, scrcpyUp, end, size, false, check)
 		case now := <-moves.C:
 			elapsed := min(now.Sub(began), total)
 			point := scrcpyPoint{
 				start.x + int(int64(end.x-start.x)*int64(elapsed)/int64(total)),
 				start.y + int(int64(end.y-start.y)*int64(elapsed)/int64(total)),
 			}
-			if err := s.touch(ctx, key, scrcpyMove, point, size, false); err != nil {
+			if err := s.touch(ctx, key, scrcpyMove, point, size, false, check); err != nil {
 				return err
 			}
 		}

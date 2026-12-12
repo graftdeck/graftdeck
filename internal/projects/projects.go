@@ -401,7 +401,7 @@ func (s *Store) finishApp(ctx context.Context, dir string, u Upload) (Upload, er
 	if err != nil {
 		return u, err
 	}
-	// Check and publish under one organization lock so simultaneous uploads of the same bytes converge.
+	// Check and publish under one organization lock so simultaneous uploads of the same bytes and format converge.
 	unlock, err := s.lock(ctx, "finish-"+u.Org)
 	if err != nil {
 		return u, err
@@ -411,12 +411,13 @@ func (s *Store) finishApp(ctx context.Context, dir string, u Upload) (Upload, er
 	if err != nil {
 		return u, err
 	}
+	format := extractionFormat(u.Name)
 	for _, entry := range entries {
 		if !entry.IsDir() || !idRe.MatchString(entry.Name()) || entry.Name() == u.ID {
 			continue
 		}
 		prior, err := s.Get(u.Org, entry.Name())
-		if err != nil || !prior.Done || prior.Size != u.Size || prior.Received != u.Size {
+		if err != nil || !prior.Done || prior.Size != u.Size || prior.Received != u.Size || extractionFormat(prior.Name) != format {
 			continue
 		}
 		digest := prior.digest
@@ -575,6 +576,18 @@ func (s *Store) publishSource(dir, tmp, src string) error {
 	return os.Chtimes(dir, fi.ModTime(), fi.ModTime())
 }
 
+func extractionFormat(name string) string {
+	lower := strings.ToLower(name)
+	switch {
+	case strings.HasSuffix(lower, ".tar.gz"), strings.HasSuffix(lower, ".tgz"):
+		return ".tar.gz"
+	case strings.HasSuffix(lower, ".ipa"):
+		return ".zip"
+	default:
+		return filepath.Ext(lower)
+	}
+}
+
 func extract(file, name, dst string, lim Limits) error {
 	if err := os.MkdirAll(dst, 0o700); err != nil {
 		return err
@@ -584,13 +597,12 @@ func extract(file, name, dst string, lim Limits) error {
 		return err
 	}
 	defer root.Close()
-	lower := strings.ToLower(name)
-	switch {
-	case strings.HasSuffix(lower, ".apk"):
+	switch extractionFormat(name) {
+	case ".apk":
 		return os.Link(file, filepath.Join(dst, name))
-	case strings.HasSuffix(lower, ".zip"), strings.HasSuffix(lower, ".ipa"):
+	case ".zip":
 		return unzip(file, root, lim)
-	case strings.HasSuffix(lower, ".tar.gz"), strings.HasSuffix(lower, ".tgz"):
+	case ".tar.gz":
 		f, err := os.Open(file)
 		if err != nil {
 			return err
@@ -602,7 +614,7 @@ func extract(file, name, dst string, lim Limits) error {
 		}
 		defer gz.Close()
 		return untar(gz, root, lim)
-	case strings.HasSuffix(lower, ".tar"):
+	case ".tar":
 		f, err := os.Open(file)
 		if err != nil {
 			return err

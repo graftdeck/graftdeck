@@ -188,6 +188,8 @@ func (m *Manager) PrepareSource(actor store.Actor, name string, t backend.Target
 			err = m.appCompatibility(b, path.Base(app.App), app.Platform)
 		} else if app.Platform == "android" && b.Name() != "android" {
 			err = fmt.Errorf("Android Gradle projects require the android engine; %s cannot build them", b.Name())
+		} else if app.Platform == "ios" && b.Name() == "android" {
+			err = errors.New("iOS projects require an iOS engine. Select x86sim or xnulinux")
 		}
 	}
 	if err == nil && project != "" && (app == nil || app.Kind != "app") {

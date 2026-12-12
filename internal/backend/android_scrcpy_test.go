@@ -5,11 +5,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/hex"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -40,7 +43,9 @@ func newFakeScrcpy(t *testing.T) (*fakeScrcpy, scrcpyStart) {
 		_ = fake.control.Close()
 	})
 	start := func(_, _ context.Context, _ Device) (scrcpySockets, error) {
-		fake.started.Add(1)
+		if fake.started.Add(1) != 1 {
+			return scrcpySockets{}, errors.New("fake scrcpy can only start once")
+		}
 		go func() {
 			hello, _ := hex.DecodeString(scrcpyTestHello)
 			_, _ = guestVideo.Write(joined(hello,
@@ -207,13 +212,49 @@ func TestAndroidScrcpyRelayControlAndGrantRevocation(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("server did not receive input")
 	}
-	if err := a.RevokeLinks(t.Context(), d, "control"); err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case <-fake.closed:
-	default:
-		t.Fatal("revocation did not close the scrcpy server")
+	for _, end := range []string{"expire", "revoke"} {
+		t.Run(end, func(t *testing.T) {
+			var watch LiveLink
+			var err error
+			if end == "expire" {
+				watch, err = a.LiveLink(t.Context(), d, end, 500*time.Millisecond, false)
+			} else {
+				watch, err = a.LiveLink(t.Context(), d, end, time.Hour, false)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			watchClient := androidLivePipeClient(t, handler)
+			path := strings.Replace(watch.Path, "?", "stream?", 1)
+			if _, err := fmt.Fprintf(watchClient, "GET %s HTTP/1.1\r\nHost: relay\r\n\r\n", path); err != nil {
+				t.Fatal(err)
+			}
+			watching, err := http.ReadResponse(bufio.NewReader(watchClient), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer watching.Body.Close()
+			if watching.StatusCode != http.StatusOK {
+				t.Fatalf("watch stream status = %d", watching.StatusCode)
+			}
+			if _, err := io.ReadFull(watching.Body, frame); err != nil {
+				t.Fatal(err)
+			}
+			if end == "revoke" {
+				if err := a.RevokeLinks(t.Context(), d, end); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := io.Copy(io.Discard, watching.Body); err != nil {
+				t.Fatalf("watch stream did not end: %v", err)
+			}
+			if _, err := fake.video.Write(scrcpyTestMedia(scrcpyKeyFlag, idr)); err != nil {
+				t.Fatalf("driver lost the shared server on watch %s: %v", end, err)
+			}
+			if _, err := io.ReadFull(r.Body, frame); err != nil {
+				t.Fatalf("driver lost video on watch %s: %v", end, err)
+			}
+		})
 	}
 }
 
@@ -269,5 +310,148 @@ func TestAndroidReleaseStopsTheLiveScreenServer(t *testing.T) {
 	case <-fake.closed:
 	case <-ctx.Done():
 		t.Fatal("Release left the scrcpy server running")
+	}
+}
+
+type scrcpyWriteDeadlineHook struct {
+	net.Conn
+	before func()
+}
+
+func (c scrcpyWriteDeadlineHook) SetWriteDeadline(deadline time.Time) error {
+	c.before()
+	return c.Conn.SetWriteDeadline(deadline)
+}
+
+func TestAndroidScrcpyChecksGrantAtControlWrite(t *testing.T) {
+	a, _ := androidFixture(t)
+	d := Device{ID: a.group("write-check")}
+	fake, start := newFakeScrcpy(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	var permitted atomic.Bool
+	permitted.Store(true)
+	wrapped := func(life, startup context.Context, d Device) (scrcpySockets, error) {
+		sockets, err := start(life, startup, d)
+		if err == nil {
+			sockets.control = scrcpyWriteDeadlineHook{Conn: sockets.control, before: func() { permitted.Store(false) }}
+		}
+		return sockets, err
+	}
+	go io.Copy(io.Discard, fake.control)
+	err := a.dispatchAndroidInput(ctx, d, androidInput{Type: "rotate"}, "", permitted.Load, wrapped)
+	if !errors.Is(err, errAndroidInputGrant) {
+		t.Fatalf("control write after authorization changed = %v", err)
+	}
+}
+
+func TestAndroidScrcpyBudgetRejectsBeforeReadingPayload(t *testing.T) {
+	a, _ := androidFixture(t)
+	// The small fixture budget accommodates the startup key frame and one delta.
+	if err := json.Unmarshal([]byte(`{"video_bytes_per_second":1,"video_burst_bytes":96}`), &a.cfg.Scrcpy); err != nil {
+		t.Fatal(err)
+	}
+	d := Device{ID: a.group("budget")}
+	fake, start := newFakeScrcpy(t)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	s, release, err := a.acquireScrcpy(ctx, d, start)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	if _, err := fake.video.Write(scrcpyTestMedia(0, slice)); err != nil {
+		t.Fatal(err)
+	}
+	header := scrcpyTestMedia(0, make([]byte, 64))[:12]
+	if _, err := fake.video.Write(header); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-s.done:
+		if s.endErr == nil || !strings.Contains(s.endErr.Error(), "video byte-rate budget") {
+			t.Fatalf("unexpected stream end: %v", s.endErr)
+		}
+	case <-ctx.Done():
+		t.Fatal("stream waited for a payload beyond its budget")
+	}
+	_, restart := newFakeScrcpy(t)
+	if _, release, err := a.acquireScrcpy(ctx, d, restart); !errors.Is(err, errScrcpyVideoBudget) {
+		if release != nil {
+			release()
+		}
+		t.Fatalf("reconnecting gave the device a fresh burst: %v", err)
+	}
+}
+
+type scrcpyWriteStart struct {
+	net.Conn
+	entered chan struct{}
+}
+
+func (c scrcpyWriteStart) Write(p []byte) (int, error) {
+	select {
+	case c.entered <- struct{}{}:
+	default:
+	}
+	return c.Conn.Write(p)
+}
+
+func TestAndroidScrcpyRevocationInterruptsBlockedControlWrite(t *testing.T) {
+	a, _ := androidFixture(t)
+	d := startFakeAndroid(t, a, "blocked-control", "")
+	revoked := androidLiveTestPath(t, a, d, "revoked", "input", true)
+	current := androidLiveTestPath(t, a, d, "current", "input", true)
+	fake, start := newFakeScrcpy(t)
+	entered := make(chan struct{}, 1)
+	handler := a.liveRelayWithScrcpy(nil, time.Second, func(life, startup context.Context, d Device) (scrcpySockets, error) {
+		sockets, err := start(life, startup, d)
+		if err == nil {
+			sockets.control = scrcpyWriteStart{Conn: sockets.control, entered: entered}
+		}
+		return sockets, err
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	results := make(chan int, 2)
+	begin := func(path *url.URL) {
+		go func() {
+			w := httptest.NewRecorder()
+			handler.ServeHTTP(w, androidLiveInputRequest(ctx, path, strings.NewReader(`{"type":"rotate"}`)))
+			results <- w.Code
+		}()
+	}
+	begin(revoked)
+	select {
+	case <-entered:
+	case <-ctx.Done():
+		t.Fatal("control did not reach the socket")
+	}
+	if err := a.RevokeLinks(ctx, d, "revoked"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case status := <-results:
+		if status != http.StatusNotFound {
+			t.Fatalf("revoked write response = %d", status)
+		}
+	case <-ctx.Done():
+		t.Fatal("revocation left the control write blocked")
+	}
+	if err := fake.control.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	begin(current)
+	var wire [1]byte
+	if _, err := io.ReadFull(fake.control, wire[:]); err != nil || wire[0] != scrcpyRotate {
+		t.Fatalf("current grant could not use the control socket: %x (%v)", wire, err)
+	}
+	select {
+	case status := <-results:
+		if status != http.StatusNoContent {
+			t.Fatalf("current write response = %d", status)
+		}
+	case <-ctx.Done():
+		t.Fatal("current write did not finish")
 	}
 }

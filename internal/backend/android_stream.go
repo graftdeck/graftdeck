@@ -70,9 +70,7 @@ func (a *Android) relayAndroidStream(ctx context.Context, w *androidLiveWriter, 
 		frames, unsubscribe, size = s.subscribe(ctx, owner)
 		defer func() {
 			unsubscribe()
-			if errors.Is(context.Cause(ctx), errAndroidStreamGrant) || !time.Now().Before(grant.Expires) {
-				s.cancel()
-			} else if owner != "" && grant.Control {
+			if owner != "" {
 				s.releasePointers(owner)
 			}
 		}()

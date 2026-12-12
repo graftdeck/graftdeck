@@ -3,7 +3,7 @@
 package backend
 
 import (
-	"errors"
+	"os/exec"
 
 	"graftdeck/internal/store"
 )
@@ -11,7 +11,9 @@ import (
 func lockX86SimPoolDevice(path string, _ bool) (func(), error) {
 	unlock, busy, err := store.TryLockFile(path)
 	if busy {
-		return nil, errors.New("another operation holds the x86sim pool device")
+		return nil, errX86SimPoolBusy
 	}
 	return unlock, err
 }
+
+func configurePoolLogCancel(*exec.Cmd) {}

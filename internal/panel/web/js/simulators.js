@@ -181,9 +181,9 @@ async function newSimulator(preset = {}) {
     const item = selected = {src, inputs, key, file, controller: new AbortController()};
     $$("[data-src]", f).forEach(el => { el.hidden = el.dataset.src !== src; });
     follow(simulatorPlatform(src, f.elements.app?.selectedOptions?.[0], file));
-    if (inputs.project || inputs.git?.startsWith("https://")) {
+    if (inputs.project) {
       item.pending = inspect(inputs, item.controller.signal).then(platform => {
-        // A response may arrive after another source was chosen or its address was edited.
+        // A response may arrive after another source or folder was chosen.
         if (!d.closed && item === selected && key === JSON.stringify([src, sourceInputs(src)])) follow(platform);
       });
     }

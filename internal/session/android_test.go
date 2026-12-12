@@ -71,3 +71,17 @@ func TestAndroidPartialCreateIsReleasedThroughSession(t *testing.T) {
 		t.Fatalf("failed session did not finish releasing: %+v %v", x, err)
 	}
 }
+
+func TestIOSProjectCompatibilityIsReportedBeforeAndroidBuild(t *testing.T) {
+	st, err := store.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := &Manager{Store: st, Backends: map[string]backend.Backend{"android": namedBackend{kind: "android"}}}
+	_, _, err = m.PrepareSource(store.Actor{}, "android", backend.Target{}, func(func() error) (string, *projects.Unpacked, error) {
+		return "", &projects.Unpacked{Kind: "project", Platform: "ios"}, nil
+	})
+	if err == nil || !strings.Contains(err.Error(), "iOS projects require an iOS engine") {
+		t.Fatalf("iOS source on Android: %v", err)
+	}
+}

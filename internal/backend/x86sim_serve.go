@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os/exec"
 	"path"
 	"regexp"
 	"strings"
@@ -382,6 +383,53 @@ func (x *X86Sim) Uninstall(ctx context.Context, d Device, bundleID string) error
 	return err
 }
 
+func (x *X86Sim) poolFollowContext(ctx context.Context, phone string) (context.Context, func(), error) {
+	check := func() error {
+		unlock, err := lockX86SimPoolDevice(x.poolReleaseLockPath(phone), false)
+		if err == nil {
+			unlock()
+		}
+		return err
+	}
+	if err := check(); err != nil {
+		return ctx, nil, err
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	go func() {
+		tick := time.NewTicker(x.pool.lockRetry)
+		defer tick.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-tick.C:
+				if check() != nil {
+					cancel()
+					return
+				}
+			}
+		}
+	}()
+	return ctx, cancel, nil
+}
+
+func (x *X86Sim) followPoolLog(ctx context.Context, line string, w io.Writer) (int, error) {
+	argv := append(append([]string{}, x.Shell...), line)
+	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	cmd.WaitDelay = x.pool.quick
+	if w != nil {
+		writer := &lockedWriter{w: w}
+		cmd.Stdout, cmd.Stderr = writer, writer
+	}
+	configurePoolLogCancel(cmd)
+	err := cmd.Run()
+	var exit *exec.ExitError
+	if errors.As(err, &exit) {
+		return exit.ExitCode(), nil
+	}
+	return 0, err
+}
+
 // AppLog runs `x86sim logs BUNDLEID` (the app's os_log and its last crash report, symbolicated). With follow it keeps
 // streaming; the shell side is bounded by LogFollow so an abandoned follower ends by itself even if the exec client
 // (nerdctl exec) is killed without the process inside noticing.
@@ -395,21 +443,39 @@ func (x *X86Sim) AppLog(ctx context.Context, d Device, bundleID string, lines in
 	}
 	defer done()
 	args := fmt.Sprintf("%s --phone %s logs %s --lines %d", shellQuote(x.shellBin()), shellQuote(d.ID), shellQuote(bundleID), lines)
+	run := func(ctx context.Context, line string, w io.Writer) (int, error) {
+		_, code, err := x.sh(ctx, line, nil, w)
+		return code, err
+	}
 	if follow {
 		limit := int(x.LogFollow.Seconds())
 		if limit <= 0 {
 			limit = 600
 		}
+		timeout := "timeout"
 		if deadline, pooled := ctx.Value(poolDeadlineKey{}).(time.Time); pooled {
 			limit = min(limit, int(time.Until(deadline).Seconds()))
 			if limit < 1 {
 				return errors.New("x86sim pool lease is too close to expiry to follow app logs")
 			}
+			phone, _ := x.pooledPhone(d.ID)
+			var finish func()
+			ctx, finish, err = x.poolFollowContext(ctx, phone)
+			if err != nil {
+				return err
+			}
+			defer finish()
+			run = x.followPoolLog
+			// Keep the timeout and the follower in the group canceled by the backend.
+			timeout = "timeout --foreground"
 		}
-		// coreutils timeout bounds the follower; a host without it (macOS in tests) follows until the exec ends
-		args = fmt.Sprintf("$(command -v timeout >/dev/null && echo timeout %d) %s --follow", limit, args)
+		// coreutils timeout bounds a remote follower after its exec client exits.
+		args = fmt.Sprintf("$(command -v timeout >/dev/null && echo %s %d) %s --follow", timeout, limit, args)
+		if timeout != "timeout" {
+			args = "exec " + args
+		}
 	}
-	_, code, err := x.sh(ctx, args+" 2>&1", nil, w)
+	code, err := run(ctx, args+" 2>&1", w)
 	if err == nil && code != 0 && code != 124 && ctx.Err() == nil { // 124: timeout ended the follow
 		err = fmt.Errorf("x86sim logs %s exited %d", bundleID, code)
 	}

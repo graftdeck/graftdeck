@@ -275,11 +275,17 @@ Python 3.12 that 26.04 no longer has (reported to x86sim).
 ### iOS ready devices
 
 Set `backend.x86sim.pool.size` to the number of booted iPhones to keep ready (default 0) and restart Graftdeck. Keep
-`backend.x86sim.pool.name` reserved for this installation (default `graftdeck`). A ready iPhone 17 Pro used about
-3.4 GB of memory on the WSL2 test host. Its ext4 filesystem made full copies of the template because it had no
-reflink support. The default reset, `erase`, re-clones the template between sessions because devices can pass
-between organizations. For a single-team installation, `apps` only uninstalls apps added during the lease and
-`restart` reboots, so either can leave Safari data, accounts, settings and other device state behind.
+`backend.x86sim.pool.name` reserved for this installation. Leave it empty to derive a name from `paths.home`.
+Graftdeck records the template after a successful pool startup and checks it before using or changing the pool.
+When upgrading from a version with the old ownership marker, close existing pooled sessions and drain the old pool
+before enabling the new one. If you keep the old name, delete the old pool with x86sim before Graftdeck recreates it.
+
+A ready iPhone 17 Pro used about 3.4 GB of memory on the WSL2 test host. Its ext4 filesystem made full copies of the
+template because it had no reflink support. The default reset, `erase`, re-clones the template between sessions.
+Graftdeck uses `erase` when it cannot confirm exactly one organization at both take and release, including from the
+local CLI. For a single-team installation, `apps` only uninstalls apps added during the lease and `restart` reboots.
+Either can leave Safari data, accounts, settings and other device state behind. A phone that had a weaker reset is
+erased before it can be handed to a different organization.
 
 ## 6b. Android (Cuttlefish)
 
@@ -316,7 +322,11 @@ The Android image fetch also installs and verifies the Apache-2.0 [scrcpy device
 The default file is `<paths.home>/android/scrcpy/scrcpy-server-v5.0.1`. In `backend.android.scrcpy`, `auto` uses a
 verified file when available, `off` selects screenrecord and adb, and `on` reports a failed server download as a fetch
 error. A server startup failure uses screenrecord and adb. Set `video_bit_rate` to `0` to inherit the live bit rate.
-Paste uses the device clipboard with scrcpy and types printable ASCII through adb in fallback mode.
+`backend.android.live_streams_per_device` defaults to 3, leaving a fourth concurrent video slot available to the
+other device with the default two-instance configuration. `scrcpy.video_bytes_per_second` and
+`scrcpy.video_burst_bytes` both default to 16 MiB in their respective units. The burst accommodates key frames.
+An over-budget video feed ends and the viewer reconnects. Paste uses the device clipboard with scrcpy and types
+printable ASCII through adb in fallback mode.
 
 Building an Android app from source needs an Android SDK on the engine host whose licences you accepted yourself
 (`sdkmanager --licenses`); set `backend.android.sdk_dir` to it. Graftdeck never accepts a licence.

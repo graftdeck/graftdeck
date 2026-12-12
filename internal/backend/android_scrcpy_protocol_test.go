@@ -49,15 +49,15 @@ func TestAndroidScrcpyReadPackets(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := bytes.NewReader(wire)
-	meta, err := readScrcpyPacket(r, 4)
+	meta, err := readScrcpyPacket(r, 4, nil)
 	if err != nil || meta.size != (scrcpySize{720, 1348}) || len(meta.data) != 0 {
 		t.Fatalf("metadata packet = %+v, %v", meta, err)
 	}
-	cfg, err := readScrcpyPacket(r, 4)
+	cfg, err := readScrcpyPacket(r, 4, nil)
 	if err != nil || !cfg.config || cfg.key || !bytes.Equal(cfg.data, []byte{1, 2, 3, 4}) {
 		t.Fatalf("config packet = %+v, %v", cfg, err)
 	}
-	key, err := readScrcpyPacket(r, 4)
+	key, err := readScrcpyPacket(r, 4, nil)
 	if err != nil || key.config || !key.key || !bytes.Equal(key.data, []byte{5, 6}) || r.Len() != 0 {
 		t.Fatalf("key packet = %+v, %v, %d bytes left", key, err, r.Len())
 	}
@@ -74,7 +74,7 @@ func TestAndroidScrcpyReadPackets(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			data, _ := hex.DecodeString(tc.hex)
-			_, err := readScrcpyPacket(bytes.NewReader(data), 128)
+			_, err := readScrcpyPacket(bytes.NewReader(data), 128, nil)
 			if err == nil || !errors.Is(err, tc.want) && tc.want != nil || tc.want == nil && errors.Is(err, io.EOF) {
 				t.Fatalf("%s error = %v", tc.name, err)
 			}

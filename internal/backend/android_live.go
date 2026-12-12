@@ -75,7 +75,7 @@ func (a *Android) LiveLink(ctx context.Context, d Device, label string, ttl time
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return LiveLink{}, err
 	}
-	count, _, err := a.pruneLinks(dir, "")
+	count, err := a.pruneLinks(dir, "")
 	if err != nil {
 		return LiveLink{}, err
 	}
@@ -104,26 +104,19 @@ func (a *Android) RevokeLinks(ctx context.Context, d Device, label string) error
 		return err
 	}
 	defer unlock()
-	_, revoked, err := a.pruneLinks(a.linksDir(d.ID), label)
-	// The session manager revokes its top-level label before releasing the
-	// Cuttlefish device. This also stops sessions opened by input alone.
-	session, scoped := strings.CutPrefix(label, "graftdeck-")
-	if revoked || (scoped && a.group(session) == d.ID) {
-		err = errors.Join(err, a.stopScrcpy(ctx, d))
-	}
+	_, err = a.pruneLinks(a.linksDir(d.ID), label)
 	return err
 }
 
-func (a *Android) pruneLinks(dir, label string) (int, bool, error) {
+func (a *Android) pruneLinks(dir, label string) (int, error) {
 	entries, err := os.ReadDir(dir)
 	if errors.Is(err, os.ErrNotExist) {
-		return 0, false, nil
+		return 0, nil
 	}
 	if err != nil {
-		return 0, false, err
+		return 0, err
 	}
 	count := 0
-	revoked := false
 	now := time.Now()
 	for _, e := range entries {
 		if !e.Type().IsRegular() || !androidLiveToken.MatchString(e.Name()) {
@@ -134,14 +127,47 @@ func (a *Android) pruneLinks(dir, label string) (int, bool, error) {
 		revoke := label != "" && (grant.Label == label || strings.HasPrefix(grant.Label, label+"-"))
 		if err != nil || !now.Before(grant.Expires) || revoke {
 			if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
-				return count, revoked, err
+				return count, err
 			}
-			revoked = revoked || revoke
+			cancelAndroidGrant(p)
 			continue
 		}
 		count++
 	}
-	return count, revoked, nil
+	return count, nil
+}
+
+// The panel and local tools can use different backend instances in one process.
+var androidGrantRequests = struct {
+	sync.Mutex
+	active map[string]map[context.Context]context.CancelCauseFunc
+}{active: make(map[string]map[context.Context]context.CancelCauseFunc)}
+
+func trackAndroidGrant(path string, ctx context.Context, cancel context.CancelCauseFunc) func() {
+	requests := &androidGrantRequests
+	requests.Lock()
+	if requests.active[path] == nil {
+		requests.active[path] = make(map[context.Context]context.CancelCauseFunc)
+	}
+	requests.active[path][ctx] = cancel
+	requests.Unlock()
+	return func() {
+		requests.Lock()
+		defer requests.Unlock()
+		delete(requests.active[path], ctx)
+		if len(requests.active[path]) == 0 {
+			delete(requests.active, path)
+		}
+	}
+}
+
+func cancelAndroidGrant(path string) {
+	requests := &androidGrantRequests
+	requests.Lock()
+	defer requests.Unlock()
+	for _, cancel := range requests.active[path] {
+		cancel(errAndroidLiveGrant)
+	}
 }
 
 func (a *Android) LiveRelay(ancestors []string) http.Handler {
@@ -319,6 +345,7 @@ func (a *Android) liveRelayWithScrcpy(ancestors []string, writeTimeout time.Dura
 	}))
 	streams := make(chan struct{}, 2*a.cfg.MaxInstances)
 	perGrant := androidLiveSlots{active: make(map[string]int), limit: androidStreamsPerGrant}
+	perDevice := androidLiveSlots{active: make(map[string]int), limit: a.cfg.LiveStreamsPerDevice}
 	mux.HandleFunc("GET "+androidRelayPath+"stream", a.withLiveGrantFor(false, 0, func(w http.ResponseWriter, r *http.Request, d Device, g androidLiveGrant) {
 		ctx, stop := context.WithCancel(r.Context())
 		defer stop()
@@ -329,6 +356,12 @@ func (a *Android) liveRelayWithScrcpy(ancestors []string, writeTimeout time.Dura
 			return
 		}
 		defer release()
+		releaseDevice, ok := perDevice.try(d.ID)
+		if !ok {
+			http.Error(writer, "screens are busy", http.StatusTooManyRequests)
+			return
+		}
+		defer releaseDevice()
 		select {
 		case streams <- struct{}{}:
 			defer func() { <-streams }()
@@ -372,18 +405,21 @@ func (a *Android) liveRelayWithScrcpy(ancestors []string, writeTimeout time.Dura
 			return
 		}
 		path := filepath.Join(a.linksDir(d.ID), r.URL.Query().Get("t"))
-		grant, ok := checkAndroidLiveGrant(w, r, path, true)
-		if !ok {
+		if _, ok := checkAndroidLiveGrant(w, r, path, true); !ok {
 			return
 		}
-		ctx, cancel := context.WithDeadline(r.Context(), grant.Expires)
-		defer cancel()
 		check := func() bool {
-			_, ok := checkAndroidLiveGrant(w, r, path, true)
-			return ok
+			g, err := readAndroidGrant(path)
+			return err == nil && g.Control && time.Now().Before(g.Expires)
 		}
+		ctx := r.Context()
 		if err := a.dispatchAndroidInput(ctx, d, event, androidPointerOwner(r), check, start); err != nil {
-			if !errors.Is(err, errAndroidInputGrant) {
+			switch {
+			case errors.Is(err, errAndroidInputGrant), errors.Is(context.Cause(ctx), errAndroidLiveGrant):
+				if _, ok := checkAndroidLiveGrant(w, r, path, true); ok {
+					http.NotFound(w, r)
+				}
+			default:
 				http.Error(w, err.Error(), http.StatusBadRequest)
 			}
 			return
@@ -414,7 +450,7 @@ func checkAndroidLiveGrant(w http.ResponseWriter, r *http.Request, path string, 
 	return g, true
 }
 
-var errAndroidStreamGrant = errors.New("Android live grant revoked")
+var errAndroidLiveGrant = errors.New("Android live grant revoked")
 
 func (a *Android) withLiveGrantFor(control bool, limit time.Duration, next func(http.ResponseWriter, *http.Request, Device, androidLiveGrant)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -438,8 +474,14 @@ func (a *Android) withLiveGrantFor(control bool, limit time.Duration, next func(
 		defer stop()
 		ctx, cancel := context.WithCancelCause(bounded)
 		defer cancel(nil)
+		untrack := trackAndroidGrant(path, ctx, cancel)
+		defer untrack()
+		// Revocation may have removed the grant between the initial read and registration.
+		if _, ok := checkAndroidLiveGrant(w, r, path, control); !ok {
+			return
+		}
 		if limit == 0 {
-			// a long answer (the live stream) ends soon after its link is revoked or runs out
+			// Also detect grant files removed by another process.
 			go func() {
 				tick := time.NewTicker(2 * time.Second)
 				defer tick.Stop()
@@ -450,7 +492,7 @@ func (a *Android) withLiveGrantFor(control bool, limit time.Duration, next func(
 					case <-tick.C:
 						g, err := readAndroidGrant(path)
 						if err != nil || !time.Now().Before(g.Expires) || (control && !g.Control) {
-							cancel(errAndroidStreamGrant)
+							cancel(errAndroidLiveGrant)
 							return
 						}
 					}

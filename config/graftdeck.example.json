@@ -101,6 +101,7 @@
       "live_screen_url": "",
       "max_frame_bytes": 16777216,
       "live_bit_rate": 4000000,
+      "live_streams_per_device": 3,
       "scrcpy": {
         "enabled": "auto",
         "version": "5.0.1",
@@ -111,6 +112,8 @@
         "max_size": 0,
         "start_timeout": "10s",
         "video_bit_rate": 0,
+        "video_bytes_per_second": 16777216,
+        "video_burst_bytes": 16777216,
         "device_server": "/data/local/tmp/graftdeck-scrcpy.jar",
         "server_max_bytes": 4194304,
         "download_timeout": "15s",
@@ -172,14 +175,17 @@
       "mcp_event_bytes": 67108864,
       "pool": {
         "size": 0,
-        "name": "graftdeck",
+        // Empty derives a name from paths.home.
+        "name": "",
         // An empty model uses session.default_device. An empty os uses x86sim's default.
         "model": "",
         "os": "",
+        // apps and restart only apply when Graftdeck can confirm a single organization.
         "reset": "erase",
         "lease": "15m",
         "refill_every": "2m",
         "command_timeout": "5s",
+        "lock_retry": "25ms",
         "up_timeout": "10m",
         "output_bytes": 1048576
       },

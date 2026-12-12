@@ -27,6 +27,9 @@ type x86simPool struct {
 	quick        time.Duration
 	up           time.Duration
 	leaseTTL     string
+	lockRetry    time.Duration
+
+	singleOrganization func() string
 }
 
 var (
@@ -36,6 +39,7 @@ var (
 	// ErrDeviceLeaseLost means the session no longer owns the phone. A running
 	// phone with the same name may already belong to a different session.
 	ErrDeviceLeaseLost = errors.New("the session no longer holds its x86sim pool lease")
+	errX86SimPoolBusy  = errors.New("another operation holds the x86sim pool device")
 )
 
 // ConfigurePool applies the validated installation settings before the backend is used.
@@ -44,8 +48,24 @@ func (x *X86Sim) ConfigurePool(cfg config.Config) {
 	x.pool = &x86simPool{
 		X86SimPool: p, legacySize: legacy, stateDir: cfg.Paths.Sessions, defaultModel: cfg.Session.DefaultDevice,
 		quick: config.Dur(p.CommandTimeout), up: config.Dur(p.UpTimeout),
-		leaseTTL: strconv.FormatInt(int64(config.Dur(p.Lease)/time.Second), 10),
+		leaseTTL:  strconv.FormatInt(int64(config.Dur(p.Lease)/time.Second), 10),
+		lockRetry: config.Dur(p.LockRetry),
 	}
+}
+
+// SetPoolSingleOrganization supplies the sole organization ID, or an empty
+// string when the identity store cannot confirm exactly one organization.
+func (x *X86Sim) SetPoolSingleOrganization(singleOrganization func() string) {
+	x.pool.singleOrganization = singleOrganization
+}
+
+func (x *X86Sim) poolReset() (mode, org string) {
+	if x.pool.Reset != "erase" && x.pool.singleOrganization != nil {
+		if org := x.pool.singleOrganization(); org != "" {
+			return x.pool.Reset, org
+		}
+	}
+	return "erase", ""
 }
 
 func (x *X86Sim) DefaultDevice() string {
@@ -231,8 +251,8 @@ func (x *X86Sim) PoolStatus(ctx context.Context) (PoolStatus, error) {
 		return PoolStatus{}, err
 	}
 	p := x.summarizePool(s)
-	if osVersion, err := os.ReadFile(x.poolOwnershipPath()); err == nil {
-		p.Runtime = string(osVersion)
+	if owner, ok := x.poolOwner(); ok && owner.matches(s) {
+		p.Runtime = owner.OS
 	}
 	if build := x.poolBuild(ctx, s); build != "" {
 		p.Runtime = build
@@ -276,12 +296,16 @@ func (x *X86Sim) tryPool(ctx context.Context, sessionID string, t Target) (Devic
 		x.log.Info("x86sim pool missed", "event", "pool.miss", "pool", x.pool.Name, "session_id", sessionID, "reason", reason, logx.Since(start))
 		return Device{}, false
 	}
-	if !x.ownsPool() {
+	owner, ok := x.poolOwner()
+	if !ok {
 		return miss("pool has not been created by this installation")
 	}
 	s, err := x.readPool(ctx)
 	if err != nil {
 		return miss(err.Error())
+	}
+	if !owner.matches(s) {
+		return miss("pool template does not match the ownership record")
 	}
 	if s.WatchModel != "" || s.Model != "" && s.Model != t.Device {
 		return miss("different pool model")
@@ -289,8 +313,7 @@ func (x *X86Sim) tryPool(ctx context.Context, sessionID string, t Target) (Devic
 	if t.Runtime != "" {
 		// pool up reuses an existing template, including after a config
 		// change. Only match a version if it is the one used at creation.
-		osVersion, err := os.ReadFile(x.poolOwnershipPath())
-		versionMatches := err == nil && t.Runtime == x.pool.OS && t.Runtime == string(osVersion)
+		versionMatches := t.Runtime == x.pool.OS && t.Runtime == owner.OS
 		buildMatches := !versionMatches && ValidRuntimeBuild(t.Runtime) && t.Runtime == x.poolBuild(ctx, s)
 		if !versionMatches && !buildMatches {
 			return miss("different or unverified pool runtime")
@@ -299,8 +322,9 @@ func (x *X86Sim) tryPool(ctx context.Context, sessionID string, t Target) (Devic
 	if !store.ValidID(sessionID) {
 		return miss("invalid session ID")
 	}
+	reset, org := x.poolReset()
 	out, code, err := x.poolCommand(ctx, x.pool.quick, "pool", "take", "--pool", x.pool.Name,
-		"--ttl", x.pool.leaseTTL, "--reset", x.pool.Reset, "--holder", "graftdeck "+sessionID)
+		"--ttl", x.pool.leaseTTL, "--reset", reset, "--holder", "graftdeck "+sessionID)
 	switch {
 	case err != nil:
 		return miss("take: " + err.Error())
@@ -320,41 +344,132 @@ func (x *X86Sim) tryPool(ctx context.Context, sessionID string, t Target) (Devic
 	}
 	defer unlock()
 	ctx = WithLeaseSession(ctx, sessionID)
-	if _, _, err := x.ownedPoolLease(ctx, phone); err != nil {
+	_, expires, err := x.ownedPoolLease(ctx, phone)
+	if err != nil {
 		return miss("take could not confirm the new lease")
 	}
+	ctx, cancel := context.WithDeadline(ctx, expires.Add(-x.pool.quick))
+	defer cancel()
 	if err := x.revokePoolLinks(ctx, phone); err != nil {
 		// Keep the lease quarantined until its TTL. A later take must also clear
 		// stale links before handing the device to a session.
 		return miss("could not clear existing live links")
+	}
+	weakOrg, marked, err := x.poolWeakOrganization(phone)
+	if err != nil {
+		return miss("could not verify the previous reset")
+	}
+	if marked && (reset == "erase" || weakOrg != org) {
+		// The take mode governs lease expiry. A previous weak reset can
+		// already have left this phone dirty, so erase it before reusing it.
+		if err := x.returnPoolLease(ctx, phone, "erase"); err != nil {
+			x.log.Warn("could not erase x86sim pool member", "event", "pool.reset", "device", phone, "err", err.Error())
+		}
+		return miss("previous single-organization lease requires an erase")
+	}
+	if reset != "erase" {
+		if err := x.markPoolWeak(phone, org); err != nil {
+			return miss("could not record single-organization reset")
+		}
 	}
 	x.log.Info("x86sim pool device taken", "event", "pool.take", "pool", x.pool.Name, "session_id", sessionID, "device", phone, logx.Since(start))
 	return d, true
 }
 
 func (x *X86Sim) lockPoolDevice(phone string, exclusive bool) (func(), error) {
-	return lockX86SimPoolDevice(filepath.Join(x.pool.stateDir, ".x86sim-member-"+phone+".lock"), exclusive)
+	return lockX86SimPoolDevice(x.poolLockPath(phone), exclusive)
+}
+
+func (x *X86Sim) poolLockPath(phone string) string {
+	return filepath.Join(x.pool.stateDir, ".x86sim-member-"+phone+".lock")
+}
+
+func (x *X86Sim) poolReleaseLockPath(phone string) string {
+	return filepath.Join(x.pool.stateDir, ".x86sim-member-"+phone+".releasing")
 }
 
 func (x *X86Sim) poolOwnershipPath() string {
 	return filepath.Join(x.pool.stateDir, ".x86sim-pool-"+x.pool.Name+".owner")
 }
 
-func (x *X86Sim) ownsPool() bool {
-	fi, err := os.Lstat(x.poolOwnershipPath())
-	return err == nil && fi.Mode().IsRegular()
+type x86simPoolOwner struct {
+	Template string `json:"template"`
+	OS       string `json:"os"`
+}
+
+func (o x86simPoolOwner) matches(s x86simPoolStatus) bool {
+	return o.Template != "" && o.Template == s.Template
+}
+
+func (x *X86Sim) poolOwner() (x86simPoolOwner, bool) {
+	var owner x86simPoolOwner
+	path := x.poolOwnershipPath()
+	fi, err := os.Lstat(path)
+	if err != nil || !fi.Mode().IsRegular() || fi.Size() > int64(x.pool.OutputBytes) {
+		return owner, false
+	}
+	b, err := os.ReadFile(path)
+	if err != nil || json.Unmarshal(b, &owner) != nil || owner.Template == "" {
+		return x86simPoolOwner{}, false
+	}
+	return owner, true
+}
+
+func (x *X86Sim) writePoolOwner(owner x86simPoolOwner) error {
+	f, err := os.CreateTemp(x.pool.stateDir, ".x86sim-pool-owner-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	if err := errors.Join(json.NewEncoder(f).Encode(owner), f.Close()); err != nil {
+		return err
+	}
+	return os.Rename(f.Name(), x.poolOwnershipPath())
+}
+
+func (x *X86Sim) poolWeakPath(phone string) string {
+	return filepath.Join(x.pool.stateDir, ".x86sim-member-"+phone+".weak-reset")
+}
+
+func (x *X86Sim) poolWeakOrganization(phone string) (string, bool, error) {
+	b, err := os.ReadFile(x.poolWeakPath(phone))
+	if errors.Is(err, os.ErrNotExist) {
+		return "", false, nil
+	}
+	return string(b), err == nil, err
+}
+
+func (x *X86Sim) markPoolWeak(phone, org string) error {
+	f, err := os.OpenFile(x.poolWeakPath(phone), os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
+		return err
+	}
+	// A weak lease can outlive Graftdeck, so persist its organization before use.
+	_, err = f.WriteString(org)
+	if err := errors.Join(err, f.Sync(), f.Close()); err != nil {
+		return err
+	}
+	dir, err := os.Open(x.pool.stateDir)
+	if err != nil {
+		return err
+	}
+	return errors.Join(dir.Sync(), dir.Close())
 }
 
 // Use the start of the status call as the reference for the remaining TTL.
 // Taking the time after the call would overstate how long the lease is valid.
 func (x *X86Sim) ownedPoolLease(ctx context.Context, phone string) (x86simPoolMember, time.Time, error) {
-	if !x.ownsPool() {
+	owner, ok := x.poolOwner()
+	if !ok {
 		return x86simPoolMember{}, time.Time{}, ErrDeviceLeaseLost
 	}
 	start := time.Now()
 	s, err := x.readPool(ctx)
 	if err != nil {
 		return x86simPoolMember{}, time.Time{}, err
+	}
+	if !owner.matches(s) {
+		return x86simPoolMember{}, time.Time{}, ErrDeviceLeaseLost
 	}
 	for _, m := range s.Members {
 		if m.Phone != phone || m.State != "leased" {
@@ -388,7 +503,7 @@ func (x *X86Sim) poolDeviceContext(ctx context.Context, id string) (context.Cont
 	if err != nil {
 		return ctx, func() {}, err
 	}
-	_, expires, err := x.ownedPoolLease(ctx, phone)
+	member, expires, err := x.ownedPoolLease(ctx, phone)
 	deadline := expires.Add(-x.pool.quick)
 	if err == nil && !time.Now().Before(deadline) {
 		err = errors.New("x86sim pool lease is too close to expiry")
@@ -397,6 +512,7 @@ func (x *X86Sim) poolDeviceContext(ctx context.Context, id string) (context.Cont
 		unlock()
 		return ctx, func() {}, err
 	}
+	ctx = WithLeaseSession(ctx, strings.TrimPrefix(member.Holder, "graftdeck "))
 	ctx, cancel := context.WithDeadline(ctx, deadline)
 	return context.WithValue(ctx, poolDeadlineKey{}, deadline), func() { cancel(); unlock() }, nil
 }
@@ -440,11 +556,6 @@ func (x *X86Sim) revokePoolLinks(ctx context.Context, phone string) error {
 }
 
 func (x *X86Sim) releasePoolDevice(ctx context.Context, phone string) error {
-	unlock, err := x.lockPoolDevice(phone, true)
-	if err != nil {
-		return err
-	}
-	defer unlock()
 	member, expires, err := x.ownedPoolLease(ctx, phone)
 	if errors.Is(err, ErrDeviceLeaseLost) {
 		return nil // An earlier attempt, or the lease's TTL, already returned it.
@@ -452,20 +563,78 @@ func (x *X86Sim) releasePoolDevice(ctx context.Context, phone string) error {
 	if err != nil {
 		return err
 	}
+	if _, bounded := ctx.Deadline(); !bounded {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, x.pool.quick)
+		defer cancel()
+	}
+	ctx = WithLeaseSession(ctx, strings.TrimPrefix(member.Holder, "graftdeck "))
 	ctx, cancel := context.WithDeadline(ctx, expires.Add(-x.pool.quick))
 	defer cancel()
+	// Signal followers in serve even when the CLI is doing the release.
+	releaseGate, err := x.waitPoolLock(ctx, x.poolReleaseLockPath(phone))
+	if err != nil {
+		return err
+	}
+	unlock, err := x.waitPoolLock(ctx, x.poolLockPath(phone))
+	if err != nil {
+		releaseGate()
+		return err
+	}
+	defer func() {
+		releaseGate()
+		unlock()
+	}()
+	member, _, err = x.ownedPoolLease(ctx, phone)
+	if errors.Is(err, ErrDeviceLeaseLost) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
 	if err := x.revokePoolLinks(ctx, phone); err != nil {
 		return fmt.Errorf("revoking x86sim pool links: %w", err)
 	}
-	reset := x.pool.Reset
-	if member.Reset == "erase" {
-		reset = "erase" // A config change cannot weaken an outstanding erase lease.
+	reset, org := x.poolReset()
+	if reset != "erase" {
+		weakOrg, _, err := x.poolWeakOrganization(phone)
+		if err != nil || member.Reset != reset || weakOrg != org {
+			reset = "erase"
+		}
 	}
+	return x.returnPoolLease(ctx, phone, reset)
+}
+
+func (x *X86Sim) waitPoolLock(ctx context.Context, path string) (func(), error) {
+	tick := time.NewTicker(x.pool.lockRetry)
+	defer tick.Stop()
+	for ctx.Err() == nil {
+		unlock, err := lockX86SimPoolDevice(path, true)
+		if !errors.Is(err, errX86SimPoolBusy) {
+			return unlock, err
+		}
+		select {
+		case <-ctx.Done():
+		case <-tick.C:
+		}
+	}
+	return nil, ctx.Err()
+}
+
+func (x *X86Sim) returnPoolLease(ctx context.Context, phone, reset string) error {
 	out, code, err := x.poolCommand(ctx, x.pool.quick, "pool", "release", phone, "--pool", x.pool.Name, "--reset", reset)
-	if err == nil && code != 0 && !(code == 1 && strings.HasPrefix(strings.TrimSpace(out), "x86sim pool: "+phone+" is not taken")) {
-		err = fmt.Errorf("x86sim pool release exited %d", code)
+	if err != nil {
+		return err
 	}
-	return err
+	if code == 0 && reset == "erase" {
+		if err := os.Remove(x.poolWeakPath(phone)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	if code != 0 && !(code == 1 && strings.HasPrefix(strings.TrimSpace(out), "x86sim pool: "+phone+" is not taken")) {
+		return fmt.Errorf("x86sim pool release exited %d", code)
+	}
+	return nil
 }
 
 func (x *X86Sim) StartPool(ctx context.Context) {
@@ -513,15 +682,16 @@ func (x *X86Sim) refillPool(ctx context.Context) (state, output string, done boo
 	}
 	defer unlock()
 
-	owned := x.ownsPool()
-	if x.pool.Size == 0 && !owned {
+	owner, recorded := x.poolOwner()
+	if x.pool.Size == 0 && !recorded {
 		return "disabled", "", true
 	}
 	s, err := x.readPool(ctx)
 	if err != nil {
 		return "status failed", err.Error(), false
 	}
-	if !owned && (s.Template != "" || len(s.Members) != 0 || s.Model != "") {
+	owned := recorded && owner.matches(s)
+	if !owned && (s.Template != "" || len(s.Members) != 0 || s.Model != "" || s.WatchModel != "") {
 		return "configured pool name is in use", "", false
 	}
 	p := x.summarizePool(s)
@@ -550,27 +720,14 @@ func (x *X86Sim) refillPool(ctx context.Context) (state, output string, done boo
 		case len(s.Limits.Waiting) != 0:
 			return "waiting for other device starts", "", false
 		}
-		if owned {
-			osVersion, err := os.ReadFile(x.poolOwnershipPath())
-			if err != nil {
-				return "reading pool ownership failed", err.Error(), false
-			}
-			if string(osVersion) != x.pool.OS {
-				return "existing pool runtime differs from configuration", "", false
-			}
+		if owned && owner.OS != x.pool.OS {
+			return "existing pool runtime differs from configuration", "", false
 		}
 	}
-	if !owned {
-		// Keep provenance with the session state so an existing pool owned by
-		// the operator is never adopted simply because its name matches.
-		f, err := os.OpenFile(x.poolOwnershipPath(), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
-		if err != nil {
-			return "claiming pool name failed", err.Error(), false
-		}
-		_, err = f.WriteString(x.pool.OS)
-		if err = errors.Join(err, f.Close()); err != nil {
-			_ = os.Remove(x.poolOwnershipPath())
-			return "claiming pool name failed", err.Error(), false
+	if recorded && !owned {
+		// A missing template invalidates its old ownership record before a new up.
+		if err := os.Remove(x.poolOwnershipPath()); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return "forgetting removed pool failed", err.Error(), false
 		}
 	}
 	out, code, err := x.poolCommand(ctx, limit, args...)
@@ -582,6 +739,18 @@ func (x *X86Sim) refillPool(ctx context.Context) (state, output string, done boo
 	}
 	if p.Size == 0 {
 		return x.disownPool()
+	}
+	if !owned {
+		s, err := x.readPool(ctx)
+		if err != nil {
+			return "checking started pool failed", err.Error(), false
+		}
+		if s.Template == "" {
+			return "checking started pool failed", "x86sim did not report a template", false
+		}
+		if err := x.writePoolOwner(x86simPoolOwner{Template: s.Template, OS: x.pool.OS}); err != nil {
+			return "recording pool ownership failed", err.Error(), false
+		}
 	}
 	return "refill completed", "", false
 }

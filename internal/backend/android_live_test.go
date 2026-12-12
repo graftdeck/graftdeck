@@ -231,11 +231,14 @@ func TestAndroidLiveInputBodyReadDeadline(t *testing.T) {
 	}
 }
 
-func TestAndroidLiveStreamAdmissionIsPerGrant(t *testing.T) {
+func TestAndroidLiveStreamAdmissionIsPerGrantAndDevice(t *testing.T) {
 	a, root := androidFixture(t)
 	d := startFakeAndroid(t, a, "stream-busy", "")
 	path := androidLiveTestPath(t, a, d, "held", "stream", false)
 	other := androidLiveTestPath(t, a, d, "free", "stream", false)
+	extra := androidLiveTestPath(t, a, d, "extra", "stream", false)
+	second := startFakeAndroid(t, a, "other-stream-device", "")
+	separate := androidLiveTestPath(t, a, second, "other-device", "stream", false)
 	writeAndroidFile(t, filepath.Join(root, "stream.h264"), idr, 0o600)
 	writeAndroidFile(t, filepath.Join(root, "stream-hold"), nil, 0o600)
 	relay := a.LiveRelay(nil)
@@ -273,6 +276,8 @@ func TestAndroidLiveStreamAdmissionIsPerGrant(t *testing.T) {
 	}
 	open(path, http.StatusTooManyRequests)
 	open(other, http.StatusOK)
+	open(extra, http.StatusTooManyRequests)
+	open(separate, http.StatusOK)
 }
 
 func TestAndroidLiveUnreadStreamReleasesSlot(t *testing.T) {
@@ -307,5 +312,84 @@ func TestAndroidLiveUnreadStreamReleasesSlot(t *testing.T) {
 		}
 		client.Close()
 		resp.Body.Close()
+	}
+}
+
+func TestAndroidLiveRevocationCancelsOnlyMatchingInput(t *testing.T) {
+	a, _ := androidFixture(t)
+	d := startFakeAndroid(t, a, "input-revoke", "")
+	revoked := androidLiveTestPath(t, a, d, "revoked", "input", true)
+	active := androidLiveTestPath(t, a, d, "active", "input", true)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	contexts := make(chan context.Context, 2)
+	done := make(chan struct{}, 2)
+	handler := a.withLiveGrantFor(true, androidLiveAnswer, func(_ http.ResponseWriter, r *http.Request, _ Device, _ androidLiveGrant) {
+		contexts <- r.Context()
+		<-r.Context().Done()
+	})
+	begin := func(path *url.URL) context.Context {
+		t.Helper()
+		go func() {
+			handler(httptest.NewRecorder(), androidLiveInputRequest(ctx, path, strings.NewReader(androidLiveTestTap)))
+			done <- struct{}{}
+		}()
+		select {
+		case c := <-contexts:
+			return c
+		case <-ctx.Done():
+			t.Fatal("input did not start")
+			return nil
+		}
+	}
+	old, current := begin(revoked), begin(active)
+	if err := a.RevokeLinks(ctx, d, "revoked"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-old.Done():
+		if current.Err() != nil {
+			t.Fatal("revocation canceled the other grant")
+		}
+	case <-ctx.Done():
+		t.Fatal("revocation did not cancel in-flight input")
+	}
+	cancel()
+	for range 2 {
+		select {
+		case <-done:
+		case <-time.After(time.Second):
+			t.Fatal("input did not return")
+		}
+	}
+}
+
+func TestAndroidADBRotationRechecksGrantBeforeWrite(t *testing.T) {
+	a, root := androidFixture(t)
+	d := startFakeAndroid(t, a, "rotation-recheck", "")
+	read := filepath.Join(root, "rotation-read")
+	written := filepath.Join(root, "rotation-written")
+	wrapper := filepath.Join(root, "adb-wrapper")
+	writeAndroidFile(t, wrapper, []byte(`#!/bin/sh
+case "$*" in
+  *"wm' 'user-rotation' 'lock' "*) touch "$1/rotation-written"; exit 0 ;;
+  *"wm' 'user-rotation'"*) touch "$1/rotation-read"; echo 'lock 0'; exit 0 ;;
+esac
+root=$1
+script=$2
+shift 2
+exec /bin/sh "$script" "$root" "$@"
+`), 0o700)
+	a.cfg.ADB = append([]string{"bash", wrapper, a.cfg.ADB[2], a.cfg.ADB[1]}, a.cfg.ADB[3:]...)
+	check := func() bool {
+		_, err := os.Stat(read)
+		return errors.Is(err, os.ErrNotExist)
+	}
+	err := a.dispatchAndroidInput(t.Context(), d, androidInput{Type: "rotate", Transport: "screenrecord"}, "", check, nil)
+	if !errors.Is(err, errAndroidInputGrant) {
+		t.Fatalf("rotation after authorization changed = %v", err)
+	}
+	if _, err := os.Stat(written); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("fake adb received a revoked write: %v", err)
 	}
 }
