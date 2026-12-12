@@ -295,7 +295,8 @@ printf '%s\n' "$*" >> "$CALLS"
 case "$1 $2" in
 "dev build")
   [ ! -f "$5/build-fails" ] || { echo 'native build failed' >&2; exit 2; }
-  printf 'product: %s/App.app' "${5%/*}";;
+  # as x86sim's dev build does: the app's path alone, as the last line on stdout
+  printf '%s/App.app\n' "${5%/*}";;
 "dev metro")
   if [ "$4" = --stop ]; then
     [ "$(cat "$ACTIVE")" = "$3" ] || exit 3

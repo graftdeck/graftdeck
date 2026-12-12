@@ -866,12 +866,24 @@ def dev_build(note=""):
     args = [binary, "dev", "build", "--platform", platform, project]
     if not needs_metro():
         os.execvp(binary, args)
-    rc = subprocess.run(args).returncode
+    # dev build prints the app's path as its last line on stdout; Metro's lines come after it, so it is said again
+    # below as "product:", which Graftdeck reads wherever it is (13 Dec 2026: "printed no product path")
+    build = subprocess.Popen(args, stdout=subprocess.PIPE)
+    app = ""
+    for raw in build.stdout:
+        line = raw.decode(errors="replace")
+        sys.stdout.write(line)
+        if line.strip().endswith(".app"):
+            app = line.strip()
+    sys.stdout.flush()
+    rc = build.wait()
     if rc != 0:
         sys.exit(rc if rc > 0 else 128 - rc)
     # Graftdeck installs the Debug app itself, so dev run never starts its packager.
     print()
     start_metro()
+    if app:
+        print("product: " + app)
     sys.exit(0)
 
 # x86sim's other project kinds (xtool, Flutter, Godot, Unity, JavaScript, Rust, Bazel, Tuist, XcodeGen, Carthage,
