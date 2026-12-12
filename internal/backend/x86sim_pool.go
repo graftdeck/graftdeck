@@ -385,7 +385,7 @@ func (x *X86Sim) tryPool(ctx context.Context, sessionID string, t Target) (Devic
 	case code == 1 && strings.HasPrefix(strings.TrimSpace(out), "x86sim pool: no free device in pool "+x.pool.Name+" ("):
 		return miss("no free device")
 	case code != 0:
-		return miss(fmt.Sprintf("take exited %d", code))
+		return miss(fmt.Sprintf("take exited %d: %s", code, truncate(strings.TrimSpace(out), 300)))
 	}
 	phone := strings.TrimSpace(out)
 	if member, ok := x.pooledPhone(phone); !ok || member != phone {
@@ -939,4 +939,14 @@ func takeWait(s x86simPoolStatus, wait time.Duration) time.Duration {
 		return 0
 	}
 	return wait
+}
+
+// PoolResetMode is the reset the next take asks for: the configured mode within a confirmed single organization,
+// erase otherwise.
+func (x *X86Sim) PoolResetMode() string {
+	if x.pool == nil {
+		return "erase"
+	}
+	mode, _ := x.poolReset()
+	return mode
 }

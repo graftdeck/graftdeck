@@ -24,6 +24,7 @@ import (
 	"graftdeck/internal/panel"
 	"graftdeck/internal/projects"
 	"graftdeck/internal/relay"
+	"graftdeck/internal/session"
 	"graftdeck/internal/store"
 )
 
@@ -41,13 +42,7 @@ func cmdServe(cfg config.Config, _ []string) error {
 	if err != nil {
 		return err
 	}
-	single := singleOrganization(ids)
-	if x, ok := m.Backends["x86sim"].(*backend.X86Sim); ok {
-		x.SetPoolSingleOrganization(single)
-	}
-	if a, ok := m.Backends["android"].(*backend.Android); ok {
-		a.SetSingleOrganization(single)
-	}
+	wireOrganizations(m, ids)
 	l := logx.For("serve")
 	cfgFile := config.Path(configFlag)
 	host := &hoststat.Reader{Dir: cfg.Paths.Home, TTL: 3 * time.Second}
@@ -214,6 +209,18 @@ func singleOrganization(ids *identity.Store) func() string {
 			return orgs[0].ID
 		}
 		return ""
+	}
+}
+
+// wireOrganizations tells the engines whether the installation has a single organization (fast pool resets, Android
+// source builds); without it they act as if there were several.
+func wireOrganizations(m *session.Manager, ids *identity.Store) {
+	single := singleOrganization(ids)
+	if x, ok := m.Backends["x86sim"].(*backend.X86Sim); ok {
+		x.SetPoolSingleOrganization(single)
+	}
+	if a, ok := m.Backends["android"].(*backend.Android); ok {
+		a.SetSingleOrganization(single)
 	}
 }
 
