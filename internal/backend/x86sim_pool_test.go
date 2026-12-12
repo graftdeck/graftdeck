@@ -68,7 +68,7 @@ case "$1 $2" in
     mode=high
     if test -f fidelity; then mode=$(cat fidelity); fi
     printf '%s (screen 1206x2622 at 3x)\n' "$mode" ;;
-  "pool status") cat status ;;
+  "pool status") if test -f killed_status; then kill -TERM $$; fi; cat status ;;
   "pool take")
     if test -f take_error; then cat take_error >&2; exit 1; fi
     cat take_name
@@ -974,5 +974,16 @@ func TestX86SimPoolReadsAMissingMemberListedByItsID(t *testing.T) {
 	}
 	if d, err := f.Create(WithLeaseSession(ctx, "s-miss"), "s-miss", Target{Device: "iPhone 17 Pro", Runtime: "27.2"}); err != nil || d.ID == "gdprobe-1" {
 		t.Fatalf("a missing member was handed out: %+v, %v", d, err)
+	}
+}
+
+// A pool status killed by a signal (seen 12 Dec when a service restart stopped the unit during a lease renewal) says
+// so instead of a puzzling "exited -1".
+func TestX86SimPoolStatusKilledBySignal(t *testing.T) {
+	f := fakeX86SimPool(t)
+	f.write(t, "killed_status", "")
+	_, err := f.readPool(t.Context())
+	if err == nil || !strings.Contains(err.Error(), "stopped by a signal") || strings.Contains(err.Error(), "-1") {
+		t.Fatalf("killed pool status: %v", err)
 	}
 }

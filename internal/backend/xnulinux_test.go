@@ -1,7 +1,10 @@
 package backend
 
 import (
+	"os"
+	"path/filepath"
 	"regexp"
+	"strings"
 	"testing"
 )
 
@@ -30,5 +33,36 @@ func TestFilterLinesKeepsEverythingWithoutPatterns(t *testing.T) {
 	in = "simctl: XnuCpuMetal: failed to load\n"
 	if got := filterLines(in, ignore); got != in {
 		t.Fatalf("filterLines dropped a line that does not start with the pattern: %q", got)
+	}
+}
+
+// The hosted Xcode builds a scheme as Xcode's Run does, with the scheme's own build configuration: no forced Debug,
+// which apps such as one with Development and Production configurations do not have.
+func TestXNULinuxBuildsWithTheSchemesConfiguration(t *testing.T) {
+	bin, ws, project := t.TempDir(), t.TempDir(), t.TempDir()
+	// the session's folder in the hosted macOS exists once its project is synced
+	for _, dir := range []string{filepath.Join(project, "App.xcodeproj"), filepath.Join(ws, "s1")} {
+		if err := os.Mkdir(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write := func(name, body string) {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/bash\n"+body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// ssh runs the remote command here; the hosted macOS's PlistBuddy is faked on PATH
+	write("ssh", `remote="${@: -1}"; exec bash -c "${remote//\/usr\/libexec\/PlistBuddy/PlistBuddy}"`)
+	write("xcodebuild", `for a in "$@"; do [ "$a" = -configuration ] && { echo "a configuration was forced"; exit 4; }; done
+while [ $# -gt 0 ]; do [ "$1" = -derivedDataPath ] && dd=$2; shift; done
+mkdir -p "$dd/Build/Products/Development-iphonesimulator/App.app"`)
+	write("PlistBuddy", `echo dev.app`)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	x := NewXNULinux("hosted", "root", "", "", ws)
+	x.SSHBin = filepath.Join(bin, "ssh")
+	var log strings.Builder
+	res, err := x.Build(t.Context(), "s1", Device{}, project, "App", &log)
+	if err != nil || !strings.HasSuffix(res.App, "/Development-iphonesimulator/App.app") || res.BundleID != "dev.app" {
+		t.Fatalf("build: %+v, %v\n%s", res, err, log.String())
 	}
 }

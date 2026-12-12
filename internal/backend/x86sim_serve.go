@@ -658,6 +658,7 @@ func (x *X86Sim) Toolchain(ctx context.Context) (ToolchainInfo, error) {
 			ti.Checks = append(ti.Checks, Check{Status: "ok", Name: "Screen recording", Detail: "ffmpeg " + strings.TrimSpace(o)})
 		}
 	}
+	ti.Checks = append(ti.Checks, x.buildToolChecks(ctx)...)
 	if len(ti.Runtimes) == 0 {
 		// x86sim serve is down: read the installed runtimes' folders (ios-27.2-24B8117-arm64)
 		if o, _, err := x.sh(ctx, `ls -1 "$HOME/.local/share/x86sim/runtimes" 2>/dev/null`, nil, nil); err == nil {
@@ -674,6 +675,57 @@ func (x *X86Sim) Toolchain(ctx context.Context) (ToolchainInfo, error) {
 		ti.Host.MemoryMB, ti.Host.FreeMB, ti.Host.OS = tot/1024, avail/1024, l[3]
 	}
 	return ti, nil
+}
+
+// The tools real apps' builds and tests need beyond x86sim's own checks (seen 12 Dec with an app using RevenueCat:
+// its asset catalog has SVG and HEIC images; and every XCTest run needs XCTest's platform files).
+const x86BuildTools = `
+if command -v rsvg-convert >/dev/null; then echo "svg ok"; else echo "svg missing"; fi
+# x86sim's actool decodes HEIC with heif-convert. libheif 1.17 and newer (Ubuntu 24.04) decode HEVC only with the
+# libde265 plugin; older ones without a plugins folder have the decoder built in.
+lib=${GRAFTDECK_CHECK_LIBDIR:-/usr/lib}
+found() { for f in "$@"; do [ -e "$f" ] && return 0; done; return 1; }
+if ! command -v heif-convert >/dev/null; then echo "heic missing"
+elif found "$lib"/*/libheif/plugins/libheif-libde265.so "$lib"/libheif/plugins/libheif-libde265.so; then echo "heic ok"
+elif found "$lib"/*/libheif/plugins "$lib"/libheif/plugins; then echo "heic missing"
+else echo "heic ok"; fi
+x=iPhoneSimulator.platform/Developer/Library/Frameworks/XCTest.framework
+for d in "${X86SIM_XCTEST_PLATFORMS:-}" "$HOME/.local/share/x86sim/sdks" "$HOME/.swiftpm/swift-sdks/darwin.artifactbundle/Developer/Platforms" "$HOME/.config/swiftpm/swift-sdks/darwin.artifactbundle/Developer/Platforms"; do
+  [ -n "$d" ] && [ -d "$d/$x" ] && { echo "xctest ok"; exit 0; }
+done
+echo "xctest missing"
+`
+
+func (x *X86Sim) buildToolChecks(ctx context.Context) []Check {
+	out, _, err := x.sh(ctx, x86BuildTools, nil, nil)
+	if err != nil {
+		return nil
+	}
+	return parseBuildTools(out)
+}
+
+func parseBuildTools(out string) []Check {
+	var checks []Check
+	for _, line := range strings.Split(out, "\n") {
+		switch strings.TrimSpace(line) {
+		case "svg ok":
+			checks = append(checks, Check{Status: "ok", Name: "SVG assets", Detail: "rsvg-convert"})
+		case "svg missing":
+			checks = append(checks, Check{Status: "missing", Name: "SVG assets", Detail: "rsvg-convert is not installed: asset catalogs with SVG images fail to build (RevenueCat's paywalls have them)",
+				Fix: "sudo apt install librsvg2-bin"})
+		case "heic ok":
+			checks = append(checks, Check{Status: "ok", Name: "HEIC assets", Detail: "libheif's HEVC decoder"})
+		case "heic missing":
+			checks = append(checks, Check{Status: "missing", Name: "HEIC assets", Detail: "libheif has no HEVC decoder: asset catalogs with HEIC images fail to build (\"Unsupported codec\")",
+				Fix: "sudo apt install libheif-examples libheif-plugin-libde265"})
+		case "xctest ok":
+			checks = append(checks, Check{Status: "ok", Name: "XCTest", Detail: "XCTest's platform files"})
+		case "xctest missing":
+			checks = append(checks, Check{Status: "missing", Name: "XCTest", Detail: "XCTest's platform files are not set up: tests cannot run",
+				Fix: "Set up the iOS SDK from Xcode (Platforms › iOS), or run: x86sim test fetch-platform ios"})
+		}
+	}
+	return checks
 }
 
 var (

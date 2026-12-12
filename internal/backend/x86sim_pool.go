@@ -204,6 +204,10 @@ func (x *X86Sim) readPool(ctx context.Context) (x86simPoolStatus, error) {
 		return s, fmt.Errorf("x86sim pool status: %w", err)
 	}
 	if code != 0 {
+		if code < 0 {
+			// seen 12 Dec: a service restart stopped the whole unit while a lease renewal read the pool
+			return s, errors.New("x86sim pool status was stopped by a signal (Graftdeck's service stopping?)")
+		}
 		return s, fmt.Errorf("x86sim pool status exited %d", code)
 	}
 	if err := json.Unmarshal([]byte(out), &s); err != nil || s.Schema != 1 || s.Pool != x.pool.Name || s.Members == nil {

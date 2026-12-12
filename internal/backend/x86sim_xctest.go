@@ -114,8 +114,8 @@ func (x *X86Sim) Test(ctx context.Context, d Device, req TestRequest, log io.Wri
 // The stand-in writes the test engine's own reports next to -resultBundlePath.
 // Force a single destination and disable simulator cloning even if a plan asks
 // for parallel testing, since a session owns just one simulator.
-const runX86Test = `
-import os, shutil, signal, subprocess, sys, time
+const runX86Test = projectDerivedData + `
+import json, shutil, signal, subprocess, time
 out, project, deadline, binary, phone, scheme, target, app, bundle = sys.argv[1:]
 deadline = int(deadline) / 1000
 binary = shutil.which(binary)
@@ -144,12 +144,66 @@ if app or (os.path.isfile("Package.swift") and not any(n.endswith((".xcodeproj",
     if target:
         args += ["--only-testing", target]
 else:
+    # As session_run builds it: the same DerivedData folder (a test after a run reuses its build) and Swift Build's
+    # toolchain from x86sim dev env (without it the test build stops at "'swift' not found on PATH").
+    names = sorted(os.listdir("."))
+    containers = [n for n in names if n.endswith(".xcworkspace") and os.path.isfile(os.path.join(n, "contents.xcworkspacedata"))]
+    containers += [n for n in names if n.endswith(".xcodeproj") and os.path.isdir(n)]
     args = [binary, "tool", "xcodebuild", "test", "-destination", "platform=iOS Simulator,name=" + phone,
             "-parallel-testing-enabled", "NO", "-resultBundlePath", os.path.join(out, "result.xcresult")]
+    if containers:
+        dd = os.path.join(os.path.expanduser("~"), "Library/Developer/Xcode/DerivedData", derived_name(os.path.join(project, containers[0])))
+        args += ["-derivedDataPath", dd]
     if scheme:
         args += ["-scheme", scheme]
     if target:
         args += ["-only-testing:" + target]
+    # x86sim's xcodebuild writes a hosted test bundle's dSYM into the host app's PlugIns folder, where signing the
+    # app at install fails ("__LINKEDIT isn't final Mach-O segment"); tests run with the debug information in place
+    args += ["DEBUG_INFORMATION_FORMAT=dwarf"]
+    got = subprocess.Popen(["bash", "-c", 'out=$("$0" dev env) && eval "$out" && env -0', binary], stdin=subprocess.DEVNULL,
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+    try:
+        env, err = got.communicate(timeout=max(0, deadline - time.time()))
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(got.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        got.communicate()
+        sys.exit(124)
+    if got.returncode == 0:
+        os.environ.update(kv.split("=", 1) for kv in env.decode(errors="replace").split("\0") if "=" in kv)
+    else:
+        print("== x86sim dev env failed (%s): the tests build without Swift Build's environment" % err.decode(errors="replace").strip()[-300:], flush=True)
+    # x86sim's xcodebuild refuses a test plan that names a StoreKit configuration ("unsupported test-plan option
+    # 'storeKitConfigurationFileReference'"): run the plan without it, and say so
+    for root, dirs, files in os.walk("."):
+        dirs[:] = [d for d in dirs if not d.startswith(".") and d not in ("DerivedData", "build", "Pods", "node_modules")]
+        for name in files:
+            if not name.endswith(".xctestplan"):
+                continue
+            path = os.path.join(root, name)
+            try:
+                with open(path) as f:
+                    plan = json.load(f)
+            except (OSError, ValueError):
+                continue
+            options = [plan.get("defaultOptions")] + [c.get("options") for c in plan.get("configurations") or [] if isinstance(c, dict)]
+            dropped = [o.pop("storeKitConfigurationFileReference") for o in options if isinstance(o, dict) and "storeKitConfigurationFileReference" in o]
+            if dropped:
+                with open(path, "w") as f:
+                    json.dump(plan, f, indent=2)
+                print("== %s: runs without its StoreKit configuration (x86sim's xcodebuild does not support it)" % os.path.normpath(path), flush=True)
+# XCTest's own frameworks: x86sim test finds them in its sdks folder (x86sim test fetch-platform) or, from x86sim
+# 0.13, in the Darwin SDK it registered; older releases also take X86SIM_XCTEST_PLATFORMS, pointed here at that SDK
+xctest = "iPhoneSimulator.platform/Developer/Library/Frameworks/XCTest.framework"
+if not os.environ.get("X86SIM_XCTEST_PLATFORMS") and not os.path.isdir(os.path.expanduser("~/.local/share/x86sim/sdks/" + xctest)):
+    for sdk in ("~/.swiftpm", "~/.config/swiftpm"):
+        platforms = os.path.expanduser(sdk + "/swift-sdks/darwin.artifactbundle/Developer/Platforms")
+        if os.path.isdir(os.path.join(platforms, xctest)):
+            os.environ["X86SIM_XCTEST_PLATFORMS"] = platforms
+            break
 def stop(signum, frame):
     raise InterruptedError()
 for sig in (signal.SIGHUP, signal.SIGTERM, signal.SIGINT):

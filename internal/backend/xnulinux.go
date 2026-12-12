@@ -217,7 +217,7 @@ func (x *XNULinux) Build(ctx context.Context, sessionID string, d Device, remote
 	dd := path.Join(x.Workspace, sessionID, "DerivedData")
 	logp := path.Join(x.Workspace, sessionID, "build.log")
 	cmd := fmt.Sprintf("cd %s && proj=$(ls -d *.xcworkspace 2>/dev/null | head -1); flag=-workspace; [ -z \"$proj\" ] && proj=$(ls -d *.xcodeproj | head -1) && flag=-project; "+
-		"set -o pipefail; xcodebuild $flag \"$proj\" -scheme %s -sdk iphonesimulator %s-configuration Debug -derivedDataPath %s CODE_SIGNING_ALLOWED=NO build 2>&1 | tee %s",
+		"set -o pipefail; xcodebuild $flag \"$proj\" -scheme %s -sdk iphonesimulator %s-derivedDataPath %s CODE_SIGNING_ALLOWED=NO build 2>&1 | tee %s",
 		shellQuote(remoteDir), shellQuote(scheme), destinationArg(d), shellQuote(dd), shellQuote(logp))
 	_, code, err := x.run(ctx, cmd, nil, w)
 	res := BuildResult{Duration: time.Since(start), LogPath: logp}
@@ -227,7 +227,8 @@ func (x *XNULinux) Build(ctx context.Context, sessionID string, d Device, remote
 	if code != 0 {
 		return res, fmt.Errorf("xcodebuild exited %d (log: %s)", code, logp)
 	}
-	app, err := x.must(ctx, fmt.Sprintf("ls -d %s/Build/Products/Debug-iphonesimulator/*.app | head -1", shellQuote(dd)))
+	// the scheme's own build configuration (Xcode's Run), so the products folder is <configuration>-iphonesimulator
+	app, err := x.must(ctx, fmt.Sprintf("ls -dt %s/Build/Products/*-iphonesimulator/*.app | head -1", shellQuote(dd)))
 	if err != nil {
 		return res, err
 	}

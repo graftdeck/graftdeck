@@ -784,6 +784,85 @@ def receipt(slot, name):
     return os.path.join(slot, ".derived-data", name)
 `
 
+// buildX86Project builds the project in argv[2] with the x86sim binary in argv[1]. A plain Xcode project or workspace
+// is built as Xcode's Run builds it: the scheme's own build configuration (x86sim's `dev build` always passes Debug,
+// which projects with their own configuration names, such as Development, do not have), in the DerivedData folder
+// x86sim uses, under `x86sim dev env` (Swift Build's toolchain). Every other kind of project, and a host where
+// `dev env` fails, goes to `x86sim dev build`. The .app's path is the last line, after "product: ".
+const buildX86Project = projectDerivedData + `
+import json, subprocess
+binary, project = sys.argv[1:3]
+project = os.path.realpath(project)
+
+def dev_build(note=""):
+    if note:
+        print("== " + note, flush=True)
+    os.execvp(binary, [binary, "dev", "build", project])
+
+# x86sim's other project kinds (xtool, Flutter, Godot, Unity, JavaScript, Rust, Bazel, Tuist, XcodeGen, Carthage,
+# .NET): their builders prepare the project first
+OTHER = ("xtool.yml", "pubspec.yaml", "project.godot", "package.json", "Cargo.toml", "MODULE.bazel", "WORKSPACE",
+         "WORKSPACE.bazel", "Project.swift", "project.yml", "Cartfile", "ProjectSettings/ProjectVersion.txt",
+         "src-tauri/Cargo.toml")
+try:
+    names = sorted(os.listdir(project))
+except OSError:
+    dev_build()
+if any(os.path.exists(os.path.join(project, n)) for n in OTHER) or any(n.endswith(".csproj") for n in names):
+    dev_build()
+spaces = [n for n in names if n.endswith(".xcworkspace") and os.path.isfile(os.path.join(project, n, "contents.xcworkspacedata"))]
+projects = [n for n in names if n.endswith(".xcodeproj") and os.path.isdir(os.path.join(project, n))]
+if not spaces and not projects:
+    dev_build()
+flag, container = ("-workspace", spaces[0]) if spaces else ("-project", projects[0])
+container = os.path.join(project, container)
+
+got = subprocess.run(["bash", "-c", 'out=$("$0" dev env) && eval "$out" && env -0', binary], stdin=subprocess.DEVNULL,
+                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=project)
+if got.returncode != 0:
+    dev_build("x86sim dev env failed (%s): building with x86sim dev build" % got.stderr.decode(errors="replace").strip()[-300:])
+env = dict(kv.split("=", 1) for kv in got.stdout.decode(errors="replace").split("\0") if "=" in kv)
+
+scheme = os.environ.get("XCODE_SCHEME", "")
+if not scheme:
+    listed = subprocess.run([binary, "tool", "xcodebuild", flag, container, "-list", "-json"], stdin=subprocess.DEVNULL,
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=project, env=env)
+    try:
+        info = json.loads(listed.stdout)
+    except ValueError:
+        sys.exit("xcodebuild -list: " + listed.stderr.decode(errors="replace").strip()[-600:])
+    schemes = [s for k in ("project", "workspace") for s in (info.get(k) or {}).get("schemes") or [] if isinstance(s, str)]
+    stem = os.path.splitext(os.path.basename(container))[0]
+    scheme = stem if stem in schemes else (schemes[0] if schemes else "")
+    if not scheme:
+        sys.exit("the project has no scheme")
+
+dd = os.path.join(os.path.expanduser("~"), "Library/Developer/Xcode/DerivedData", derived_name(container))
+dest = "generic/platform=iOS Simulator"
+print("== build %s (%s, the scheme's build configuration)" % (scheme, dest), flush=True)
+build = subprocess.Popen([binary, "tool", "xcodebuild", flag, container, "-scheme", scheme, "-destination", dest,
+                          "-derivedDataPath", dd, "build"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                         stderr=subprocess.STDOUT, cwd=project, env=env)
+product = ""
+for raw in build.stdout:
+    line = raw.decode(errors="replace")
+    sys.stdout.write(line)
+    if line.startswith("product: "):
+        product = line[len("product: "):].strip()
+sys.stdout.flush()
+rc = build.wait()
+if rc != 0:
+    sys.exit(rc if rc > 0 else 128 - rc)
+if not product.endswith(".app"):
+    products = os.path.join(dd, "Build", "Products")
+    apps = [os.path.join(products, d, a) for d in (os.listdir(products) if os.path.isdir(products) else [])
+            if d.endswith("simulator") for a in os.listdir(os.path.join(products, d)) if a.endswith(".app")]
+    product = max(apps, key=os.path.getmtime) if apps else ""
+if not product:
+    sys.exit("the build named no .app (is the scheme an app?)")
+print("product: " + product)
+`
+
 const removeX86Project = projectDerivedData + `
 import shutil, stat
 slot, dd = map(os.path.abspath, sys.argv[1:3])
@@ -847,12 +926,12 @@ func (x *X86Sim) Build(ctx context.Context, sessionID string, _ Device, remoteDi
 		// The Xcode builder prints the scheme and destination it uses. Other project builders may ignore XCODE_SCHEME.
 		scan.schemeLine = []byte("== build " + scheme + " (generic/platform=")
 	}
-	cmd := fmt.Sprintf("mkdir -p %s || exit; %s%s dev build %s > %s 2>&1 < /dev/null; rc=$?; cat %s; exit $rc", shellQuote(dir), env, shellQuote(x.shellBin()), shellQuote(remoteDir), shellQuote(logf), shellQuote(logf))
+	cmd := fmt.Sprintf("mkdir -p %s || exit; %spython3 -u -c %s %s %s > %s 2>&1 < /dev/null; rc=$?; cat %s; exit $rc", shellQuote(dir), env, shellQuote(buildX86Project), shellQuote(x.shellBin()), shellQuote(remoteDir), shellQuote(logf), shellQuote(logf))
 	tail := logx.Tail{Limit: x.BuildTailBytes}
 	_, code, err := x.sh(ctx, cmd, nil, io.MultiWriter(w, &tail, &scan))
 	res := BuildResult{Duration: time.Since(start), LogPath: logf}
 	if err == nil && code != 0 {
-		err = fmt.Errorf("x86sim dev build exited %d (log: %s): %s", code, logf, tailStr(tail.String(), 600))
+		err = fmt.Errorf("the x86sim build exited %d (log: %s): %s", code, logf, tailStr(tail.String(), 600))
 	}
 	if err != nil {
 		return res, err
@@ -862,7 +941,7 @@ func (x *X86Sim) Build(ctx context.Context, sessionID string, _ Device, remoteDi
 		return res, fmt.Errorf("x86sim did not confirm building scheme %q; scheme selection requires its Xcode project or workspace builder", scheme)
 	}
 	if app == "" {
-		return res, errors.New("x86sim dev build printed no product path")
+		return res, errors.New("the x86sim build printed no product path")
 	}
 	app = filepath.Clean(app)
 	// The project owns its DerivedData, even when the builder reuses an app

@@ -264,6 +264,93 @@ func TestX86SimRefusesAProductIfTheBuilderIgnoredTheScheme(t *testing.T) {
 	}
 }
 
+// A plain Xcode project is built as Xcode's Run builds it: with the scheme's own build configuration (no forced
+// -configuration Debug, which apps with configurations such as Development do not have), under `x86sim dev env`, in
+// x86sim's DerivedData folder, and the .app is the product even when other products are named after it. Projects that
+// x86sim's other builders prepare first (here XcodeGen) and hosts where `dev env` fails keep `x86sim dev build`.
+func TestX86SimBuildsAnXcodeProjectWithTheSchemesConfiguration(t *testing.T) {
+	home, ws := t.TempDir(), t.TempDir()
+	calls := filepath.Join(t.TempDir(), "calls")
+	fake := filepath.Join(t.TempDir(), "x86sim")
+	script := `#!/bin/bash
+echo "$*" >> ` + shellQuote(calls) + `
+case "$1 $2" in
+"dev env") [ -e "$HOME/no-dev-env" ] && { echo "swift is not set up" >&2; exit 1; }; echo "export GD_DEV_ENV='from dev env'";;
+"dev build") echo "== build via dev build"; echo "product: $APP";;
+"tool xcodebuild")
+  [ "$GD_DEV_ENV" = "from dev env" ] || { echo "xcodebuild ran without dev env"; exit 5; }
+  for a in "$@"; do [ "$a" = -configuration ] && { echo "a configuration was forced"; exit 4; }; done
+  if [ "$5" = -list ]; then echo '{"project":{"schemes":["Widget","App"]}}'; exit 0; fi
+  [ "$6" = App ] && [ "${10}" = "$WANT_DD" ] && [ "${11}" = build ] || { echo "unexpected build: $*"; exit 6; }
+  echo "Compiling App"; echo "product: $APP"; echo "product: $WANT_DD/Build/Products/Development-iphonesimulator/Lib.framework";;
+*) exit 2;;
+esac
+`
+	if err := os.WriteFile(fake, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	project := filepath.Join(ws, "s1", "src")
+	if err := os.MkdirAll(filepath.Join(project, "App.xcodeproj"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// DerivedData is named after the project's real path, as the test run and the product check see it (macOS's
+	// temporary folder is behind a symlink)
+	project, err := filepath.EvalSymlinks(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dd := x86DerivedData(home, filepath.Join(project, "App.xcodeproj"))
+	app := filepath.Join(dd, "Build/Products/Development-iphonesimulator/App.app")
+	writeAndroidFile(t, filepath.Join(app, "Info.plist"), []byte("<plist><dict><key>CFBundleIdentifier</key><string>dev.app</string></dict></plist>"), 0o600)
+	x := NewX86Sim(nil, []string{"env", "HOME=" + home, "APP=" + app, "WANT_DD=" + dd, "bash", "-c"}, ws, time.Minute)
+	x.ShellBin = fake
+	build := func(scheme string) (BuildResult, string, error) {
+		os.Remove(calls)
+		var log strings.Builder
+		res, err := x.Build(t.Context(), "s1", Device{}, project, scheme, &log)
+		got, _ := os.ReadFile(calls)
+		return res, log.String() + "\n-- calls --\n" + string(got), err
+	}
+
+	res, log, err := build("")
+	if err != nil || res.App != app || res.BundleID != "dev.app" || !strings.Contains(log, "the scheme's build configuration") ||
+		strings.Contains(log, "dev build") {
+		t.Fatalf("plain Xcode project: %+v, %v\n%s", res, err, log)
+	}
+	// a named scheme is confirmed without listing the project's schemes
+	if res, log, err := build("App"); err != nil || res.App != app || strings.Contains(log, "-list") {
+		t.Fatalf("named scheme: %+v, %v\n%s", res, err, log)
+	}
+	// without x86sim's Swift Build environment the build goes to dev build, and says why
+	writeAndroidFile(t, filepath.Join(home, "no-dev-env"), nil, 0o600)
+	if res, log, err := build(""); err != nil || res.App != app || !strings.Contains(log, "swift is not set up") ||
+		!strings.Contains(log, "== build via dev build") || strings.Contains(log, "tool xcodebuild") {
+		t.Fatalf("dev env failure: %+v, %v\n%s", res, err, log)
+	}
+	os.Remove(filepath.Join(home, "no-dev-env"))
+	// XcodeGen (project.yml) is prepared by x86sim's own builder
+	writeAndroidFile(t, filepath.Join(project, "project.yml"), []byte("targets:\n"), 0o600)
+	if res, log, err := build(""); err != nil || res.App != app || strings.Contains(log, "tool xcodebuild") || strings.Contains(log, "dev env") {
+		t.Fatalf("XcodeGen project: %+v, %v\n%s", res, err, log)
+	}
+}
+
+// x86DerivedData is Xcode's (and x86sim's) DerivedData folder of a project or workspace: <Name>-<MD5 of its path,
+// each half as 14 letters>.
+func x86DerivedData(home, container string) string {
+	sum := md5.Sum([]byte(container))
+	base26 := func(v uint64) string {
+		var out [14]byte
+		for i := len(out) - 1; i >= 0; i-- {
+			out[i] = byte('a' + v%26)
+			v /= 26
+		}
+		return string(out[:])
+	}
+	name := strings.TrimSuffix(filepath.Base(container), filepath.Ext(container))
+	return filepath.Join(home, "Library/Developer/Xcode/DerivedData", name+"-"+base26(binary.BigEndian.Uint64(sum[:8]))+base26(binary.BigEndian.Uint64(sum[8:])))
+}
+
 func TestX86SimDeviceCreateUsesTheRequestedRuntime(t *testing.T) {
 	dir := t.TempDir()
 	calls := filepath.Join(dir, "calls")
@@ -578,5 +665,45 @@ func TestX86SimUsesAndPrunesOnlyItsProjectsDerivedData(t *testing.T) {
 	}
 	if _, err := os.Stat(other); err != nil {
 		t.Fatal(fmt.Errorf("prune removed someone else's cache: %w", err))
+	}
+}
+
+// The Engines page names the packages a real app's build needs (SVG and HEIC asset catalogs) and whether XCTest's
+// platform files are there, so a missing one shows before a build or a test fails on it.
+func TestX86SimToolchainChecksBuildTools(t *testing.T) {
+	tools, home, lib := t.TempDir(), t.TempDir(), t.TempDir()
+	check := func() map[string]string {
+		t.Helper()
+		// only the fake tools on PATH: the check needs nothing but the shell's builtins
+		x := NewX86Sim(nil, []string{"env", "PATH=" + tools, "HOME=" + home, "GRAFTDECK_CHECK_LIBDIR=" + lib, "X86SIM_XCTEST_PLATFORMS=", "/bin/sh", "-c"}, t.TempDir(), time.Minute)
+		got := map[string]string{}
+		for _, c := range x.buildToolChecks(t.Context()) {
+			got[c.Name] = c.Status
+			if c.Status == "missing" && c.Fix == "" {
+				t.Errorf("%s is missing without a fix", c.Name)
+			}
+		}
+		return got
+	}
+	if got := check(); got["SVG assets"] != "missing" || got["HEIC assets"] != "missing" || got["XCTest"] != "missing" {
+		t.Fatalf("nothing installed: %v", got)
+	}
+	for _, tool := range []string{"rsvg-convert", "heif-convert"} {
+		writeAndroidFile(t, filepath.Join(tools, tool), []byte("#!/bin/sh\n"), 0o755)
+	}
+	// libheif with plugins but without the HEVC decoder (Ubuntu 24.04's default) cannot decode HEIC
+	if err := os.MkdirAll(filepath.Join(lib, "x86_64-linux-gnu/libheif/plugins"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got := check(); got["SVG assets"] != "ok" || got["HEIC assets"] != "missing" {
+		t.Fatalf("libheif without libde265: %v", got)
+	}
+	writeAndroidFile(t, filepath.Join(lib, "x86_64-linux-gnu/libheif/plugins/libheif-libde265.so"), nil, 0o644)
+	// the Darwin SDK x86sim dev setup registered holds XCTest
+	if err := os.MkdirAll(filepath.Join(home, ".swiftpm/swift-sdks/darwin.artifactbundle/Developer/Platforms/iPhoneSimulator.platform/Developer/Library/Frameworks/XCTest.framework"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got := check(); got["SVG assets"] != "ok" || got["HEIC assets"] != "ok" || got["XCTest"] != "ok" {
+		t.Fatalf("everything installed: %v", got)
 	}
 }

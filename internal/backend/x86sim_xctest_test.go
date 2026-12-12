@@ -26,12 +26,22 @@ func TestX86SimTestUsesSessionDeviceAndExportsOnlyReportFiles(t *testing.T) {
 set -eu
 [ "$PWD" = "$TEST_PROJECT" ] || exit 90
 case "$1" in
+dev)
+    test "$2" = env
+    echo "export GD_DEV_ENV='from dev env'"
+    exit 0
+    ;;
 tool)
     test "$2 $3 $4 $5" = 'xcodebuild test -destination platform=iOS Simulator,name=leased-phone'
     test "$6 $7 $8" = '-parallel-testing-enabled NO -resultBundlePath'
-    test "${10}" = -scheme
-    test "${11}" = "John's UI Tests"
-    test "${12}" = '-only-testing:LoginTests'
+    test "${10} ${11}" = "-derivedDataPath $WANT_DD"
+    test "${12}" = -scheme
+    test "${13}" = "John's UI Tests"
+    test "${14}" = '-only-testing:LoginTests'
+    test "${15}" = DEBUG_INFORMATION_FORMAT=dwarf
+    test "$GD_DEV_ENV" = 'from dev env'
+    test "$X86SIM_XCTEST_PLATFORMS" = "$HOME/.swiftpm/swift-sdks/darwin.artifactbundle/Developer/Platforms"
+    if grep -q storeKitConfigurationFileReference "$TEST_PROJECT/Plans/App.xctestplan"; then exit 91; fi
     report="$9.x86sim"
     ;;
 test)
@@ -61,6 +71,17 @@ exit 1
 		t.Fatal(err)
 	}
 	t.Setenv("TEST_PROJECT", realProject)
+	// the Darwin SDK x86sim dev setup registered holds XCTest; x86sim's own sdks folder does not
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("X86SIM_XCTEST_PLATFORMS", "")
+	if err := os.MkdirAll(filepath.Join(home, ".swiftpm/swift-sdks/darwin.artifactbundle/Developer/Platforms/iPhoneSimulator.platform/Developer/Library/Frameworks/XCTest.framework"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("WANT_DD", x86DerivedData(home, filepath.Join(realProject, "Example.xcodeproj")))
+	// a test plan that names a StoreKit configuration runs without it (x86sim's xcodebuild refuses the option)
+	plan := filepath.Join(realProject, "Plans", "App.xctestplan")
+	writeAndroidFile(t, plan, []byte(`{"defaultOptions":{"storeKitConfigurationFileReference":{"identifier":"../Shop.storekit"},"language":"tr"},"configurations":[{"name":"Smoke","options":{"storeKitConfigurationFileReference":{}}}],"version":1}`), 0600)
 	t.Setenv("RESULT_JSON", `{"targets":[{"incomplete":false}]}`)
 	shell := []string{"sh", "-c", "cd " + shellQuote(ws) + ` && exec sh -c "$1"`, "shell"}
 	x := NewX86Sim([]string{bin}, shell, ws, time.Minute)
@@ -78,6 +99,10 @@ exit 1
 	}
 	if _, statErr := os.Stat(filepath.Join(ws, "."+req.Run)); !errors.Is(statErr, os.ErrNotExist) {
 		t.Fatalf("engine report leaked: %v", statErr)
+	}
+	if b, err := os.ReadFile(plan); err != nil || bytes.Contains(b, []byte("storeKit")) || !bytes.Contains(b, []byte(`"language": "tr"`)) ||
+		!strings.Contains(log.String(), filepath.Join("Plans", "App.xctestplan")+": runs without its StoreKit configuration") {
+		t.Fatalf("test plan with StoreKit: %s, %v; log %q", b, err, log.String())
 	}
 	req.Run, req.Scheme, req.Target = "test-222", "", ""
 	req.App, req.Bundle = "Example.app", "ExampleUITests-Runner.app"
