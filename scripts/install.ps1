@@ -1,36 +1,14 @@
-# graftdeck installer for Windows: graftdeck and its engine (x86sim) run in WSL2 (Ubuntu); the panel opens in the
-# Windows browser at http://127.0.0.1:7390 (WSL2 forwards it). Run in PowerShell:
-#
-#   powershell -ExecutionPolicy Bypass -File "C:\path\to\install.ps1" [-Distro Ubuntu-24.04]
-#       [-From "C:\path\to\graftdeck-linux-amd64" | -Url BASE | -Repo OWNER/NAME [-Version latest|vX.Y.Z]]
-#       [-X86Sim auto|yes|no] [-X86SimFrom "C:\path\to\x86sim-*.AppImage" | -X86SimUrl BASE |
-#        -X86SimRepo OWNER/NAME [-X86SimVersion latest|vX.Y.Z]] [-X86SimDir DIR]
-#       [-LinuxUser NAME] [-UbuntuImageBase https://...] [-NoKeepRunning] [-NoBrowser] [-NoPackages] [-Packages "a b"] [-DryRun]
-#
-# Steps, each checked (the script stops with the reason when one fails):
-#   1. WSL2 and the distro. Installing WSL itself needs an administrator PowerShell and may need a restart: the script
-#      says so and stops; after the restart, open Ubuntu once to create your Linux user, then run this script again.
-#      When WSL is there but the distro is not and the PowerShell is not an administrator's (wsl --install -d then fails
-#      with Wsl/0x800705b3), it imports Ubuntu's own WSL image instead: the newest *-wsl-amd64.wsl listed in
-#      UbuntuImageBase/SHA256SUMS (default https://releases.ubuntu.com/24.04), checked against it, into
-#      %LOCALAPPDATA%\graftdeck\wsl, with a Linux user named after the Windows one (or -LinuxUser) as its default.
-#   2. Keeps the distro running when no window is open (WSL stops an idle distro after 15 s and its VM after 60 s, and
-#      graftdeck's service with them): instanceIdleTimeout=-1 under [general] and vmIdleTimeout=-1 under [wsl2] in your
-#      %USERPROFILE%\.wslconfig, unless the file already sets them (-NoKeepRunning skips this). It applies to every
-#      distro of this Windows user. Then systemd inside the distro ([boot] systemd=true in /etc/wsl.conf; WSL restarts,
-#      which stops every running distro), and linger for your Linux user. Then, on Debian/Ubuntu, the packages x86sim's
-#      Xcode setup and app builds need (Swift's own list and the narrow curses library; -Packages, -NoPackages).
-#   3. install.sh inside WSL with the same options (Windows paths are turned into WSL paths). install.sh is taken from
-#      next to this script, or from the GitHub release named by -Repo when it is not there. Windows line endings in it
-#      are removed first.
-#   4. prints the panel's address. Nothing here installs Apple software or asks for an Apple account.
+# Graftdeck for Windows (x86-64): install in PowerShell, or run the release's one-line bootstrap.
+#   irm https://github.com/OWNER/graftdeck/releases/latest/download/install.ps1 | iex
+#   .\install.ps1 -Xcode 'C:\Downloads\Xcode_27.2.xip' -IOS latest
+#   .\install.ps1 -Uninstall
 param(
-  [string]$Distro = "Ubuntu-24.04",
+  [string]$Distro = "Graftdeck",
   [string]$From = "",
   [string]$Url = "",
   [string]$Repo = "",
   [string]$Version = "latest",
-  [ValidateSet("auto", "yes", "no")][string]$X86Sim = "auto",
+  [string]$X86Sim = "auto",
   [string]$X86SimFrom = "",
   [string]$X86SimUrl = "",
   [string]$X86SimRepo = "",
@@ -38,233 +16,705 @@ param(
   [string]$X86SimDir = "",
   [string]$LinuxUser = "",
   [string]$UbuntuImageBase = "https://releases.ubuntu.com/24.04",
+  [string]$LibimobiledeviceBase = "",
+  [string]$Xcode = "",
+  [string]$IOS = "latest",
+  [int]$PanelPort = 0,
+  [int]$DevicePort = 0,
+  [int]$ServePort = 0,
+  [int]$IOSWaitSeconds = 3600,
+  [int]$XcodeTimeoutSeconds = 3600,
   [switch]$NoKeepRunning,
   [switch]$NoBrowser,
   [switch]$NoPackages,
-  [string]$Packages = "binutils git unzip gnupg2 build-essential libcurl4-openssl-dev libedit2 libpython3-dev libsqlite3-0 libxml2-dev libncurses-dev libz3-dev pkg-config tzdata zlib1g-dev libncurses6 libssl-dev",
-  [switch]$DryRun
+  [switch]$NoAutostart,
+  [string]$Packages = "binutils git unzip gnupg2 build-essential libcurl4-openssl-dev libedit2 libpython3-dev libsqlite3-0 libxml2-dev libncurses-dev libz3-dev pkg-config tzdata zlib1g-dev libncurses6 libssl-dev liblzma-dev zip poppler-utils libheif-examples curl bzip2 fuse3 python3 iproute2",
+  [switch]$DryRun,
+  [switch]$Uninstall
 )
-# Cmdlet errors stop the script; native programs (wsl.exe, curl.exe) are checked through $LASTEXITCODE instead, because
-# Windows PowerShell 5.1 turns their redirected stderr into a terminating error under "Stop" (NativeCommandError).
-$ErrorActionPreference = "Stop"
-function Native([scriptblock]$b) {
-  $prev = $ErrorActionPreference
-  $ErrorActionPreference = "Continue"
-  try { & $b } finally { $ErrorActionPreference = $prev }
+
+# Flag values take precedence. Keep the resolved settings together so RunOnce can replay them even after | iex.
+$settings = @{}
+$envNames = @{
+  Distro='DISTRO'; From='FROM'; Url='BASE_URL'; Repo='REPO'; Version='VERSION'; X86Sim='X86SIM'
+  X86SimFrom='X86SIM_FROM'; X86SimUrl='X86SIM_URL'; X86SimRepo='X86SIM_REPO'; X86SimVersion='X86SIM_VERSION'
+  X86SimDir='X86SIM_DIR'; LinuxUser='LINUX_USER'; UbuntuImageBase='UBUNTU_IMAGE_BASE'
+  LibimobiledeviceBase='LIBIMOBILEDEVICE_BASE'; Xcode='XCODE'; IOS='IOS'; PanelPort='PANEL_PORT'
+  DevicePort='DEVICE_PORT'; ServePort='SERVE_PORT'; IOSWaitSeconds='IOS_WAIT_SECONDS'; XcodeTimeoutSeconds='XCODE_TIMEOUT_SECONDS'
+  NoKeepRunning='NO_KEEP_RUNNING'; NoBrowser='NO_BROWSER'; NoPackages='NO_PACKAGES'; NoAutostart='NO_AUTOSTART'
+  Packages='X86SIM_PACKAGES'; DryRun='DRY_RUN'; Uninstall='UNINSTALL'
 }
-function Say($m) { Write-Host "==> $m" -ForegroundColor Cyan }
-function Fail($m) { Write-Host "error: $m" -ForegroundColor Red; exit 1 }
-# wsl.exe writes UTF-16 for its own messages; the distro's programs write UTF-8
-function Clean($s) { (($s | Out-String) -replace "`0", "").Trim() }
-# Runs a program in the distro without its login shell (--exec), so arguments arrive as they are. Windows PowerShell
-# 5.1 breaks native arguments that contain double quotes: the shell snippets below use none.
-function Wsl([string[]]$a, [switch]$Root) {
-  $pre = @("-d", $Distro)
-  if ($Root) { $pre += @("-u", "root") }
-  # Windows PowerShell 5.1 turns a native program's stderr into a terminating error under "Stop" (NativeCommandError,
-  # seen on win-desk 12 Dec 2026): collect it as text instead
-  $prev = $ErrorActionPreference
-  $ErrorActionPreference = "Continue"
-  try { $out = & wsl.exe @($pre + @("--exec") + $a) 2>&1 | ForEach-Object { "$_" } }
-  finally { $ErrorActionPreference = $prev }
+foreach ($name in $envNames.Keys) {
+  $value = Get-Variable -Name $name -ValueOnly
+  $envName = 'GRAFTDECK_' + $envNames[$name]
+  $override = [Environment]::GetEnvironmentVariable($envName)
+  if ($value -is [switch]) {
+    $value = [bool]$value
+    if (-not $PSBoundParameters.ContainsKey($name) -and $override) {
+      if ($override -notmatch '^(0|1|true|false|yes|no)$') { throw "$envName must be 0 or 1" }
+      $value = $override -match '^(1|true|yes)$'
+    }
+  } elseif (-not $PSBoundParameters.ContainsKey($name) -and $override) {
+    if ($value -is [int]) { $value = [int]$override } else { $value = $override }
+  }
+  $settings[$name] = $value
+}
+$settings.DistroSpecified = $PSBoundParameters.ContainsKey('Distro') -or [bool]$env:GRAFTDECK_DISTRO
+
+# Use a script block with explicit settings so its body can also be saved and run at the next Windows sign-in.
+& {
+param([hashtable]$settings, [switch]$Resuming)
+$ErrorActionPreference = 'Stop'
+$scriptBlock = $MyInvocation.MyCommand.ScriptBlock
+if (-not $Resuming) {
+  $settings.ScriptDir = if ($scriptBlock.File) { Split-Path -Parent $scriptBlock.File } else { '' }
+}
+foreach ($name in $settings.Keys) { Set-Variable -Name $name -Value $settings[$name] }
+
+function Step([int]$n, [string]$message) { Write-Host "`n[$n/8] $message" -ForegroundColor Cyan }
+function Say([string]$message) { Write-Host "  $message" }
+function Clean($lines) { (($lines -join "`n") -replace "`0", '').Trim() }
+
+# Windows PowerShell 5.1 can turn redirected native stderr into a terminating NativeCommandError under Stop.
+# Native arguments must contain no literal double quotes. Pass paths as individual arguments to --exec.
+function Native([string]$Program, [string[]]$Arguments, [switch]$Live, [string]$Log) {
+  foreach ($arg in $Arguments) {
+    if ($arg.Contains('"')) { throw "A native argument for $Program contains a double quote. Check the installer settings." }
+  }
+  $ErrorActionPreference = 'Continue'
+  if ($Live) {
+    $writer = if ($Log) { [IO.StreamWriter]::new($Log, $false, [Text.Encoding]::UTF8) }
+    try {
+      & $Program @Arguments 2>&1 | ForEach-Object {
+        $line = "$_" -replace "`0", ''
+        if ($writer) { $writer.WriteLine($line) }
+        Write-Host $line
+      }
+      $code = $LASTEXITCODE
+    } finally {
+      if ($writer) { $writer.Dispose() }
+    }
+    return @{ Code = $code; Out = '' }
+  }
+  $lines = & $Program @Arguments 2>&1 | ForEach-Object { "$_" }
   $code = $LASTEXITCODE
-  return @{ Code = $code; Out = (Clean $out) }
+  return @{ Code = $code; Out = (Clean $lines) }
 }
-# Ubuntu's own WSL image, imported for this Windows user: no administrator rights needed (checked on a standard user,
-# 12 Dec 2026: wsl --install -d answered Wsl/0x800705b3, this import took 11 s).
+function Wsl([string[]]$Arguments, [switch]$Root, [switch]$Live, [string]$Log) {
+  $pre = @('-d', $Distro)
+  if ($Root) { $pre += @('-u', 'root') }
+  Native 'wsl.exe' ($pre + @('--cd', '~', '--exec') + $Arguments) -Live:$Live -Log $Log
+}
+function Require($result, [string]$action) {
+  if ($result.Code -ne 0) { throw "$action failed (exit $($result.Code)). $($result.Out)" }
+  return $result.Out
+}
+
+if ($Distro -notmatch '^[a-zA-Z0-9][a-zA-Z0-9._ -]{0,63}$' -or $Distro.EndsWith('.') -or $Distro.EndsWith(' ')) {
+  throw 'Use a distro name with letters, digits, dots, underscores, hyphens or spaces.'
+}
+if ($Distro -match '^(CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9])(\.|$)') { throw "Choose a different distro name than $Distro." }
+$localData = Join-Path $env:LOCALAPPDATA 'graftdeck'
+$state = Join-Path $localData "install\$Distro"
+$target = Join-Path $localData "wsl\$Distro"
+# Over SSH Windows gives no shell folders (GetFolderPath('Startup') was empty on win-desk, 12 Dec 2026): use the
+# folder's fixed place under the roaming profile then.
+$startupDir = [Environment]::GetFolderPath('Startup')
+if (-not $startupDir) { $startupDir = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Startup' }
+$startup = Join-Path $startupDir "Graftdeck-$Distro.vbs"
+$runOnce = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\RunOnce'
+$entryName = "Graftdeck-$Distro"
+
+function Clear-Continuation {
+  if (Test-Path -LiteralPath $runOnce) { Remove-ItemProperty -LiteralPath $runOnce -Name $entryName -ErrorAction SilentlyContinue }
+  $resume = Join-Path $state 'resume.ps1'
+  if (Test-Path -LiteralPath $resume) { Remove-Item -LiteralPath $resume -Force }
+}
+
+$distroList = if (Get-Command wsl.exe -ErrorAction SilentlyContinue) { Native 'wsl.exe' @('--list', '--quiet') }
+$exists = $distroList -and $distroList.Code -eq 0 -and (($distroList.Out -split '\r?\n').Trim() -contains $Distro)
+if ($Uninstall) {
+  if ($DryRun) { Say "Would unregister $Distro and remove its Startup and RunOnce entries."; return }
+  if ((Read-Host "Type $Distro to permanently delete the distro and all its Linux files") -cne $Distro) {
+    Say 'Uninstall cancelled.'
+    return
+  }
+  if ($exists) { $null = Require (Native 'wsl.exe' @('--unregister', $Distro)) "Unregistering $Distro" }
+  else {
+    $registered = Get-ChildItem 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Lxss' -ErrorAction SilentlyContinue |
+      Get-ItemProperty | Where-Object { $_.DistributionName -eq $Distro }
+    if ($registered) { throw "Cannot unregister $Distro. WSL did not list it. $($distroList.Out)" }
+  }
+  if (Test-Path -LiteralPath $startup) { Remove-Item -LiteralPath $startup -Force }
+  Clear-Continuation
+  Say "Uninstalled $Distro. Your .wslconfig is still in place."
+  return
+}
+
+if ($Repo -and $Repo -notmatch '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$') { throw 'Use -Repo OWNER/NAME.' }
+if ($Version -notmatch '^[A-Za-z0-9][A-Za-z0-9._+-]*$') { throw 'Use -Version latest or a release tag.' }
+if ($X86Sim -notin @('auto', 'yes', 'no')) { throw 'Use -X86Sim auto, yes or no.' }
+if ($IOS -notin @('latest', 'none') -and $IOS -cnotmatch '^[0-9]{2}[A-Z][0-9A-Za-z]{2,10}$') { throw 'Use -IOS latest, none or an iOS build such as 24B8117.' }
+foreach ($port in @($PanelPort, $DevicePort, $ServePort)) {
+  if ($port -ne 0 -and ($port -lt 1024 -or $port -gt 65535)) { throw 'Use a port from 1024 to 65535, or 0 for automatic selection.' }
+}
+if ($IOSWaitSeconds -lt 0 -or $XcodeTimeoutSeconds -lt 60) { throw 'Use a nonnegative -IOSWaitSeconds and an -XcodeTimeoutSeconds of at least 60.' }
+foreach ($name in @('From', 'X86SimFrom', 'Xcode')) {
+  $file = $settings[$name]
+  if ($file) {
+    if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "-$name file was not found: $file" }
+    $settings[$name] = (Resolve-Path -LiteralPath $file).Path
+    Set-Variable -Name $name -Value $settings[$name]
+  }
+}
+if ($Xcode -and $Xcode -notlike '*.xip') { throw 'Use -Xcode with a downloaded Xcode .xip file.' }
+if (-not ($From -or $Url -or $Repo)) { throw 'Run the one-line command from a release, or pass -Repo OWNER/NAME, -From FILE or -Url BASE.' }
+
+$release = if ($Repo) {
+  if ($Version -eq 'latest') { "https://github.com/$Repo/releases/latest/download" }
+  else { "https://github.com/$Repo/releases/download/$Version" }
+}
+if (-not $Xcode) {
+  $folders = Get-ItemProperty -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders' -ErrorAction SilentlyContinue
+  $downloads = $folders.'{374DE290-123F-4565-9164-39C4925E467B}'
+  if ($downloads) { $downloads = [Environment]::ExpandEnvironmentVariables($downloads) }
+  else { $downloads = Join-Path $env:USERPROFILE 'Downloads' }
+  $Xcode = (Get-ChildItem -LiteralPath $downloads -Filter 'Xcode_*.xip' -File -ErrorAction SilentlyContinue |
+    Sort-Object LastWriteTime -Descending | Select-Object -First 1).FullName
+}
+if ($DryRun) {
+  Step 1 'WSL and Ubuntu'; Say "Check WSL2 and import Ubuntu 24.04 as $Distro if needed."
+  Step 2 'Linux service'; Say "Configure systemd, linger and WSL idle timeouts (unless skipped)."
+  Step 3 'Linux packages'; Say 'Install the selected packages and build libimobiledevice 1.4 if needed (unless skipped).'
+  Step 4 'Graftdeck'; Say 'Find three unused ports, install Graftdeck and x86sim, and verify the service.'
+  Step 5 'Xcode'; Say "Archive: $Xcode"
+  Step 6 'iOS'; Say "Runtime: $IOS"
+  Step 7 'x86sim Setup'; Say 'Check Setup and mark it done when ready.'
+  Step 8 'Windows sign-in'; Say 'Add a Startup entry unless skipped and print the panel address.'
+  return
+}
+
+Step 1 'Set up WSL2 and Ubuntu 24.04'
+if (-not $distroList) { throw 'Windows could not find wsl.exe. Use Windows 11 or an up-to-date Windows 10 (2004 or later).' }
+$status = if (-not $exists -and $distroList.Code -ne 0) { Native 'wsl.exe' @('--status') }
+if ($status -and $status.Code -ne 0) {
+  if ($Resuming) { throw "WSL is still unavailable after restart. $($status.Out)" }
+  if (-not [Environment]::UserInteractive -or $env:SSH_CONNECTION -or $env:SSH_TTY) {
+    throw 'WSL needs a Windows approval prompt. Run this installer in PowerShell on the Windows desktop, then restart when asked.'
+  }
+  New-Item -ItemType Directory -Path $state -Force | Out-Null
+  $savedSettings = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes(($settings | ConvertTo-Json -Compress)))
+  $body = $scriptBlock.ToString()
+  $resumePath = Join-Path $state 'resume.ps1'
+  @"
+`$values = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('$savedSettings')) | ConvertFrom-Json
+`$saved = @{}
+foreach (`$p in `$values.PSObject.Properties) { `$saved[`$p.Name] = `$p.Value }
+try { & {
+$body
+} `$saved -Resuming } catch {
+  Write-Host `$_.Exception.Message -ForegroundColor Red
+  Read-Host 'Press Enter to close this installer window' | Out-Null
+  exit 1
+}
+"@ | Set-Content -LiteralPath $resumePath -Encoding UTF8
+  $resumeCommand = 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%LOCALAPPDATA%\graftdeck\install\' + $Distro + '\resume.ps1"'
+  if (-not (Test-Path -LiteralPath $runOnce)) { New-Item -Path $runOnce | Out-Null }
+  New-ItemProperty -LiteralPath $runOnce -Name $entryName -PropertyType ExpandString -Value $resumeCommand -Force | Out-Null
+
+  Say 'Approve the Windows prompt to enable WSL. The administrator step only installs WSL.'
+  $wslInstall = @'
+$ErrorActionPreference = 'Continue'
+& wsl.exe --install --no-distribution
+exit $LASTEXITCODE
+'@
+  $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($wslInstall))
+  try {
+    $windowsPowerShell = Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'
+    $process = Start-Process -FilePath $windowsPowerShell -Verb RunAs -ArgumentList @('-NoProfile', '-EncodedCommand', $encoded) -PassThru
+    if (-not $process.WaitForExit(1800000)) { throw 'Windows did not report a WSL setup result within 30 minutes.' }
+    if ($process.ExitCode -notin @(0, 3010)) { throw "WSL setup exited with code $($process.ExitCode)." }
+  } catch {
+    Clear-Continuation
+    throw "Windows did not finish installing WSL. $($_.Exception.Message)"
+  }
+  Say 'Restart Windows, then sign in with this same Windows account. Graftdeck setup will continue automatically.'
+  return
+}
+
+function Download([string]$address, [string]$destination) {
+  Require (Native 'curl.exe' @('-q', '-fsSL', '--globoff', '--proto', '=https', '--proto-redir', '=https',
+      '--connect-timeout', '30', '--max-time', '1800', '-o', $destination, $address)) "Downloading $address" | Out-Null
+}
 function ImportUbuntu {
   $base = $UbuntuImageBase.TrimEnd('/')
-  if ($base -notmatch '^https://') { Fail "-UbuntuImageBase must be an https:// address" }
-  Say "importing $Distro from Ubuntu's WSL image at $base (no administrator rights needed)"
-  if ($DryRun) { Write-Host "    [dry-run] download $base/SHA256SUMS and the newest *-wsl-amd64.wsl it lists, check it, wsl --import $Distro"; return }
-  $tmp = Join-Path $env:TEMP ("graftdeck-" + [guid]::NewGuid().ToString("N"))
+  if ($base -notmatch '^https://') { throw 'Use an HTTPS address for -UbuntuImageBase.' }
+  $tmp = Join-Path $env:TEMP ('graftdeck-' + [guid]::NewGuid().ToString('N'))
   New-Item -ItemType Directory -Path $tmp | Out-Null
-  & curl.exe -q -fsSL --proto =https --proto-redir =https -o "$tmp\SHA256SUMS" "$base/SHA256SUMS"
-  if ($LASTEXITCODE -ne 0) { Fail "could not download $base/SHA256SUMS (curl exit $LASTEXITCODE)" }
-  $pattern = '^([0-9a-f]{64}) [ *]?(ubuntu-([0-9.]+)-wsl-amd64\.wsl)$'
-  $line = Get-Content "$tmp\SHA256SUMS" | Where-Object { $_ -match $pattern } |
-    Sort-Object { [version]($_ -replace $pattern, '$3') } | Select-Object -Last 1
-  if (-not $line -or $line -notmatch $pattern) { Fail "$base/SHA256SUMS lists no ubuntu-<version>-wsl-amd64.wsl" }
-  $want = $Matches[1]; $img = $Matches[2]
-  Say "downloading $img"
-  & curl.exe -q -fsSL --proto =https --proto-redir =https -o "$tmp\$img" "$base/$img"
-  if ($LASTEXITCODE -ne 0) { Fail "could not download $base/$img (curl exit $LASTEXITCODE)" }
-  $got = (Get-FileHash -Algorithm SHA256 "$tmp\$img").Hash.ToLower()
-  if ($got -ne $want) { Remove-Item -Recurse -Force $tmp; Fail "checksum mismatch for $img (want $want, got $got); nothing was imported" }
-  $target = Join-Path $env:LOCALAPPDATA "graftdeck\wsl\$Distro"
-  New-Item -ItemType Directory -Force -Path $target | Out-Null
-  & wsl.exe --import $Distro $target "$tmp\$img" --version 2
-  $code = $LASTEXITCODE
-  Remove-Item -Recurse -Force $tmp
-  if ($code -ne 0) { Fail "wsl --import $Distro failed (exit $code)" }
-  NewLinuxUser
-}
-# The imported image has no first-start screen: make the Linux user (named after the Windows one, or -LinuxUser) and
-# the distro's default. Also finishes an import that stopped before this step.
-function NewLinuxUser {
-  $lu = $LinuxUser
-  if ($lu -eq "") { $lu = $env:USERNAME.ToLower() -replace '[^a-z0-9_-]', '-' }
-  if ($lu -notmatch '^[a-z_][a-z0-9_-]{0,31}$') { Fail "Linux user name '$lu' is not valid: pass -LinuxUser NAME" }
-  # by its full path: wsl --exec looks programs up without /usr/sbin, whatever PATH the process then gets (Ubuntu 26.04
-  # answered "execvpe(useradd) failed: No such file or directory" with /usr/sbin/useradd present, 12 Dec 2026)
-  $r = Wsl -Root @("/usr/sbin/useradd", "-m", "-s", "/bin/bash", $lu)
-  if ($r.Code -ne 0 -and $r.Code -ne 9) { Fail "could not make the Linux user $lu`: $($r.Out)" }
-  $r = Wsl -Root @("sh", "-c", "grep -q ^default= /etc/wsl.conf || { echo; echo '[user]'; echo default=$lu; } >> /etc/wsl.conf")
-  if ($r.Code -ne 0) { Fail "could not set $lu as the default user: $($r.Out)" }
-  & wsl.exe --terminate $Distro | Out-Null
-  Say "$Distro imported, Linux user $lu"
-}
-# Sets KEY=VALUE under [SECTION] of an ini file unless the file sets KEY already (the user's own value wins).
-# Answers whether the file changed.
-function SetIni([string]$path, [string]$section, [string]$key, [string]$value) {
-  $lines = @()
-  if (Test-Path -LiteralPath $path) { $lines = @(Get-Content -LiteralPath $path) }
-  if ($lines | Where-Object { $_ -match "^\s*$([regex]::Escape($key))\s*=" }) { return $false }
-  $out = New-Object System.Collections.Generic.List[string]
-  $added = $false
-  foreach ($l in $lines) {
-    $out.Add($l)
-    if (-not $added -and $l -match "^\s*\[\s*$([regex]::Escape($section))\s*\]\s*$") { $out.Add("$key=$value"); $added = $true }
+  try {
+    Download "$base/SHA256SUMS" "$tmp\SHA256SUMS"
+    $pattern = '^([0-9a-f]{64}) [ *]?(ubuntu-([0-9.]+)-wsl-amd64\.wsl)$'
+    $line = Get-Content -LiteralPath "$tmp\SHA256SUMS" | Where-Object { $_ -match $pattern } |
+      Sort-Object { [version]($_ -replace $pattern, '$3') } | Select-Object -Last 1
+    if (-not $line -or $line -notmatch $pattern) { throw "$base/SHA256SUMS lists no Ubuntu amd64 WSL image." }
+    $want = $Matches[1]; $image = $Matches[2]
+    Say "Downloading and verifying $image. This can take several minutes."
+    Download "$base/$image" "$tmp\$image"
+    if ((Get-FileHash -Algorithm SHA256 -LiteralPath "$tmp\$image").Hash -ne $want) { throw "Checksum mismatch for $image." }
+    New-Item -ItemType Directory -Force -Path $target | Out-Null
+    Require (Native 'wsl.exe' @('--import', $Distro, $target, "$tmp\$image", '--version', '2')) "Importing $Distro" | Out-Null
+  } finally {
+    Remove-Item -LiteralPath $tmp -Recurse -Force
   }
-  if (-not $added) { if ($out.Count -gt 0) { $out.Add("") }; $out.Add("[$section]"); $out.Add("$key=$value") }
-  if (-not $DryRun) { Set-Content -LiteralPath $path -Value $out -Encoding ascii }
+}
+
+# Update one setting in its own Linux INI section. There are no double quotes in the native argument.
+function Set-LinuxIni([string]$section, [string]$key, [string]$value) {
+  $edit = 'set -ef; f=/etc/wsl.conf; touch $f; h=''^\[''$1''\][[:space:]]*$''; if grep -Eq $h $f; then sed -i -e ''/''$h''/,/^\[/{/^[[:space:]]*''$2''[[:space:]]*=/d;}'' -e ''/''$h''/a\ ''$2=$3 $f; else printf ''\n[%s]\n%s=%s\n'' $1 $2 $3 >> $f; fi'
+  Require (Wsl @('sh', '-c', $edit, 'sh', $section, $key, $value) -Root) "Setting $key in /etc/wsl.conf" | Out-Null
+}
+
+if (-not $exists) {
+  ImportUbuntu
+  $ours = $true
+} else {
+  $registered = Get-ChildItem 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Lxss' -ErrorAction SilentlyContinue |
+    Get-ItemProperty | Where-Object { $_.DistributionName -eq $Distro }
+  $ours = $registered -and (($registered.BasePath -replace '^\\\\\?\\', '').TrimEnd('\') -eq $target)
+  if (-not $ours -and -not $DistroSpecified) {
+    throw "An existing distro named $Distro belongs to another installation. Use -Distro with a new name, or explicitly choose that distro."
+  }
+  $list = Require (Native 'wsl.exe' @('--list', '--verbose')) 'Checking the distro version'
+  if ($list -match "(?m)^\*?\s*$([regex]::Escape($Distro))\s+.+?\s+1\s*$") {
+    Say "Converting $Distro to WSL2."
+    Require (Native 'wsl.exe' @('--set-version', $Distro, '2') -Live) "Converting $Distro to WSL2" | Out-Null
+  }
+}
+$user = Require (Wsl @('id', '-un')) "Finding the Linux user in $Distro"
+$restartDistro = $false
+if ($user -eq 'root' -and ($ours -or $LinuxUser)) {
+  $user = $LinuxUser
+  if (-not $user) {
+    $user = $env:USERNAME.ToLowerInvariant() -replace '[^a-z0-9_-]', '-'
+    if ($user -notmatch '^[a-z_][a-z0-9_-]{0,31}$' -or $user -eq 'root') { $user = 'graftdeck' }
+  }
+  if ($user -cnotmatch '^[a-z_][a-z0-9_-]{0,31}$' -or $user -eq 'root') { throw 'Choose a non-root Linux account name with -LinuxUser.' }
+  $r = Wsl @('id', '-u', $user) -Root
+  if ($r.Code -ne 0) {
+    Require (Wsl @('/usr/sbin/useradd', '-m', '-s', '/bin/bash', $user) -Root) "Creating Linux user $user" | Out-Null
+  }
+  Set-LinuxIni 'user' 'default' $user
+  $restartDistro = $true
+} elseif ($user -eq 'root') {
+  throw "$Distro defaults to root. Pass -LinuxUser to set a non-root default user, or use the dedicated Graftdeck distro."
+}
+Say "$Distro is registered for this Windows user. Linux user: $user."
+
+Step 2 'Keep the Linux service running'
+function Set-Ini([string]$path, [string]$section, [string]$key, [string]$value) {
+  $lines = if (Test-Path -LiteralPath $path) { [IO.File]::ReadAllLines($path) }
+  $out = New-Object 'System.Collections.Generic.List[string]'
+  $inSection = $false
+  $added = $false
+  foreach ($line in $lines) {
+    if ($line -match '^\s*\[([^\]]+)\]\s*$') {
+      $inSection = $Matches[1].Trim() -eq $section
+      $out.Add($line)
+      if ($inSection -and -not $added) { $out.Add("$key=$value"); $added = $true }
+    } elseif (-not ($inSection -and $line -match "^\s*$key\s*=")) { $out.Add($line) }
+  }
+  if (-not $added) {
+    if ($out.Count) { $out.Add('') }
+    $out.Add("[$section]"); $out.Add("$key=$value")
+  }
+  if (($out -join "`n") -ceq ($lines -join "`n")) { return $false }
+  [IO.File]::WriteAllLines($path, $out)
   return $true
 }
-function WinToWsl([string]$p) {
-  if (-not (Test-Path -LiteralPath $p)) { Fail "$p does not exist" }
-  $full = (Resolve-Path -LiteralPath $p).Path
-  $r = Wsl @("wslpath", "-a", ($full -replace '\\', '/'))
-  if ($r.Code -ne 0 -or $r.Out -eq "") { Fail "could not turn $full into a WSL path: $($r.Out)" }
-  return $r.Out
-}
-
-# 1. WSL2 and the distro
-if (-not (Get-Command wsl.exe -ErrorAction SilentlyContinue)) {
-  Fail "WSL is not available on this Windows. Windows 10 version 2004 or later, or Windows 11, is needed."
-}
-$have = (Clean (Native { & wsl.exe -l -q 2>$null })) -split "\r?\n" | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne "" }
-if (-not ($have -contains $Distro)) {
-  $admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
-  Native { & wsl.exe --status *> $null }
-  $wslReady = ($LASTEXITCODE -eq 0)
-  if (-not $admin -and -not $wslReady) { Fail "WSL is not set up on this Windows yet. Run this script once in an administrator PowerShell to install it." }
-}
-if (-not ($have -contains $Distro) -and -not $admin) {
-  ImportUbuntu
-} elseif (-not ($have -contains $Distro)) {
-  Say "installing WSL2 with $Distro (Windows may ask for a restart)"
-  if ($DryRun) { Write-Host "    [dry-run] wsl --install -d $Distro" } else {
-    & wsl.exe --install -d $Distro
-    if ($LASTEXITCODE -ne 0) { Fail "wsl --install -d $Distro failed (exit $LASTEXITCODE)" }
-    Write-Host "When the install (and any restart) is done, open $Distro from the Start menu once and create your Linux user,"
-    Write-Host "then run this script again (an ordinary PowerShell is enough from now on)."
-    exit 0
-  }
-}
-Say "WSL2 distro: $Distro"
-$list = Clean (Native { & wsl.exe -l -v 2>$null })
-if ($list -match "(?m)^\*?\s*$([regex]::Escape($Distro))\s+\S+\s+1\s*$") {
-  Say "converting $Distro to WSL2"
-  if (-not $DryRun) {
-    & wsl.exe --set-version $Distro 2
-    if ($LASTEXITCODE -ne 0) { Fail "wsl --set-version $Distro 2 failed (exit $LASTEXITCODE); virtualization may be off in the firmware" }
-  }
-}
-$user = (Wsl @("id", "-un")).Out
-if ($user -eq "root") {
-  $mine = Get-ChildItem "HKCU:\Software\Microsoft\Windows\CurrentVersion\Lxss" -ErrorAction SilentlyContinue |
-    Get-ItemProperty | Where-Object { $_.DistributionName -eq $Distro -and $_.BasePath -like (Join-Path $env:LOCALAPPDATA "graftdeck\wsl\*") }
-  if ($mine) { NewLinuxUser; $user = (Wsl @("id", "-un")).Out }
-}
-if ($user -eq "" -or $user -eq "root") { Fail "$Distro has no Linux user yet: open $Distro once from the Start menu, create one, then run this script again" }
-
-# 2. Keep the distro running with no window open (see the header), then systemd and linger. The [boot] section of
-# /etc/wsl.conf is updated in place (a commented or false setting counts as missing).
-$restart = $false
+$restartWsl = $false
 if (-not $NoKeepRunning) {
-  $cfg = Join-Path $env:USERPROFILE ".wslconfig"
-  $a = SetIni $cfg "general" "instanceIdleTimeout" "-1"
-  $b = SetIni $cfg "wsl2" "vmIdleTimeout" "-1"
-  if ($a -or $b) { Say "keeping WSL running when no window is open (${cfg}: instanceIdleTimeout=-1, vmIdleTimeout=-1)"; $restart = $true }
+  $config = Join-Path $env:USERPROFILE '.wslconfig'
+  $changed1 = Set-Ini $config 'general' 'instanceIdleTimeout' '-1'
+  $changed2 = Set-Ini $config 'wsl2' 'vmIdleTimeout' '-1'
+  $restartWsl = $changed1 -or $changed2
 }
-$pid1 = (Wsl @("ps", "-p", "1", "-o", "comm=")).Out
-if ($pid1 -ne "systemd") {
-  Say "turning on systemd in $Distro (/etc/wsl.conf), then restarting WSL (this stops every running distro)"
-  $restart = $false
-  if (-not $DryRun) {
-    # drop any systemd= line inside [boot], then put systemd=true right under [boot] (or add the section)
-    $edit = 'f=/etc/wsl.conf; touch $f && sed -i ''/^\[boot\]/,/^\[/{/^[[:space:]]*systemd[[:space:]]*=/d}'' $f && if grep -q ''^\[boot\]'' $f; then sed -i ''/^\[boot\]/a systemd=true'' $f; else printf ''\n[boot]\nsystemd=true\n'' >> $f; fi'
-    $r = Wsl -Root @("sh", "-c", $edit)
-    if ($r.Code -ne 0) { Fail "could not update /etc/wsl.conf: $($r.Out)" }
-    & wsl.exe --shutdown
-    if ($LASTEXITCODE -ne 0) { Fail "wsl --shutdown failed (exit $LASTEXITCODE)" }
-    $pid1 = (Wsl @("ps", "-p", "1", "-o", "comm=")).Out
-    if ($pid1 -ne "systemd") { Fail "systemd is still not running in $Distro after the restart (PID 1 is '$pid1'); WSL 0.67.6 or later is needed: run 'wsl --update'" }
+$pid1 = Require (Wsl @('ps', '-p', '1', '-o', 'comm=')) 'Checking systemd'
+if ($pid1 -ne 'systemd') { Set-LinuxIni 'boot' 'systemd' 'true'; $restartDistro = $true }
+if ($restartWsl) {
+  Say 'Applying .wslconfig. WSL will briefly restart the running distros for this Windows user.'
+  $running = Require (Native 'wsl.exe' @('--list', '--running', '--quiet')) 'Listing the running WSL distros'
+  Require (Native 'wsl.exe' @('--shutdown')) 'Restarting WSL' | Out-Null
+  foreach ($other in ($running -split '\r?\n').Trim()) {
+    if ($other -and $other -ne $Distro) {
+      $wake = Native 'wsl.exe' @('-d', $other, '--exec', '/bin/true')
+      if ($wake.Code -ne 0) { Write-Warning "Could not restart $other. $($wake.Out)" }
+    }
   }
+} elseif ($restartDistro) {
+  Require (Native 'wsl.exe' @('--terminate', $Distro)) "Restarting $Distro" | Out-Null
 }
-if ($restart -and -not $DryRun) {
-  Say "restarting WSL so the new .wslconfig applies (this stops every running distro of this Windows user)"
-  & wsl.exe --shutdown
-  if ($LASTEXITCODE -ne 0) { Fail "wsl --shutdown failed (exit $LASTEXITCODE)" }
+$pid1 = Require (Wsl @('ps', '-p', '1', '-o', 'comm=')) 'Checking systemd after WSL start'
+if ($pid1 -ne 'systemd') { throw "systemd did not start in $Distro. Update WSL with 'wsl --update' and try again." }
+$uid = Require (Wsl @('id', '-u')) 'Checking the Linux user after WSL start'
+$actualUser = Require (Wsl @('id', '-un')) 'Checking the default Linux account'
+if ($actualUser -ne $user -or $uid -eq '0') { throw "$Distro did not start as $user." }
+$linuxHome = Require (Wsl @('printenv', 'HOME')) "Finding the Linux home for $user"
+Require (Wsl @('loginctl', 'enable-linger', $user) -Root) "Enabling linger for $user" | Out-Null
+$userEnv = @('env', "XDG_RUNTIME_DIR=/run/user/$uid", "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$uid/bus")
+function UserWsl([string[]]$Arguments, [switch]$Live, [string]$Log) { Wsl ($userEnv + $Arguments) -Live:$Live -Log $Log }
+$readyBy = [DateTime]::UtcNow.AddSeconds(30)
+do {
+  $manager = UserWsl @('timeout', '5s', 'systemctl', '--user', 'show-environment')
+  if ($manager.Code -eq 0) { break }
+  Start-Sleep -Seconds 1
+} while ([DateTime]::UtcNow -lt $readyBy)
+Require $manager "Connecting to $user's systemd manager" | Out-Null
+Say 'systemd and the Linux user service manager are ready.'
+
+function WinToWsl([string]$path) {
+  Require (Wsl @('wslpath', '-a', ($path -replace '\\', '/'))) "Opening $path in WSL"
 }
-Say "systemd runs in $Distro"
-# x86sim's Xcode setup and app builds need Swift's Ubuntu packages and the narrow curses library (see install.sh,
-# X86SIM_PACKAGES); WSL gives this script root in the distro, so it installs them (-NoPackages skips, -Packages sets)
-if (-not $NoPackages) {
-  $want = @($Packages -split '\s+' | Where-Object { $_ -ne "" })
-  $r = Wsl @("sh", "-c", "command -v apt-get")
-  if ($r.Code -ne 0) { Say "not a Debian/Ubuntu distro: install these yourself if builds fail: $($want -join ' ')" }
-  elseif ($DryRun) { Write-Host "    [dry-run] apt-get install $($want -join ' ')" }
+function StageScript([string]$name) {
+  $out = "$temp/$name"
+  $local = if ($ScriptDir) { Join-Path $ScriptDir $name }
+  if ($local -and (Test-Path -LiteralPath $local -PathType Leaf)) {
+    $source = WinToWsl $local
+  } elseif ($release) {
+    $source = "$temp/$name.download"
+    $address = "$release/$name"
+    Require (Wsl @('curl', '-q', '-fsSL', '--globoff', '--proto', '=https', '--proto-redir', '=https',
+        '--connect-timeout', '30', '--max-time', '120', '-o', $source, $address)) "Downloading $address" | Out-Null
+  } else { throw "Put $name beside install.ps1 or pass -Repo OWNER/NAME." }
+  Require (Wsl @('sh', '-c', 'tr -d ''\r'' < $1 > $2', 'sh', $source, $out)) "Staging $name" | Out-Null
+  return $out
+}
+
+Step 3 'Install Linux dependencies'
+$temp = Require (Wsl @('mktemp', '-d')) 'Creating a temporary installer folder'
+try {
+  if ($NoPackages -or $X86Sim -eq 'no') { Say 'Package installation skipped.' }
   else {
-    Say "installing the packages x86sim's Xcode setup and builds need ($($want.Count), apt)"
-    $r = Wsl -Root @("env", "DEBIAN_FRONTEND=noninteractive", "apt-get", "update", "-qq")
-    if ($r.Code -ne 0) { Fail "apt-get update failed in $Distro`: $($r.Out)" }
-    $r = Wsl -Root (@("env", "DEBIAN_FRONTEND=noninteractive", "apt-get", "install", "-y", "-qq") + $want)
-    if ($r.Code -ne 0) { Fail "apt-get install failed in $Distro`: $($r.Out)" }
+    $want = @($Packages -split '\s+' | Where-Object { $_ })
+    foreach ($package in $want) {
+      if ($package -notmatch '^[a-z0-9][a-z0-9+.:=-]*$' -or $package -match '^libimobiledevice-dev($|[:=])') {
+        throw "Unsupported -Packages entry: $package. Use the build helper for libimobiledevice."
+      }
+    }
+    $apt = @('timeout', '--kill-after=15s', '1800s', 'env', 'DEBIAN_FRONTEND=noninteractive', 'apt-get', '-o', 'Acquire::http::Timeout=60', '-o', 'Acquire::https::Timeout=60')
+    Require (Wsl ($apt + @('update', '-q')) -Root -Live) 'Updating the Ubuntu package list' | Out-Null
+    Require (Wsl ($apt + @('install', '-y', '-q', '--') + $want) -Root -Live) 'Installing Ubuntu packages' | Out-Null
+    $pkg = Wsl @('pkg-config', '--atleast-version=1.4', 'libimobiledevice-1.0')
+    if ($pkg.Code -ne 0) {
+      Say 'Building libimobiledevice 1.4 for Xcode source builds.'
+      $helper = StageScript 'build-libimobiledevice.sh'
+      $build = @('timeout', '--kill-after=15s', '1800s', 'env')
+      if ($LibimobiledeviceBase) { $build += "GRAFTDECK_LIBIMOBILEDEVICE_BASE=$LibimobiledeviceBase" }
+      Require (Wsl ($build + @('bash', $helper)) -Root -Live) 'Building libimobiledevice' | Out-Null
+      Require (Wsl @('pkg-config', '--atleast-version=1.4', 'libimobiledevice-1.0')) 'Finding libimobiledevice 1.4 as the Linux user' | Out-Null
+    }
+    $imd = Require (Wsl @('pkg-config', '--modversion', 'libimobiledevice-1.0')) 'Checking libimobiledevice'
+    Say "Linux packages installed. libimobiledevice: $imd."
   }
-}
-if (-not $DryRun) {
-  $r = Wsl -Root @("loginctl", "enable-linger", $user)
-  if ($r.Code -ne 0) { Fail "loginctl enable-linger $user failed: $($r.Out)" }
-}
 
-# 3. install.sh inside WSL
-$shArgs = @()
-if ($From -ne "") { $shArgs += @("--from", (WinToWsl $From)) }
-if ($Url -ne "") { $shArgs += @("--url", $Url) }
-if ($Repo -ne "") { $shArgs += @("--repo", $Repo, "--version", $Version) }
-$shArgs += @("--x86sim", $X86Sim)
-if ($X86SimFrom -ne "") { $shArgs += @("--x86sim-from", (WinToWsl $X86SimFrom)) }
-if ($X86SimUrl -ne "") { $shArgs += @("--x86sim-url", $X86SimUrl) }
-if ($X86SimRepo -ne "") { $shArgs += @("--x86sim-repo", $X86SimRepo) }
-if ($X86SimVersion -ne "") { $shArgs += @("--x86sim-version", $X86SimVersion) }
-if ($X86SimDir -ne "") { $shArgs += @("--x86sim-dir", $X86SimDir) }
-# install.sh opens the setup page in Windows' browser on a first install; not when this PowerShell runs over SSH
-# (WSL does not see SSH_CONNECTION) or with -NoBrowser
-if ($NoBrowser -or $env:SSH_CONNECTION) { $shArgs += "--no-browser" }
-if ($DryRun) { $shArgs += "--dry-run" }
+  Step 4 'Start Graftdeck and verify this panel'
+  $installer = StageScript 'install.sh'
+  $graftHome = "$linuxHome/.graftdeck"
+  $bin = "$linuxHome/.local/bin/graftdeck"
+  $configPath = "$graftHome/graftdeck.json"
+  $graftdeck = @('env', "GRAFTDECK_HOME=$graftHome", "GRAFTDECK_CONFIG=$configPath", $bin)
+  if ($X86Sim -ne 'no') {
+    $dropInDir = "$linuxHome/.config/systemd/user/graftdeck.service.d"
+    $dropIn = "$dropInDir/80-graftdeck-appimage.conf"
+    $fuse = Wsl @('sh', '-c', 'test -r /dev/fuse && test -w /dev/fuse && { command -v fusermount3 || command -v fusermount; }')
+    if ($fuse.Code -ne 0) {
+      $userEnv += 'APPIMAGE_EXTRACT_AND_RUN=1'
+      Require (Wsl @('mkdir', '-p', '--', $dropInDir)) 'Preparing the AppImage service settings' | Out-Null
+      Require (Wsl @('sh', '-c', 'printf ''[Service]\nEnvironment=APPIMAGE_EXTRACT_AND_RUN=1\n'' > $1', 'sh', $dropIn)) 'Setting up x86sim without FUSE' | Out-Null
+      Say 'x86sim will unpack its AppImage because FUSE is unavailable in this distro.'
+    } else {
+      Require (Wsl @('rm', '-f', '--', $dropIn)) 'Clearing the AppImage extraction fallback' | Out-Null
+    }
+  }
+  $existing = $null
+  $r = Wsl @('test', '-f', $configPath)
+  if ($r.Code -eq 0) { $existing = (Require (Wsl ($graftdeck + 'config')) 'Reading the existing Graftdeck settings') | ConvertFrom-Json }
+  elseif ($r.Code -ne 1) { Require $r 'Checking the existing Graftdeck settings' | Out-Null }
 
-$tmp = (Wsl @("mktemp", "-d")).Out
-if ($tmp -eq "") { Fail "could not make a temporary folder in $Distro" }
-$local = Join-Path $PSScriptRoot "install.sh"
-if (Test-Path -LiteralPath $local) {
-  $src = WinToWsl $local
-  # POSIX sh does not split a redirection's target, so $1 may hold spaces without quotes
-  $r = Wsl @("sh", "-c", 'tr -d ''\r'' < $1 > $2/install.sh', "sh", $src, $tmp)
-} elseif ($Repo -ne "") {
-  if ($Version -eq "latest") { $base = "https://github.com/$Repo/releases/latest/download" } else { $base = "https://github.com/$Repo/releases/download/$Version" }
-  Say "downloading install.sh from $base"
-  $r = Wsl @("sh", "-c", 'curl -q -fsSL --proto =https --proto-redir =https $1/install.sh | tr -d ''\r'' > $2/install.sh', "sh", $base, $tmp)
-} else {
-  Fail "install.sh is not next to this script: put both files in one folder, or pass -Repo OWNER/NAME"
+  function Preferred-Port([int]$requested, [string]$listen, [int]$fallback) {
+    if ($requested) { return $requested }
+    if ($listen -match ':([0-9]+)$' -and [int]$Matches[1] -ge 1024 -and [int]$Matches[1] -le 65535) { return [int]$Matches[1] }
+    return $fallback
+  }
+  $wanted = @(
+    (Preferred-Port $PanelPort $existing.panel.listen 7390),
+    (Preferred-Port $DevicePort $existing.panel.device_listen 7391),
+    (Preferred-Port $ServePort $existing.backend.x86sim.serve.listen 7380)
+  )
+  $argsSh = @('--home', $graftHome, '--backend', 'x86sim', '--x86sim', $X86Sim, '--no-check')
+  if ($From) { $argsSh += @('--from', (WinToWsl $From)) }
+  if ($Url) { $argsSh += @('--url', $Url) }
+  if ($Repo) { $argsSh += @('--repo', $Repo, '--version', $Version) }
+  if ($X86SimFrom) { $argsSh += @('--x86sim-from', (WinToWsl $X86SimFrom)) }
+  if ($X86SimUrl) { $argsSh += @('--x86sim-url', $X86SimUrl) }
+  if ($X86SimRepo) { $argsSh += @('--x86sim-repo', $X86SimRepo) }
+  if ($X86SimVersion) { $argsSh += @('--x86sim-version', $X86SimVersion) }
+  if ($X86SimDir) { $argsSh += @('--x86sim-dir', $X86SimDir) }
+  $argsSh += @('--prefix', "$linuxHome/.local/bin")
+
+  $oldService = UserWsl @('systemctl', '--user', 'show', '-p', 'LoadState', '--value', 'graftdeck.service')
+  if ($oldService.Code -eq 0 -and $oldService.Out -eq 'loaded') {
+    Require (UserWsl @('timeout', '120s', 'systemctl', '--user', 'stop', 'graftdeck.service')) 'Stopping the Graftdeck service in this distro for the update' | Out-Null
+  } elseif ($oldService.Code -ne 0 -and $oldService.Out -ne 'not-found') { Require $oldService 'Checking the Graftdeck service' | Out-Null }
+  try {
+    $used = @{}
+    $listeners = Require (Wsl @('ss', '-H', '-ltn')) 'Checking listening ports in the WSL network'
+    foreach ($line in ($listeners -split '\r?\n')) {
+      if ($line.TrimStart() -match '^\S+\s+\S+\s+\S+\s+\S+:([0-9]+)\s') { $used[[int]$Matches[1]] = $true }
+    }
+    foreach ($listener in [Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpListeners()) {
+      $used[$listener.Port] = $true
+    }
+    $ports = foreach ($preferred in $wanted) {
+      $port = $preferred
+      while ($port -le 65535 -and $used.ContainsKey($port)) { $port++ }
+      if ($port -gt 65535) { throw "No free port at or above $preferred. Choose a lower starting port." }
+      $used[$port] = $true
+      $port
+    }
+    $listen = "127.0.0.1:$($ports[0])"
+    $deviceListen = "127.0.0.1:$($ports[1])"
+    $serveListen = "127.0.0.1:$($ports[2])"
+    $panelUrl = "http://$listen"
+    $serveUrl = "http://$serveListen"
+    $argsSh += @('--listen', $listen, '--device-listen', $deviceListen, '--x86sim-serve-port', $ports[2])
+    if ($existing -and ($existing.panel.listen -ne $listen -or $existing.panel.device_listen -ne $deviceListen -or
+        $existing.backend.x86sim.serve.listen -ne $serveListen -or $existing.backend.x86sim.serve.url -ne $serveUrl)) { $argsSh += '--update-ports' }
+    Say "Panel $listen, live screens $deviceListen, x86sim $serveListen."
+    Require (UserWsl (@('timeout', '--kill-after=15s', '1800s', 'env', "GRAFTDECK_X86SIM_PACKAGES=$Packages", 'bash', $installer) + $argsSh) -Live) 'Installing Graftdeck in WSL' | Out-Null
+  } catch {
+    if ($oldService.Code -eq 0 -and $oldService.Out -eq 'loaded') {
+      $r = UserWsl @('timeout', '30s', 'systemctl', '--user', 'start', 'graftdeck.service')
+      if ($r.Code -ne 0) { Write-Warning "Could not restart the Graftdeck service. $($r.Out)" }
+    }
+    throw
+  }
+
+  $config = (Require (Wsl ($graftdeck + 'config')) 'Reading the installed Graftdeck settings') | ConvertFrom-Json
+  $tokenPath = $config.panel.token_file
+  function Panel([string]$method, [string]$path) {
+    # The per-install key proves identity even if the competing panel runs the same version. Keep it off the command line.
+    $call = 'token=$(tr -d ''\r\n'' < $1) && test -n $token && printf ''Authorization: Bearer %s\n'' $token | curl -q --noproxy ''*'' --fail-with-body -sS --max-time 5 -H @- -H Origin:$2 -X $3 $2$4'
+    Wsl @('sh', '-c', $call, 'sh', $tokenPath, $panelUrl, $method, $path)
+  }
+  $readyBy = [DateTime]::UtcNow.AddSeconds(90)
+  $verification = @{ Code = 1; Out = 'The service has not opened its panel and live-screen ports.' }
+  do {
+    $servicePid = UserWsl @('systemctl', '--user', 'show', '-p', 'MainPID', '--value', 'graftdeck.service')
+    $bound = Wsl @('ss', '-H', '-ltnp')
+    if ($servicePid.Code -eq 0 -and $servicePid.Out -match '^[1-9][0-9]*$' -and $bound.Code -eq 0) {
+      $own = $bound.Out -split '\r?\n' | Where-Object { $_ -match "pid=$($servicePid.Out)," }
+      $panelSocket = $own | Where-Object { $_ -match "\s$([regex]::Escape($listen))\s" }
+      $deviceSocket = $own | Where-Object { $_ -match "\s$([regex]::Escape($deviceListen))\s" }
+      if ($panelSocket -and $deviceSocket) {
+        $verification = Panel 'GET' '/api/config'
+        if ($verification.Code -eq 0) { break }
+      }
+    }
+    Start-Sleep -Seconds 2
+  } while ([DateTime]::UtcNow -lt $readyBy)
+  if ($verification.Code -ne 0) {
+    $journal = UserWsl @('journalctl', '--user', '-u', 'graftdeck', '-n', '25', '--no-pager')
+    if ($journal.Code -eq 0) { Say $journal.Out }
+    else { Write-Warning "Could not read the service log. $($journal.Out)" }
+    throw "This Graftdeck panel did not answer with its own local key at $panelUrl. $($verification.Out)"
+  }
+  $effective = ($verification.Out | ConvertFrom-Json).effective
+  if ($effective.panel.listen -ne $listen -or $effective.panel.device_listen -ne $deviceListen -or
+      $effective.backend.x86sim.serve.listen -ne $serveListen -or $effective.backend.x86sim.serve.url -ne $serveUrl) {
+    throw 'The running service has different listen settings. Check for GRAFTDECK_* overrides in the Linux user service.'
+  }
+  Say "Verified this Graftdeck panel at $panelUrl/."
+  $engineSocket = ($bound.Out -split '\r?\n') | Where-Object { $_ -match "\s$([regex]::Escape($serveListen))\s.*pid=[1-9]" }
+  if ($X86Sim -ne 'no' -and -not $engineSocket) {
+    Write-Warning "x86sim did not open its expected live-screen port at $serveListen. Check $($config.backend.x86sim.serve.log_file) in WSL."
+  }
+
+  Step 5 'Prepare Xcode and the simulator input components'
+  $engine = @($config.backend.x86sim.command)
+  $xcodeResult = 'Xcode is still needed for simulator input and source builds.'
+  $appleParts = $false
+  if ($X86Sim -eq 'no') { $xcodeResult = 'x86sim installation and setup skipped.'; Say $xcodeResult }
+  elseif (-not $Xcode) {
+    Say 'Download Xcode_<version>.xip from https://developer.apple.com/download/all/ with a free Apple ID.'
+    Say 'Then run the installer again with -Xcode PATH, or use the panel''s Xcode & iOS page.'
+    Say 'For the one-line installer, set $env:GRAFTDECK_XCODE to the downloaded file path before running it again.'
+  } else {
+    New-Item -ItemType Directory -Path $state -Force | Out-Null
+    $log = Join-Path $state 'xcode-sdk.log'
+    $archiveDir = ''
+    try {
+      $archiveDir = Require (Wsl @('mktemp', '-d', "--tmpdir=$graftHome", 'xcode.XXXXXXXX')) 'Creating a folder for the Xcode archive'
+      $stagedXcode = "$archiveDir/$([IO.Path]::GetFileName($Xcode))"
+      Say "Copying $Xcode into $Distro."
+      Require (Wsl @('timeout', '--kill-after=15s', '1800s', 'cp', '--', (WinToWsl $Xcode), $stagedXcode)) 'Copying the Xcode archive' | Out-Null
+      Say 'Building the Xcode SDK. This took 7 to 10 minutes on the test machine.'
+      $limit = @('timeout', '--kill-after=15s', "${XcodeTimeoutSeconds}s")
+      $sdk = UserWsl ($limit + $engine + @('dev', 'setup', 'sdk', '--xip', $stagedXcode)) -Live -Log $log
+      if ($sdk.Code -eq 0) {
+        $appleParts = $true
+        $xcodeResult = 'Xcode simulator components and the source-build SDK are ready.'
+        # Xcode projects build with Swift Build, project.yml projects need XcodeGen first: without them x86sim's build
+        # stops with "Swift Build is not installed" or "XcodeGen is not installed" (win-desk, 12 Dec 2026: 4 s and 109 s)
+        foreach ($tool in @('swiftbuild', 'xcodegen')) {
+          Say "Setting up $tool for source builds."
+          $r = UserWsl ($limit + $engine + @('dev', 'setup', $tool)) -Live -Log (Join-Path $state "xcode-$tool.log")
+          if ($r.Code -ne 0) {
+            Write-Warning "x86sim dev setup $tool failed (exit $($r.Code)); see $(Join-Path $state "xcode-$tool.log")"
+            $xcodeResult = "Xcode is ready, but $tool is not: run x86sim dev setup $tool in $Distro before a source build."
+          }
+        }
+        Say $xcodeResult
+      } else {
+        Write-Warning "Source builds are unavailable because Xcode SDK setup failed (exit $($sdk.Code)). Last lines from $log"
+        Get-Content -LiteralPath $log -Tail 12 | ForEach-Object { Say $_ }
+        Say 'Extracting only the components needed to run simulators and built apps.'
+        $parts = UserWsl ($limit + $engine + @('ctl', 'xip', 'applesim', $stagedXcode)) -Live
+        $appleParts = $parts.Code -eq 0
+        if ($appleParts) { $xcodeResult = 'Xcode components for simulator input and built apps are ready. Source builds still need the SDK.' }
+        else { $xcodeResult = "Xcode simulator extraction failed too (exit $($parts.Code)). Retry from Xcode & iOS." }
+        Say $xcodeResult
+      }
+    } catch {
+      $xcodeResult = 'Xcode setup is incomplete. Retry with -Xcode or from Xcode & iOS.'
+      Write-Warning "$xcodeResult $($_.Exception.Message)"
+    } finally {
+      if ($archiveDir) {
+        $r = Wsl @('rm', '-rf', '--', $archiveDir)
+        if ($r.Code -ne 0) { Write-Warning "Could not remove the staged Xcode archive. $($r.Out)" }
+      }
+    }
+  }
+
+  Step 6 'Download an iOS runtime'
+  function Install-IOS {
+    $route = '/api/engines/x86sim/runtimes'
+    $catalogueBy = [DateTime]::UtcNow.AddSeconds(120)
+    do {
+      $catalogue = (Require (Panel 'GET' $route) 'Getting the iOS runtime catalogue') | ConvertFrom-Json
+      if (-not ($catalogue.checking -or $catalogue.catalog.checking)) { break }
+      Start-Sleep -Seconds 3
+    } while ([DateTime]::UtcNow -lt $catalogueBy)
+    if ($catalogue.checking -or $catalogue.catalog.checking) { throw 'The runtime catalogue did not finish loading within two minutes.' }
+    if ($catalogue.catalog.error) { throw $catalogue.catalog.error }
+    if ($IOS -eq 'latest') {
+      $selected = $catalogue.catalog.value | Where-Object { -not $_.beta -and $_.name -match '^iOS\s+\d' -and $_.name -notmatch '\b(beta|RC|release candidate)\b' } |
+        Sort-Object -Descending -Property @{ Expression = {
+          if ($_.name -match '^iOS\s+(\d+(?:\.\d+){0,3})') {
+            $parts = ($Matches[1] -split '\.') + @(0, 0, 0)
+            [version]($parts[0..3] -join '.')
+          }
+        } }, @{ Expression = {
+          if ($_.build -cmatch '^(\d+[A-Z])(\d+)(.*)$') { $Matches[1] + $Matches[2].PadLeft(10, '0') + $Matches[3] }
+        } } | Select-Object -First 1
+    } else {
+      $selected = $catalogue.catalog.value | Where-Object { $_.build -ceq $IOS -and $_.name -match '^iOS\s' } | Select-Object -First 1
+    }
+    if (-not $selected -or $selected.build -cnotmatch '^[0-9]{2}[A-Z][0-9A-Za-z]{2,10}$') {
+      throw "The catalogue did not return the requested iOS runtime ($IOS)."
+    }
+    if ($selected.installed) { Say "$($selected.name) ($($selected.build)) is already installed."; return $true }
+    Say "Downloading $($selected.name) ($($selected.build), $($selected.size)). Watch Xcode & iOS in the panel for progress."
+    $job = (Require (Panel 'POST' "$route/$($selected.build)/fetch") 'Starting the iOS download') | ConvertFrom-Json
+    if ($job.id -notmatch '^j[0-9]+-[0-9]+$') { throw 'The panel did not return an iOS download job.' }
+    $downloadBy = [DateTime]::UtcNow.AddSeconds($IOSWaitSeconds)
+    $lastLine = ''
+    $lastProgress = [DateTime]::UtcNow
+    while ([DateTime]::UtcNow -lt $downloadBy) {
+      $job = (Require (Panel 'GET' "/api/jobs/$($job.id)") 'Checking iOS download progress') | ConvertFrom-Json
+      $line = $job.log | Select-Object -Last 1
+      if ($line -and $line -ne $lastLine) { Say $line; $lastLine = $line; $lastProgress = [DateTime]::UtcNow }
+      if ($job.state -eq 'done') { Say "$($selected.name) is installed."; return $true }
+      if ($job.state -eq 'failed') { throw "iOS download failed. $($job.error)" }
+      if (([DateTime]::UtcNow - $lastProgress).TotalMinutes -ge 10) {
+        Say 'The job has reported no new progress for 10 minutes. Check Xcode & iOS in the panel for its current state.'
+        return $false
+      }
+      Start-Sleep -Seconds 5
+    }
+    Say 'The iOS job is still running. Follow it in Xcode & iOS in the panel.'
+    return $false
+  }
+  $runtimeReady = $false
+  if ($IOS -eq 'none' -or $X86Sim -eq 'no') { Say 'iOS download skipped.' }
+  else {
+    try { $runtimeReady = Install-IOS }
+    catch { Write-Warning "$($_.Exception.Message) Use Xcode & iOS in the panel to retry." }
+  }
+
+  Step 7 'Finish x86sim Setup'
+  $setupReady = $false
+  if ($X86Sim -eq 'no') { Say 'x86sim Setup skipped.' }
+  else {
+    $setup = @('timeout', '--kill-after=10s', '120s') + $engine + @('aot', 'setup')
+    $check = UserWsl ($setup + 'check')
+    if ($check.Code -ne 0 -and $check.Out -match '\bDarling\b') {
+      $rootless = UserWsl @('timeout', '10s', 'unshare', '--user', '--map-root-user', '/bin/true')
+      if ($rootless.Code -eq 0) {
+        Say 'Preparing the x86sim Darling environment as the Linux user.'
+        $darling = UserWsl (@('timeout', '--kill-after=10s', '600s') + $engine + @('aot', 'setup', 'install-darling')) -Live
+        if ($darling.Code -eq 0) { $check = UserWsl ($setup + 'check') }
+        else { Write-Warning "Darling setup failed (exit $($darling.Code))." }
+      }
+    }
+    if ($check.Code -eq 0) {
+      $done = UserWsl ($setup + 'done')
+      $setupReady = $done.Code -eq 0
+      if ($setupReady) { Say 'x86sim Setup is marked done.' }
+      else { Write-Warning "Could not mark x86sim Setup done. $($done.Out)" }
+    } else { Write-Warning "x86sim Setup check still needs attention. $($check.Out)" }
+    if (-not $setupReady) { Say "Open $serveUrl/ for x86sim Setup details." }
+  }
+
+  Step 8 'Set up Windows sign-in and open the panel'
+  if (-not $NoAutostart) {
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $startup) | Out-Null
+    $vbs = 'CreateObject("WScript.Shell").Run "wsl.exe -d ""' + $Distro + '"" --exec /bin/true", 0, False'
+    Set-Content -LiteralPath $startup -Value $vbs -Encoding ASCII
+    Say "Graftdeck starts when you sign in to Windows."
+  } else {
+    if (Test-Path -LiteralPath $startup) { Remove-Item -LiteralPath $startup -Force }
+    Say 'Windows sign-in startup is disabled.'
+  }
+  Clear-Continuation
+  $auth = (Require (Panel 'GET' '/api/auth/state') 'Checking whether the owner account is set up') | ConvertFrom-Json
+  $openUrl = "$panelUrl/"
+  $code = ''
+  if ($auth.setup_needed) {
+    $code = Require (Wsl @('cat', '--', $tokenPath)) 'Reading the first-visit setup code'
+    $openUrl += '?setup=' + [uri]::EscapeDataString($code) + '#/setup'
+  }
+  $opened = $false
+  if (-not $NoBrowser -and -not $env:SSH_CONNECTION -and -not $env:SSH_TTY -and [Environment]::UserInteractive) {
+    try { Start-Process $openUrl; $opened = $true } catch { Write-Warning 'Windows could not open the browser.' }
+  }
+  Write-Host "`nGraftdeck is running at $panelUrl/" -ForegroundColor Green
+  Say $xcodeResult
+  if ($runtimeReady -and $appleParts -and $setupReady -and $engineSocket) { Say 'iOS is installed. Choose New simulator in the panel.' }
+  elseif ($runtimeReady) { Say 'iOS is installed. Complete any remaining Xcode or x86sim Setup steps before starting a simulator.' }
+  elseif ($IOS -eq 'none' -and $X86Sim -ne 'no') { Say 'The iOS download was skipped. Choose an iOS runtime in Xcode & iOS.' }
+  elseif ($IOS -ne 'none' -and $X86Sim -ne 'no') { Say 'Check the iOS runtime status in Xcode & iOS.' }
+  if ($code) {
+    if ($opened) { Say 'The browser opened with the setup code filled in. Create your owner account and team.' }
+    else { Say "On your first visit, create the owner account and team with this setup code: $code" }
+  }
+  if ($env:SSH_CONNECTION -or $env:SSH_TTY) {
+    Say "From a different computer, forward the panel and live-screen ports before opening the address: ssh -L $($ports[0]):$listen -L $($ports[1]):$deviceListen $env:USERNAME@$env:COMPUTERNAME"
+  }
+  $account = [Security.Principal.WindowsIdentity]::GetCurrent().Name.Replace("'", "''")
+  Say 'If this Windows account never signs in, run this command in an administrator PowerShell and enter the password for the account that installed Graftdeck:'
+  Write-Host ('  Register-ScheduledTask -TaskName ''{0}'' -Action (New-ScheduledTaskAction -Execute "$env:SystemRoot\System32\wsl.exe" -Argument ''-d "{1}" --exec /bin/true'') -Trigger (New-ScheduledTaskTrigger -AtStartup) -User ''{2}'' -Password (Get-Credential -UserName ''{2}'' -Message ''Enter the Graftdeck Windows account password'').GetNetworkCredential().Password -RunLevel Limited -Force' -f $entryName, $Distro, $account)
+} finally {
+  $r = Wsl @('rm', '-rf', '--', $temp)
+  if ($r.Code -ne 0) { Write-Warning "Could not remove the installer temporary folder. $($r.Out)" }
 }
-if ($r.Code -ne 0) { Fail "could not prepare install.sh in $Distro`: $($r.Out)" }
-
-Say "running install.sh inside $Distro"
-& wsl.exe -d $Distro --exec bash "$tmp/install.sh" @shArgs
-$code = $LASTEXITCODE
-Native { & wsl.exe -d $Distro --exec rm -rf $tmp 2>$null | Out-Null }
-if ($code -ne 0) { Fail "install.sh failed inside $Distro (exit $code); its messages are above" }
-Say "open the panel from Windows at http://127.0.0.1:7390/ (localhost works too)"
-Say "x86sim's own page for its Setup: http://127.0.0.1:7380/ in this Windows browser"
-Say "graftdeck's commands run inside $Distro, for example: wsl -d $Distro -- bash -lc 'graftdeck doctor'"
+} $settings

@@ -7,6 +7,7 @@ package scripts_test
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -48,6 +49,11 @@ type install struct {
 // runInstall runs install.sh with a fake graftdeck binary into a temporary home, prefix and x86sim folder.
 func runInstall(t *testing.T, args ...string) install {
 	t.Helper()
+	return runInstallWithConfig(t, "", args...)
+}
+
+func runInstallWithConfig(t *testing.T, config string, args ...string) install {
+	t.Helper()
 	curl, err := exec.LookPath("curl")
 	if err != nil {
 		t.Skip("no curl")
@@ -56,6 +62,10 @@ func runInstall(t *testing.T, args ...string) install {
 	in := install{dir: dir, bin: filepath.Join(dir, "bin"), x86dir: filepath.Join(dir, "engines", "x86sim")}
 	in.app = filepath.Join(in.x86dir, "x86sim.AppImage")
 	in.cfg = filepath.Join(dir, "home", "graftdeck.json")
+	if config != "" {
+		must(t, os.MkdirAll(filepath.Dir(in.cfg), 0o700))
+		must(t, os.WriteFile(in.cfg, []byte(config), 0o600))
+	}
 	wrap := filepath.Join(dir, "wrap")
 	must(t, os.MkdirAll(wrap, 0o700))
 	must(t, os.WriteFile(filepath.Join(wrap, "curl"), []byte("#!/bin/sh\ncase \"$*\" in */healthz*) [ \"$HEALTH\" = down ] && exit 7; exit 0 ;; */api/auth/state*) exit 7 ;; esac\nexec "+curl+" \"$@\"\n"), 0o700))
@@ -165,11 +175,97 @@ func TestInstallerX86SimSkips(t *testing.T) {
 	}
 }
 
+func TestInstallerSetsTheX86SimServePort(t *testing.T) {
+	app := filepath.Join(t.TempDir(), "x86sim.AppImage")
+	must(t, os.WriteFile(app, []byte(appImage), 0o700))
+	in := runInstall(t, "--backend", "x86sim", "--x86sim", "yes", "--x86sim-from", app, "--x86sim-serve-port", "8432")
+	if in.err != nil {
+		t.Fatalf("%v\n%s", in.err, in.out)
+	}
+	cfg, err := os.ReadFile(in.cfg)
+	must(t, err)
+	for _, want := range []string{`"url": "http://127.0.0.1:8432"`, `"listen": "127.0.0.1:8432"`} {
+		if !strings.Contains(string(cfg), want) {
+			t.Errorf("missing %s in %s", want, cfg)
+		}
+	}
+	if !strings.Contains(in.out, "http://127.0.0.1:8432/") || !strings.Contains(in.out, "ssh -L 8432:127.0.0.1:8432") {
+		t.Errorf("instructions use the wrong x86sim address:\n%s", in.out)
+	}
+}
+
+func TestInstallerUpdatesPortsOnlyWhenAsked(t *testing.T) {
+	const previous = `// local configuration
+{
+  "name": "My panel",
+  "panel": {"listen": "127.0.0.1:7390", "public_url": "https://panel.example/"},
+  "backend": {"x86sim": {"serve": {"url": "http://127.0.0.1:7380", "tokens_file": "~/engine.json"}}}
+}
+`
+	args := []string{"--backend", "x86sim", "--x86sim", "no", "--listen", "127.0.0.1:8500",
+		"--device-listen", "127.0.0.1:8501", "--x86sim-serve-port", "8502", "--no-check"}
+	for _, tc := range []struct {
+		name   string
+		flags  []string
+		update bool
+	}{
+		{name: "keep by default"},
+		{name: "keep in dry run", flags: []string{"--update-ports", "--dry-run"}},
+		{name: "update ports", flags: []string{"--update-ports"}, update: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			in := runInstallWithConfig(t, previous, append(args, tc.flags...)...)
+			if in.err != nil {
+				t.Fatalf("%v\n%s", in.err, in.out)
+			}
+			cfg, err := os.ReadFile(in.cfg)
+			must(t, err)
+			backup, err := os.ReadFile(in.cfg + ".bak")
+			if !tc.update {
+				if string(cfg) != previous || !os.IsNotExist(err) {
+					t.Fatalf("configuration changed: %s, backup %v", cfg, err)
+				}
+				return
+			}
+			must(t, err)
+			if string(backup) != previous {
+				t.Errorf("backup differs from original: %s", backup)
+			}
+			var updated struct {
+				Name    string
+				Panel   map[string]string
+				Backend struct {
+					X86Sim struct{ Serve map[string]string }
+				}
+			}
+			must(t, json.Unmarshal(cfg, &updated))
+			if updated.Name != "My panel" || updated.Panel["public_url"] != "https://panel.example/" ||
+				updated.Panel["listen"] != "127.0.0.1:8500" || updated.Panel["device_listen"] != "127.0.0.1:8501" ||
+				updated.Backend.X86Sim.Serve["listen"] != "127.0.0.1:8502" || updated.Backend.X86Sim.Serve["url"] != "http://127.0.0.1:8502" ||
+				updated.Backend.X86Sim.Serve["tokens_file"] != "~/engine.json" {
+				t.Errorf("bad port update: %s", cfg)
+			}
+		})
+	}
+}
+
+func TestInstallerCanDeferReadinessChecks(t *testing.T) {
+	t.Setenv("HEALTH", "down")
+	in := runInstall(t, "--backend", "x86sim", "--x86sim", "no", "--no-check")
+	if in.err != nil || strings.Contains(in.out, "graftdeck doctor") || strings.Contains(in.out, "panel does not answer") {
+		t.Fatalf("%v\n%s", in.err, in.out)
+	}
+	if _, err := os.Stat(filepath.Join(in.bin, "graftdeck")); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestInstallerSourcesAreValidated(t *testing.T) {
 	for _, args := range [][]string{
 		{"--x86sim-repo", "a/b/c"}, {"--x86sim-repo", "../x"}, {"--x86sim-version", "../v1"}, {"--x86sim-version", "-v"},
 		{"--x86sim-url", "http://remote.test"}, {"--x86sim-url", "file:///tmp"}, {"--x86sim", "maybe"},
 		{"--repo", "owner"}, {"--version", "v1/../../x"},
+		{"--x86sim-serve-port", "0"}, {"--x86sim-serve-port", "65536"}, {"--x86sim-serve-port", "8+1"},
 	} {
 		cmd := exec.CommandContext(t.Context(), "bash", append([]string{"install.sh", "--backend", "none", "--no-service", "--dry-run"}, args...)...)
 		cmd.Env = append(os.Environ(), "HOME="+t.TempDir())
@@ -261,6 +357,14 @@ func TestReleaseStampsTheRepository(t *testing.T) {
 		!strings.Contains(string(sums), "  install.sh\n") || !strings.Contains(string(sums), "  install.ps1\n") {
 		t.Fatalf("installers not stamped or not listed:\n%s", sums)
 	}
+	const helper = "build-libimobiledevice.sh"
+	published, err := os.ReadFile(filepath.Join(out, helper))
+	must(t, err)
+	original, err := os.ReadFile(helper)
+	must(t, err)
+	if string(published) != string(original) || !strings.Contains(string(sums), sum(string(published))+"  "+helper+"\n") {
+		t.Fatalf("published helper differs or SHA256SUMS has the wrong checksum:\n%s", sums)
+	}
 	// the stamped installer downloads from that repository with no --repo
 	c := exec.CommandContext(t.Context(), "bash", filepath.Join(out, "install.sh"), "--backend", "none", "--no-service", "--dry-run")
 	c.Env = append(os.Environ(), "HOME="+t.TempDir())
@@ -271,6 +375,47 @@ func TestReleaseStampsTheRepository(t *testing.T) {
 	cmd.Env = append(os.Environ(), "PATH="+fakes+":"+os.Getenv("PATH"), "REPO=a/b/c")
 	if err := cmd.Run(); err == nil {
 		t.Error("accepted REPO=a/b/c")
+	}
+}
+
+func TestInstallerNamesTheLibimobiledeviceBuildCommand(t *testing.T) {
+	fakes := t.TempDir()
+	for name, body := range map[string]string{
+		"uname":      `case "$1" in -s) echo Linux;; -m) echo x86_64;; *) exit 1;; esac`,
+		"pkg-config": `[ "$*" = '--atleast-version=1.4 libimobiledevice-1.0' ] && [ "$IMD" = current ]`,
+		"sudo":       `echo 'unexpected sudo invocation'; exit 1`,
+	} {
+		must(t, os.WriteFile(filepath.Join(fakes, name), []byte("#!/bin/sh\n"+body+"\n"), 0o700))
+	}
+	t.Setenv("PATH", fakes+":"+os.Getenv("PATH"))
+	app := filepath.Join(fakes, "x86sim.AppImage")
+	must(t, os.WriteFile(app, []byte(appImage), 0o700))
+	for _, version := range []string{"missing", "1.3.0", "current"} {
+		t.Run(version, func(t *testing.T) {
+			t.Setenv("IMD", version)
+			in := runInstall(t, "--backend", "x86sim", "--x86sim", "yes", "--x86sim-from", app, "--no-check")
+			if in.err != nil || strings.Contains(in.out, "sudo bash build-libimobiledevice.sh") != (version != "current") ||
+				strings.Contains(in.out, "unexpected sudo invocation") {
+				t.Errorf("%v\n%s", in.err, in.out)
+			}
+		})
+	}
+}
+
+func TestBuildHelperSkipsWhenLibimobiledevice14Exists(t *testing.T) {
+	fakes := t.TempDir()
+	must(t, os.WriteFile(filepath.Join(fakes, "pkg-config"), []byte(`#!/bin/sh
+case "$*" in
+  '--atleast-version=1.4 libimobiledevice-1.0') exit 0 ;;
+  '--modversion libimobiledevice-1.0') echo 1.4 ;;
+  *) exit 1 ;;
+esac
+`), 0o700))
+	must(t, os.WriteFile(filepath.Join(fakes, "curl"), []byte("#!/bin/sh\necho 'unexpected download' >&2\nexit 1\n"), 0o700))
+	cmd := exec.CommandContext(t.Context(), "bash", "build-libimobiledevice.sh", filepath.Join(t.TempDir(), "local"))
+	cmd.Env = append(os.Environ(), "PATH="+fakes+":"+os.Getenv("PATH"), "JOBS=1")
+	if out, err := cmd.CombinedOutput(); err != nil || !strings.Contains(string(out), "libimobiledevice 1.4 is there already") {
+		t.Errorf("%v\n%s", err, out)
 	}
 }
 

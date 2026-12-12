@@ -5,7 +5,8 @@
 #   bash install.sh [--from FILE | --url BASE | --repo OWNER/NAME [--version latest|vX.Y.Z]] [--prefix DIR] [--home DIR]
 #                   [--backend auto|x86sim|xnulinux|none] [--x86sim auto|yes|no] [--x86sim-dir DIR]
 #                   [--x86sim-from FILE | --x86sim-url BASE | --x86sim-repo OWNER/NAME [--x86sim-version latest|vX.Y.Z]]
-#                   [--listen ADDR] [--device-listen ADDR] [--no-service] [--no-browser] [--dry-run]
+#                   [--listen ADDR] [--device-listen ADDR] [--x86sim-serve-port PORT] [--update-ports]
+#                   [--no-service] [--no-browser] [--no-check] [--dry-run]
 #
 # What it does, in order (every step is printed; --dry-run only prints):
 #   1. picks the graftdeck binary for this OS/CPU: a local file (--from), BASE/graftdeck-<os>-<arch> with its .sha256
@@ -20,11 +21,13 @@
 #      the computer, installs Darling and downloads iOS from Apple) is left to the owner: x86sim's page at
 #      http://127.0.0.1:7380/ in a browser on this machine (or through SSH port forwarding), or `x86sim aot setup`.
 #      xnulinux is not installed (a kernel module, a reboot and a macOS disk made on a Mac): its host checks are shown.
-#   4. writes a configuration for the backend this host can run, unless one exists (never overwritten)
+#   4. writes a configuration for the backend this host can run. --update-ports also updates the three listen settings
+#      and x86sim's serve URL in an existing x86sim configuration, saving the old file as .bak.
 #   5. installs a user service (systemd --user on Linux, a LaunchAgent on macOS) running `graftdeck serve`
 #   6. runs `graftdeck doctor`, prints the panel's address and, on a first install, opens the setup page in this
 #      machine's browser with the setup code filled in (Windows' browser under WSL; not in an SSH session, without
-#      a display, or with --no-browser): only the owner's email, password and team are left to type
+#      a display, or with --no-browser): only the owner's email, password and team are left to type.
+#      --no-check leaves the final checks and browser launch to a calling installer.
 # The service gets the PATH of the shell that ran the installer (launchd and systemd start services with a bare PATH,
 # and a backend's command may be a tool such as limactl or nerdctl).
 # It installs no Apple software and asks for no Apple account: Xcode and simulator runtimes are the user's own
@@ -38,11 +41,14 @@ X86SIM_VERSION="${GRAFTDECK_X86SIM_VERSION:-latest}" X86SIM_DIR="${GRAFTDECK_X86
 # What x86sim's Xcode setup and app builds need from Debian/Ubuntu: Swift's own list for Ubuntu 24.04 (swiftlang/swift-docker
 # 6.2/ubuntu/24.04/Dockerfile; its versioned libgcc/libstdc++ -dev packages as build-essential, which every release has) and the narrow curses library its lldb links (without it x86sim aliases the wide one,
 # whose symbol versions lldb lacks; seen 12 Dec 2026 on a fresh Ubuntu 24.04 WSL image), and libssl-dev (xtool's CXKit
-# includes openssl/pkcs7.h). Not Ubuntu's libimobiledevice-dev: its 1.3.0 lacks idevice_events_subscribe, which xtool's
+# includes openssl/pkcs7.h), liblzma-dev (xtool's unxip includes lzma.h: without it a fresh Ubuntu 24.04 WSL image failed
+# "'lzma.h' file not found", 12 Dec 2026), and zip, poppler-utils and libheif-examples (x86sim warns "zip / pdftocairo /
+# heif-convert is missing" without them). Not Ubuntu's libimobiledevice-dev: its 1.3.0 lacks idevice_events_subscribe, which xtool's
 # SwiftyMobileDevice needs, and the build then fails where it would otherwise build its own copy (seen the same day).
 # GRAFTDECK_X86SIM_PACKAGES sets it.
-X86SIM_PACKAGES="${GRAFTDECK_X86SIM_PACKAGES:-binutils git unzip gnupg2 build-essential libcurl4-openssl-dev libedit2 libpython3-dev libsqlite3-0 libxml2-dev libncurses-dev libz3-dev pkg-config tzdata zlib1g-dev libncurses6 libssl-dev}"
-BACKEND=auto LISTEN="127.0.0.1:7390" DEVICE_LISTEN="127.0.0.1:7391" SERVICE=1 DRY=0 BROWSER=1
+X86SIM_PACKAGES="${GRAFTDECK_X86SIM_PACKAGES:-binutils git unzip gnupg2 build-essential libcurl4-openssl-dev libedit2 libpython3-dev libsqlite3-0 libxml2-dev libncurses-dev libz3-dev pkg-config tzdata zlib1g-dev libncurses6 libssl-dev liblzma-dev zip poppler-utils libheif-examples}"
+BACKEND=auto LISTEN="127.0.0.1:7390" DEVICE_LISTEN="127.0.0.1:7391" X86SIM_SERVE_PORT=7380
+SERVICE=1 DRY=0 BROWSER=1 CHECK=1 UPDATE_PORTS=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --from) FROM=$2; shift ;;
@@ -60,8 +66,11 @@ while [ $# -gt 0 ]; do
     --x86sim-dir) X86SIM_DIR=$2; shift ;;
     --listen) LISTEN=$2; shift ;;
     --device-listen) DEVICE_LISTEN=$2; shift ;;
+    --x86sim-serve-port) X86SIM_SERVE_PORT=$2; shift ;;
+    --update-ports) UPDATE_PORTS=1 ;;
     --no-service) SERVICE=0 ;;
     --no-browser) BROWSER=0 ;;
+    --no-check) CHECK=0 ;;
     --dry-run) DRY=1 ;;
     -h|--help) awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$0"; exit 0 ;;
     *) echo "unknown option $1 (--help)" >&2; exit 2 ;;
@@ -101,6 +110,8 @@ version_ok "$VERSION" || die "--version $VERSION: latest or a release tag"
 repo_ok "$X86SIM_REPO" || die "--x86sim-repo $X86SIM_REPO: OWNER/NAME"
 version_ok "$X86SIM_VERSION" || die "--x86sim-version $X86SIM_VERSION: latest or a release tag"
 case "$X86SIM" in auto|yes|no) ;; *) die "--x86sim $X86SIM: auto, yes or no" ;; esac
+[[ $X86SIM_SERVE_PORT =~ ^[1-9][0-9]{0,4}$ && $X86SIM_SERVE_PORT -le 65535 ]] || die "--x86sim-serve-port requires a port from 1 to 65535"
+X86SIM_LISTEN="127.0.0.1:$X86SIM_SERVE_PORT"
 [ -z "$URL" ] || url_ok "$URL" >/dev/null || die "--url requires HTTPS or loopback HTTP"
 [ -z "$X86SIM_URL" ] || url_ok "$X86SIM_URL" >/dev/null || die "--x86sim-url requires HTTPS or loopback HTTP"
 
@@ -190,13 +201,10 @@ x86sim_checks() { # what x86sim's own Setup checks first; warnings only, its Set
     local missing="" p
     for p in $X86SIM_PACKAGES; do dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep -q "install ok installed" || missing="$missing $p"; done
     [ -z "$missing" ] || warn "x86sim's Xcode setup and app builds need packages this system lacks; install them with: sudo apt install$missing"
-    # building apps from source: x86sim's xtool needs libimobiledevice 1.4 or newer (idevice_events_subscribe); Ubuntu
-    # 24.04 ships 1.3.0 (seen on win-desk, 12 Dec 2026). Running built apps (.app, .ipa) does not need it.
-    local imd
-    imd=$(apt-cache policy libimobiledevice-dev 2>/dev/null | awk '/Candidate:/ {print $2}' || true)
-    if [ -n "$imd" ] && [ "$imd" != "(none)" ] && dpkg --compare-versions "$imd" lt 1.4; then
-      warn "building apps from source needs libimobiledevice 1.4 or newer for x86sim's xtool; this release offers $imd. Built apps (.app, .ipa) run without it"
-    fi
+  fi
+  # x86sim's xtool needs idevice_events_subscribe from 1.4 for source builds. Ubuntu 24.04 ships 1.3.0.
+  if ! pkg-config --atleast-version=1.4 libimobiledevice-1.0 2>/dev/null; then
+    warn "building apps from source needs libimobiledevice 1.4 or newer for x86sim's xtool. From the folder with the release helper, run: sudo bash build-libimobiledevice.sh"
   fi
   if [ ! -e /dev/fuse ] || ! { command -v fusermount3 || command -v fusermount; } >/dev/null; then
     warn "no FUSE here: AppImages mount themselves with it. Install fuse3 (e.g. sudo apt install fuse3), or run x86sim with APPIMAGE_EXTRACT_AND_RUN=1"
@@ -256,10 +264,41 @@ install_x86sim() {
 }
 install_x86sim
 
-# 4. configuration (written once; the panel's Settings page edits it afterwards)
+# 4. configuration (the panel's Settings page edits it afterwards)
 CFG="$HOME_DIR/graftdeck.json"
 if [ -f "$CFG" ]; then
-  say "keeping the existing configuration $CFG"
+  if [ "$UPDATE_PORTS" = 1 ]; then
+    say "setting the listen addresses in $CFG"
+    run python3 - "$CFG" "$LISTEN" "$DEVICE_LISTEN" "$X86SIM_LISTEN" <<'PY'
+import json
+import os
+from pathlib import Path
+import shutil
+import sys
+from tempfile import NamedTemporaryFile
+
+path = Path(sys.argv[1]).resolve()
+text = path.read_text(encoding="utf-8")
+# Graftdeck's config parser allows full-line // comments.
+cfg = json.loads("\n".join(line for line in text.splitlines() if not line.lstrip().startswith("//")))
+panel = cfg.setdefault("panel", {})
+serve = cfg.setdefault("backend", {}).setdefault("x86sim", {}).setdefault("serve", {})
+panel.update(listen=sys.argv[2], device_listen=sys.argv[3])
+serve.update(listen=sys.argv[4], url="http://" + sys.argv[4])
+with NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as f:
+    staged = Path(f.name)
+    try:
+        json.dump(cfg, f, indent=2, ensure_ascii=False)
+        f.write("\n")
+        f.close()
+        shutil.copy2(path, str(path) + ".bak")
+        os.replace(staged, path)
+    finally:
+        staged.unlink(missing_ok=True)
+PY
+  else
+    say "keeping the existing configuration $CFG"
+  fi
   if [ -n "$X86SIM_CMD" ] && ! grep -qF "$X86SIM_CMD" "$CFG"; then
     case ":$PATH:" in *":$PREFIX:"*) ;; *) warn "the kept configuration does not name $X86SIM_CMD: set backend.x86sim.command to it (panel > Settings) unless x86sim is on the service's PATH" ;; esac
   fi
@@ -270,7 +309,7 @@ else
     # Graftdeck starts x86sim serve (live screens, device tools, agent audit) on loopback and relays it to the panel
     # command runs x86sim directly; shell_bin is what Boot and Build run through the shell: both name the AppImage
     CMD=""; [ -n "$X86SIM_CMD" ] && CMD="\"command\": [\"$(json_str "$X86SIM_CMD")\"], \"shell_bin\": \"$(json_str "$X86SIM_CMD")\", "
-    BE="\"kind\": \"x86sim\", \"enabled\": [\"x86sim\"], \"x86sim\": { $CMD\"serve\": { \"url\": \"http://127.0.0.1:7380\", \"listen\": \"127.0.0.1:7380\" } }"
+    BE="\"kind\": \"x86sim\", \"enabled\": [\"x86sim\"], \"x86sim\": { $CMD\"serve\": { \"url\": \"http://$X86SIM_LISTEN\", \"listen\": \"$X86SIM_LISTEN\" } }"
     PANEL="\"listen\": \"$LISTEN\", \"device_listen\": \"$DEVICE_LISTEN\""
   else
     BE="\"kind\": \"$KIND\", \"enabled\": [\"$KIND\"]"
@@ -360,13 +399,16 @@ EOF
 fi
 
 # 6. check and tell
-if [ "$DRY" = 0 ]; then
+if [ "$DRY" = 0 ] && [ "$CHECK" = 1 ]; then
   say "graftdeck doctor"
   GRAFTDECK_HOME="$HOME_DIR" GRAFTDECK_CONFIG="$CFG" "$BIN" doctor || warn "doctor found problems (above); the panel's Backends and Xcode pages show the same checks"
   # the address the service really uses (a kept configuration may differ from this run's --listen)
-  EFF=$(GRAFTDECK_HOME="$HOME_DIR" GRAFTDECK_CONFIG="$CFG" "$BIN" config 2>/dev/null |
-    python3 -c 'import json, sys; print(json.load(sys.stdin)["panel"]["listen"])' 2>/dev/null || true)
-  [ -n "$EFF" ] && LISTEN=$EFF
+  EFF=$(GRAFTDECK_HOME="$HOME_DIR" GRAFTDECK_CONFIG="$CFG" "$BIN" config 2>/dev/null || true)
+  ADDR=$(python3 -c 'import json, sys; print(json.load(sys.stdin)["panel"]["listen"])' <<<"$EFF" 2>/dev/null || true)
+  [ -n "$ADDR" ] && LISTEN=$ADDR
+  X86SIM_ADDR=$(python3 -c 'import json, sys; print(json.load(sys.stdin)["backend"]["x86sim"]["serve"]["listen"])' <<<"$EFF" 2>/dev/null || true)
+  X86SIM_ADDR=${X86SIM_ADDR:-$X86SIM_LISTEN}
+  X86SIM_LOCAL_PORT=${X86SIM_ADDR##*:}
   UP=0
   for _ in $(seq 1 20); do curl -q --noproxy '*' -fs --max-time 2 "http://$LISTEN/healthz" >/dev/null 2>&1 && { UP=1; break; }; sleep 0.5; done
   CODE=""
@@ -408,8 +450,8 @@ if [ "$DRY" = 0 ]; then
   if [ -n "$X86SIM_CMD" ]; then
     echo "    engine: x86sim at $X86SIM_CMD. Next, finish x86sim's Setup: it checks this computer, installs Darling"
     echo "            (it may ask for your password once) and downloads iOS from Apple (about 8 GB). Open x86sim's page at"
-    echo "            http://127.0.0.1:7380/ in a browser on this machine (Windows: the same address; another computer:"
-    echo "            ssh -L 7380:127.0.0.1:7380 <this machine> first), or in a terminal here: x86sim aot setup check,"
+    echo "            http://127.0.0.1:$X86SIM_LOCAL_PORT/ in a browser on this machine (another computer:"
+    echo "            ssh -L $X86SIM_LOCAL_PORT:127.0.0.1:$X86SIM_LOCAL_PORT <this machine> first), or in a terminal here: x86sim aot setup check,"
     echo "            then x86sim aot setup install-darling. Apple's terms allow its simulators and SDKs only on"
     echo "            Apple-branded computers: README, 'Apple's software and terms'."
   fi

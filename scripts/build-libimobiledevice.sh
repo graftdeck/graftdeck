@@ -24,7 +24,7 @@ libtatsu 1.1.1 18f471f131c1d55ccc02fa09565d870030c6ce92f737b89fe1b3849941ebb303
 libimobiledevice 1.4.0 23cc0077e221c7d991bd0eb02150a0d49199bcca1ddf059edccee9ffd914939d"
 
 say() { printf '==> %s\n' "$*"; }
-if pkg-config --atleast-version=1.4.0 libimobiledevice-1.0 2>/dev/null; then
+if pkg-config --atleast-version=1.4 libimobiledevice-1.0 2>/dev/null; then
   say "libimobiledevice $(pkg-config --modversion libimobiledevice-1.0) is there already"
   exit 0
 fi
@@ -36,7 +36,8 @@ while read -r name version sum; do
   [ -n "$name" ] || continue
   file="$name-$version.tar.bz2"
   say "$name $version"
-  curl -q -fsSL --proto =https --proto-redir =https -o "$work/$file" "$BASE/$name/releases/download/$version/$file"
+  curl -q -fsSL --globoff --proto =https --proto-redir =https --connect-timeout 30 --max-time 600 \
+    -o "$work/$file" "$BASE/$name/releases/download/$version/$file"
   got=$(sha256sum "$work/$file" | awk '{print $1}')
   [ "$got" = "$sum" ] || { echo "error: checksum mismatch for $file (want $sum, got $got)" >&2; exit 1; }
   tar -xjf "$work/$file" -C "$work"
@@ -48,4 +49,5 @@ while read -r name version sum; do
     make install >"$work/$name.install.log" 2>&1 || { tail -20 "$work/$name.install.log" >&2; exit 1; } )
 done <<<"$LIBS"
 command -v ldconfig >/dev/null && ldconfig
+pkg-config --atleast-version=1.4 libimobiledevice-1.0
 say "libimobiledevice $(pkg-config --modversion libimobiledevice-1.0) in $PREFIX"

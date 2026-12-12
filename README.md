@@ -59,14 +59,17 @@ bash scripts/install.sh --from graftdeck-linux-amd64    # or --url BASE: a folde
 ```
 
 ```powershell
-# Windows 11 or 10 (2004+): put install.ps1 and install.sh in one folder (both are in each release), then
-powershell -ExecutionPolicy Bypass -File "$HOME\Downloads\graftdeck\install.ps1" -Repo OWNER/graftdeck
-# or with a build of your own:  ... install.ps1 -From "$HOME\Downloads\graftdeck\graftdeck-linux-amd64"
+# x86-64 Windows 11 or Windows 10 (2004+)
+irm https://github.com/OWNER/graftdeck/releases/latest/download/install.ps1 | iex
 ```
 
-On Windows the first run installs WSL2 and Ubuntu (in an administrator PowerShell; Windows may restart). Open Ubuntu
-once to create your Linux user, then run the script again. Open the panel at `http://127.0.0.1:7390/` (not
-`localhost`: the live screens are allowed for the panel's own address only).
+On Windows, the installer creates a dedicated `Graftdeck` Ubuntu 24.04 distro and starts it at Windows sign-in. If
+WSL2 needs to be enabled, approve the Windows prompt, restart, and sign in again so setup can resume. It prepares
+x86sim and downloads the latest stable iOS runtime. For simulator input and the SDK, download your own
+`Xcode_<version>.xip` from [Apple Developer Downloads](https://developer.apple.com/download/all/) with a free Apple ID.
+Run the command again after the download, or select the file in the panel's **Xcode & iOS** page. The installer checks
+Downloads by default. Set `$env:GRAFTDECK_XCODE` to choose a different file and `$env:GRAFTDECK_IOS` to choose a build
+or `none`. Open the panel address printed at the end (usually `http://127.0.0.1:7390/`). [Windows install options](docs/INSTALL.md#windows)
 
 Installer options:
 
@@ -77,13 +80,13 @@ Installer options:
   `--x86sim-version latest|vX.Y.Z` (default `latest`), `--x86sim-url BASE` (a mirror folder holding `SHA256SUMS` and the
   AppImage), `--x86sim-from FILE` (a local AppImage), and `--x86sim-dir DIR` (default
   `~/.local/share/graftdeck/x86sim`).
-- **Windows:** `install.ps1 -X86Sim auto|yes|no -X86SimVersion ... -X86SimUrl ... -X86SimFrom ... -Repo ... -Version ...`.
+- **Windows:** `install.ps1 -Xcode PATH -IOS latest -Distro Graftdeck` sets the Xcode archive, iOS runtime and distro. Use `-Uninstall` to remove the distro and its sign-in entry.
 
-Every download is checked against the release's `SHA256SUMS`. x86sim is installed as `DIR/x86sim.AppImage`, linked as
+The Linux installer checks downloaded binaries and x86sim AppImages against the release checksums. x86sim is installed as `DIR/x86sim.AppImage`, linked as
 `PREFIX/x86sim`, and written to the configuration (`backend.x86sim.command` and `shell_bin`). x86sim updates itself
 in place.
 
-The installer never runs `sudo` and never accepts a licence for you. It does not run x86sim's Setup. With a home other
+The Linux installer leaves x86sim Setup to you and never runs `sudo`. You handle any Apple licence prompts. With a home other
 than `~/.graftdeck` (`--home`), the commands it prints carry `GRAFTDECK_HOME` and `GRAFTDECK_CONFIG`; use them as shown.
 
 **Opening it to others.** The panel listens on this machine only by default. To reach it from other machines over a
@@ -95,13 +98,13 @@ or connect remote agents: invitation and agent links use this address. Details: 
 After the install, the installer prints the panel's address and a **setup code**. Open the address:
 
 1. **Create the owner account** with the setup code (also saved in `~/.graftdeck/panel.token`). Name your team.
-2. **Finish x86sim's Setup.** It checks the computer, makes Darling usable and downloads iOS from Apple (about 8 GB).
-   Open x86sim's own page at `http://127.0.0.1:7380/` in a browser on the machine (on Windows, the same address in the
-   Windows browser; from another computer, `ssh -L 7380:127.0.0.1:7380 <machine>` first). x86sim installs Darling and
+2. **Finish x86sim's Setup if the installer reports it still needs attention.** It checks the computer, makes Darling usable and downloads iOS from Apple (about 8 GB).
+   Open x86sim's page at the address printed by the installer (usually `http://127.0.0.1:7380/`). To open it from
+   another computer, first forward its port over SSH, for example `ssh -L 7380:127.0.0.1:7380 <machine>`. x86sim installs Darling and
    signs in to an Apple Account only from a browser on its own machine. From a terminal on the machine instead:
    `x86sim aot setup check`, then `x86sim aot setup install-darling`. On Ubuntu, where unprivileged user namespaces
    are blocked, the Darling step asks for your password once.
-3. **Add Xcode** (**Xcode & iOS › Change Xcode**: upload your own `Xcode_<version>.xip`, give a link or a path on the
+3. **Add Xcode if it is still needed** (**Xcode & iOS › Change Xcode**: upload your own `Xcode_<version>.xip`, give a link or a path on the
    machine). Every simulator needs it: x86sim takes Apple's simulator parts (touch and keyboard input) from it, and
    source builds use its SDK. Graftdeck and x86sim never ship Apple software.
 4. **Open a New simulator.** Pick the app (upload a project as `.zip`, a built `.app` or an `.ipa`; a git repository; a

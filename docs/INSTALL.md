@@ -49,32 +49,44 @@ You can also pass `--url BASE` to download `BASE/graftdeck-<os>-<arch>` and veri
 
 ### Windows
 
-On Windows, Graftdeck and x86sim run inside WSL2 (Ubuntu 24.04), and the panel opens in your Windows browser.
-
-1. Put `install.ps1` and `install.sh` in the same folder. Both files are release assets. A git checkout keeps `install.sh` with LF line endings through `.gitattributes`.
-2. Run `install.ps1` in PowerShell with quoted paths.
-
-From a release:
+On x86-64 Windows 11 or Windows 10 (2004 or later), run this in PowerShell. Replace `OWNER/graftdeck` with the release repository.
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File "$HOME\Downloads\graftdeck\install.ps1" -Repo OWNER/graftdeck
+irm https://github.com/OWNER/graftdeck/releases/latest/download/install.ps1 | iex
 ```
 
-Or from a local build:
+If WSL2 needs to be enabled, approve the Windows elevation prompt, restart Windows, and sign in again with the same account. Setup resumes at sign-in. If WSL2 is already enabled, a standard Windows user can install over SSH too. The installer imports Ubuntu 24.04 as a dedicated distro named `Graftdeck`. Pass `-Distro NAME` to install into a distro of your choice.
+
+Download your own `Xcode_<version>.xip` from [Apple Developer Downloads](https://developer.apple.com/download/all/) with a free Apple ID. The installer picks the most recently modified `Xcode_*.xip` from Downloads. To choose a different file, set `$env:GRAFTDECK_XCODE = 'C:\path with spaces\Xcode_27.2.xip'` before running the one-line command. You can also rerun the installer after downloading Xcode, or use **Xcode & iOS** in the panel. If the SDK build fails, the installer prints the end of its log and tries extracting the Apple components for simulator input and built apps. Source builds require the full SDK. You handle any Apple licence prompts yourself.
+
+The installer fetches the newest stable iOS runtime (about 8 GB) by default. `-IOS BUILD` selects a specific iOS build, and `-IOS none` skips the download. Follow an ongoing download in **Xcode & iOS**. Once Setup, the runtime and the Apple components are ready, choose **New simulator** in the panel.
+
+Use the panel address printed at the end. It normally starts at `http://127.0.0.1:7390/` and chooses another port if occupied. The installer also chooses free ports for the live-screen relay and x86sim. It opens the panel on the Windows desktop. Over SSH, forward the panel and relay ports shown by the installer. On the first visit, use the setup code to create your owner account and team.
+
+Graftdeck starts when you sign in to Windows. Use `-NoAutostart` to disable that Startup entry. On a machine where the installing Windows account never signs in, run the scheduled-task command printed by the installer from an administrator PowerShell and enter that account's password. `-NoKeepRunning` skips the idle-timeout changes in `%USERPROFILE%\.wslconfig`. Applying those changes restarts WSL, which briefly stops all running distros for this Windows user.
+
+**Running from a file.** Keep `install.ps1`, `install.sh` and `build-libimobiledevice.sh` together, or use `-Repo OWNER/NAME` to get the shell scripts from a release. Pass Windows paths in quotes.
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File "$HOME\Downloads\graftdeck\install.ps1" -From "$HOME\Downloads\graftdeck\graftdeck-linux-amd64"
+powershell -ExecutionPolicy Bypass -File '.\install.ps1' -Repo OWNER/graftdeck -Xcode 'C:\path with spaces\Xcode_27.2.xip'
+powershell -ExecutionPolicy Bypass -File '.\scripts\install.ps1' -From '.\bin\graftdeck-linux-amd64'
 ```
 
-3. If WSL is not installed yet, the first run needs an administrator PowerShell and may require a Windows restart. After the restart, open Ubuntu once from the Start menu to create your Linux user. Then run the same script again in an ordinary PowerShell.
-4. The installer enables systemd inside WSL (`[boot] systemd=true` in `/etc/wsl.conf`), which restarts WSL (`wsl --shutdown` stops every running distro). It also enables linger for your Linux user so the Graftdeck service runs without an open Ubuntu window. Whether WSL keeps running after every window is closed and after Windows restarts is being tested now.
-5. Run Graftdeck's CLI commands inside the WSL distro, for example:
+Use `-NoPackages` if you manage the Linux dependencies yourself. `-Packages` replaces the apt package list. The default includes Swift's build prerequisites, narrow `libncurses6` and `libssl-dev`. When needed, the installer builds libimobiledevice 1.4 in the distro using the release helper.
 
-```powershell
-wsl -d Ubuntu-24.04 -- bash -lc 'graftdeck doctor'
-```
+**Bootstrap settings.** Flags take precedence when running from a file. For `irm | iex`, set the corresponding PowerShell environment variable, for example `$env:GRAFTDECK_IOS = 'none'`. Use `1` or `0` for switches.
 
-6. Open the panel in your Windows browser at `http://127.0.0.1:7390/`. `http://localhost:7390/` works too for a panel on this machine.
+| Flags | Environment variables |
+| --- | --- |
+| `-Distro`, `-LinuxUser`, `-UbuntuImageBase` | `GRAFTDECK_DISTRO`, `GRAFTDECK_LINUX_USER`, `GRAFTDECK_UBUNTU_IMAGE_BASE` |
+| `-From`, `-Url`, `-Repo`, `-Version` | `GRAFTDECK_FROM`, `GRAFTDECK_BASE_URL`, `GRAFTDECK_REPO`, `GRAFTDECK_VERSION` |
+| `-X86Sim`, `-X86SimFrom`, `-X86SimUrl`, `-X86SimRepo`, `-X86SimVersion`, `-X86SimDir` | `GRAFTDECK_X86SIM`, `GRAFTDECK_X86SIM_FROM`, `GRAFTDECK_X86SIM_URL`, `GRAFTDECK_X86SIM_REPO`, `GRAFTDECK_X86SIM_VERSION`, `GRAFTDECK_X86SIM_DIR` |
+| `-Xcode`, `-IOS`, `-IOSWaitSeconds`, `-XcodeTimeoutSeconds` | `GRAFTDECK_XCODE`, `GRAFTDECK_IOS`, `GRAFTDECK_IOS_WAIT_SECONDS`, `GRAFTDECK_XCODE_TIMEOUT_SECONDS` |
+| `-PanelPort`, `-DevicePort`, `-ServePort` | `GRAFTDECK_PANEL_PORT`, `GRAFTDECK_DEVICE_PORT`, `GRAFTDECK_SERVE_PORT` |
+| `-Packages`, `-LibimobiledeviceBase`, `-NoPackages` | `GRAFTDECK_X86SIM_PACKAGES`, `GRAFTDECK_LIBIMOBILEDEVICE_BASE`, `GRAFTDECK_NO_PACKAGES` |
+| `-NoKeepRunning`, `-NoAutostart`, `-NoBrowser`, `-DryRun`, `-Uninstall` | `GRAFTDECK_NO_KEEP_RUNNING`, `GRAFTDECK_NO_AUTOSTART`, `GRAFTDECK_NO_BROWSER`, `GRAFTDECK_DRY_RUN`, `GRAFTDECK_UNINSTALL` |
+
+**Uninstall.** Run `install.ps1 -Uninstall` (add `-Distro NAME` if you changed it) and type the distro name to confirm. It unregisters the distro, permanently deleting its Linux files, and removes the Startup and RunOnce entries. The installer leaves `.wslconfig` in place. If you manually registered an administrator startup task, remove that task in Windows Task Scheduler as well.
 
 ### Installer options
 
@@ -96,10 +108,9 @@ Other `install.sh` options:
 - `--backend auto|x86sim|xnulinux|none`: engine backend selection.
 - `--listen ADDR`: panel listen address (default `127.0.0.1:7390`).
 - `--device-listen ADDR`: live-screen relay listen address (default `127.0.0.1:7391`).
+- `--x86sim-serve-port PORT`: loopback port for x86sim serve (default `7380`). `--update-ports` applies the listen settings to an existing x86sim configuration and saves the previous file as `.bak`.
 - `--no-service`: skip installing the user service.
 - `--dry-run`: print every step without making changes.
-
-On Windows, `install.ps1` supports matching flags: `-Distro`, `-From`, `-Url`, `-Repo`, `-Version`, `-X86Sim`, `-X86SimFrom`, `-X86SimUrl`, `-X86SimRepo`, `-X86SimVersion`, `-X86SimDir`, and `-DryRun`.
 
 If you use `--home` with a path other than `~/.graftdeck`, the maintenance commands the installer prints include `GRAFTDECK_HOME` and `GRAFTDECK_CONFIG`. Use those commands as printed.
 
@@ -154,7 +165,7 @@ x86sim's Setup checks the computer, makes Darling usable, and downloads an iOS r
 
 x86sim installs Darling and signs in to an Apple Account only from a browser on its own machine.
 
-- On the host machine (or in your Windows browser when using WSL2), open `http://127.0.0.1:7380/`.
+- On the Linux host, open `http://127.0.0.1:7380/`. On Windows, use the x86sim port printed by the installer.
 - From another computer, forward port `7380` over SSH first:
 
 ```bash

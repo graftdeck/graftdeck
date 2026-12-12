@@ -5,6 +5,7 @@
 #   graftdeck-<os>-<arch>        the binary (linux/amd64, linux/arm64, darwin/arm64, darwin/amd64)
 #   graftdeck-<os>-<arch>.sha256 its SHA-256 ("<hash>  <name>")
 #   install.sh, install.ps1      the installers (REPO=OWNER/NAME makes that repository their default source)
+#   build-libimobiledevice.sh    the installer helper for Ubuntu's x86sim source builds
 #   SHA256SUMS                   all of them
 # Publish OUT's files at one address (BASE); install with `install.sh --url BASE`, update with `graftdeck update`.
 set -euo pipefail
@@ -31,5 +32,7 @@ for f in install.sh install.ps1; do
   sed -e "s#GRAFTDECK_REPO:-}#GRAFTDECK_REPO:-$REPO}#" -e "s#\[string\]\$Repo = \"\"#[string]\$Repo = \"$REPO\"#" "scripts/$f" > "$OUT/$f"
   echo "$(sum "$OUT/$f")  $f" >> "$OUT/SHA256SUMS"
 done
+cp scripts/build-libimobiledevice.sh "$OUT/"
+echo "$(sum "$OUT/build-libimobiledevice.sh")  build-libimobiledevice.sh" >> "$OUT/SHA256SUMS"
 echo "$V" > "$OUT/VERSION"
 echo "done: $OUT"
