@@ -131,16 +131,29 @@ func (x *XNULinux) Health(ctx context.Context) (map[string]string, error) {
 		h["macos"], h["xcode"] = strings.TrimSpace(lines[0]), strings.TrimSpace(lines[1])
 	}
 	var rt struct {
-		Runtimes []struct{ Name string } `json:"runtimes"`
+		Runtimes []struct {
+			Name  string `json:"name"`
+			Build string `json:"buildversion"`
+		} `json:"runtimes"`
 	}
 	if i := strings.Index(out, "{"); i >= 0 {
 		if j := strings.LastIndex(out, "}"); j > i {
 			_ = json.Unmarshal([]byte(out[i:j+1]), &rt)
 		}
 	}
+	// Two runtimes can share a name (a hosted macOS on 13 Dec 2026 had iOS 27.2 24B8117 and the device-specific
+	// 24B91016s): then each says its build, so "iOS 27.2, iOS 27.2" is not read as one listed twice.
+	seen := map[string]int{}
+	for _, r := range rt.Runtimes {
+		seen[r.Name]++
+	}
 	var names []string
 	for _, r := range rt.Runtimes {
-		names = append(names, r.Name)
+		if seen[r.Name] > 1 && r.Build != "" {
+			names = append(names, r.Name+" ("+r.Build+")")
+		} else {
+			names = append(names, r.Name)
+		}
 	}
 	h["runtimes"] = strings.Join(names, ", ")
 	if len(names) == 0 {

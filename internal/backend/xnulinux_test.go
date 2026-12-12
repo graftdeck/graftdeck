@@ -66,3 +66,20 @@ mkdir -p "$dd/Build/Products/Development-iphonesimulator/App.app"`)
 		t.Fatalf("build: %+v, %v\n%s", res, err, log.String())
 	}
 }
+
+// Health lists the hosted macOS's simulator runtimes; two with one name say their builds.
+func TestXNULinuxHealthNamesRuntimesThatShareAName(t *testing.T) {
+	bin := t.TempDir()
+	ssh := `#!/bin/bash
+printf '27.2\nXcode 27.2\n{"runtimes":[{"name":"iOS 27.2","buildversion":"24B91016s"},{"name":"iOS 27.2","buildversion":"24B8117"},{"name":"tvOS 27.2","buildversion":"24K150"}]}\nMach Virtual Memory Statistics:\n'
+`
+	if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte(ssh), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	x := NewXNULinux("hosted", "root", "", "", t.TempDir())
+	x.SSHBin = filepath.Join(bin, "ssh")
+	h, err := x.Health(t.Context())
+	if err != nil || h["macos"] != "27.2" || h["xcode"] != "Xcode 27.2" || h["runtimes"] != "iOS 27.2 (24B91016s), iOS 27.2 (24B8117), tvOS 27.2" {
+		t.Fatalf("health: %v, %v", h, err)
+	}
+}
