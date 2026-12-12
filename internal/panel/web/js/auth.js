@@ -2,7 +2,7 @@
 // Signed-out pages: first setup, sign in, an invitation, a password reset, and an agent asking to connect.
 
 function authCard(title, lead, body) {
-  $("#auth").innerHTML = `<div class="auth-card card"><div class="brand"><div class="mark">${initial(S.name || "G")}</div><b>${esc(S.name || "Graftdeck")}</b></div>
+  $("#auth").innerHTML = `<div class="auth-card card"><div class="brand">${LOGO_MARK}<b>${esc(S.name || "Graftdeck")}</b></div>
     <h1>${esc(title)}</h1>${lead ? `<p class="lead">${lead}</p>` : '<p class="lead"></p>'}<form id="af" autocomplete="on">${body}<div id="aMsg" class="bad-text small" role="alert" style="margin-top:10px"></div></form></div>`;
 }
 const afield = (id, label, type = "text", attrs = "", hint = "") => field(label, `<input class="input" id="${id}" type="${type}" ${attrs}>`, hint);

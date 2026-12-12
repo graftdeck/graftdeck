@@ -76,3 +76,18 @@ func TestPageSecurityHeaders(t *testing.T) {
 		t.Error("index.html holds an inline script or an inline event handler")
 	}
 }
+
+// The browser tab shows the Graftdeck mark: the page links the icon and the server answers it as an SVG image.
+func TestPageServesTheLogoAsItsIcon(t *testing.T) {
+	e := newBareEnv(t)
+	rr := httptest.NewRecorder()
+	e.s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/", nil))
+	if !strings.Contains(rr.Body.String(), `rel="icon" href="favicon.svg`) || !strings.Contains(rr.Body.String(), `class="mark-accent"`) {
+		t.Fatal("the page links no icon or shows no logo in the sidebar")
+	}
+	rr = httptest.NewRecorder()
+	e.s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/favicon.svg", nil))
+	if rr.Code != http.StatusOK || !strings.HasPrefix(rr.Header().Get("Content-Type"), "image/svg+xml") || !strings.Contains(rr.Body.String(), "<svg") {
+		t.Fatalf("favicon: %d %q", rr.Code, rr.Header().Get("Content-Type"))
+	}
+}

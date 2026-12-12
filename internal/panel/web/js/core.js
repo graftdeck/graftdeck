@@ -37,6 +37,8 @@ const dur = ms => ms == null ? "" : ms < 1000 ? ms + " ms" : ms < 90000 ? Math.r
 const mb = v => v == null ? "" : v >= 1024 ? (v / 1024).toFixed(1) + " GB" : Math.round(v) + " MB";
 const bytes = v => v == null ? "" : v >= 1 << 30 ? (v / (1 << 30)).toFixed(1) + " GB" : v >= 1 << 20 ? Math.round(v / (1 << 20)) + " MB" : Math.max(1, Math.round(v / 1024)) + " KB";
 const initial = s => esc((String(s || "?").trim()[0] || "?").toUpperCase());
+// the Graftdeck mark: a device made of two joined halves (docs/brand); its colours follow the theme
+const LOGO_MARK = '<svg class="mark" viewBox="0 0 64 64" aria-hidden="true"><g transform="translate(-1 1.5)"><path class="mark-ink" d="M34.25 6H25A9 9 0 0 0 16 15V49A9 9 0 0 0 25 58H27.5Z"></path><path class="mark-accent" d="M37.25 6H39A9 9 0 0 1 48 15V49A9 9 0 0 1 39 58H30.5Z" transform="translate(2 -3)"></path></g></svg>';
 const ICONS = {
   phone: '<rect x="7" y="2" width="10" height="20" rx="2.5"/><path d="M11 18h2"/>',
   box: '<path d="M21 8l-9-5-9 5v8l9 5 9-5z"/><path d="M3 8l9 5 9-5M12 13v8"/>',
@@ -257,7 +259,7 @@ async function refreshInfo() {
   if (!S.me || !$("#auth").hidden) return; // nothing to refresh behind a sign-in, invitation or reset page
   try {
     S.info = await api("/api/info");
-    $("#brandName").textContent = S.info.name; $("#mark").textContent = (S.info.name || "G")[0].toUpperCase();
+    $("#brandName").textContent = S.info.name;
     renderNav(); conn(null);
   } catch (e) { conn(e); }
 }

@@ -255,10 +255,14 @@ test("new device matches APKs and iOS apps to compatible engines", () => {
   assert.equal(ui.simulatorAppProblem(android, "android"), "");
   assert.equal(ui.simulatorAppProblem(android, ""), "");
   const model = ui.runtimeField(android, true);
-  assert.match(model, /Android image/);
+  assert.match(model, /Android version/);
   assert.match(model, /&lt;Cuttlefish>/);
   assert.match(model, /href="#\/versions\/android">Open Platforms › Android/);
   assert.doesNotMatch(model, /iOS/);
+  // with the image ready, the field names its release and says every Android device runs that one image
+  const ready = ui.runtimeField({...android, runtime_missing: false, runtime_note: "Android 17 · security patch 2026-12-05"}, true);
+  assert.match(ready, /value="Android 17 · security patch 2026-12-05"/);
+  assert.match(ready, /Every Android device runs this one image/);
 });
 
 test("Android-only onboarding links to the Android platform", async () => {
