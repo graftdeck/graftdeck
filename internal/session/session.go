@@ -38,6 +38,7 @@ type Timeouts struct {
 
 type Manager struct {
 	ProjectKeep   time.Duration
+	LostClose     time.Duration
 	MaxConcurrent int
 	ControlTTL    time.Duration
 	InspectBytes  int64
@@ -1059,20 +1060,27 @@ func (m *Manager) Down(ctx context.Context, actor store.Actor, id, reason string
 		if !x.State.Live() || x.State == store.Releasing {
 			return fmt.Errorf("session %s is already %s", id, x.State)
 		}
-		x.State, x.Worker = store.Releasing, store.ThisWorker()
-		x.AfterRelease, x.PendingDevice, x.Reason = store.Closed, x.Endpoints["device"], reason
+		queueClose(x, reason)
 		return nil
 	})
 	if err != nil {
 		return err
 	}
-	l, done := m.logger(s, actor)
-	defer done()
-	if err = m.releasePendingAs(ctx, actor, id); err != nil {
+	return m.completeClose(ctx, actor, s)
+}
+
+func queueClose(x *store.Session, reason string) {
+	x.State, x.Worker = store.Releasing, store.ThisWorker()
+	x.AfterRelease, x.PendingDevice, x.Reason = store.Closed, x.Endpoints["device"], reason
+}
+
+func (m *Manager) completeClose(ctx context.Context, actor store.Actor, s *store.Session) error {
+	if err := m.releasePendingAs(ctx, actor, s.ID); err != nil {
+		l, done := m.logger(s, actor)
+		defer done()
 		l.Warn("release failed", "event", "device.release", "err", err.Error())
 		return err
 	}
-	l.Info("session closed", "event", "session.closed", "reason", reason)
 	return nil
 }
 
@@ -1134,7 +1142,15 @@ func (m *Manager) releasePendingAs(ctx context.Context, actor store.Actor, id st
 			return err
 		}
 	}
-	return m.finishRelease(id, x.PendingDevice, false)
+	if err := m.finishRelease(id, x.PendingDevice, false); err != nil {
+		return err
+	}
+	if x.AfterRelease == store.Closed {
+		l, done := m.logger(x, actor)
+		defer done()
+		l.Info("session closed", "event", "session.closed", "reason", x.Reason)
+	}
+	return nil
 }
 
 // ConfirmReleased is for a local operator who verified the device is gone
@@ -1197,8 +1213,9 @@ func (m *Manager) Reap(ctx context.Context, maxAge time.Duration) (int, error) {
 	return n, errors.Join(append(failures, m.pruneProjectWorkspaces(ctx))...)
 }
 
-// CheckDevices compares live sessions with what their backends report: a ready session whose device stopped becomes
-// lost (and ready again if the device comes back), so nobody waits on a dead simulator. It returns the changes made.
+const statLostSince = "lost_since"
+
+// CheckDevices marks stopped devices lost, restores recovered ones, and closes sessions past the lost grace period.
 func (m *Manager) CheckDevices(ctx context.Context) ([]string, error) {
 	live, err := m.Store.List(true)
 	if err != nil {
@@ -1206,6 +1223,7 @@ func (m *Manager) CheckDevices(ctx context.Context) ([]string, error) {
 	}
 	states := map[string]map[string]backend.DeviceState{}
 	var changes []string
+	var failures []error
 	// Renew first so a slow device list cannot consume the check's deadline
 	// before sessions with leases have had a chance to extend them.
 	unconfirmed := map[string]bool{}
@@ -1236,11 +1254,11 @@ func (m *Manager) CheckDevices(ctx context.Context) ([]string, error) {
 		}
 	}
 	for _, s := range live {
-		if unconfirmed[s.ID] || (s.State != store.Ready && s.State != store.Lost) {
+		if s.State != store.Ready && s.State != store.Lost {
 			continue
 		}
 		dev := s.Endpoints["device"]
-		if _, seen := states[s.Backend]; !seen {
+		if _, seen := states[s.Backend]; !seen && !unconfirmed[s.ID] {
 			states[s.Backend] = nil
 			if b, err := m.Backend(s.Backend); err == nil {
 				if dl, ok := b.(backend.DeviceLister); ok {
@@ -1254,27 +1272,62 @@ func (m *Manager) CheckDevices(ctx context.Context) ([]string, error) {
 			}
 		}
 		known := states[s.Backend]
-		if known == nil {
-			continue // the backend cannot say (or did not answer): change nothing
-		}
+		confirmed := known != nil && !unconfirmed[s.ID]
 		d, ok := known[dev]
-		running := ok && d.Running
-		state := "missing"
-		if ok {
-			state = d.State
-		}
 		switch {
-		case s.State == store.Ready && !running:
+		case confirmed && s.State == store.Ready && !d.Running:
+			state := "missing"
+			if ok {
+				state = d.State
+			}
 			if m.setDeviceState(s, store.Lost, "device.lost", "device is "+state) {
 				changes = append(changes, s.ID+": lost ("+state+")")
 			}
-		case s.State == store.Lost && running:
+		case confirmed && s.State == store.Lost && d.Running:
 			if m.setDeviceState(s, store.Ready, "device.back", "device is running again") {
 				changes = append(changes, s.ID+": ready again")
 			}
+		case s.State == store.Lost && m.LostClose > 0:
+			closed, err := m.closeExpiredLost(ctx, s)
+			if err != nil {
+				failures = append(failures, fmt.Errorf("close lost session %s: %w", s.ID, err))
+			} else if closed {
+				changes = append(changes, s.ID+": closed (device lost)")
+			}
 		}
 	}
-	return changes, nil
+	return changes, errors.Join(failures...)
+}
+
+var errLostChanged = errors.New("lost state changed meanwhile")
+
+func (m *Manager) closeExpiredLost(ctx context.Context, s *store.Session) (bool, error) {
+	stamp, _ := s.Stats[statLostSince].(string)
+	since, _ := time.Parse(time.RFC3339Nano, stamp)
+	if !since.IsZero() && time.Since(since) <= m.LostClose {
+		return false, nil
+	}
+	x, err := m.Store.Update(s.ID, func(x *store.Session) error {
+		current, _ := x.Stats[statLostSince].(string)
+		if x.State != store.Lost || current != stamp {
+			return errLostChanged
+		}
+		if since.IsZero() {
+			// Older records have no loss time, so give them a full grace period.
+			x.Stats[statLostSince] = time.Now().UTC().Format(time.RFC3339Nano)
+		} else {
+			queueClose(x, fmt.Sprintf("the device was lost for more than %s", m.LostClose))
+		}
+		return nil
+	})
+	if errors.Is(err, errLostChanged) {
+		return false, nil
+	}
+	if err != nil || x.State != store.Releasing {
+		return false, err
+	}
+	err = m.completeClose(ctx, store.Actor{Kind: "system", Name: "device-check"}, x)
+	return err == nil, err
 }
 
 func (m *Manager) setDeviceState(s *store.Session, to store.State, event, why string) bool {
@@ -1292,7 +1345,10 @@ func (m *Manager) setDeviceState(s *store.Session, to store.State, event, why st
 		x.State, x.Reason = to, ""
 		if to == store.Lost {
 			delete(x.Stats, statInstalledApp)
+			x.Stats[statLostSince] = time.Now().UTC().Format(time.RFC3339Nano)
 			x.Reason = why
+		} else {
+			delete(x.Stats, statLostSince)
 		}
 		return nil
 	})

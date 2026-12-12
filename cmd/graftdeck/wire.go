@@ -85,6 +85,7 @@ func newManager(cfg config.Config) (*session.Manager, error) {
 	m.ControlTTL = config.Dur(cfg.Panel.ControlTTL)
 	m.InspectBytes = int64(cfg.Uploads.InspectBytes)
 	m.LaunchCheck = config.Dur(cfg.Session.LaunchCheck)
+	m.LostClose = config.Dur(cfg.Session.LostClose)
 	for _, k := range cfg.Backend.Enabled {
 		b, err := newBackend(cfg, k)
 		if err != nil {

@@ -7,9 +7,11 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/graftdeck/graftdeck/internal/backend"
@@ -368,6 +370,102 @@ func TestCheckDevicesMarksLostAndBack(t *testing.T) {
 	m.CheckDevices(context.Background())
 	if got, _ = m.Store.Get(s.ID); got.State != store.Lost {
 		t.Fatalf("missing device: state %q", got.State)
+	}
+}
+
+func TestCheckDevicesLostClose(t *testing.T) {
+	const grace = 10 * time.Minute
+	for _, tc := range []struct {
+		name     string
+		lostFor  time.Duration
+		disabled bool
+		recover  bool
+		legacy   bool
+		want     store.State
+	}{
+		{name: "before deadline", lostFor: 9 * time.Minute, want: store.Lost},
+		{name: "at deadline", lostFor: grace, want: store.Lost},
+		{name: "past deadline", lostFor: 11 * time.Minute, want: store.Closed},
+		{name: "recovers before deadline", lostFor: 11 * time.Minute, recover: true, want: store.Ready},
+		{name: "disabled", lostFor: 11 * time.Minute, disabled: true, want: store.Lost},
+		{name: "legacy record", lostFor: 11 * time.Minute, legacy: true, want: store.Closed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				fb := &fakeBackend{}
+				m := newTestManager(t, fb)
+				m.MaxConcurrent = 1
+				if !tc.disabled {
+					m.LostClose = grace
+				}
+				s := up(t, m)
+				dev := s.Endpoints["device"]
+				check := func(want store.State) *store.Session {
+					t.Helper()
+					if _, err := m.CheckDevices(t.Context()); err != nil {
+						t.Fatal(err)
+					}
+					got, err := m.Store.Get(s.ID)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if got.State != want {
+						t.Fatalf("session state %s, want %s", got.State, want)
+					}
+					return got
+				}
+				time.Sleep(time.Hour)
+				fb.devices = []backend.DeviceState{{ID: dev, State: "off"}}
+				check(store.Lost)
+				if _, err := m.Prepare(agent, "", backend.Target{}, ""); err == nil {
+					t.Fatal("lost session freed its slot before release")
+				} else if _, ok := errors.AsType[store.LimitError](err); !ok {
+					t.Fatalf("prepare with lost session: %v", err)
+				}
+				if tc.legacy {
+					if _, err := m.Store.Update(s.ID, func(x *store.Session) error {
+						delete(x.Stats, statLostSince)
+						return nil
+					}); err != nil {
+						t.Fatal(err)
+					}
+					check(store.Lost)
+				}
+				if tc.recover {
+					time.Sleep(time.Minute)
+					fb.devices = []backend.DeviceState{{ID: dev, State: "running", Running: true}}
+					got := check(store.Ready)
+					if _, ok := got.Stats[statLostSince]; ok {
+						t.Fatal("recovery kept the previous loss timestamp")
+					}
+				}
+				time.Sleep(tc.lostFor)
+				reopened, err := store.New(m.Store.Root)
+				if err != nil {
+					t.Fatal(err)
+				}
+				m = &Manager{Store: reopened, Backends: m.Backends, Default: m.Default, MaxConcurrent: 1, LostClose: m.LostClose}
+				got := check(tc.want)
+				if tc.want != store.Closed {
+					if slices.Contains(fb.got(), "release") {
+						t.Fatal("released a session that should stay open")
+					}
+					return
+				}
+				const reason = "the device was lost for more than 10m0s"
+				if got.Reason != reason || got.Closed == nil || got.Stats[StatReleased] != true || !slices.Contains(fb.got(), "release") {
+					t.Fatalf("close reason %q, closed %v, released %v, backend calls %v", got.Reason, got.Closed, got.Stats[StatReleased], fb.got())
+				}
+				if !slices.ContainsFunc(events(t, m, s.ID), func(e Entry) bool {
+					return e.Event == "session.closed" && e.Actor == "system:device-check" && e.Fields["reason"] == reason
+				}) {
+					t.Fatal("missing session.closed event with the loss reason")
+				}
+				if _, err := m.Prepare(agent, "", backend.Target{}, ""); err != nil {
+					t.Fatalf("prepare after release: %v", err)
+				}
+			})
+		})
 	}
 }
 

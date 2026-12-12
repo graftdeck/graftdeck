@@ -82,6 +82,37 @@ func TestBoolFromEnv(t *testing.T) {
 	}
 }
 
+func TestLostCloseDuration(t *testing.T) {
+	for _, tc := range []struct {
+		name, file string
+		want       time.Duration
+		invalid    bool
+	}{
+		{name: "default", want: 10 * time.Minute},
+		{name: "custom", file: `{"session":{"lost_close":"90s"}}`, want: 90 * time.Second},
+		{name: "zero", file: `{"session":{"lost_close":"0"}}`},
+		{name: "empty", file: `{"session":{"lost_close":""}}`},
+		{name: "negative", file: `{"session":{"lost_close":"-10m"}}`, invalid: true},
+		{name: "malformed", file: `{"session":{"lost_close":"soon"}}`, invalid: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, err := Parse([]byte(tc.file))
+			if tc.invalid {
+				if err == nil || !strings.Contains(err.Error(), "session.lost_close") {
+					t.Fatalf("invalid lost_close: %v", err)
+				}
+			} else if err != nil || Dur(cfg.Session.LostClose) != tc.want {
+				t.Fatalf("lost_close = %q, want %s: %v", cfg.Session.LostClose, tc.want, err)
+			}
+		})
+	}
+	t.Setenv("GRAFTDECK_SESSION_LOST_CLOSE", "")
+	cfg, err := Parse(nil)
+	if err != nil || cfg.Session.LostClose != "" {
+		t.Fatalf("empty environment override: lost_close = %q, err = %v", cfg.Session.LostClose, err)
+	}
+}
+
 func TestSaveKeepsABackupAndRefusesBadFiles(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "graftdeck.json")
 	os.WriteFile(p, []byte("{}"), 0o600)

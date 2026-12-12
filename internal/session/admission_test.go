@@ -62,6 +62,12 @@ func TestDownRetriesRelease(t *testing.T) {
 	s := up(t, m)
 	_ = m.Down(t.Context(), agent, s.ID, "closed")
 	checkRetry(t, m, f, s)
+	for _, e := range events(t, m, s.ID) {
+		if e.Event == "session.closed" && e.Fields["reason"] == "closed" {
+			return
+		}
+	}
+	t.Fatal("retried close left no session.closed event")
 }
 
 func checkRetry(t *testing.T, m *Manager, f *delayedDevice, s *store.Session) {
@@ -298,6 +304,24 @@ func TestDeviceChecksRenewOpenLeasesWithoutColdBootAdmission(t *testing.T) {
 	}
 	if len(count) != 2 || count[dev] != 2 || count["dev-"+preparing.ID] != 2 {
 		t.Fatalf("renewals = %v", b.renewed)
+	}
+	m.LostClose = 10 * time.Minute
+	if _, err := m.Store.Update(ready.ID, func(s *store.Session) error {
+		stamp, _ := s.Stats[statLostSince].(string)
+		if _, err := time.Parse(time.RFC3339Nano, stamp); err != nil {
+			return err
+		}
+		s.Stats[statLostSince] = time.Now().UTC().Add(-time.Hour).Format(time.RFC3339Nano)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.CheckDevices(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	s, err := m.Store.Get(ready.ID)
+	if err != nil || s.State != store.Closed || s.Stats[StatReleased] != true {
+		t.Fatalf("expired lease kept its session: %+v, %v", s, err)
 	}
 }
 

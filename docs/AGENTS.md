@@ -87,7 +87,8 @@ session_close {session}
   lines containing the text (case-insensitive, with line numbers); at most 60 KB per answer, the newest build or test
   log by default. Each build and test log starts with what ran where and ends with how it ended.
 - Every step has a deadline (`session.timeouts.*`); a dead simulator makes the session **lost** (the tools say so)
-  instead of hanging.
+  instead of hanging. A recovered device returns the session to **ready**. Housekeeping closes sessions that stay
+  **lost** past `session.lost_close` (default `10m`, disabled by `"0"` or an empty string).
 - One operation runs per session at a time (a second `session_run` during a build is refused with the running
   operation's name); device tools are not blocked by a build.
 

@@ -262,6 +262,7 @@ type Config struct {
 		// DeviceCheck: how often a live session's device is checked (Go duration); a session whose device stopped
 		// is marked lost, so neither an agent nor the panel waits on it.
 		DeviceCheck string `json:"device_check"`
+		LostClose   string `json:"lost_close"` // grace period before closing a lost session; empty or zero disables it
 		// LaunchCheck: how long after a launch the engine is asked whether the app still runs (Go duration). An app
 		// that closed by then is reported as a crash with its reason instead of "running". "0" turns the check off.
 		LaunchCheck string `json:"launch_check"`
@@ -490,6 +491,7 @@ func Default() Config {
 	c.Session.Timeouts.AppAction = "2m"
 	c.Session.Timeouts.Release = "5m"
 	c.Session.DeviceCheck = "15s"
+	c.Session.LostClose = "10m"
 	c.Session.LaunchCheck = "5s"
 	c.Backend.Kind = "xnulinux"
 	c.Backend.Android = AndroidSettings{Android: defaultAndroid(), SourceBuilds: "single-team", LiveGrantRecheck: "250ms", MaxPasteSteps: 64, MaxCodecConfigBytes: 64 << 10}
@@ -797,6 +799,11 @@ func (c Config) Validate() error {
 	}
 	if d, err := time.ParseDuration(c.Session.ProjectKeep); err != nil || d <= 0 {
 		errs = append(errs, "session.project_keep must be a positive duration")
+	}
+	if value := c.Session.LostClose; value != "" {
+		if d, err := time.ParseDuration(value); err != nil || d < 0 {
+			errs = append(errs, "session.lost_close must be a nonnegative duration or empty")
+		}
 	}
 	for name, d := range map[string]string{"session.idle_timeout": c.Session.IdleTimeout, "session.device_check": c.Session.DeviceCheck,
 		"session.launch_check": c.Session.LaunchCheck, "panel.pretranslation_stall": c.Panel.PretranslationStall, "panel.hosted_timeout": c.Panel.HostedTimeout, "backend.x86sim.boot_off_grace": c.Backend.X86Sim.BootOffGrace,
