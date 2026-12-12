@@ -1,9 +1,11 @@
 package panel
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"strings"
 	"sync"
@@ -11,6 +13,7 @@ import (
 	"time"
 
 	"graftdeck/internal/backend"
+	"graftdeck/internal/identity"
 	"graftdeck/internal/session"
 	"graftdeck/internal/store"
 )
@@ -252,10 +255,89 @@ func TestPretranslationShowsAStuckRunAndStopsIt(t *testing.T) {
 	}
 	// only an installation's admin reads or steers it
 	dev := e.member(t, "dev@example.com", "developer")
-	for _, c := range [][2]string{{"GET", "/api/engines/fake/pretranslation"}, {"POST", "/api/engines/fake/pretranslation/stop"}, {"GET", "/api/engines/fake/overview"}} {
+	for _, c := range [][2]string{{"GET", "/api/engines/fake/pretranslation"}, {"POST", "/api/engines/fake/pretranslation/stop"}} {
 		if code, _, _ := e.send(t, dev, c[0], c[1], nil); code != 403 {
 			t.Fatalf("%s %s as a developer: %d", c[0], c[1], code)
 		}
+	}
+}
+
+type pooledEngine struct {
+	*fake
+	status func(context.Context) (backend.PoolStatus, error)
+}
+
+func (*pooledEngine) StartPool(context.Context) {}
+func (b *pooledEngine) PoolStatus(ctx context.Context) (backend.PoolStatus, error) {
+	return b.status(ctx)
+}
+
+func TestEnginePoolOverview(t *testing.T) {
+	f := fixture(t)
+	_, viewer := f.member(t, identity.Viewer)
+	const path = "/api/engines/fake/overview"
+	read := func(cookie string) map[string]json.RawMessage {
+		t.Helper()
+		w := f.call("GET", path, cookie, "")
+		var got map[string]json.RawMessage
+		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &got) != nil {
+			t.Fatalf("overview: %d %s", w.Code, w.Body)
+		}
+		return got
+	}
+	if got := read(viewer); len(got) != 1 || got["name"] == nil {
+		t.Fatalf("viewer overview of engine without a pool: %s", got)
+	}
+	var logs bytes.Buffer
+	f.log = slog.New(slog.NewJSONHandler(&logs, nil))
+	want := backend.PoolStatus{Size: 2, Ready: 1, Leased: 1, Filling: 1, Model: "iPhone 17 Pro", Runtime: "iOS 27.2", Note: "Waiting for memory"}
+	var calls int
+	var err error
+	f.Manager.Backends["fake"] = &pooledEngine{fake: &fake{}, status: func(ctx context.Context) (backend.PoolStatus, error) {
+		calls++
+		deadline, ok := ctx.Deadline()
+		if remaining := time.Until(deadline); !ok || remaining > 3*time.Second || remaining <= 0 {
+			t.Errorf("pool deadline: %v, remaining %v", ok, remaining)
+		}
+		return want, err
+	}}
+	got := read(viewer)
+	var status backend.PoolStatus
+	if len(got) != 2 || json.Unmarshal(got["pool"], &status) != nil || status != want {
+		t.Fatalf("viewer should see only the pool and engine name: %s", got)
+	}
+	options := f.call("GET", "/api/options", f.cookie, "")
+	if options.Code != http.StatusOK || !strings.Contains(options.Body.String(), `"pool":{"size":2,"ready":1`) {
+		t.Fatalf("simulator options: %d %s", options.Code, options.Body)
+	}
+	if got := read(f.cookie); got["pool"] == nil || got["devices"] == nil || calls != 1 {
+		t.Fatalf("admin overview should reuse the options and viewer cache: calls=%d %s", calls, got)
+	}
+	expire := func() {
+		entry, _ := f.pools.entries.Load("fake")
+		entry.(*poolEntry).at = time.Now().Add(-5 * time.Second)
+	}
+	err = errors.New("engine failed with private command output")
+	expire()
+	if got := read(f.cookie); got["pool"] != nil || got["pool_off"] != nil || calls != 2 {
+		t.Fatalf("error should hide the expired pool: calls=%d %s", calls, got)
+	}
+	read(viewer)
+	if calls != 2 {
+		t.Fatalf("error result was not cached: calls=%d", calls)
+	}
+	expire()
+	read(viewer)
+	if calls != 3 || strings.Count(logs.String(), `"event":"pool.status"`) != 1 || strings.Contains(logs.String(), "private command output") {
+		t.Fatalf("repeated error should be logged once without engine output: calls=%d %s", calls, &logs)
+	}
+	want, err = backend.PoolStatus{}, nil
+	expire()
+	if got := read(f.cookie); got["pool"] != nil || string(got["pool_off"]) != "true" {
+		t.Fatalf("admin disabled pool: %s", got)
+	}
+	if got := read(viewer); len(got) != 1 {
+		t.Fatalf("viewer disabled pool: %s", got)
 	}
 }
 

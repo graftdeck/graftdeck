@@ -7,8 +7,10 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -188,7 +190,7 @@ func TestAppLibraryListsRunsAndDeletes(t *testing.T) {
 	if h.Expires == nil || time.Until(*h.Expires) < 13*24*time.Hour || time.Until(*h.Expires) > 14*24*time.Hour+time.Minute {
 		t.Fatalf("expires: %v", h.Expires)
 	}
-	if w := by["Weather.zip"]; w.ID != proj || w.Kind != "project" || w.Title != "Weather" || w.Platform != "" || w.Mine || !w.CanDelete || w.OwnerName != "dev@example.com" {
+	if w := by["Weather.zip"]; w.ID != proj || w.Kind != "project" || w.Title != "Weather" || w.Platform != "ios" || w.Mine || !w.CanDelete || w.OwnerName != "dev@example.com" {
 		t.Fatalf("project: %+v (the owner is an admin: may delete it)", w)
 	}
 	if n := by["notes.zip"]; n.Kind != "" || !strings.Contains(n.Error, "no app or project") || n.Title != "notes.zip" {
@@ -262,6 +264,125 @@ func TestAppLibraryListsRunsAndDeletes(t *testing.T) {
 		if !strings.Contains(string(b), want) {
 			t.Fatalf("audit lacks %s: %s", want, b)
 		}
+	}
+}
+
+func TestAppUploadDeduplicatesByBytesWithinOrganization(t *testing.T) {
+	f := fixture(t)
+	_, developer := f.member(t, identity.Developer)
+	f.KeepUploads = time.Hour
+	startAndFinish := func(cookie string, content []byte) (string, projects.Upload) {
+		t.Helper()
+		w := f.call("POST", "/api/uploads", cookie, `{"name":"Weather.zip","size":`+strconv.Itoa(len(content))+`}`)
+		var start struct {
+			URL    string
+			Upload projects.Upload
+		}
+		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &start) != nil || start.URL == "" {
+			t.Fatalf("start: %d %s", w.Code, w.Body)
+		}
+		r := f.req("PUT", start.URL, cookie, string(content))
+		r.Header.Set("Upload-Offset", "0")
+		w = httptest.NewRecorder()
+		f.h.ServeHTTP(w, r)
+		var got projects.Upload
+		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &got) != nil || !got.Done || w.Header().Get("Upload-Offset") != strconv.Itoa(len(content)) {
+			t.Fatalf("finish: %d %s", w.Code, w.Body)
+		}
+		return start.Upload.ID, got
+	}
+	library := func(cookie string) []appItem {
+		t.Helper()
+		w := f.call("GET", "/api/apps", cookie, "")
+		var a appsAnswer
+		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &a) != nil {
+			t.Fatalf("library: %d %s", w.Code, w.Body)
+		}
+		return a.Apps
+	}
+	content := zipWith(t, map[string][]byte{"Weather.xcodeproj/project.pbxproj": []byte("one")})
+	_, first := startAndFinish(f.cookie, content)
+	if apps := library(f.cookie); len(apps) != 1 || apps[0].ID != first.ID {
+		t.Fatalf("initial library: %+v", apps)
+	}
+	dir, _ := f.Uploads.Dir(f.org, first.ID)
+	old := time.Now().Add(-2 * time.Hour)
+	if err := os.Chtimes(dir, old, old); err != nil {
+		t.Fatal(err)
+	}
+	retryID, duplicate := startAndFinish(developer, content)
+	if duplicate.ID != first.ID || duplicate.Owner != first.Owner || !duplicate.Created.After(first.Created) || retryID == first.ID {
+		t.Fatalf("duplicate response: %+v, original: %+v", duplicate, first)
+	}
+	removed, _ := f.Uploads.Dir(f.org, retryID)
+	if _, err := os.Stat(removed); !os.IsNotExist(err) {
+		t.Fatalf("duplicate directory still exists: %v", err)
+	}
+	if apps := library(developer); len(apps) != 1 || apps[0].ID != first.ID || apps[0].Mine || apps[0].Expires == nil || apps[0].Expires.Before(time.Now()) {
+		t.Fatalf("duplicate should refresh the original without changing ownership: %+v", apps)
+	}
+	status := f.call("GET", "/api/uploads/"+retryID, developer, "")
+	if status.Code != http.StatusOK || !strings.Contains(status.Body.String(), `"id":"`+first.ID+`"`) {
+		t.Fatalf("recover final response: %d %s", status.Code, status.Body)
+	}
+	_, version := startAndFinish(developer, zipWith(t, map[string][]byte{"Weather.xcodeproj/project.pbxproj": []byte("two")}))
+	if apps := library(developer); len(apps) != 2 || version.ID == first.ID {
+		t.Fatalf("same name, different bytes: %+v", apps)
+	}
+	other, err := f.Identity.CreateOrg("Other", f.owner.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cookie, err := f.Identity.StartSession(f.owner.ID, other.ID, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, separate := startAndFinish(cookie, content)
+	if apps := library(cookie); len(apps) != 1 || apps[0].ID != separate.ID || separate.ID == first.ID || separate.Org != other.ID {
+		t.Fatalf("same bytes in another organization: %+v", apps)
+	}
+	if w := f.call("GET", "/api/uploads/"+retryID, cookie, ""); w.Code != http.StatusNotFound {
+		t.Fatalf("duplicate receipt in another organization: %d %s", w.Code, w.Body)
+	}
+}
+
+func TestAppPlatformInspectsServerAndGitSources(t *testing.T) {
+	f := fixture(t)
+	_, developer := f.member(t, identity.Developer)
+	if err := os.MkdirAll(filepath.Join(f.ProjectsDir, "Weather", "Weather.xcodeproj"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	script := `#!/bin/sh
+if [ "$1" = clone ]; then
+  for dst do :; done
+  mkdir -p "$dst"
+  case "$dst" in
+    */Phone) touch "$dst/build.gradle.kts" ;;
+    */Weather) touch "$dst/Package.swift" ;;
+    *) touch "$dst/package.json" ;;
+  esac
+fi
+`
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	for _, tc := range []struct{ body, platform string }{
+		{`{"project":"Weather"}`, "ios"},
+		{`{"project":"../Weather"}`, ""},
+		{`{"git":"https://git.example.test/Weather.git"}`, "ios"},
+		{`{"git":"https://git.example.test/Phone.git"}`, "android"},
+		{`{"git":"https://git.example.test/Unknown.git"}`, ""},
+	} {
+		w := f.call("POST", "/api/apps/platform", developer, tc.body)
+		var out struct{ Platform string }
+		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &out) != nil || out.Platform != tc.platform {
+			t.Errorf("%s: %d %s, want %q", tc.body, w.Code, w.Body, tc.platform)
+		}
+	}
+	if entries, err := os.ReadDir(filepath.Join(f.CheckoutsDir, f.org)); err != nil || len(entries) != 0 {
+		t.Fatalf("Git preview left checkouts: %v %v", entries, err)
 	}
 }
 

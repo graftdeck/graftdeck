@@ -80,13 +80,15 @@ type Server struct {
 	DevicePublicURL                    string // the device UI relay as browsers open it ("" = no relay)
 	// DeviceViewerPath: where the relay serves Graftdeck's own device viewer ("" = a live screen opens the device
 	// server's own page).
-	DeviceViewerPath string
-	AllowExec        bool
-	Refresh          time.Duration
-	HealthEvery      time.Duration // how often an engine's health check may run
-	X86SimListen     string        // x86sim's own hub address, on the engine machine
-	EngineTimeout    time.Duration // longest background query of an engine (0: 3 minutes)
-	HostedTimeout    time.Duration // longest wait for one picture of, or one batch of input to, a hosted system (0: DefaultHostedTimeout)
+	DeviceViewerPath  string
+	AllowExec         bool
+	Refresh           time.Duration
+	HealthEvery       time.Duration // how often an engine's health check may run
+	X86SimListen      string        // x86sim's own hub address, on the engine machine
+	EngineTimeout     time.Duration // longest background query of an engine (0: 3 minutes)
+	HostedTimeout     time.Duration // longest wait for one picture of, or one batch of input to, a hosted system (0: DefaultHostedTimeout)
+	PoolStatusTimeout time.Duration // longest wait for ready-device status (0: 3 seconds)
+	PoolStatusTTL     time.Duration // how long to reuse ready-device status (0: 5 seconds)
 	// PretranslationStall: an engine's pre-translation without progress for this long is shown as stuck (0: 5 minutes).
 	PretranslationStall time.Duration
 
@@ -104,7 +106,8 @@ type Server struct {
 	limits     throttle
 	oauth      oauthState
 	pretrans   pretransTracker // each engine's last pre-translation answer, and since when a run stands still
-	thumbs     thumbCache      // device thumbnails, a few seconds each
+	pools      poolCache
+	thumbs     thumbCache // device thumbnails, a few seconds each
 }
 
 // defaultHealthEvery is used when HealthEvery is not set.
@@ -223,6 +226,7 @@ func (s *Server) Handler() http.Handler {
 	h("PUT /api/uploads/{uid}", identity.PermUse, s.uploadChunk)
 
 	h("GET /api/apps", identity.PermUse, s.appLibrary)
+	h("POST /api/apps/platform", identity.PermUse, s.appPlatform)
 	h("DELETE /api/apps/{id}", identity.PermUse, s.appDelete)
 
 	h("GET /api/sessions", identity.PermView, s.sessions)
@@ -256,7 +260,7 @@ func (s *Server) Handler() http.Handler {
 	h("POST /api/engines/{name}/runtimes/{build}/{action}", identity.PermInstance, s.runtimeAction)
 	h("GET /api/engines/{name}/pretranslation", identity.PermInstance, s.pretranslation)
 	h("POST /api/engines/{name}/pretranslation/{action}", identity.PermInstance, s.pretranslationAction)
-	h("GET /api/engines/{name}/overview", identity.PermInstance, s.engineOverview)
+	h("GET /api/engines/{name}/overview", identity.PermView, s.engineOverview)
 	h("GET /api/jobs/{jid}", identity.PermView, s.jobDetail)
 	h("GET /api/devices", identity.PermInstance, s.devices)
 	h("POST /api/devices/{backend}/{id}/{action}", identity.PermInstance, s.deviceAction)

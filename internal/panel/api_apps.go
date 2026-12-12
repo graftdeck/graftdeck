@@ -20,7 +20,7 @@ type appItem struct {
 	Name      string     `json:"name"`     // the uploaded file's name
 	Title     string     `json:"title"`    // the app's name under its icon, or the project's name
 	Kind      string     `json:"kind"`     // project | app ("" when nothing usable is in it)
-	Platform  string     `json:"platform"` // a built app: simulator | device; "" for a project
+	Platform  string     `json:"platform"` // ios | simulator | device | android, or unknown
 	Version   string     `json:"version,omitempty"`
 	BundleID  string     `json:"bundle_id"`           // a built app's bundle id
 	Size      int64      `json:"size"`                // bytes of the uploaded file

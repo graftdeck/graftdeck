@@ -99,6 +99,116 @@ test("New simulator offers the installed builds and links to downloads when miss
   assert.match(missing, /href="#\/versions\/engine%2Ftest"/);
 });
 
+test("New simulator follows inspected apps while keeping a manual engine choice for the current item", async () => {
+  const elements = Object.fromEntries(["src", "app", "project", "git", "git_ref", "file", "backend", "device"].map(name => [name, {value: ""}]));
+  Object.assign(elements.src, {value: "lib"});
+  Object.assign(elements.app, {value: "apk", selectedOptions: [{dataset: {plat: "android", kind: "app"}}]});
+  Object.assign(elements.backend, {value: "x86sim"});
+  Object.assign(elements.file, {files: []});
+  Object.defineProperty(elements.device, "innerHTML", {set(html) {
+    this.value = html.match(/<option selected>([^<]+)/)?.[1] || html.match(/<option[^>]*>([^<]+)/)?.[1] || "";
+  }});
+  const form = {elements}, radio = {}, hint = {}, banner = {}, warning = {}, runtime = {};
+  const nodes = {form, "#nsRuntime": runtime, "#nsReady": hint, "#nsDev": banner, "#nsDev span": warning};
+  const options = {
+    backends: [
+      {name: "x86sim", default: true, default_device: "iPhone 17 Pro", models: ["iPhone 17 Pro", "iPhone 17"],
+        pool: {size: 2, ready: 1, model: "iPhone 17 Pro", runtime: "iOS 27.2"}},
+      {name: "android", default_device: "Phone"}, {name: "xnulinux", default_device: "iPhone 17"},
+    ],
+    projects: ["Weather", "Unknown"], sources: [{id: "server"}, {id: "git"}],
+  };
+  let finishGit;
+  const run = panel({AbortController, formDialog: () => ({el: {}, close() {}}), $: s => nodes[s],
+    $$: s => s === "[name=src]" ? [radio] : [], field: (_label, control) => control, choices: () => "", can: () => false,
+    fval: (f, name) => f.elements[name]?.value || "",
+    api: async (path, request) => {
+      if (path === "/api/options") return options;
+      if (path === "/api/apps") return {apps: [{id: "apk", kind: "app", platform: "android"}]};
+      assert.equal(path, "/api/apps/platform");
+      if (request.body.git) return new Promise(resolve => { finishGit = resolve; });
+      return {platform: request.body.project === "Weather" ? "ios" : ""};
+    },
+  });
+  await run("newSimulator()");
+  assert.equal(elements.backend.value, "android");
+  assert.equal(elements.device.value, "Phone");
+  assert.equal(hint.hidden, true);
+  assert.match(form.innerHTML, /name="device" aria-describedby="nsReady"><\/select><div class="hint" id="nsReady"/);
+
+  elements.src.value = "server";
+  elements.project.value = "Weather";
+  await radio.onchange().pending;
+  assert.equal(elements.backend.value, "x86sim");
+  assert.equal(elements.device.value, "iPhone 17 Pro");
+  assert.equal(hint.hidden, false);
+  assert.equal(hint.textContent, "A ready device is waiting: it opens in seconds.");
+  elements.device.value = "iPhone 17";
+  elements.device.onchange();
+  assert.equal(hint.hidden, true);
+
+  elements.src.value = "git";
+  elements.git.value = "https://git.example.test/Phone.git";
+  const first = radio.onchange();
+  elements.backend.value = "xnulinux";
+  elements.backend.onchange();
+  finishGit({platform: "android"});
+  await first.pending;
+  assert.equal(elements.backend.value, "xnulinux");
+  assert.match(warning.textContent, /Select the android engine/);
+
+  elements.git.value = "https://git.example.test/AnotherPhone.git";
+  const second = elements.git.onchange();
+  finishGit({platform: "android"});
+  await second.pending;
+  assert.equal(elements.backend.value, "android");
+  elements.src.value = "server";
+  elements.project.value = "Unknown";
+  await radio.onchange().pending;
+  assert.equal(elements.backend.value, "android");
+
+  elements.src.value = "upload";
+  elements.file.files = [{name: "Weather.ipa"}];
+  radio.onchange();
+  assert.equal(elements.backend.value, "x86sim");
+  assert.equal(hint.hidden, false);
+  elements.file.files = [{name: "Phone.apk"}];
+  elements.file.onchange();
+  assert.equal(elements.backend.value, "android");
+  assert.equal(hint.hidden, true);
+  assert.equal(run('readyDeviceHint({pool: {ready: 0, model: "Phone"}}, "Phone", "")'), "");
+});
+
+test("app upload returns the reused library ID even if the final response is lost", async () => {
+  for (const lost of [false, true]) {
+    const file = {name: "Weather.zip", size: 4, slice: () => "data"};
+    const result = {id: "existing-app", done: true, received: 4};
+    const run = panel({file, setTimeout: fn => fn(),
+      api: async (url, opts) => {
+        if (opts?.method === "POST") return {url: "/api/uploads/duplicate", upload: {id: "duplicate"}};
+        assert.equal(url, "/api/uploads/duplicate");
+        return result;
+      },
+      fetch: async () => {
+        if (lost) throw new Error("Connection lost");
+        return {ok: true, headers: {get: () => "4"}, json: async () => result};
+      },
+    });
+    assert.equal(await run("uploadFile(file)"), "existing-app");
+  }
+});
+
+test("engine pool line shows readiness and shows disabled settings only to admins", () => {
+  const context = {admin: true};
+  const run = panel({can: () => context.admin});
+  assert.equal(run('poolLine("x86sim", {pool: {ready: 1, size: 2, model: "iPhone 17 Pro", runtime: "iOS 27.2", filling: 1, leased: 1, note: "Need <memory>"}})'),
+    "1 of 2 ready · iPhone 17 Pro · iOS 27.2 · 1 filling · 1 leased · Need &lt;memory>");
+  assert.match(run('poolLine("android", {pool_off: true})'), /Off · <code>backend.android.pool.size<\/code>/);
+  assert.equal(run('poolLine("xnulinux", {})'), "");
+  context.admin = false;
+  assert.equal(run('poolLine("android", {pool_off: true})'), "");
+});
+
 test("reselecting an interrupted Xcode upload in the same tab resumes at the server offset", async () => {
   const saved = new Map();
   const sessionStorage = {getItem: k => saved.get(k), setItem: (k, v) => saved.set(k, v), removeItem: k => saved.delete(k)};

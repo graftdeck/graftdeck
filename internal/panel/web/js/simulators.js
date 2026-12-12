@@ -13,16 +13,29 @@ const live = s => ["ready", "preparing", "closing", "release_pending", "lost"].i
 async function uploadFile(f, tick) {
   const st = await api("/api/uploads", {method: "POST", body: {name: f.name, size: f.size}});
   const chunk = Math.min(st.chunk || (8 << 20), 16 << 20); let off = 0, tries = 0;
-  while (off < f.size) {
+  for (;;) {
     const end = Math.min(f.size, off + chunk);
     try {
       const r = await fetch(st.url, {method: "PUT", headers: {"Upload-Offset": String(off), "Content-Type": "application/octet-stream"}, body: f.slice(off, end)});
       if (!r.ok && r.status !== 409) throw new Error((await r.json().catch(() => ({}))).error || r.statusText);
-      const nxt = r.headers.get("Upload-Offset"); off = nxt != null ? +nxt : end; tries = 0;
-    } catch (e) { if (++tries > 5) throw e; await new Promise(r => setTimeout(r, 1000 * tries)); try { off = (await api(st.url)).received; } catch (x) {} }
-    if (tick) tick(off / f.size);
+      const nxt = r.headers.get("Upload-Offset"); off = nxt != null ? +nxt : end;
+      tick?.(off / f.size);
+      if (off === f.size) {
+        const result = r.ok ? await r.json() : await api(st.url);
+        if (result.done) return result.id;
+        throw new Error("The upload is still being completed.");
+      }
+      tries = 0;
+    } catch (e) {
+      if (++tries > 5) throw e;
+      await new Promise(r => setTimeout(r, 1000 * tries));
+      const state = await api(st.url).catch(() => null);
+      if (state) {
+        off = state.received;
+        if (state.done) { tick?.(1); return state.id; }
+      }
+    }
   }
-  return st.upload.id;
 }
 // thumb gives a small picture of a running simulator's screen for its card, renewed every few seconds
 const THUMBS = new Map();
@@ -68,23 +81,46 @@ function simulatorAppProblem(engine, platform) {
   return "";
 }
 
+function simulatorEngine(backends, platform) {
+  if (!platform) return;
+  const available = backends.filter(b => !simulatorAppProblem(b, platform));
+  return available.find(b => b.default) || available.find(b => b.name === "x86sim") || available[0];
+}
+
+function readyDeviceHint(engine, model, runtime) {
+  const p = engine.pool;
+  if (!p || p.ready <= 0 || p.model !== model || !model) return "";
+  if (runtime && p.runtime !== runtime && !engine.runtimes?.some(r => r.build === runtime && r.name === p.runtime)) return "";
+  return "A ready device is waiting: it opens in seconds.";
+}
+
 // newSimulator: pick the app (or none), the device and the image; it opens the simulator's screen at once
 async function newSimulator(preset = {}) {
+  let selected;
   const d = formDialog({title: "New simulator", ok: "Open", size: "lg", body: `<div class="empty small"><span class="spin"></span></div>`,
     submit: async f => {
-      const src = f.elements.src.value, be = fval(f, "backend") || o.backends[0]?.name;
-      const option = f.elements.app?.selectedOptions?.[0], file = f.elements.file.files[0];
-      const problem = simulatorAppProblem(o.backends.find(b => b.name === be) || {}, simulatorPlatform(src, option, file));
-      if (problem) throw new Error(problem);
-      const body = {backend: be, device: fval(f, "device"), runtime: fval(f, "runtime"), run: src !== "none"};
-      if (src === "lib") { body.upload = fval(f, "app"); if (!body.upload) throw new Error("Pick an app."); }
-      if (src === "server") { body.project = fval(f, "project"); if (!body.project) throw new Error("Pick a project."); }
-      if (src === "git") { body.git = fval(f, "git"); body.git_ref = fval(f, "git_ref"); if (!body.git) throw new Error("Enter the repository's address."); }
+      if (!selected) throw new Error("Simulator options are still loading.");
+      const item = selectItem(), {src, file, inputs} = item;
+      const body = {...inputs, run: src !== "none"};
+      if (src === "lib" && !body.upload) throw new Error("Pick an app.");
+      if (src === "server" && !body.project) throw new Error("Pick a project.");
+      if (src === "git" && !body.git) throw new Error("Enter the repository's address.");
+      await item.pending;
+      if (d.closed) return false;
+      if (item !== selectItem()) throw new Error("The app changed. Open the simulator again.");
       if (src === "upload") {
         if (!file) throw new Error("Choose a file.");
         const bar = $(".progress", f); bar.hidden = false;
-        body.upload = await uploadFile(file, p => { $("i", bar).style.width = (100 * p).toFixed(1) + "%"; });
+        body.upload = await (item.upload ||= uploadFile(file, p => { $("i", bar).style.width = (100 * p).toFixed(1) + "%"; })
+          .catch(e => { delete item.upload; throw e; }));
+        const platform = await inspect({upload: body.upload}, item.controller.signal);
+        if (d.closed) return false;
+        if (item !== selectItem()) throw new Error("The app changed. Open the simulator again.");
+        if (platform) follow(platform);
       }
+      const problem = simulatorAppProblem(eng(), item.platform);
+      if (problem) throw new Error(problem);
+      Object.assign(body, {backend: eng().name, device: fval(f, "device"), runtime: fval(f, "runtime")});
       const j = await api("/api/sessions", {method: "POST", body});
       go("#/simulators/" + encodeURIComponent(j.session_id));
     }});
@@ -99,39 +135,67 @@ async function newSimulator(preset = {}) {
     ...(has("server") && (o.projects || []).length ? [["server", "On the server", "a project folder"]] : []), ["none", "No app", "an empty simulator"]];
   const start = preset.app ? "lib" : preset.empty ? "none" : srcs[0][0], multi = o.backends.length > 1;
   $("form", d.el).innerHTML = `<div class="field"><span>App</span>${choices("src", srcs, start)}</div>
-    <div data-src="lib">${field("Which app", `<select class="input" name="app">${apps.map(a => `<option value="${esc(a.id)}" data-plat="${esc(a.platform || "")}" data-kind="${esc(a.kind || "")}" ${a.id === preset.app ? "selected" : ""}>${esc(a.title || a.name)}${a.kind === "project" ? " (project)" : a.platform === "device" ? " (device build)" : ""}</option>`).join("")}</select>`)}
-      <div class="banner warn" id="nsDev" hidden>${ic("warn")}<span>${DEVICE_BUILD}</span></div></div>
+    <div data-src="lib">${field("Which app", `<select class="input" name="app">${apps.map(a => `<option value="${esc(a.id)}" data-plat="${esc(a.platform || "")}" data-kind="${esc(a.kind || "")}" ${a.id === preset.app ? "selected" : ""}>${esc(a.title || a.name)}${a.kind === "project" ? " (project)" : a.platform === "device" ? " (device build)" : ""}</option>`).join("")}</select>`)}</div>
     <div data-src="upload">${field("File", `<input class="input" name="file" type="file" accept=".apk,.zip,.ipa,.tar,.tgz,.gz" style="padding:6px">`, "An .apk, an .ipa, a built .app (zipped), or a project folder as .zip. It is kept under Apps.")}<div class="progress" hidden style="margin-bottom:14px"><i style="width:0"></i></div></div>
     <div data-src="git"><div class="fields2">${field("Repository", `<input class="input" name="git" type="url" placeholder="https://github.com/you/app.git">`)}${field("Branch or tag", `<input class="input" name="git_ref" placeholder="main">`)}</div></div>
     <div data-src="server">${field("Project", `<select class="input" name="project">${(o.projects || []).map(p => `<option>${esc(p)}</option>`).join("")}</select>`)}</div>
-    <div class="fields2">${field("Device", `<select class="input" name="device"></select>`)}<div id="nsRuntime"></div></div>
+    <div class="banner warn" id="nsDev" hidden>${ic("warn")}<span>${DEVICE_BUILD}</span></div>
+    <div class="fields2">${field("Device", `<select class="input" name="device" aria-describedby="nsReady"></select><div class="hint" id="nsReady" aria-live="polite" hidden></div>`)}<div id="nsRuntime"></div></div>
     ${multi ? `<details><summary class="muted small" style="cursor:pointer;margin-bottom:10px">Advanced</summary>${field("Engine", `<select class="input" name="backend">${o.backends.map(b => `<option ${b.default ? "selected" : ""}>${esc(b.name)}</option>`).join("")}</select>`)}</details>` : ""}
     <p class="faint small">A simulator that was off takes a few minutes to start. You can follow it on the next screen.</p>`;
   const f = $("form", d.el), be = () => multi ? fval(f, "backend") : o.backends[0]?.name, eng = () => o.backends.find(x => x.name === be()) || {};
+  const hint = () => {
+    const el = $("#nsReady", f);
+    el.textContent = readyDeviceHint(eng(), fval(f, "device"), fval(f, "runtime"));
+    el.hidden = !el.textContent;
+  };
   const fill = () => {
     const def = eng().default_device || o.default_device;
     const ms = (eng().models || []).length ? eng().models : [def];
     f.elements.device.innerHTML = ms.map(m => `<option ${m === def ? "selected" : ""}>${esc(m)}</option>`).join("");
     $("#nsRuntime", f).innerHTML = runtimeField(eng(), can("instance"));
+    if (f.elements.runtime) f.elements.runtime.onchange = hint;
+    hint();
   };
-  const show = (pickEngine = false) => {
-    const v = f.elements.src.value;
-    $$("[data-src]", f).forEach(el => { el.hidden = el.dataset.src !== v; });
-    const platform = simulatorPlatform(v, f.elements.app?.selectedOptions?.[0], f.elements.file.files[0]);
-    if (pickEngine && multi && simulatorAppProblem(eng(), platform)) {
-      const match = o.backends.find(b => !simulatorAppProblem(b, platform));
-      if (match) { f.elements.backend.value = match.name; fill(); }
-    }
+  const showProblem = () => {
+    const platform = selected.platform;
     const problem = simulatorAppProblem(eng(), platform), note = problem || (platform === "device" ? DEVICE_BUILD : "");
     $("#nsDev", f).hidden = !note;
     $("#nsDev span", f).textContent = note;
     $("#nsDev", f).className = "banner " + (problem ? "bad" : "warn");
   };
-  $$("[name=src]", f).forEach(r => r.onchange = () => show(true));
-  if (f.elements.app) f.elements.app.onchange = () => show(true);
-  f.elements.file.onchange = () => show(true);
-  if (multi) f.elements.backend.onchange = () => { fill(); show(); };
-  fill(); show(true);
+  const follow = platform => {
+    selected.platform = platform;
+    const match = multi && !selected.manual && simulatorEngine(o.backends, platform);
+    if (match && match.name !== be()) { f.elements.backend.value = match.name; fill(); }
+    showProblem();
+  };
+  const inspect = (body, signal) => api("/api/apps/platform", {method: "POST", body, signal}).then(x => x.platform, () => "");
+  const sourceInputs = src => src === "lib" ? {upload: fval(f, "app")} : src === "server" ? {project: fval(f, "project")} :
+    src === "git" ? {git: fval(f, "git"), git_ref: fval(f, "git_ref")} : {};
+  const selectItem = () => {
+    const src = f.elements.src.value, inputs = sourceInputs(src), file = src === "upload" ? f.elements.file.files[0] : null;
+    const key = JSON.stringify([src, inputs]);
+    if (selected?.key === key && selected.file === file) return selected;
+    selected?.controller.abort();
+    const item = selected = {src, inputs, key, file, controller: new AbortController()};
+    $$("[data-src]", f).forEach(el => { el.hidden = el.dataset.src !== src; });
+    follow(simulatorPlatform(src, f.elements.app?.selectedOptions?.[0], file));
+    if (inputs.project || inputs.git?.startsWith("https://")) {
+      item.pending = inspect(inputs, item.controller.signal).then(platform => {
+        // A response may arrive after another source was chosen or its address was edited.
+        if (!d.closed && item === selected && key === JSON.stringify([src, sourceInputs(src)])) follow(platform);
+      });
+    }
+    return item;
+  };
+  const close = d.close;
+  d.close = () => { selected?.controller.abort(); close(); };
+  $$("[name=src]", f).forEach(r => r.onchange = selectItem);
+  for (const name of ["app", "file", "project", "git", "git_ref"]) f.elements[name].onchange = selectItem;
+  f.elements.device.onchange = hint;
+  if (multi) f.elements.backend.onchange = () => { selected.manual = true; fill(); showProblem(); };
+  fill(); selectItem();
 }
 
 // ---------- the list ----------

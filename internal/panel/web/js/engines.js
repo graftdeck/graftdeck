@@ -7,6 +7,14 @@ const installedIOS = v => (v?.runtimes || []).filter(r => r.name.startsWith("iOS
 const engChip = b => chip(engState(b), {failed: "not answering", ready: "ready", checking: "checking"}[engState(b)]);
 const HEALTH_LABEL = {cvd: "Cuttlefish", adb: "ADB", "/dev/kvm": "KVM", build: "Image build",backend: "", host: "Host", macos: "macOS", runtimes: "Simulator versions", xcode: "Xcode", version: "Version", os: "System", cpus: "CPUs", memory: "Memory"};
 
+function poolLine(name, engine) {
+  const p = engine.pool;
+  if (p) return esc([`${p.ready} of ${p.size} ready`, p.model, p.runtime, p.filling > 0 && `${p.filling} filling`,
+    p.leased > 0 && `${p.leased} leased`, p.ready < p.size && p.note].filter(Boolean).join(" · "));
+  if (!engine.pool_off || !can("instance")) return "";
+  return name === "x86sim" || name === "android" ? `Off · <code>backend.${name}.pool.size</code>` : "Off";
+}
+
 function engineList() {
   $("#page").innerHTML = `<div class="page">${phead("Engines", {sub: "The machines that run the simulators"})}<div id="enHost"></div><div id="enL">${skel(2)}</div></div>`;
   every(3 * R(), async () => {
@@ -18,8 +26,10 @@ function engineList() {
     $("#enL").innerHTML = bs.length ? `<div class="cards" style="grid-template-columns:repeat(auto-fill,minmax(320px,1fr))">${bs.map(b => {
       const v = (b.health || {}).value || {}, d = (devs.find(x => x.backend === b.name) || {}).devices || [], on = d.filter(x => x.device.running).length;
       const facts = Object.entries(v).filter(([k]) => HEALTH_LABEL[k]).map(([k, x]) => `<dt>${esc(HEALTH_LABEL[k])}</dt><dd>${esc(x)}</dd>`).join("");
+      const pool = poolLine(b.name, b);
       return `<a class="card simcard" href="#/engines/${esc(encodeURIComponent(b.name))}"><div class="top"><span class="ico">${ic("server")}</span><div style="min-width:0"><b>${esc(b.name)}</b><span class="s">${b.default ? "Used for new simulators" : "Chosen under Advanced"}</span></div><span class="sp"></span>${engChip(b)}</div>
         ${(b.health || {}).error ? `<div class="bad-text small" style="overflow-wrap:anywhere">${esc(b.health.error.slice(0, 260))}</div>` : facts ? `<dl class="kv small" style="grid-template-columns:130px minmax(0,1fr);gap:4px 12px">${facts}</dl>` : ""}
+        ${pool ? `<div class="small muted" style="overflow-wrap:anywhere">Ready devices · ${pool}</div>` : ""}
         <div class="foot">${on} running · ${d.length} device${d.length === 1 ? "" : "s"}</div></a>`; }).join("")}</div>` : `<div class="list">${empty("No engine is set up", "Add one in Settings › Advanced.")}</div>`;
   });
 }
@@ -49,7 +59,8 @@ function engOverview(name, b, el) {
   every(2 * R(), async () => {
     const [o, x] = await Promise.all([api(base + "/overview"), api(`/api/backends/${encodeURIComponent(name)}/extras`).catch(() => ({}))]);
     const h = o.health || {}, t = o.toolchain || {}, host = o.host || {}, cap = (o.capacity || {}).value, p = o.pretranslation || {}, links = (x.value || {}).links;
-    const key = JSON.stringify([h.error, h.ok, h.checking, t.error, t.checking, t.checks, t.xcode, t.version, t.runtimes, host, cap, p, links, o.setup_url, o.image_build]);
+    const pool = poolLine(name, o);
+    const key = JSON.stringify([h.error, h.ok, h.checking, t.error, t.checking, t.checks, t.xcode, t.version, t.runtimes, host, cap, p, links, o.setup_url, o.image_build, pool]);
     if (el.dataset.key === key || $(".overlay")) return; el.dataset.key = key;
     const problems = t.problems || [], used = host.memory_mb ? host.memory_mb - host.free_mb : 0;
     const checkLabel = t.error ? "check failed" : t.checking && !t.checks ? "checking" : problems.length ? problems.length + " to review" : t.checks?.length ? "complete" : "no results";
@@ -69,7 +80,8 @@ function engOverview(name, b, el) {
       <div class="card"><div class="cbody" style="display:grid;gap:18px 32px;grid-template-columns:repeat(auto-fit,minmax(260px,1fr))">
         <dl class="kv" style="grid-template-columns:110px minmax(0,1fr)">${t.version ? `<dt>Version</dt><dd>${esc(t.version)}</dd>` : ""}${host.os ? `<dt>Runs on</dt><dd>${esc(host.os)}${host.cpus ? " · " + host.cpus + " CPUs" : ""}</dd>` : ""}
           ${t.xcode ? `<dt>Xcode</dt><dd>${esc(t.xcode)} · <a href="#/versions/${esc(encodeURIComponent(name))}">change</a></dd>` : ""}
-          ${(t.runtimes || []).length ? `<dt>Simulators</dt><dd>${esc(t.runtimes.map(r => r.name).join(", "))}</dd>` : ""}</dl>
+          ${(t.runtimes || []).length ? `<dt>Simulators</dt><dd>${esc(t.runtimes.map(r => r.name).join(", "))}</dd>` : ""}
+          ${pool ? `<dt>Ready devices</dt><dd>${pool}</dd>` : ""}</dl>
         <div style="display:flex;flex-direction:column;gap:10px">${host.memory_mb ? meterHTML("Memory", 100 * used / host.memory_mb, mb(host.free_mb) + " free") : ""}
           ${cap && cap.cpus ? meterHTML("Load", 100 * cap.load / cap.cpus, cap.load.toFixed(1) + " of " + cap.cpus) : ""}
           ${cap ? `<div class="small muted">${cap.running} running${cap.starting ? ", " + cap.starting + " starting" : ""}${cap.waiting ? ", " + cap.waiting + " waiting" : ""} · ${cap.can_start ? "room for " + cap.room_for + " more" : "no room for another one now"}</div>` : ""}</div></div></div>

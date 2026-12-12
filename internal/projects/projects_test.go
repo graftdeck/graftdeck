@@ -283,7 +283,7 @@ func TestLibraryRemembersWhatAnUploadHolds(t *testing.T) {
 	if i := by[ipa.ID].Info; i == nil || *i != (Info{Kind: "app", Title: "Hello Device", Platform: "device", BundleID: "dev.graftdeck.hello"}) {
 		t.Fatalf("ipa: %+v", by[ipa.ID].Info)
 	}
-	if i := by[proj.ID].Info; i == nil || i.Kind != "project" || i.Title != "Weather" || i.Platform != "" {
+	if i := by[proj.ID].Info; i == nil || i.Kind != "project" || i.Title != "Weather" || i.Platform != "ios" {
 		t.Fatalf("project: %+v", by[proj.ID].Info)
 	}
 	if i := by[bad.ID].Info; i == nil || !strings.Contains(i.Error, "no app or project") {
@@ -314,6 +314,75 @@ func TestLibraryRemembersWhatAnUploadHolds(t *testing.T) {
 	}
 	if l, _ := s.List("o1"); len(l) != 2 {
 		t.Fatalf("after delete: %d", len(l))
+	}
+}
+
+func TestDeduplicationLeavesExistingLibraryEntries(t *testing.T) {
+	root := t.TempDir()
+	legacy := &Store{Root: root, Limits: DefaultLimits, KeepDuplicates: true}
+	data := zipOf(t, []entry{{name: "project.yml", body: "name: Weather"}})
+	first := send(t, legacy, "user:1", "Weather.zip", data)
+	second := send(t, legacy, "user:2", "Weather again.zip", data)
+	first.Info = &Info{Kind: "project", Title: "Weather"}
+	if err := legacy.save(filepath.Join(root, first.Org, first.ID), first); err != nil {
+		t.Fatal(err)
+	}
+	s := &Store{Root: root, Limits: DefaultLimits}
+	got := send(t, s, "user:3", "Renamed.zip", data)
+	if got.ID != first.ID && got.ID != second.ID {
+		t.Fatalf("legacy bytes were not reused: %s", got.ID)
+	}
+	apps, err := s.List(first.Org)
+	if err != nil || len(apps) != 2 {
+		t.Fatalf("pre-existing duplicates should still be present: %+v, %v", apps, err)
+	}
+	for _, app := range apps {
+		if app.Info == nil || app.Info.Platform != "ios" {
+			t.Fatalf("iOS platform was not recognized from project.yml: %+v", app.Info)
+		}
+	}
+}
+
+func TestSimultaneousUploadsShareOneLibraryEntry(t *testing.T) {
+	s := &Store{Root: t.TempDir(), Limits: DefaultLimits}
+	data := zipOf(t, []entry{{name: "Package.swift", body: `let package = Package(name: "Weather")`}})
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	type result struct {
+		upload Upload
+		err    error
+	}
+	out := make(chan result, 2)
+	start := make(chan struct{})
+	for range 2 {
+		u, err := s.Start("org", "user:1", "Weather.zip", int64(len(data)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		go func() {
+			select {
+			case <-start:
+			case <-ctx.Done():
+			}
+			done, err := s.AppendContext(ctx, u.Org, u.ID, 0, bytes.NewReader(data))
+			out <- result{done, err}
+		}()
+	}
+	close(start)
+	var used string
+	for range 2 {
+		select {
+		case r := <-out:
+			if r.err != nil || !r.upload.Done || used != "" && r.upload.ID != used {
+				t.Fatalf("concurrent completion: %+v, %v, want ID %q", r.upload, r.err, used)
+			}
+			used = r.upload.ID
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+	}
+	if list, err := s.List("org"); err != nil || len(list) != 1 || list[0].ID != used || list[0].Info.Platform != "ios" {
+		t.Fatalf("concurrent library: %+v, %v", list, err)
 	}
 }
 

@@ -28,7 +28,7 @@ import (
 const libOrg = "library" // the upload area of the Xcode library (not an organization)
 
 func (s *Server) xcodeUploads() *projects.Store {
-	return &projects.Store{Root: filepath.Join(s.XcodesDir, ".incoming"), Limits: projects.Limits{MaxUpload: s.MaxXipBytes}}
+	return &projects.Store{Root: filepath.Join(s.XcodesDir, ".incoming"), Limits: projects.Limits{MaxUpload: s.MaxXipBytes}, KeepDuplicates: true}
 }
 
 // xipName checks a library file name: Xcode_<version>.xip.

@@ -12,6 +12,7 @@ import (
 	"compress/gzip"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -48,11 +49,12 @@ var DefaultLimits = Limits{
 }
 
 type Store struct {
-	Root      string
-	Limits    Limits
-	clones    chan struct{}
-	cloneOnce sync.Once
-	metaMu    sync.Mutex // read-modify-write of a finished upload's meta.json
+	Root           string
+	Limits         Limits
+	KeepDuplicates bool // the Xcode library adopts files by their announced name
+	clones         chan struct{}
+	cloneOnce      sync.Once
+	metaMu         sync.Mutex // read-modify-write of a finished upload's meta.json
 }
 
 // Upload is one file being received or received.
@@ -71,16 +73,18 @@ type Upload struct {
 	Info *Info `json:"info,omitempty"`
 	// Active is when the upload was last written or used (its folder's time): what pruning goes by. Not stored.
 	Active time.Time `json:"-"`
+	digest string
 }
 
 // Info is what a finished upload holds.
 type Info struct {
-	Kind     string `json:"kind,omitempty"`  // project | app
-	Title    string `json:"title,omitempty"` // the app's name under its icon, or the project's name
-	Version  string `json:"version,omitempty"`
-	Platform string `json:"platform,omitempty"`  // a built app: simulator | device
-	BundleID string `json:"bundle_id,omitempty"` // a built app's bundle id
-	Error    string `json:"error,omitempty"`     // why nothing usable is in it
+	Kind            string `json:"kind,omitempty"`  // project | app
+	Title           string `json:"title,omitempty"` // the app's name under its icon, or the project's name
+	Version         string `json:"version,omitempty"`
+	Platform        string `json:"platform,omitempty"`  // ios | simulator | device | android, or unknown
+	BundleID        string `json:"bundle_id,omitempty"` // a built app's bundle id
+	Error           string `json:"error,omitempty"`     // why nothing usable is in it
+	PlatformChecked bool   `json:"platform_checked,omitempty"`
 }
 
 var nameRe = regexp.MustCompile(`[^A-Za-z0-9._ -]+`)
@@ -134,8 +138,13 @@ func (s *Store) Start(org, owner, name string, size int64) (Upload, error) {
 	return u, s.save(d, u)
 }
 
+type uploadMeta struct {
+	Upload
+	Digest string `json:"sha256,omitempty"`
+}
+
 func (s *Store) save(d string, u Upload) error {
-	b, _ := json.Marshal(u)
+	b, _ := json.Marshal(uploadMeta{Upload: u, Digest: u.digest})
 	tmp := filepath.Join(d, "meta.json.tmp")
 	if err := os.WriteFile(tmp, b, 0o600); err != nil {
 		return err
@@ -153,10 +162,13 @@ func (s *Store) Get(org, id string) (Upload, error) {
 	if err != nil {
 		return Upload{}, fmt.Errorf("no upload %s", id)
 	}
-	var u Upload
-	if err := json.Unmarshal(b, &u); err != nil {
-		return u, err
+	var meta uploadMeta
+	if err := json.Unmarshal(b, &meta); err != nil {
+		return Upload{}, err
 	}
+	u := meta.Upload
+	u.digest = meta.Digest
+	u.Received = 0
 	if fi, err := os.Stat(filepath.Join(d, "file")); err == nil {
 		u.Received = fi.Size()
 	}
@@ -166,14 +178,16 @@ func (s *Store) Get(org, id string) (Upload, error) {
 	return u, nil
 }
 
-// update changes a finished upload's meta.json and sets its folder's time, which pruning reads, to active: now for a
-// use, the time it had for anything else (remembering what an old upload holds does not make it young).
+// update keeps the current folder time unless the upload has just been used or uploaded again.
 func (s *Store) update(org, id string, active time.Time, fn func(*Upload)) (Upload, error) {
 	s.metaMu.Lock()
 	defer s.metaMu.Unlock()
 	u, err := s.Get(org, id)
 	if err != nil {
 		return u, err
+	}
+	if active.IsZero() {
+		active = u.Active
 	}
 	fn(&u)
 	d, _ := s.dir(org, id)
@@ -210,6 +224,31 @@ func (s *Store) lock(ctx context.Context, id string) (func(), error) {
 	}
 }
 
+// Status follows a completed duplicate's receipt. Its original owner can resume even if another member owns
+// the library entry. The receipt also lets agents use the ID they got when they announced their upload.
+func (s *Store) Status(org, id string) (u Upload, owner string, err error) {
+	u, err = s.Get(org, id)
+	if err == nil {
+		return u, u.Owner, nil
+	}
+	dir, pathErr := s.dir(org, id)
+	if pathErr != nil {
+		return u, "", err
+	}
+	b, readErr := os.ReadFile(dir + ".json")
+	var receipt uploadReceipt
+	if readErr != nil || json.Unmarshal(b, &receipt) != nil {
+		return u, "", err
+	}
+	u, err = s.Get(org, receipt.ID)
+	return u, receipt.Owner, err
+}
+
+type uploadReceipt struct {
+	ID    string `json:"id"`
+	Owner string `json:"owner"`
+}
+
 // Touch records that the upload was used now, so pruning keeps it.
 func (s *Store) Touch(org, id string) error {
 	now := time.Now()
@@ -220,7 +259,8 @@ func (s *Store) Touch(org, id string) error {
 func (u Upload) needsInspection() bool {
 	// An APK stored before the engine was available has this old format error cached.
 	return u.Info == nil || strings.EqualFold(filepath.Ext(u.Name), ".apk") &&
-		u.Info.Error == u.Name+": send a .zip, .ipa, .tar or .tar.gz"
+		u.Info.Error == u.Name+": send a .zip, .ipa, .tar or .tar.gz" ||
+		u.Info.Kind == "project" && u.Info.Platform == "" && !u.Info.PlatformChecked
 }
 
 // Inspect unpacks a finished upload once and remembers what it holds (or why it holds nothing usable).
@@ -232,21 +272,21 @@ func (s *Store) Inspect(org, id string) (Upload, error) {
 	if !u.Done {
 		return u, fmt.Errorf("upload %s is not complete (%d of %d bytes)", id, u.Received, u.Size)
 	}
-	was := u.Active
 	x, xerr := s.Unpack(org, id)
 	if u, err = s.Get(org, id); err != nil || !u.needsInspection() {
 		return u, err
 	}
-	info := Info{Kind: x.Kind, Title: x.Title, Version: x.Version, Platform: x.Platform, BundleID: x.BundleID}
+	info := Info{Kind: x.Kind, Title: x.Title, Version: x.Version, Platform: x.Platform, BundleID: x.BundleID,
+		PlatformChecked: x.Kind == "project" && x.Platform == ""}
 	if xerr != nil {
 		info = Info{Error: xerr.Error()}
 	}
-	return s.update(org, id, was, func(u *Upload) { u.Info = &info })
+	return s.update(org, id, time.Time{}, func(u *Upload) { u.Info = &info })
 }
 
 // InspectionFailed records an unexpected failure so a list won't retry the same upload.
 func (s *Store) InspectionFailed(u Upload) error {
-	_, err := s.update(u.Org, u.ID, u.Active, func(x *Upload) { x.Info = &Info{Error: "upload inspection panicked"} })
+	_, err := s.update(u.Org, u.ID, time.Time{}, func(x *Upload) { x.Info = &Info{Error: "upload inspection panicked"} })
 	return err
 }
 
@@ -289,6 +329,8 @@ func (s *Store) Delete(org, id string) error {
 	}
 	unlock, _ := s.lock(context.Background(), id)
 	defer unlock()
+	unlockOrg, _ := s.lock(context.Background(), "finish-"+org)
+	defer unlockOrg()
 	d, _ := s.dir(org, id)
 	return os.RemoveAll(d)
 }
@@ -340,13 +382,101 @@ func (s *Store) AppendContext(ctx context.Context, org, id string, offset int64,
 		return u, cerr
 	}
 	if u.Received == u.Size {
-		u.Done = true
-		if err := s.save(d, u); err != nil {
-			return u, err
+		if !s.KeepDuplicates {
+			return s.finishApp(ctx, d, u)
 		}
-		u.Active = time.Now()
+		return s.complete(d, u)
 	}
 	return u, nil
+}
+
+func (s *Store) complete(dir string, u Upload) (Upload, error) {
+	u.Done, u.Active = true, time.Now()
+	return u, s.save(dir, u)
+}
+
+func (s *Store) finishApp(ctx context.Context, dir string, u Upload) (Upload, error) {
+	var err error
+	u.digest, err = fileDigest(ctx, dir, u.Size)
+	if err != nil {
+		return u, err
+	}
+	// Check and publish under one organization lock so simultaneous uploads of the same bytes converge.
+	unlock, err := s.lock(ctx, "finish-"+u.Org)
+	if err != nil {
+		return u, err
+	}
+	defer unlock()
+	entries, err := os.ReadDir(filepath.Dir(dir))
+	if err != nil {
+		return u, err
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() || !idRe.MatchString(entry.Name()) || entry.Name() == u.ID {
+			continue
+		}
+		prior, err := s.Get(u.Org, entry.Name())
+		if err != nil || !prior.Done || prior.Size != u.Size || prior.Received != u.Size {
+			continue
+		}
+		digest := prior.digest
+		if digest == "" {
+			// Old metadata has no hash. Compare it on demand without rewriting the rest of the library.
+			digest, err = fileDigest(ctx, filepath.Join(filepath.Dir(dir), prior.ID), u.Size)
+			if err != nil {
+				return u, err
+			}
+		}
+		if digest == u.digest {
+			return s.reuseApp(dir, u, prior)
+		}
+	}
+	return s.complete(dir, u)
+}
+
+func fileDigest(ctx context.Context, dir string, size int64) (string, error) {
+	f, err := os.Open(filepath.Join(dir, "file"))
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	hash := sha256.New()
+	buf := make([]byte, 32*1024)
+	for size > 0 {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		n, err := io.ReadFull(f, buf[:min(int64(len(buf)), size)])
+		if err != nil {
+			return "", err
+		}
+		hash.Write(buf[:n])
+		size -= int64(n)
+	}
+	return hex.EncodeToString(hash.Sum(nil)), ctx.Err()
+}
+
+func (s *Store) reuseApp(dir string, u, prior Upload) (Upload, error) {
+	now := time.Now()
+	prior, err := s.update(prior.Org, prior.ID, now, func(x *Upload) {
+		x.Created, x.digest = now.UTC(), u.digest
+	})
+	if err != nil {
+		return u, err
+	}
+	// Keep only a receipt outside the duplicate's folder, so a lost final response can be recovered by GET.
+	b, _ := json.Marshal(uploadReceipt{ID: prior.ID, Owner: u.Owner})
+	tmp := filepath.Join(dir, "receipt.tmp")
+	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+		return u, err
+	}
+	if err := os.Rename(tmp, dir+".json"); err != nil {
+		return u, err
+	}
+	if err := os.RemoveAll(dir); err != nil {
+		return u, err
+	}
+	return prior, nil
 }
 
 // File is the path of a complete upload's file.
@@ -364,17 +494,25 @@ func (s *Store) File(org, id string) (string, Upload, error) {
 
 // Prune removes uploads older than age.
 func (s *Store) Prune(age time.Duration) int {
+	return s.PruneUnused(age, nil)
+}
+
+// PruneUnused shares the completion lock so it sees a duplicate upload's refreshed retention time.
+func (s *Store) PruneUnused(age time.Duration, inUse func(string) bool) int {
 	n := 0
 	orgs, _ := os.ReadDir(s.Root)
 	for _, o := range orgs {
+		unlock, _ := s.lock(context.Background(), "finish-"+o.Name())
 		ups, _ := os.ReadDir(filepath.Join(s.Root, o.Name()))
 		for _, u := range ups {
+			dir := filepath.Join(s.Root, o.Name(), u.Name())
 			if fi, err := u.Info(); err == nil && time.Since(fi.ModTime()) > age {
-				if os.RemoveAll(filepath.Join(s.Root, o.Name(), u.Name())) == nil {
+				if (inUse == nil || !inUse(dir)) && os.RemoveAll(dir) == nil {
 					n++
 				}
 			}
 		}
+		unlock()
 	}
 	return n
 }
@@ -391,31 +529,50 @@ type Unpacked struct {
 	Scheme   string `json:"scheme,omitempty"`    // a project's scheme: its workspace's or project's name, or its package's
 	Title    string `json:"title,omitempty"`     // the app's name under its icon, or the project's name
 	Version  string `json:"version,omitempty"`
-	Platform string `json:"platform,omitempty"` // a built app: simulator | device (a build for a real iPhone)
+	Platform string `json:"platform,omitempty"` // ios | simulator | device | android, or unknown
 }
 
 // Unpack opens a complete upload into its src folder (once) and recognizes it.
 func (s *Store) Unpack(org, id string) (Unpacked, error) {
-	file, u, err := s.File(org, id)
+	d, err := s.dir(org, id)
 	if err != nil {
 		return Unpacked{}, err
 	}
 	unlock, _ := s.lock(context.Background(), id)
 	defer unlock()
-	d, _ := s.dir(org, id)
+	file, u, err := s.File(org, id)
+	if err != nil {
+		return Unpacked{}, err
+	}
 	src := filepath.Join(d, "src")
 	if _, err := os.Stat(src); err != nil {
-		tmp := src + ".tmp"
-		_ = os.RemoveAll(tmp)
-		if err := extract(file, u.Name, tmp, s.Limits); err != nil {
-			_ = os.RemoveAll(tmp)
+		// Extract beside the upload so inspection cannot make an old upload look newly used.
+		tmp, err := os.MkdirTemp(filepath.Dir(d), ".unpack-"+id+"-")
+		if err != nil {
 			return Unpacked{}, err
 		}
-		if err := os.Rename(tmp, src); err != nil {
+		defer os.RemoveAll(tmp)
+		if err := extract(file, u.Name, tmp, s.Limits); err != nil {
+			return Unpacked{}, err
+		}
+		if err := s.publishSource(d, tmp, src); err != nil {
 			return Unpacked{}, err
 		}
 	}
 	return recognize(src, s.Limits.InspectBytes)
+}
+
+func (s *Store) publishSource(dir, tmp, src string) error {
+	s.metaMu.Lock()
+	defer s.metaMu.Unlock()
+	fi, err := os.Stat(dir)
+	if err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, src); err != nil {
+		return err
+	}
+	return os.Chtimes(dir, fi.ModTime(), fi.ModTime())
 }
 
 func extract(file, name, dst string, lim Limits) error {
@@ -639,8 +796,6 @@ func untar(r io.Reader, root *os.Root, lim Limits) error {
 
 // ---------- recognizing ----------
 
-var projectMarkers = []string{".xcodeproj", ".xcworkspace", "Package.swift", "project.yml", "Project.swift", "Podfile", "pubspec.yaml", "package.json"}
-
 // Recognize looks into an unpacked folder: one top folder is stepped into; a built .app (or Payload/*.app) means
 // install as it is; otherwise it is a project for the engine to build.
 func Recognize(dir string) (Unpacked, error) {
@@ -714,18 +869,30 @@ func recognize(dir string, limit int64) (Unpacked, error) {
 			}
 		}
 	}
-	ents, _ := fs.ReadDir(tree.FS(), root)
-	for _, e := range ents {
-		if e.Name() == "gradlew" && e.Type().IsRegular() {
-			title := filepath.Base(filepath.Join(dir, root))
-			return Unpacked{Dir: filepath.Join(dir, root), Kind: "project", Title: title, Platform: "android"}, nil
+	project := filepath.Join(dir, root)
+	var android, ios, generic bool
+	for _, entry := range entries {
+		name := entry.Name()
+		switch name {
+		case "gradlew", "gradlew.bat", "build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts":
+			android = android || entry.Type().IsRegular()
+		case "Package.swift", "project.yml", "Project.swift", "Podfile":
+			ios = true
+		case "pubspec.yaml", "package.json":
+			generic = true
 		}
-		for _, m := range projectMarkers {
-			if strings.HasSuffix(e.Name(), m) {
-				scheme := detectScheme(tree, root, limit)
-				return Unpacked{Dir: filepath.Join(dir, root), Kind: "project", Scheme: scheme, Title: scheme}, nil
-			}
+		ios = ios || entry.IsDir() && (strings.HasSuffix(name, ".xcodeproj") || strings.HasSuffix(name, ".xcworkspace"))
+	}
+	if android && !ios {
+		return Unpacked{Dir: project, Kind: "project", Title: filepath.Base(project), Platform: "android"}, nil
+	}
+	if ios || generic {
+		platform := ""
+		if ios && !android {
+			platform = "ios"
 		}
+		scheme := detectScheme(tree, root, limit)
+		return Unpacked{Dir: project, Kind: "project", Scheme: scheme, Title: scheme, Platform: platform}, nil
 	}
 	return Unpacked{}, errors.New("no app or project found: send a project folder (Xcode project, workspace or Swift package), a built .app, an .ipa or an .apk")
 }
@@ -813,17 +980,18 @@ func (s *Store) ResolveForSession(ctx context.Context, checkouts, org string, sr
 	}
 	switch {
 	case src.Upload != "":
-		if _, err := s.Get(org, src.Upload); err != nil {
-			return "", nil, err
-		}
-		x, err := s.Unpack(org, src.Upload)
+		u, _, err := s.Status(org, src.Upload)
 		if err != nil {
 			return "", nil, err
 		}
-		if _, err := s.Inspect(org, src.Upload); err != nil { // remembered for the library's list
+		x, err := s.Unpack(org, u.ID)
+		if err != nil {
 			return "", nil, err
 		}
-		if err := s.Touch(org, src.Upload); err != nil { // in use: pruning keeps it
+		if _, err := s.Inspect(org, u.ID); err != nil { // remembered for the library's list
+			return "", nil, err
+		}
+		if err := s.Touch(org, u.ID); err != nil { // in use: pruning keeps it
 			return "", nil, err
 		}
 		return x.Dir, &x, nil

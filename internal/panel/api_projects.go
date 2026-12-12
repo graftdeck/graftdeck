@@ -43,11 +43,11 @@ func (s *Server) startUpload(w http.ResponseWriter, r *http.Request) {
 // only they may send its chunks. Running a finished upload is open to the whole organization (resolveApp).
 func (s *Server) ownUpload(r *http.Request) (projects.Upload, error) {
 	p := principalOf(r)
-	u, err := s.Uploads.Get(p.Org, r.PathValue("uid"))
+	u, owner, err := s.Uploads.Status(p.Org, r.PathValue("uid"))
 	if err != nil {
 		return u, err
 	}
-	if u.Owner != p.Subject() && !p.Can(identity.PermManage) {
+	if owner != p.Subject() && !p.Can(identity.PermManage) {
 		return u, errors.New("this upload is someone else's")
 	}
 	return u, nil
@@ -64,8 +64,14 @@ func (s *Server) uploadState(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) uploadChunk(w http.ResponseWriter, r *http.Request) {
-	if _, err := s.ownUpload(r); err != nil {
+	current, err := s.ownUpload(r)
+	if err != nil {
 		writeError(w, http.StatusNotFound, err.Error())
+		return
+	}
+	if current.ID != r.PathValue("uid") {
+		w.Header().Set("Upload-Offset", strconv.FormatInt(current.Received, 10))
+		writeJSON(w, current)
 		return
 	}
 	off, err := strconv.ParseInt(r.Header.Get("Upload-Offset"), 10, 64)
@@ -85,11 +91,42 @@ func (s *Server) uploadChunk(w http.ResponseWriter, r *http.Request) {
 		badRequest(w, err.Error())
 		return
 	}
-	if u.Done {
+	if u.Done && u.ID == r.PathValue("uid") {
 		s.uploadFinished(r, p, u)
 	}
 	w.Header().Set("Upload-Offset", strconv.FormatInt(u.Received, 10))
 	writeJSON(w, u)
+}
+
+// appPlatform is an advisory preview. Opening a session still validates and resolves the source itself.
+func (s *Server) appPlatform(w http.ResponseWriter, r *http.Request) {
+	var src projects.Source
+	if err := decode(r, &src); err != nil {
+		badRequest(w, "body: "+err.Error())
+		return
+	}
+	org := principalOf(r).Org
+	var platform string
+	switch {
+	case src.Upload != "" && s.Uploads != nil:
+		if u, _, err := s.Uploads.Status(org, src.Upload); err == nil && u.Done {
+			if u, err = s.Uploads.Inspect(org, u.ID); err == nil && u.Info != nil {
+				platform = u.Info.Platform
+			}
+		}
+	case src.Git != "":
+		if _, x, err := s.Uploads.Resolve(r.Context(), s.CheckoutsDir, org, src, s.projectPath); err == nil && x != nil {
+			platform = x.Platform
+			x.RemoveCheckout()
+		}
+	case src.Project != "":
+		if dir, err := s.projectPath(src.Project); err == nil {
+			if x, err := projects.Recognize(dir); err == nil {
+				platform = x.Platform
+			}
+		}
+	}
+	writeJSON(w, map[string]string{"platform": platform})
 }
 
 // appSources says which sources the Run dialog offers here.
@@ -118,22 +155,20 @@ func (s *Server) pruneUploads() int {
 		}
 	}
 	n := 0
-	for _, root := range []string{s.Uploads.Root, s.CheckoutsDir} {
-		if root == "" {
-			continue
-		}
-		orgs, _ := os.ReadDir(root)
-		for _, o := range orgs {
-			ents, _ := os.ReadDir(filepath.Join(root, o.Name()))
-			for _, e := range ents {
-				p := filepath.Join(root, o.Name(), e.Name())
-				fi, err := e.Info()
-				if err != nil || time.Since(fi.ModTime()) < s.KeepUploads || used(p, inUse) {
-					continue
-				}
-				if os.RemoveAll(p) == nil {
-					n++
-				}
+	if s.Uploads != nil && s.Uploads.Root != "" {
+		n += s.Uploads.PruneUnused(s.KeepUploads, func(p string) bool { return used(p, inUse) })
+	}
+	if s.CheckoutsDir == "" {
+		return n
+	}
+	orgs, _ := os.ReadDir(s.CheckoutsDir)
+	for _, o := range orgs {
+		ents, _ := os.ReadDir(filepath.Join(s.CheckoutsDir, o.Name()))
+		for _, e := range ents {
+			p := filepath.Join(s.CheckoutsDir, o.Name(), e.Name())
+			fi, err := e.Info()
+			if err == nil && time.Since(fi.ModTime()) >= s.KeepUploads && !used(p, inUse) && os.RemoveAll(p) == nil {
+				n++
 			}
 		}
 	}

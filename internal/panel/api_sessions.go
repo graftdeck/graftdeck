@@ -126,7 +126,7 @@ func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
 	src := ""
 	switch {
 	case req.Upload != "":
-		if u, err := s.Uploads.Get(principalOf(r).Org, req.Upload); err == nil {
+		if u, _, err := s.Uploads.Status(principalOf(r).Org, req.Upload); err == nil {
 			src = u.Name
 		}
 	case req.Git != "":

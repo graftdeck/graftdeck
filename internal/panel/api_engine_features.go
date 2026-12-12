@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"graftdeck/internal/backend"
+	"graftdeck/internal/identity"
 	"graftdeck/internal/session"
 	"graftdeck/internal/store"
 )
@@ -157,6 +158,60 @@ func (s *Server) pretranslationAction(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, s.pretranslationOf(r.Context(), n, pt))
 }
 
+const (
+	defaultPoolStatusTimeout = 3 * time.Second
+	defaultPoolStatusTTL     = 5 * time.Second
+)
+
+type poolCache struct {
+	entries sync.Map
+}
+
+type poolEntry struct {
+	mu     sync.Mutex
+	at     time.Time
+	status backend.PoolStatus
+	failed bool
+}
+
+func (s *Server) addPool(out map[string]any, r *http.Request, name string, b backend.Backend) {
+	p, ok := b.(backend.Pooler)
+	if !ok {
+		return
+	}
+	entry, _ := s.pools.entries.LoadOrStore(name, &poolEntry{})
+	e := entry.(*poolEntry)
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	ttl := s.PoolStatusTTL
+	if ttl <= 0 {
+		ttl = defaultPoolStatusTTL
+	}
+	if time.Since(e.at) >= ttl {
+		// One caller refreshes this engine for every page, even if its own browser disconnects.
+		timeout := s.PoolStatusTimeout
+		if timeout <= 0 {
+			timeout = defaultPoolStatusTimeout
+		}
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), timeout)
+		status, err := p.PoolStatus(ctx)
+		timedOut := ctx.Err() == context.DeadlineExceeded
+		cancel()
+		if (err != nil || timedOut) && !e.failed {
+			s.log.Warn("could not read ready devices", "event", "pool.status", "engine", name, "timeout", timedOut)
+		}
+		e.status, e.failed, e.at = status, err != nil || timedOut, time.Now()
+	}
+	if e.failed {
+		return
+	}
+	if e.status.Size > 0 {
+		out["pool"] = e.status
+	} else if e.status.Size == 0 && principalOf(r).InstanceAdmin {
+		out["pool_off"] = true
+	}
+}
+
 // engineOverview is one engine on one screen: is it healthy, what its setup lacks (with the fix), its host, its
 // devices with the session that owns each, how much room it has, and its pre-translation. Slow answers come from
 // the same cache the older routes fill; "checking" says a first answer is still on its way.
@@ -167,9 +222,17 @@ func (s *Server) engineOverview(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
+	if !principalOf(r).Can(identity.PermInstance) {
+		// Viewers can see aggregate pool counts without seeing device IDs or sessions from other organizations.
+		out := map[string]any{"name": n}
+		s.addPool(out, r, n, b)
+		writeJSON(w, out)
+		return
+	}
 	health := s.backendHealth(n, b)
 	out := map[string]any{"name": n, "default": n == s.Manager.Default, "caps": caps(b),
 		"health": map[string]any{"ok": health.Err == "" && !health.At.IsZero(), "error": health.Err, "checked": health.At, "checking": health.Checking, "facts": health.Val}}
+	s.addPool(out, r, n, b)
 	if image, ok := b.(backend.ImageFetcher); ok {
 		out["image_build"] = image.ImageBuild()
 	}
