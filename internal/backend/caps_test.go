@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -412,5 +413,52 @@ func TestBootEndsWhenTheEngineGaveUp(t *testing.T) {
 	calls.Store(0)
 	if err := x.Boot(context.Background(), Device{ID: "s1"}); err != nil || calls.Load() != 0 {
 		t.Fatalf("check off: %v, %d calls", err, calls.Load())
+	}
+}
+
+// An app rebuilt with nothing changed keeps its fingerprint even when its Info.plist is written with other bytes (key
+// order, XML or binary form); a changed value or binary gives a new one. Needs python3, as the engine hosts have.
+func TestAppFingerprintIgnoresInfoPlistByteForm(t *testing.T) {
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skip("python3 not found")
+	}
+	app := filepath.Join(t.TempDir(), "My App.app")
+	write := func(name, body string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(app, name)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(app, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	plist := func(first, second string) string {
+		return `<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict>` + first + second + `</dict></plist>`
+	}
+	id, ver := `<key>CFBundleIdentifier</key><string>lab.test</string>`, `<key>CFBundleVersion</key><string>1</string>`
+	fp := func() string {
+		t.Helper()
+		out, err := exec.Command("sh", "-c", fingerprintCmd(app)).Output()
+		if err != nil || len(strings.TrimSpace(string(out))) < 32 {
+			t.Fatalf("fingerprint: %q %v", out, err)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	write("Info.plist", plist(id, ver))
+	write("MyApp", "binary 1")
+	write("PlugIns/Ext.appex/Info.plist", plist(ver, id))
+	first := fp()
+	write("Info.plist", plist(ver, id)) // same content, other bytes (key order)
+	if got := fp(); got != first {
+		t.Fatalf("a rewritten but equal Info.plist changed the fingerprint: %s vs %s", got, first)
+	}
+	write("Info.plist", plist(id, `<key>CFBundleVersion</key><string>2</string>`))
+	if got := fp(); got == first {
+		t.Fatal("a changed Info.plist value kept the fingerprint")
+	}
+	write("Info.plist", plist(id, ver))
+	write("MyApp", "binary 2")
+	if got := fp(); got == first {
+		t.Fatal("a changed binary kept the fingerprint")
 	}
 }

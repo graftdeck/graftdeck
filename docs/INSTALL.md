@@ -317,10 +317,11 @@ move `.x86sim-pool-NAME.owner` out of `paths.sessions` and restart Graftdeck to 
 Graftdeck never adopts an existing populated pool automatically.
 
 A ready iPhone 17 Pro used about 3.4 GB of memory on the WSL2 test host. Its ext4 filesystem made full copies of the
-template because it had no reflink support. The default reset, `erase`, re-clones the template between sessions.
-Graftdeck uses `erase` when it cannot confirm exactly one organization at both take and release, including from the
-local CLI. For a single-team installation, `apps` only uninstalls apps added during the lease and `restart` reboots.
-Either can leave Safari data, accounts, settings and other device state behind. A phone that had a weaker reset is
+template because it had no reflink support. The default reset is `apps` (about 3 s: the apps added during the lease
+are removed and the phone goes home), used only while the installation has exactly one organization at both take and
+release; otherwise, and from the local CLI, Graftdeck uses `erase` (a new clone of the template, 1.5–1.8 min on the
+test host). `apps` and `restart` can leave Safari data, accounts and settings for the same team's next session; set
+`erase` to start every session from a clean phone. A phone that had a weaker reset is
 erased before it can be handed to a different organization.
 
 ## 6b. Android (Cuttlefish)

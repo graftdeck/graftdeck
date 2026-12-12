@@ -204,7 +204,7 @@
         "model": "",
         "os": "",
         // apps and restart only apply when Graftdeck can confirm a single organization.
-        "reset": "erase",
+        "reset": "apps",
         "lease": "15m",
         "refill_every": "2m",
         "command_timeout": "5s",

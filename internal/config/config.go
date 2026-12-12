@@ -437,7 +437,9 @@ func Default() Config {
 	c.Backend.X86Sim.Fidelity = "high"
 	c.Backend.X86Sim.MCPEventBytes = DefaultMCPEventBytes
 	c.Backend.X86Sim.Pool = X86SimPool{
-		Reset: "erase", Lease: "15m", RefillEvery: "2m",
+		// apps (3 s) unless more than one organization: the pool then uses erase by itself (1.5-1.8 min, so a single
+		// iPhone in the pool missed the next session; a Windows 11 test PC, 12 Dec 2026)
+		Reset: "apps", Lease: "15m", RefillEvery: "2m",
 		CommandTimeout: "5s", LockRetry: "25ms", UpTimeout: "10m", OutputBytes: 1 << 20,
 	}
 	// sim_diagnose collects host logs as well as device logs.

@@ -106,7 +106,7 @@ func TestX86SimPoolConfig(t *testing.T) {
 	}
 	p, legacy := c.ResolvedX86SimPool()
 	if legacy || p.Size != 0 || !strings.HasPrefix(p.Name, "gd") || !X86SimPoolName(p.Name) || p.Model != c.Session.DefaultDevice || p.OS != "" ||
-		p.Reset != "erase" || p.Lease != "15m" || p.RefillEvery != "2m" || p.CommandTimeout != "5s" ||
+		p.Reset != "apps" || p.Lease != "15m" || p.RefillEvery != "2m" || p.CommandTimeout != "5s" ||
 		p.LockRetry != "25ms" || p.UpTimeout != "10m" || p.OutputBytes != 1<<20 {
 		t.Fatalf("resolved defaults %+v (legacy %v)", p, legacy)
 	}

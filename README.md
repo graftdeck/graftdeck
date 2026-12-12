@@ -44,12 +44,13 @@ its live screen. Every build, tap, log line and actor is recorded.
   (Cuttlefish, or Google's Android Emulator that you install yourself) opens from the same New simulator dialog,
   takes an `.apk`, and has the same live screen, logs and MCP tools as an iPhone, including the screen as text
   (`device_snapshot`) and taps by element reference.
-- **Ready devices.** Engines keep devices booted (`backend.x86sim.pool`, `backend.android.pool`, off by default), so a
-  session starts in about a second. Measured on a Ryzen 9 5900X under WSL2 (12 Dec 2026), session open to ready
+- **Ready devices.** Engines keep devices booted (`backend.x86sim.pool`, `backend.android.pool`; the installers size
+  them from the host's memory and wait until they are up), so a session starts in about a second. Measured on a Ryzen 9 5900X under WSL2 (12 Dec 2026), session open to ready
   through MCP by an agent (Codex CLI): Android 0.27 s from a ready spare (39–46 s cold), iPhone 0.54 s from x86sim's
-  pool (110 s cold). Between
-  sessions a device is reset by design (Android: a new device; iOS: `erase`, or `apps` only when the installation has a
-  single organization); that a stream left open cannot see the next session's device is not yet tested on a real host.
+  pool (110 s cold). Between sessions a device is reset: on Android it is a new device; on iOS the apps of the session
+  are removed (about 3 s) within a single-team installation, and the phone is re-cloned (`erase`) as soon as there is
+  more than one organization or Graftdeck cannot tell. That a stream left open cannot see the next session's device is
+  not yet tested on a real host.
 - **No Apple software included.** Graftdeck ships nothing from Apple and asks for no Apple account. Android images
   are AOSP builds that Cuttlefish downloads from ci.android.com.
 

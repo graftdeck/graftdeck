@@ -291,8 +291,36 @@ type Fingerprinter interface {
 
 // fingerprintCmd hashes every file of an app bundle (names and contents) with sha256sum or shasum.
 func fingerprintCmd(app string) string {
-	return fmt.Sprintf(`cd %s && h=$(command -v sha256sum || echo "shasum -a 256") && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 $h | $h | cut -c1-64`, shellQuote(app))
+	return fmt.Sprintf(`cd %s && if command -v python3 >/dev/null 2>&1; then python3 -I -c %s; else h=$(command -v sha256sum || echo "shasum -a 256") && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 $h | $h | cut -c1-64; fi`,
+		shellQuote(app), shellQuote(fingerprintPy))
 }
+
+// fingerprintPy hashes an app bundle's files in a fixed order, with every Info.plist by its content rather than its
+// bytes: x86sim's build writes the same Info.plist with different bytes on each build (Windows 11 test PC, 12 Dec
+// 2026: HelloWorld rebuilt with nothing changed, only Info.plist's SHA-256 differed), so an unchanged app looked new
+// and was installed again (14-29 s each run).
+const fingerprintPy = `import hashlib, json, os, plistlib
+h = hashlib.sha256()
+for root, dirs, files in os.walk("."):
+    dirs.sort()
+    for name in sorted(files):
+        p = os.path.join(root, name)
+        f = hashlib.sha256()
+        if os.path.islink(p):
+            f.update(("link:" + os.readlink(p)).encode())
+        elif name == "Info.plist":
+            data = open(p, "rb").read()
+            try:
+                data = json.dumps(plistlib.loads(data), sort_keys=True, default=str).encode()
+            except Exception:
+                pass
+            f.update(data)
+        else:
+            with open(p, "rb") as r:
+                for chunk in iter(lambda: r.read(1 << 20), b""):
+                    f.update(chunk)
+        h.update(p.encode() + b"\0" + f.digest())
+print(h.hexdigest())`
 
 // RuntimeEntry is a simulator runtime an engine offers or has.
 type RuntimeEntry struct {
