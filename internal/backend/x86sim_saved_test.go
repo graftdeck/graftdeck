@@ -188,3 +188,15 @@ func TestNativeSavedToolCannotBypassOrganizationCatalog(t *testing.T) {
 		t.Fatal("engine-wide saved tool was allowed in a batch")
 	}
 }
+
+// A failed save says why, in x86sim's own words: on the Windows test PC a save read only "exit status 1".
+func TestX86SimSavedCommandCarriesTheEnginesReason(t *testing.T) {
+	f := fakeX86SimPool(t)
+	bin := filepath.Join(t.TempDir(), "x86sim")
+	writePoolFile(t, bin, "#!/bin/sh\necho 'svtest is running: stop it first (x86sim stop svtest)' >&2\nexit 1\n", 0o700)
+	f.Command = []string{bin}
+	_, err := f.savedCommand(t.Context(), 5*time.Second, "saved", "save", "svtest", "gdtest")
+	if err == nil || !strings.Contains(err.Error(), "is running: stop it first") {
+		t.Fatalf("save error without x86sim's reason: %v", err)
+	}
+}

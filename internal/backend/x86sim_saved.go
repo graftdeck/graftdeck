@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"graftdeck/internal/logx"
 	"math"
 	"os"
 	"os/exec"
@@ -78,6 +79,10 @@ func (x *X86Sim) savedCommand(ctx context.Context, limit time.Duration, args ...
 	cmd.WaitDelay = min(x.pool.quick, limit)
 	out := poolOutput{limit: x.pool.OutputBytes}
 	cmd.Stdout = &out
+	// x86sim says why a save or restore failed on stderr ("… is running: stop it first", "copying … failed"); without
+	// it a failed save on the Windows test PC (12 Dec 2026) read only "exit status 1"
+	diag := &logx.Tail{Limit: 600}
+	cmd.Stderr = diag
 	err := cmd.Run()
 	op := strings.Join(args[:2], " ")
 	if args[0] == "--phone" {
@@ -87,6 +92,9 @@ func (x *X86Sim) savedCommand(ctx context.Context, limit time.Duration, args ...
 		return "", fmt.Errorf("x86sim %s: %w", op, ctx.Err())
 	}
 	if err != nil {
+		if why := strings.TrimSpace(diag.String()); why != "" {
+			return "", fmt.Errorf("x86sim %s: %w: %s", op, err, why)
+		}
 		return "", fmt.Errorf("x86sim %s: %w", op, err)
 	}
 	if out.truncated {
