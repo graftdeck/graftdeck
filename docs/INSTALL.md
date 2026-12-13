@@ -165,7 +165,7 @@ If you use `--home` with a path other than `~/.graftdeck`, the maintenance comma
 ### Ready devices at the end of installation
 
 On x86-64 Linux and Windows, automatic sizing reads `MemTotal` from `/proc/meminfo` on the engine host, inside WSL on
-Windows. The default budget reserves 6 GiB for the host and builds and allows 3.5 GiB per iPhone and 3 GiB per Android
+Windows. The default budget reserves 6 GiB for the host and builds and allows 3.5 GiB per iPhone and 3.5 GiB per Android
 spare. With both engines enabled, the installer tries two iPhones and one Android device, then one of each, then one
 iPhone. If even that exceeds the budget, both pools stay off. With one engine enabled, it can keep up to two
 iPhones or one Android spare, as memory permits. Two iPhones let a second session use a ready phone while the first

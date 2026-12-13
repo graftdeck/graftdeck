@@ -553,7 +553,7 @@ func Default() Config {
 	c.Panel.HealthEvery = "2m"
 	c.Panel.EngineTimeout = "3m"
 	c.Panel.EngineCheckBytes = 4096
-	c.Panel.PoolMemory = PoolMemory{IOSMiB: 3584, AndroidMiB: 3072, ReserveMiB: 6144}
+	c.Panel.PoolMemory = PoolMemory{IOSMiB: 3584, AndroidMiB: 3584, ReserveMiB: 6144}
 	c.Panel.RestartCommand = "systemctl --user restart graftdeck"
 	if runtime.GOOS == "darwin" {
 		c.Panel.RestartCommand = "launchctl kickstart -k gui/$(id -u)/dev.graftdeck.serve"

@@ -146,7 +146,7 @@ installation defaults and remembers the last successful platform, engine and mod
 - `[Settings]` on Android and xnulinux changes the settings of the engine in use (SDK and image paths, SSH details),
   with the same host checks. It saves only once the engine has no open device and no ready devices (Pool size 0).
 - `[Pool size]` on x86sim and Android sets how many devices to keep ready. The estimate allows 3.5 GiB per iPhone
-  simulator, 3 GiB per Android emulator and 6 GiB for the host by default. Set zero to turn that pool off.
+  simulator, 3.5 GiB per Android emulator and 6 GiB for the host by default. Set zero to turn that pool off.
 - An engine: `Overview` · `Devices` · what only it has.
   - Overview: version, host, Xcode, memory and load, how many more devices fit; pre-translation (x86sim) with its
     state, progress, "stuck" when it stands still, and `Update now` / `Stop`; set-up items that are optional, each

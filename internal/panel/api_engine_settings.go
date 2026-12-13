@@ -125,6 +125,21 @@ type addEngineRequest struct {
 	KeyFile     *string `json:"key_file"`
 	Jump        *string `json:"jump"`
 	LinuxHost   *string `json:"linux_host"`
+
+	// hostMemoryMiB is this host's memory, when known: an Android engine switch turns the pool back on with it
+	hostMemoryMiB float64
+}
+
+// poolFits is true when one ready Android device fits in this host's memory beside the iOS pool, by the installer's
+// estimate (panel.pool_memory); unknown memory never fits.
+func (req addEngineRequest) poolFits(c config.Config) bool {
+	m := c.Panel.PoolMemory
+	ios, _ := c.ResolvedX86SimPool()
+	need := float64(m.ReserveMiB + m.AndroidMiB)
+	if slices.Contains(c.Backend.Enabled, "x86sim") {
+		need += float64(ios.Size * m.IOSMiB)
+	}
+	return req.hostMemoryMiB > 0 && need <= req.hostMemoryMiB
 }
 
 type setting struct {
@@ -240,6 +255,12 @@ func (req addEngineRequest) apply(file []byte) ([]byte, error) {
 	}
 	if kind.Backend == "android" {
 		changes = append(changes, setting{"backend.android.engine", kind.ID})
+	}
+	if req.Switch && kind.Backend == "android" && current.Backend.Android.Pool.Size == 0 && req.poolFits(current) {
+		// A switch needs the pool at 0 first and nothing turned it back on, so every session on the new engine booted
+		// its device (31-37 s on the Emulator on the test PC, 13 Dec 2026, against 0.19 s from a ready one). Keep one
+		// ready device when the installer's memory estimate leaves room for it.
+		changes = append(changes, setting{"backend.android.pool.size", 1})
 	}
 	if kind.ID == "x86sim" && current.Panel.DeviceListen != "" && current.Backend.X86Sim.Serve.URL == "" {
 		// Use the configured local listener so the relay can start x86sim and connect its live screen.
@@ -401,6 +422,9 @@ func (s *Server) addEngine(w http.ResponseWriter, r *http.Request) {
 	var req addEngineRequest
 	if !decodeSettings(w, r, &req) {
 		return
+	}
+	if s.Host != nil {
+		req.hostMemoryMiB = s.Host.Read().MemTotalMB
 	}
 	file, err := config.ReadFile(s.ConfigFile)
 	if err != nil {

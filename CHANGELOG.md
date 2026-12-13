@@ -56,6 +56,10 @@ with guidance. Graftdeck is experimental: settings, the panel API and the MCP to
 
 ### Changed
 
+- **Android devices count 3.5 GiB in the pool estimate** (was 3 GiB): Google's Emulator used 3.1–3.5 GB on the test
+  PC. The installers' automatic pool sizing and the Engines estimate use it.
+- **Switching the Android engine keeps a ready device.** The switch needs the pool at 0; it now sets it back to one
+  when the memory estimate has room, so sessions on the new engine do not boot their device first.
 - **Xcode projects build with their scheme's own build configuration**, as Xcode's Run does (for example
   `Development`), instead of x86sim's fixed `Debug`, which apps with their own configuration names do not have. Tests
   use the same build folder, so a test after a run does not compile everything again. XcodeGen, Tuist, Carthage and the

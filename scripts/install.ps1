@@ -24,7 +24,7 @@ param(
   [string]$Pools = "",
   [int]$PoolReserveMiB = 6144,
   [int]$PoolIOSMiB = 3584,
-  [int]$PoolAndroidMiB = 3072,
+  [int]$PoolAndroidMiB = 3584,
   [int]$WslMemoryGB = -1,
   [int]$ReadyTimeoutSeconds = 1500,
   [int]$ReadyPollSeconds = 5,

@@ -12,7 +12,7 @@ import (
 func TestPanelDeviceConfig(t *testing.T) {
 	c, err := Parse(nil)
 	if err != nil || c.Session.DefaultPlatform != "" || c.Session.DefaultIOSEngine != "" ||
-		c.Panel.PoolMemory != (PoolMemory{IOSMiB: 3584, AndroidMiB: 3072, ReserveMiB: 6144}) ||
+		c.Panel.PoolMemory != (PoolMemory{IOSMiB: 3584, AndroidMiB: 3584, ReserveMiB: 6144}) ||
 		c.Panel.RestartCommand == "" || c.Panel.EngineCheckBytes != 4096 {
 		t.Fatalf("defaults: %+v %v", c.Panel, err)
 	}
@@ -33,7 +33,7 @@ func TestPanelDeviceConfig(t *testing.T) {
 	}
 	c, err = Parse([]byte(`{"backend":{"enabled":["xnulinux","x86sim","android"]},"session":{"default_platform":"android","default_ios_engine":"x86sim"},"panel":{"pool_memory":{"ios_mib":4000},"restart_command":"custom restart","engine_check_bytes":123}}`))
 	if err != nil || c.Session.DefaultPlatform != "android" || c.Session.DefaultIOSEngine != "x86sim" ||
-		c.Panel.PoolMemory.IOSMiB != 4000 || c.Panel.PoolMemory.AndroidMiB != 3072 || c.Panel.RestartCommand != "custom restart" || c.Panel.EngineCheckBytes != 123 {
+		c.Panel.PoolMemory.IOSMiB != 4000 || c.Panel.PoolMemory.AndroidMiB != 3584 || c.Panel.RestartCommand != "custom restart" || c.Panel.EngineCheckBytes != 123 {
 		t.Fatalf("overrides: %+v %+v %v", c.Session, c.Panel, err)
 	}
 }
