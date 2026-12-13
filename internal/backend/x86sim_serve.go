@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -715,6 +716,16 @@ if { command -v flutter >/dev/null || [ -n "${FLUTTER:-}" ]; } && command -v rsy
 fi
 echo "flutter $flutter_status"
 
+# x86sim's pool devices opt in to KSM, which shares their identical memory pages once root turns it on
+ksm=${GRAFTDECK_CHECK_KSM:-/sys/kernel/mm/ksm}
+if [ -r "$ksm/run" ] && read -r run < "$ksm/run"; then
+  if [ "$run" = 1 ]; then
+    sharing=0; [ -r "$ksm/pages_sharing" ] && read -r sharing < "$ksm/pages_sharing"
+    page=$(getconf PAGESIZE 2>/dev/null || echo 4096)
+    echo "ksm on $((sharing * page / 1048576))"
+  else echo "ksm off"; fi
+fi
+
 x=iPhoneSimulator.platform/Developer/Library/Frameworks/XCTest.framework
 for d in "${X86SIM_XCTEST_PLATFORMS:-}" "$HOME/.local/share/x86sim/sdks" "$HOME/.swiftpm/swift-sdks/darwin.artifactbundle/Developer/Platforms" "$HOME/.config/swiftpm/swift-sdks/darwin.artifactbundle/Developer/Platforms"; do
   [ -n "$d" ] && [ -d "$d/$x" ] && { echo "xctest ok"; exit 0; }
@@ -727,14 +738,46 @@ func (x *X86Sim) buildToolChecks(ctx context.Context) []Check {
 	if err != nil {
 		return nil
 	}
-	return parseBuildTools(out)
+	checks := parseBuildTools(out)
+	// Merged pages are shared between the devices of every organization: one that writes to a page another's device
+	// also has pays for a copy, so its code can time what the other device holds. As with the apps reset, only a
+	// confirmed single organization keeps that within itself.
+	if i := slices.IndexFunc(checks, func(c Check) bool { return c.Name == ksmCheck && c.Status == "ok" }); i >= 0 &&
+		x.pool != nil && x.pool.singleOrganization != nil && x.pool.singleOrganization() == "" {
+		checks[i].Status = "warn"
+		checks[i].Detail += ". This installation has more than one organization (or cannot confirm one): their pool devices " +
+			"share these pages, and one organization's code can learn by timing what another's device holds in memory"
+		checks[i].Fix = ksmOffFix
+	}
+	return checks
 }
+
+const (
+	ksmCheck = "Shared device memory (KSM)"
+	// install.ps1 writes the same file; install.sh names this command. 100 pages a scan, x86sim's idle rate: at 1000,
+	// cold launches in an Android Emulator on the same WSL took 1.7-3.7 s while KSM merged (1.4-2.2 s without it),
+	// since the Emulator's QEMU offers its guest memory to KSM too; at 100 they took 1.6-2.0 s throughout (a Windows
+	// 11 test PC, 13 Dec 2026). Merging then starts later.
+	ksmOnFix  = `printf 'w /sys/kernel/mm/ksm/pages_to_scan - - - - 100\nw /sys/kernel/mm/ksm/run - - - - 1\n' | sudo tee /etc/tmpfiles.d/graftdeck-ksm.conf >/dev/null && sudo systemd-tmpfiles --create /etc/tmpfiles.d/graftdeck-ksm.conf`
+	ksmOffFix = `sudo rm -f /etc/tmpfiles.d/graftdeck-ksm.conf && echo 2 | sudo tee /sys/kernel/mm/ksm/run`
+)
 
 func parseBuildTools(out string) []Check {
 	const llvmLinkFix = "Link any -18 LLVM tools to their unversioned names in ~/.local/bin (see docs/INSTALL.md)."
 	var checks []Check
 	for _, line := range strings.Split(out, "\n") {
-		switch strings.TrimSpace(line) {
+		line = strings.TrimSpace(line)
+		if mb, ok := strings.CutPrefix(line, "ksm on "); ok {
+			checks = append(checks, Check{Status: "ok", Name: ksmCheck, Detail: "On: pool devices share " + mb + " MB of identical memory pages"})
+			continue
+		}
+		switch line {
+		case "ksm off":
+			// three idle iPhone 17 Pro used 3,229 MB without it and 2,407 MB after 7 minutes with it, at no CPU cost
+			// that /proc/stat could tell from the devices' own (a Windows 11 test PC, 13 Dec 2026)
+			checks = append(checks, Check{Status: "optional", Name: ksmCheck, Detail: "Off: each pool device keeps its own copy of the memory pages it has in common with the others " +
+				"(with it on, three idle iPhones used 25 % less memory on a Windows 11 test PC). Leave it off for organizations that do not trust each other.",
+				Fix: ksmOnFix})
 		case "svg ok":
 			checks = append(checks, Check{Status: "ok", Name: "SVG assets", Detail: "rsvg-convert"})
 		case "svg missing":

@@ -39,6 +39,7 @@ param(
   [switch]$NoBrowser,
   [switch]$NoPackages,
   [switch]$NoAutostart,
+  [switch]$NoKsm,
   # xcbuild needs ninja for React Native and Expo CocoaPods workspaces.
   [string]$Packages = "binutils git unzip gnupg2 build-essential libcurl4-openssl-dev libedit2 libpython3-dev libsqlite3-0 libxml2-dev libncurses-dev libz3-dev pkg-config tzdata zlib1g-dev libncurses6 libssl-dev liblzma-dev zip poppler-utils libheif-examples libheif-plugin-libde265 librsvg2-bin python3-venv python3-pip libbz2-dev libsqlite3-dev libusb-1.0-0-dev uuid-dev ffmpeg ninja-build curl bzip2 fuse3 python3 iproute2",
   [switch]$DryRun,
@@ -56,7 +57,7 @@ $envNames = @{
   ReadyTimeoutSeconds='READY_TIMEOUT_SECONDS'; ReadyPollSeconds='READY_POLL_SECONDS'
   ReadyProbeSeconds='READY_PROBE_SECONDS'; ReadyStallSeconds='READY_STALL_SECONDS'
   DevicePort='DEVICE_PORT'; ServePort='SERVE_PORT'; IOSWaitSeconds='IOS_WAIT_SECONDS'; XcodeTimeoutSeconds='XCODE_TIMEOUT_SECONDS'
-  NoKeepRunning='NO_KEEP_RUNNING'; NoBrowser='NO_BROWSER'; NoPackages='NO_PACKAGES'; NoAutostart='NO_AUTOSTART'
+  NoKeepRunning='NO_KEEP_RUNNING'; NoBrowser='NO_BROWSER'; NoPackages='NO_PACKAGES'; NoAutostart='NO_AUTOSTART'; NoKsm='NO_KSM'
   Packages='X86SIM_PACKAGES'; DryRun='DRY_RUN'; Uninstall='UNINSTALL'
 }
 foreach ($name in $envNames.Keys) {
@@ -545,6 +546,14 @@ try {
     # (no double quotes: Native refuses them in arguments for wsl.exe)
     $sh = 'if [ $(readlink -f /bin/sh) != /usr/bin/bash ]; then dpkg-divert --local --rename --divert /usr/bin/sh.distrib --add /usr/bin/sh >/dev/null && ln -sf bash /usr/bin/sh; fi; sh -c ''set -o pipefail'''
     Require (Wsl @('sh', '-c', $sh) -Root) 'Making /bin/sh bash, as on a Mac' | Out-Null
+  }
+  # x86sim's pool devices share their identical memory pages through KSM, which the kernel keeps off until root turns
+  # it on: three idle iPhones used 3,229 MB without it and 2,407 MB with it (a Windows 11 test PC, 13 Dec 2026). A
+  # tmpfiles.d entry turns it on whenever WSL starts. -NoKsm leaves it off; Engines warns when more than one
+  # organization shares the devices.
+  if ($X86Sim -ne 'no' -and -not $NoKsm) {
+    $ksm = '[ -w /sys/kernel/mm/ksm/run ] || exit 0; printf ''w /sys/kernel/mm/ksm/pages_to_scan - - - - 100\nw /sys/kernel/mm/ksm/run - - - - 1\n'' > /etc/tmpfiles.d/graftdeck-ksm.conf && systemd-tmpfiles --create /etc/tmpfiles.d/graftdeck-ksm.conf'
+    Require (Wsl @('sh', '-c', $ksm) -Root) 'Turning on shared memory for pool devices (KSM)' | Out-Null
   }
 
   # Android (Cuttlefish) needs KVM inside WSL: Windows 11 gives it with nested virtualization on.

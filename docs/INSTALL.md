@@ -103,6 +103,12 @@ powershell -ExecutionPolicy Bypass -File '.\scripts\install.ps1' -From '.\bin\gr
 
 Use `-NoPackages` if you manage the Linux dependencies yourself. `-Packages` replaces the apt package list. The default includes Swift's build prerequisites, narrow `libncurses6` and `libssl-dev`, and the converters x86sim's asset compiler runs: `librsvg2-bin` (`rsvg-convert`, SVG assets) and `libheif-examples` with `libheif-plugin-libde265` (`heif-convert` and its HEVC decoder, HEIC assets). When needed, the installer builds libimobiledevice 1.4 in the distro using the release helper.
 
+The installer also turns on KSM, which lets x86sim's pool devices share their identical memory pages. On the Windows
+test PC, three idle iPhones used 3,229 MB without it and 2,407 MB with it, at no CPU cost the host could measure. It
+writes `/etc/tmpfiles.d/graftdeck-ksm.conf`, so KSM is on whenever WSL starts. KSM is a setting of WSL's kernel, so it
+applies to every distro of this Windows account. Use `-NoKsm` to leave it off, for example for organizations that do
+not trust each other ([Shared device memory](#shared-device-memory-ksm)).
+
 **Bootstrap settings.** Flags take precedence when running from a file. For `irm | iex`, set the corresponding PowerShell environment variable, for example `$env:GRAFTDECK_IOS = 'none'`. Use `1` or `0` for switches.
 
 | Flags | Environment variables |
@@ -118,6 +124,7 @@ Use `-NoPackages` if you manage the Linux dependencies yourself. `-Packages` rep
 | `-PanelPort`, `-DevicePort`, `-ServePort` | `GRAFTDECK_PANEL_PORT`, `GRAFTDECK_DEVICE_PORT`, `GRAFTDECK_SERVE_PORT` |
 | `-Packages`, `-LibimobiledeviceBase`, `-NoPackages` | `GRAFTDECK_X86SIM_PACKAGES`, `GRAFTDECK_LIBIMOBILEDEVICE_BASE`, `GRAFTDECK_NO_PACKAGES` |
 | `-NoKeepRunning`, `-NoAutostart`, `-NoBrowser`, `-DryRun`, `-Uninstall` | `GRAFTDECK_NO_KEEP_RUNNING`, `GRAFTDECK_NO_AUTOSTART`, `GRAFTDECK_NO_BROWSER`, `GRAFTDECK_DRY_RUN`, `GRAFTDECK_UNINSTALL` |
+| `-NoKsm` | `GRAFTDECK_NO_KSM` |
 
 **Uninstall.** Run `install.ps1 -Uninstall` (add `-Distro NAME` if you changed it) and type the distro name to confirm. It unregisters the distro, permanently deleting its Linux files, and removes the Startup and RunOnce entries. The installer leaves `.wslconfig` in place. If you manually registered an administrator startup task, remove that task in Windows Task Scheduler as well.
 
@@ -397,6 +404,39 @@ release; otherwise, and from the local CLI, Graftdeck uses `erase` (a new clone 
 test host). `apps` and `restart` can leave Safari data, accounts and settings for the same team's next session; set
 `erase` to start every session from a clean phone. A phone that had a weaker reset is
 erased before it can be handed to a different organization.
+
+#### Shared device memory (KSM)
+
+x86sim's pool devices ask the kernel to share the memory pages they have in common (KSM), and the kernel does so once
+root turns KSM on. The Windows installer turns it on (`-NoKsm` leaves it off). On Linux, the installer prints the
+command when KSM is off:
+
+```bash
+printf 'w /sys/kernel/mm/ksm/pages_to_scan - - - - 100\nw /sys/kernel/mm/ksm/run - - - - 1\n' | sudo tee /etc/tmpfiles.d/graftdeck-ksm.conf >/dev/null && sudo systemd-tmpfiles --create /etc/tmpfiles.d/graftdeck-ksm.conf
+```
+
+Measured on the Windows test PC with three idle iPhone 17 Pro, 13 Dec 2026, with KSM scanning 1,000 pages at a time:
+
+| | KSM off | KSM on, after 4 minutes | after 7 minutes |
+| --- | ---: | ---: | ---: |
+| The three devices' memory | 3,229 MB | 2,415 MB | 2,407 MB |
+| Pages the kernel merged | 0 | 842 MB | 787 MB |
+| Host CPU (60 s average) | 0.33 cores | 0.46 cores (merging) | 0.33 cores |
+
+Graftdeck scans 100 pages at a time (x86sim's own rate once its devices are up). Google's Android Emulator offers its
+guest memory to KSM too, and while KSM merged at 1,000 pages, cold launches of an app in an Emulator device on the same
+host took 1.7–3.7 s instead of 1.4–2.2 s. At 100 pages they took 1.6–2.0 s throughout. KSM then merges more slowly:
+with two idle iPhones and one Emulator device it shared nothing for the first 7 minutes, then 255 MB after 8, 405 MB
+after 10 and 616 MB after 11 minutes. A pool's devices wait much longer than that between sessions.
+
+**Engines › x86sim › Check host** shows whether KSM is on and how much memory the devices share. Merged pages are
+shared between the devices of every organization, and a write to a shared page takes longer than a write to a page of
+one's own. Code in one organization's device can therefore time what another organization's device holds in memory.
+With more than one organization, or none confirmed, Engines shows a warning and the command that turns KSM off:
+
+```bash
+sudo rm -f /etc/tmpfiles.d/graftdeck-ksm.conf && echo 2 | sudo tee /sys/kernel/mm/ksm/run
+```
 
 ## 6b. Android (Cuttlefish)
 

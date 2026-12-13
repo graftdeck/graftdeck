@@ -1004,6 +1004,58 @@ func TestX86SimToolchainChecksBuildTools(t *testing.T) {
 	}
 }
 
+// Engines says whether pool devices share memory through KSM, how much, and how to turn it on; with more than one
+// organization (or none confirmed) a KSM that is on is a warning, since their devices then share pages.
+func TestX86SimToolchainChecksKSM(t *testing.T) {
+	ksm, home := t.TempDir(), t.TempDir()
+	check := func(single func() string) (Check, bool) {
+		t.Helper()
+		x := NewX86Sim(nil, []string{"env", "PATH=" + t.TempDir(), "HOME=" + home, "GRAFTDECK_CHECK_KSM=" + ksm, "/bin/sh", "-c"}, home, time.Minute)
+		if single != nil {
+			x.ConfigurePool(config.Default())
+			x.SetPoolSingleOrganization(single)
+		}
+		for _, c := range x.buildToolChecks(t.Context()) {
+			if c.Name == ksmCheck {
+				return c, true
+			}
+		}
+		return Check{}, false
+	}
+	if c, ok := check(nil); ok {
+		t.Fatalf("a kernel without KSM got a check: %+v", c)
+	}
+	writeAndroidFile(t, filepath.Join(ksm, "run"), []byte("0\n"), 0o644)
+	if c, _ := check(nil); c.Status != "optional" || !strings.Contains(c.Fix, "/etc/tmpfiles.d/graftdeck-ksm.conf") ||
+		!strings.Contains(c.Fix, "run - - - - 1") || strings.ContainsAny(c.Fix, "\r\n") {
+		t.Fatalf("KSM off: %+v", c)
+	}
+	writeAndroidFile(t, filepath.Join(ksm, "run"), []byte("1\n"), 0o644)
+	writeAndroidFile(t, filepath.Join(ksm, "pages_sharing"), []byte("196218\n"), 0o644)
+	one := func() string { return "org-1" }
+	for _, single := range []func() string{nil, one} {
+		if c, _ := check(single); c.Status != "ok" || !strings.Contains(c.Detail, "766 MB") || c.Fix != "" {
+			t.Fatalf("KSM on, one organization: %+v", c)
+		}
+	}
+	if c, _ := check(func() string { return "" }); c.Status != "warn" || !strings.Contains(c.Detail, "more than one organization") ||
+		c.Fix != ksmOffFix {
+		t.Fatalf("KSM on with several organizations: %+v", c)
+	}
+}
+
+// The Windows installer turns KSM on with the file Engines names as the fix.
+func TestWindowsInstallerWritesEnginesKSMFile(t *testing.T) {
+	ps, err := os.ReadFile("../../scripts/install.ps1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	conf, _, _ := strings.Cut(strings.TrimPrefix(ksmOnFix, "printf '"), "'")
+	if !strings.Contains(string(ps), "printf ''"+conf+"'' > /etc/tmpfiles.d/graftdeck-ksm.conf") {
+		t.Fatalf("install.ps1 does not write %q to /etc/tmpfiles.d/graftdeck-ksm.conf", conf)
+	}
+}
+
 // An Apple TV, Watch or Vision Pro session builds for its own simulator platform; every other model is iOS.
 func TestX86SimBuildsForTheDevicesPlatform(t *testing.T) {
 	for name, want := range map[string]string{"Apple TV 4K (3rd generation)": "tvos", "Apple Watch Series 12 (46mm)": "watchos",

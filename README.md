@@ -160,7 +160,9 @@ Android source builds also need an SDK configured on the engine host and permiss
 On Windows, WSL2 gives Linux half of the PC's memory by default. With 24 GB or more, the installer raises that limit
 to all but 8 GB (`-WslMemoryGB` changes it). Each ready or running device needs memory of its own: about 3.5 GB per
 iPhone and 3 GB per Android device, plus about 6 GB for the host. The installer sizes the ready-device pools from what
-is left. A source build next to a running iPhone simulator can take up to 14 GB.
+is left. A source build next to a running iPhone simulator can take up to 14 GB. The Windows installer also turns on KSM, so
+idle pool iPhones share their identical memory pages: three of them used 25 % less memory with it
+([Shared device memory](docs/INSTALL.md#shared-device-memory-ksm)).
 
 ### Performance on WSL2
 

@@ -44,6 +44,11 @@ with guidance. Graftdeck is experimental: settings, the panel API and the MCP to
   project runs the tests of the app's own module.
 - **Engine settings can be changed** from an engine's page (`Settings` on Android and xnulinux), once nothing of it
   runs; before, only a hand edit of `graftdeck.json` could.
+- **x86sim's pool devices share memory through KSM.** The Windows installer turns KSM on (`-NoKsm` leaves it off),
+  and the Linux installer prints the command. Three idle iPhones used 3,229 MB without it and 2,407 MB with it on the
+  Windows test PC. It scans 100 pages at a time, so merging starts after about 7 minutes; faster scanning slowed app
+  launches in an Android Emulator on the same host while it merged. **Engines** shows whether KSM is on and how much is
+  shared, with a warning when more than one organization shares the devices.
 
 ### Changed
 

@@ -1100,6 +1100,24 @@ func TestInstallerNamesMissingPackages(t *testing.T) {
 	}
 }
 
+// With KSM off the Linux installer names the root command that turns it on (Engines and install.ps1 use the same file).
+func TestInstallerNamesTheKSMCommand(t *testing.T) {
+	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
+		t.Skip("the x86sim host checks run on x86-64 Linux only")
+	}
+	srv := mirror(t, sum(appImage)+"  x86sim-9.9.9-x86_64.AppImage\n")
+	ksm := t.TempDir()
+	t.Setenv("GRAFTDECK_KSM_DIR", ksm)
+	const command = `printf 'w /sys/kernel/mm/ksm/pages_to_scan - - - - 100\nw /sys/kernel/mm/ksm/run - - - - 1\n' | sudo tee /etc/tmpfiles.d/graftdeck-ksm.conf >/dev/null && sudo systemd-tmpfiles --create /etc/tmpfiles.d/graftdeck-ksm.conf`
+	for _, run := range []string{"0", "1"} {
+		must(t, os.WriteFile(filepath.Join(ksm, "run"), []byte(run+"\n"), 0o644))
+		in := runInstall(t, "--backend", "x86sim", "--x86sim", "yes", "--x86sim-url", srv.URL)
+		if in.err != nil || strings.Contains(in.out, command) != (run == "0") {
+			t.Errorf("KSM run=%s: %v\n%s", run, in.err, in.out)
+		}
+	}
+}
+
 // A copy of the binary that fails keeps the installed one: install(1) removes its destination first, and an
 // interrupted run on a Windows 11 test PC (12 Dec 2026) left no graftdeck, so the next run could not read its own settings.
 func TestInstallerKeepsTheOldBinaryWhenTheCopyFails(t *testing.T) {
