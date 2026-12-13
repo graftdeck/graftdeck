@@ -103,14 +103,23 @@ powershell -ExecutionPolicy Bypass -File '.\scripts\install.ps1' -From '.\bin\gr
 
 Use `-NoPackages` if you manage the Linux dependencies yourself. `-Packages` replaces the apt package list. The default includes Swift's build prerequisites, narrow `libncurses6` and `libssl-dev`, and the converters x86sim's asset compiler runs: `librsvg2-bin` (`rsvg-convert`, SVG assets) and `libheif-examples` with `libheif-plugin-libde265` (`heif-convert` and its HEVC decoder, HEIC assets). When needed, the installer builds libimobiledevice 1.4 in the distro using the release helper.
 
-The installer also turns on KSM, which lets x86sim's pool devices share their identical memory pages. On the Windows
-test PC, three idle iPhones used 3,229 MB without it and 2,407 MB with it ([Shared device memory](#shared-device-memory-ksm)
-has the CPU cost). It writes `/etc/tmpfiles.d/graftdeck-ksm.conf` for systemd to apply when WSL starts; after
-`wsl --shutdown` on the test PC, the restarted distro had KSM on at its setting (`run` 1, `pages_to_scan` 100) within
-a minute. KSM is a setting of WSL's kernel, so it applies to every
-distro of this Windows account. Use `-NoKsm` to leave it off, for example for organizations that do not trust each
-other; on a later run, `-NoKsm` turns off the KSM an earlier run turned on and unmerges the pages it shares. Once that
-file says KSM is off, a later run of the installer leaves it so.
+**Shared device memory (KSM) is your choice.** KSM lets x86sim's pool devices share their identical memory pages: on
+the Windows test PC, three idle iPhones used 3,229 MB without it and 2,407 MB with it ([Shared device
+memory](#shared-device-memory-ksm) has the CPU cost). The pages are shared between the devices of every organization on
+the host, so code in one organization's device could learn by timing what another's holds in memory. Turn it on for a
+host that one organization (or several that trust each other) uses; leave it off when organizations that do not trust
+each other share the host. KSM is a setting of WSL's kernel, so it applies to every distro of this Windows account.
+
+| `-Ksm` | What the installer does |
+| --- | --- |
+| `auto` (default) | Turns KSM on, unless an earlier choice turned it off (the file below says `run 0`); it says which. |
+| `on` | Turns KSM on, also after an earlier choice turned it off. |
+| `off` (or `-NoKsm`) | Leaves KSM off, or turns off the KSM an earlier run turned on and unmerges the pages it shares. |
+
+The installer writes `/etc/tmpfiles.d/graftdeck-ksm.conf` for systemd to apply when WSL starts; after `wsl --shutdown`
+on the test PC, the restarted distro had KSM on at its setting (`run` 1, `pages_to_scan` 100) within a minute.
+**Engines** shows whether KSM is on and how much is shared, with the command that turns it the other way, and warns when
+more than one organization shares the devices while it is on.
 
 **Bootstrap settings.** Flags take precedence when running from a file. For `irm | iex`, set the corresponding PowerShell environment variable, for example `$env:GRAFTDECK_IOS = 'none'`. Use `1` or `0` for switches.
 
@@ -127,7 +136,7 @@ file says KSM is off, a later run of the installer leaves it so.
 | `-PanelPort`, `-DevicePort`, `-ServePort` | `GRAFTDECK_PANEL_PORT`, `GRAFTDECK_DEVICE_PORT`, `GRAFTDECK_SERVE_PORT` |
 | `-Packages`, `-LibimobiledeviceBase`, `-NoPackages` | `GRAFTDECK_X86SIM_PACKAGES`, `GRAFTDECK_LIBIMOBILEDEVICE_BASE`, `GRAFTDECK_NO_PACKAGES` |
 | `-NoKeepRunning`, `-NoAutostart`, `-NoBrowser`, `-DryRun`, `-Uninstall` | `GRAFTDECK_NO_KEEP_RUNNING`, `GRAFTDECK_NO_AUTOSTART`, `GRAFTDECK_NO_BROWSER`, `GRAFTDECK_DRY_RUN`, `GRAFTDECK_UNINSTALL` |
-| `-NoKsm` | `GRAFTDECK_NO_KSM` |
+| `-Ksm`, `-NoKsm` | `GRAFTDECK_KSM` (`auto`, `on` or `off`), `GRAFTDECK_NO_KSM` |
 
 **Uninstall.** Run `install.ps1 -Uninstall` (add `-Distro NAME` if you changed it) and type the distro name to confirm. It unregisters the distro, permanently deleting its Linux files, and removes the Startup and RunOnce entries. The installer leaves `.wslconfig` in place. If you manually registered an administrator startup task, remove that task in Windows Task Scheduler as well.
 
@@ -411,8 +420,9 @@ erased before it can be handed to a different organization.
 #### Shared device memory (KSM)
 
 x86sim's pool devices ask the kernel to share the memory pages they have in common (KSM), and the kernel does so once
-root turns KSM on. The Windows installer turns it on (`-NoKsm` leaves it off). On Linux, the installer prints the
-command when KSM is off:
+root turns KSM on. Whether it is on is the operator's choice (the Windows installer's `-Ksm`, [Windows](#windows)). The
+Windows installer turns it on unless told otherwise; the Linux installer never runs sudo, so it leaves KSM off and prints
+the command that turns it on:
 
 ```bash
 printf 'w /sys/kernel/mm/ksm/pages_to_scan - - - - 100\nw /sys/kernel/mm/ksm/run - - - - 1\n' | sudo tee /etc/tmpfiles.d/graftdeck-ksm.conf >/dev/null && sudo systemd-tmpfiles --create /etc/tmpfiles.d/graftdeck-ksm.conf

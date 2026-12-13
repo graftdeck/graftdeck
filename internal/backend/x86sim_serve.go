@@ -807,8 +807,12 @@ func parseBuildTools(out string) []Check {
 	for _, line := range strings.Split(out, "\n") {
 		line = strings.TrimSpace(line)
 		if mb, ok := strings.CutPrefix(line, "ksm on "); ok {
+			// on or off is the operator's choice, so either state names the command for the other
 			checks = append(checks, Check{Status: "ok", Name: ksmCheck, Detail: "On: the kernel shares " + mb + " MB of identical memory pages " +
-				"between the programs that offer theirs (x86sim's pool devices; Google's Android Emulator does too)"})
+				"between the programs that offer theirs (x86sim's pool devices; Google's Android Emulator does too). The pool devices of every " +
+				"organization share them, so turn it off (this command, or the Windows installer's -Ksm off) when organizations that do not " +
+				"trust each other use this host",
+				Fix: ksmOffFix})
 			continue
 		}
 		switch line {
@@ -816,7 +820,8 @@ func parseBuildTools(out string) []Check {
 			// three idle iPhone 17 Pro used 3,229 MB without it and 2,407 MB after 7 minutes with it, at no CPU cost
 			// that /proc/stat could tell from the devices' own (a Windows 11 test PC, 13 Dec 2026)
 			checks = append(checks, Check{Status: "optional", Name: ksmCheck, Detail: "Off: each pool device keeps its own copy of the memory pages it has in common with the others " +
-				"(with it on, three idle iPhones used 25 % less memory on a Windows 11 test PC). Leave it off for organizations that do not trust each other.",
+				"(with it on, three idle iPhones used 25 % less memory on a Windows 11 test PC). Leave it off for organizations that do not trust each other; " +
+				"to turn it on, run this command or the Windows installer with -Ksm on.",
 				Fix: ksmOnFix})
 		case "svg ok":
 			checks = append(checks, Check{Status: "ok", Name: "SVG assets", Detail: "rsvg-convert"})

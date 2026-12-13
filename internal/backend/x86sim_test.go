@@ -1005,8 +1005,9 @@ func TestX86SimToolchainChecksBuildTools(t *testing.T) {
 	}
 }
 
-// Engines says whether pool devices share memory through KSM, how much, and how to turn it on; with more than one
-// organization (or none confirmed) a KSM that is on is a warning, since their devices then share pages.
+// Engines says whether pool devices share memory through KSM, how much, and the command for the other choice (on or
+// off is the operator's); with more than one organization (or none confirmed) a KSM that is on is a warning, since
+// their devices then share pages.
 func TestX86SimToolchainChecksKSM(t *testing.T) {
 	ksm, home := t.TempDir(), t.TempDir()
 	check := func(single func() string) (Check, bool) {
@@ -1035,7 +1036,8 @@ func TestX86SimToolchainChecksKSM(t *testing.T) {
 	writeAndroidFile(t, filepath.Join(ksm, "pages_sharing"), []byte("196218\n"), 0o644)
 	one := func() string { return "org-1" }
 	for _, single := range []func() string{nil, one} {
-		if c, _ := check(single); c.Status != "ok" || !strings.Contains(c.Detail, "766 MB") || c.Fix != "" {
+		if c, _ := check(single); c.Status != "ok" || !strings.Contains(c.Detail, "766 MB") || c.Fix != ksmOffFix ||
+			!strings.Contains(c.Detail, "-Ksm off") {
 			t.Fatalf("KSM on, one organization: %+v", c)
 		}
 	}
@@ -1055,13 +1057,56 @@ func TestWindowsInstallerWritesEnginesKSMFile(t *testing.T) {
 	if !strings.Contains(string(ps), "printf ''"+conf+"'' > /etc/tmpfiles.d/graftdeck-ksm.conf") {
 		t.Fatalf("install.ps1 does not write %q to /etc/tmpfiles.d/graftdeck-ksm.conf", conf)
 	}
-	// Engines' way to turn it off writes run 0 into that file, which a second run of the installer leaves alone
-	if !strings.Contains(ksmOffFix, "run - - - - 0") || !strings.Contains(string(ps), "! grep -q ''run - - - - 1'' $c; then exit 0") {
-		t.Fatal("install.ps1 would turn KSM on again after Engines' command turned it off")
+	if !strings.Contains(ksmOffFix, "run - - - - 0") {
+		t.Fatal("Engines' way to turn KSM off does not write run 0 into the file")
 	}
 }
 
-// install.ps1 -NoKsm on a later run turns off the KSM an earlier run turned on (run 0 in its file, and 2 to unmerge
+// install.ps1 -Ksm auto (the default) turns KSM on unless the file says an earlier choice (-Ksm off, Engines' command)
+// turned it off, and says which; -Ksm on turns it on in any case. The line runs here as WSL runs it, with the kernel's
+// and systemd's folders moved to temporary ones.
+func TestWindowsInstallerKsmChoice(t *testing.T) {
+	ps, err := os.ReadFile("../../scripts/install.ps1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	keep := regexp.MustCompile(`(?m)^    \$ksmKeep = if \(\$Ksm -eq 'on'\) \{ '' \} else \{ '(.+)' \}\r?$`).FindSubmatch(ps)
+	on := regexp.MustCompile(`(?m)^    \$ksmOn = '(.+)' \+ \$ksmKeep \+ '(.+)'\r?$`).FindSubmatch(ps)
+	if keep == nil || on == nil {
+		t.Fatal("install.ps1 has no -Ksm lines")
+	}
+	for _, tc := range []struct{ name, choice, conf, wantConf, wantSaid string }{
+		{"first run", "auto", "", "run - - - - 1", "on"},
+		{"an earlier choice turned it off", "auto", "w /sys/kernel/mm/ksm/run - - - - 0\n", "run - - - - 0", "kept-off"},
+		{"-Ksm on after it was turned off", "on", "w /sys/kernel/mm/ksm/run - - - - 0\n", "run - - - - 1", "on"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sys, etc := t.TempDir(), t.TempDir()
+			line := string(on[1])
+			if tc.choice != "on" {
+				line += string(keep[1])
+			}
+			line += string(on[2])
+			line = strings.NewReplacer("''", "'", "/sys/kernel/mm/ksm", sys, "/etc/tmpfiles.d", etc, "systemd-tmpfiles", "true").Replace(line)
+			writeAndroidFile(t, filepath.Join(sys, "run"), []byte("0\n"), 0o644)
+			if tc.conf != "" {
+				writeAndroidFile(t, filepath.Join(etc, "graftdeck-ksm.conf"), []byte(tc.conf), 0o644)
+			}
+			out, err := exec.CommandContext(t.Context(), "sh", "-c", line).CombinedOutput()
+			got, _ := os.ReadFile(filepath.Join(etc, "graftdeck-ksm.conf"))
+			if err != nil || strings.TrimSpace(string(out)) != tc.wantSaid || !strings.Contains(string(got), tc.wantConf) {
+				t.Fatalf("%v: said %q, file %q; want %q and %q", err, out, got, tc.wantSaid, tc.wantConf)
+			}
+		})
+	}
+	// a kernel without KSM: nothing to turn on, and the installer says so
+	line := strings.NewReplacer("''", "'", "/sys/kernel/mm/ksm", filepath.Join(t.TempDir(), "none")).Replace(string(on[1]) + string(on[2]))
+	if out, _ := exec.CommandContext(t.Context(), "sh", "-c", line).CombinedOutput(); strings.TrimSpace(string(out)) != "unavailable" {
+		t.Fatalf("no KSM: %q", out)
+	}
+}
+
+// install.ps1 -Ksm off (or -NoKsm) on a later run turns off the KSM an earlier run turned on (run 0 in its file, and 2 to unmerge
 // what is shared now) and leaves alone a KSM its file did not turn on. The line runs here as WSL runs it, with the
 // kernel's and systemd's folders moved to temporary ones.
 func TestWindowsInstallerNoKsmTurnsOffAnEarlierKSM(t *testing.T) {
@@ -1070,7 +1115,7 @@ func TestWindowsInstallerNoKsmTurnsOffAnEarlierKSM(t *testing.T) {
 		t.Fatal(err)
 	}
 	m := regexp.MustCompile(`(?m)^    \$ksmOff = '(.+)'\r?$`).FindSubmatch(ps)
-	if m == nil || !strings.Contains(string(ps), "if ($NoKsm) {") {
+	if m == nil || !strings.Contains(string(ps), "if ($Ksm -eq 'off') {") || !strings.Contains(string(ps), "if ($NoKsm) {\r\n  if ($Ksm -eq 'on')") && !strings.Contains(string(ps), "if ($NoKsm) {\n  if ($Ksm -eq 'on')") {
 		t.Fatal("install.ps1 has no -NoKsm line that turns KSM off")
 	}
 	for _, tc := range []struct{ name, conf, run, wantConf, wantRun string }{

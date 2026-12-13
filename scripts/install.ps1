@@ -40,6 +40,7 @@ param(
   [switch]$NoPackages,
   [switch]$NoAutostart,
   [switch]$NoKsm,
+  [string]$Ksm = "auto",
   # xcbuild needs ninja for React Native and Expo CocoaPods workspaces.
   [string]$Packages = "binutils git unzip gnupg2 build-essential libcurl4-openssl-dev libedit2 libpython3-dev libsqlite3-0 libxml2-dev libncurses-dev libz3-dev pkg-config tzdata zlib1g-dev libncurses6 libssl-dev liblzma-dev zip poppler-utils libheif-examples libheif-plugin-libde265 librsvg2-bin python3-venv python3-pip libbz2-dev libsqlite3-dev libusb-1.0-0-dev uuid-dev ffmpeg ninja-build curl bzip2 fuse3 python3 iproute2",
   [switch]$DryRun,
@@ -57,7 +58,7 @@ $envNames = @{
   ReadyTimeoutSeconds='READY_TIMEOUT_SECONDS'; ReadyPollSeconds='READY_POLL_SECONDS'
   ReadyProbeSeconds='READY_PROBE_SECONDS'; ReadyStallSeconds='READY_STALL_SECONDS'
   DevicePort='DEVICE_PORT'; ServePort='SERVE_PORT'; IOSWaitSeconds='IOS_WAIT_SECONDS'; XcodeTimeoutSeconds='XCODE_TIMEOUT_SECONDS'
-  NoKeepRunning='NO_KEEP_RUNNING'; NoBrowser='NO_BROWSER'; NoPackages='NO_PACKAGES'; NoAutostart='NO_AUTOSTART'; NoKsm='NO_KSM'
+  NoKeepRunning='NO_KEEP_RUNNING'; NoBrowser='NO_BROWSER'; NoPackages='NO_PACKAGES'; NoAutostart='NO_AUTOSTART'; NoKsm='NO_KSM'; Ksm='KSM'
   Packages='X86SIM_PACKAGES'; DryRun='DRY_RUN'; Uninstall='UNINSTALL'
 }
 foreach ($name in $envNames.Keys) {
@@ -198,6 +199,11 @@ if ($Repo -and $Repo -notmatch '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$') { throw 'Use
 if ($Version -notmatch '^[A-Za-z0-9][A-Za-z0-9._+-]*$') { throw 'Use -Version latest or a release tag.' }
 if ($X86Sim -notin @('auto', 'yes', 'no')) { throw 'Use -X86Sim auto, yes or no.' }
 if ($Android -notin @('ask', 'auto', 'yes', 'no')) { throw 'Use -Android ask, auto, yes or no.' }
+if ($Ksm -notin @('auto', 'on', 'off')) { throw 'Use -Ksm auto, on or off.' }
+if ($NoKsm) {
+  if ($Ksm -eq 'on') { throw 'Use -Ksm on or -NoKsm, not both.' }
+  $Ksm = 'off'
+}
 if (($Pools -or $PoolsSpecified) -and $Pools -cnotmatch '\A(?:auto|off|ios=(?:0|[1-9][0-9]{0,8}),android=(?:0|[1-9][0-9]?))\z') {
   throw 'Use -Pools auto, off or "ios=N,android=M".'
 }
@@ -262,6 +268,7 @@ if ($DryRun) {
   Say "WSL memory limit: -WslMemoryGB $WslMemoryGB (-1: all but 8 GB of this PC's $hostMemoryGB GB when 24 GB or more and no limit is set)."
   Step 3 'Linux packages'; Say 'Install the selected packages and build libimobiledevice 1.4 if needed (unless skipped).'
   Say "Android: $Android (ask: a yes/no question with Google's terms; yes or auto: Cuttlefish and adb when WSL has /dev/kvm)."
+  Say "Shared device memory (KSM): $Ksm (auto: on unless an earlier choice turned it off; its pages are shared between organizations)."
   Step 4 'Graftdeck'; Say 'Find three unused ports, install Graftdeck and x86sim, and verify the service.'
   Step 5 'Xcode'; Say "Archive: $Xcode. Force rebuild: $RebuildXcode."
   Step 6 'iOS and Android'; Say "Runtime: $IOS. Android image: when Android is installed."
@@ -549,18 +556,28 @@ try {
   }
   # x86sim's pool devices share their identical memory pages through KSM, which the kernel keeps off until root turns
   # it on: three idle iPhones used 3,229 MB without it and 2,407 MB with it (a Windows 11 test PC, 13 Dec 2026). A
-  # tmpfiles.d entry turns it on whenever WSL starts. -NoKsm leaves it off, or turns it off again; Engines warns when
-  # more than one organization shares the devices.
-  if ($NoKsm) {
-    # -NoKsm on a later run turns off what an earlier run turned on: 2 unmerges the pages KSM already shares, and then
-    # run 0 in the file keeps it off when WSL starts (written after the unmerge, so a failed one is tried again on the
-    # next run). A KSM that this file did not turn on is left as it is.
+  # tmpfiles.d entry turns it on whenever WSL starts. The pages are shared between organizations too, so the person
+  # installing chooses: -Ksm auto (the default) turns it on unless that file says an earlier choice
+  # turned it off, -Ksm on turns it on in any case, -Ksm off (or -NoKsm) leaves it off or turns it off again. Engines
+  # shows the state, the command for the other choice, and warns when more than one organization shares the devices.
+  $ksmShared = 'Pool devices of every organization on this host share these pages, so code in one organization''s device could learn by timing what another''s holds.'
+  if ($Ksm -eq 'off') {
+    # turns off what an earlier run turned on: 2 unmerges the pages KSM already shares, and then run 0 in the file keeps
+    # it off when WSL starts (written after the unmerge, so a failed one is tried again on the next run). A KSM that
+    # this file did not turn on is left as it is.
     $ksmOff = '[ -w /sys/kernel/mm/ksm/run ] || exit 0; c=/etc/tmpfiles.d/graftdeck-ksm.conf; grep -q ''run - - - - 1'' $c 2>/dev/null || exit 0; echo 2 > /sys/kernel/mm/ksm/run && printf ''w /sys/kernel/mm/ksm/run - - - - 0\n'' > $c'
     Require (Wsl @('sh', '-c', $ksmOff) -Root) 'Turning off shared memory for pool devices (KSM)' | Out-Null
+    Say 'Shared device memory (KSM) is off. It saves about a quarter of the pool iPhones'' memory; for a host that one organization uses, run the installer again with -Ksm on.'
   } elseif ($X86Sim -ne 'no') {
-    # an operator who turned it off (run 0 in that file, as Engines says) keeps it off
-    $ksm = '[ -w /sys/kernel/mm/ksm/run ] || exit 0; c=/etc/tmpfiles.d/graftdeck-ksm.conf; if [ -e $c ] && ! grep -q ''run - - - - 1'' $c; then exit 0; fi; printf ''w /sys/kernel/mm/ksm/pages_to_scan - - - - 100\nw /sys/kernel/mm/ksm/run - - - - 1\n'' > /etc/tmpfiles.d/graftdeck-ksm.conf && systemd-tmpfiles --create /etc/tmpfiles.d/graftdeck-ksm.conf'
-    Require (Wsl @('sh', '-c', $ksm) -Root) 'Turning on shared memory for pool devices (KSM)' | Out-Null
+    # an operator who turned it off (run 0 in that file, as Engines says) keeps it off, unless -Ksm on
+    $ksmKeep = if ($Ksm -eq 'on') { '' } else { 'if [ -e $c ] && ! grep -q ''run - - - - 1'' $c; then echo kept-off; exit 0; fi; ' }
+    $ksmOn = '[ -w /sys/kernel/mm/ksm/run ] || { echo unavailable; exit 0; }; c=/etc/tmpfiles.d/graftdeck-ksm.conf; ' + $ksmKeep + 'printf ''w /sys/kernel/mm/ksm/pages_to_scan - - - - 100\nw /sys/kernel/mm/ksm/run - - - - 1\n'' > /etc/tmpfiles.d/graftdeck-ksm.conf && systemd-tmpfiles --create /etc/tmpfiles.d/graftdeck-ksm.conf && echo on'
+    $ksmState = Require (Wsl @('sh', '-c', $ksmOn) -Root) 'Turning on shared memory for pool devices (KSM)'
+    switch -Regex ($ksmState) {
+      'kept-off' { Say 'Shared device memory (KSM) stays off, as an earlier choice set it. Run the installer with -Ksm on to turn it on.' }
+      'unavailable' { Say 'This WSL kernel has no shared device memory (KSM).' }
+      default { Say "Shared device memory (KSM) is on: three idle iPhones used about a quarter less memory. $ksmShared If organizations that do not trust each other will use this host, run the installer again with -Ksm off." }
+    }
   }
 
   # Android (Cuttlefish) needs KVM inside WSL: Windows 11 gives it with nested virtualization on.

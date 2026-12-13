@@ -164,8 +164,11 @@ with guidance. Graftdeck is experimental: settings, the panel API and the MCP to
 - **XcodeGen's default build settings** are installed only when their files match the checksum Graftdeck knows for
   that XcodeGen version (2.49.0) and hold nothing but files and folders; the installers and Engines' fix fetched them
   from a tag that can be moved.
-- **`-NoKsm` turns off a KSM an earlier run turned on.** A later run of the Windows installer with `-NoKsm` writes
-  `run 0` into its file and unmerges the shared pages; before, it left the earlier setting on.
+- **Shared device memory (KSM) is the operator's choice.** The Windows installer takes `-Ksm auto|on|off`
+  (`GRAFTDECK_KSM`): `auto` turns it on unless an earlier choice turned it off, `on` turns it on in any case, and `off`
+  (or `-NoKsm`) leaves it off or turns off what an earlier run turned on, unmerging the shared pages (before, `-NoKsm`
+  left an earlier setting on). The installer says which and why it matters: the pages are shared between the devices
+  of every organization. **Engines** shows the command that turns KSM the other way in either state.
 - **OAuth loopback callbacks** match a registered one only when they differ in the port.
 - **Client metadata** is fetched from public addresses only; NAT64, 6to4, Teredo and other non-public IPv6 ranges are
   refused as well.
