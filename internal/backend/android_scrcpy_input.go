@@ -273,7 +273,7 @@ func (s *androidScrcpySession) touch(ctx context.Context, key scrcpyPointerKey, 
 		current := s.videoSize()
 		now := time.Now()
 		if action == scrcpyDown {
-			// scrcpy v5.0.1 PointersState keeps at most ten Android pointers.
+			// scrcpy v5.0.1 and v5.1 (whose server protocol is the same) PointersState keeps at most ten Android pointers.
 			if active || size != current || len(s.pointers) >= 10 || (browser && !s.hasPointerViewer(key.owner)) {
 				return errors.New("Android pointer down could not be applied")
 			}

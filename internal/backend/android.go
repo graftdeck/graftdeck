@@ -33,6 +33,8 @@ type Android struct {
 	poolNote           atomic.Pointer[string]
 	uiMu               sync.Mutex
 	uiRefs             map[string]map[string]androidUITap
+	scrcpyFetching     atomic.Bool  // a background fetch of the pinned scrcpy server runs
+	scrcpyFetchAfter   atomic.Int64 // unix nanoseconds before which a failed fetch is not tried again
 }
 
 func NewAndroid(cfg config.AndroidSettings, state string, syncGit bool, inspectBytes int64) *Android {

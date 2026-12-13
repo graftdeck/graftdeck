@@ -12,9 +12,9 @@ func TestAndroidScrcpyDefaults(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := c.Backend.Android.Scrcpy
-	if s.Enabled != "auto" || s.Version != "5.0.1" ||
-		s.DownloadURL() != "https://github.com/Genymobile/scrcpy/releases/download/v5.0.1/scrcpy-server-v5.0.1" ||
-		s.SHA256 != "764eb6f79811d5211fe9df341120882ba9994c7a61b897d7bf3fb662e53bc536" ||
+	if s.Enabled != "auto" || s.Version != "5.1" ||
+		s.DownloadURL() != "https://github.com/Genymobile/scrcpy/releases/download/v5.1/scrcpy-server-v5.1" ||
+		s.SHA256 != "7adb82c9634e015df3b34d7eef44a2a0fde4cd2a5d302a886e438e47f15c1739" ||
 		s.Server != "scrcpy/scrcpy-server-v{version}" || s.MaxFPS != 60 || s.MaxSize != 0 ||
 		s.StartTimeout != "10s" || s.VideoBytesPerSecond != 16<<20 || s.VideoBurstBytes != 16<<20 || s.BitRate(c.Backend.Android.LiveBitRate) != 5500000 {
 		t.Fatalf("scrcpy defaults = %+v", s)

@@ -45,11 +45,12 @@ set -euo pipefail
 FROM="" URL="${GRAFTDECK_BASE_URL:-}" PREFIX="$HOME/.local/bin" HOME_DIR="${GRAFTDECK_HOME:-$HOME/.graftdeck}"
 REPO="${GRAFTDECK_REPO:-}" VERSION="${GRAFTDECK_VERSION:-latest}"
 X86SIM=auto X86SIM_FROM="" X86SIM_URL="${GRAFTDECK_X86SIM_URL:-}" X86SIM_REPO="${GRAFTDECK_X86SIM_REPO:-x86sim/x86sim}"
-# The x86sim release this Graftdeck is pinned to. 0.13.2 is the version the 12 Dec 2026 fixes target (it registers the
-# Darwin SDK's XCTest and x86sim's Swift for tests); its end-to-end installer run is pending. The last release that ran
-# the one-command installer end to end was 0.12.9 (a Windows 11 PC, 12 Dec 2026). x86sim ships often (six releases from
+# The x86sim release this Graftdeck is pinned to. 0.13.3 (13 Dec 2026) takes upstream fixes Graftdeck had worked around
+# (a test plan's StoreKit configuration, dSYM folders in re-signed apps, the scheme's Run configuration, Pods scripts
+# under dash) and adds fresher screenshots; Graftdeck's sessions ran on it on a Windows 11 PC on 14 Dec 2026. The
+# one-command installer last ran end to end with 0.13.2 (a clean WSL2 distro of the same PC, 13 Dec 2026). x86sim ships often (six releases from
 # 10 to 12 Dec 2026), so `latest` can be a version nobody ran Graftdeck with; it stays one flag away.
-X86SIM_TESTED=v0.13.2
+X86SIM_TESTED=v0.13.3
 X86SIM_VERSION="${GRAFTDECK_X86SIM_VERSION:-$X86SIM_TESTED}" X86SIM_DIR="${GRAFTDECK_X86SIM_DIR:-$HOME/.local/share/graftdeck/x86sim}"
 # What x86sim's Xcode setup and app builds need from Debian/Ubuntu: Swift's own list for Ubuntu 24.04 (swiftlang/swift-docker
 # 6.2/ubuntu/24.04/Dockerfile; its versioned libgcc/libstdc++ -dev packages as build-essential, which every release has) and the narrow curses library its lldb links (without it x86sim aliases the wide one,

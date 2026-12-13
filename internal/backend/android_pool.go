@@ -253,6 +253,10 @@ func (a *Android) PoolStatus(ctx context.Context) (PoolStatus, error) {
 }
 
 func (a *Android) StartPool(ctx context.Context) {
+	// an update that pins a new scrcpy server version fetches it at start rather than at the first live screen
+	if _, err := a.verifiedScrcpyServer(); errors.Is(err, errScrcpyMissing) {
+		a.fetchScrcpyServerLater()
+	}
 	if a.cfg.Pool.Size == 0 {
 		spares, err := a.readSpareRecords()
 		if err == nil && !spares.hasUnleased() {

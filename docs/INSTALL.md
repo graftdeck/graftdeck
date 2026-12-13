@@ -147,7 +147,7 @@ The Linux installer (`install.sh`) accepts these x86sim options:
 - `--x86sim auto|yes|no`: `auto` (default) installs x86sim on x86-64 Linux when none is found; `yes` reinstalls it; `no` skips it.
 - `--x86sim-repo OWNER/NAME`: GitHub repository for x86sim releases (default `x86sim/x86sim`).
 - `--x86sim-version latest|vX.Y.Z`: x86sim release tag (default: the release this Graftdeck is pinned to,
-  `X86SIM_TESTED` in install.sh, now v0.13.2, the version the 12 Dec 2026 fixes target; its end-to-end installer run
+  `X86SIM_TESTED` in install.sh, now v0.13.3 (13 Dec 2026, run on the Windows test PC on 14 Dec); its end-to-end installer run
   is pending, the last one ran v0.12.9. `latest` takes the newest, which may not have been tested).
 - `--x86sim-url BASE`: mirror folder holding `SHA256SUMS` and the AppImage.
 - `--x86sim-from FILE`: local x86sim AppImage file.
@@ -529,8 +529,8 @@ setting it changed were gone after the restore, adbd ran as its own user and the
 begins, the session's calls and live links no longer reach the device, which keeps its ID for the next session. To update the image, set `pool.size` to 0 and restart first;
 that also removes stopped pool devices.
 
-The Android image fetch also installs and verifies the Apache-2.0 [scrcpy device server](https://github.com/Genymobile/scrcpy/tree/v5.0.1), pinned to 5.0.1.
-The default file is `<paths.home>/android/scrcpy/scrcpy-server-v5.0.1`. In `backend.android.scrcpy`, `auto` uses a
+The Android image fetch also installs and verifies the Apache-2.0 [scrcpy device server](https://github.com/Genymobile/scrcpy/tree/v5.1), pinned to 5.1.
+The default file is `<paths.home>/android/scrcpy/scrcpy-server-v5.1`. In `backend.android.scrcpy`, `auto` uses a
 verified file when available, `off` selects screenrecord and adb, and `on` reports a failed server download as a fetch
 error. A server startup failure uses screenrecord and adb. Set `video_bit_rate` to `0` to inherit the live bit rate.
 `backend.android.live_streams_per_device` defaults to 3, leaving a fourth concurrent video slot available to the
@@ -622,12 +622,12 @@ To verify or download the scrcpy server, use **Platforms › Android · Emulator
 or run `graftdeck android-image fetch`. The job also prints the manual SDK instructions.
 A failed server download returns an error even in `auto` mode.
 To install it manually with the example scrcpy settings, download the
-[scrcpy v5.0.1 device server](https://github.com/Genymobile/scrcpy/releases/download/v5.0.1/scrcpy-server-v5.0.1)
+[scrcpy v5.1 device server](https://github.com/Genymobile/scrcpy/releases/download/v5.1/scrcpy-server-v5.1)
 and verify it before copying it to the default state path.
 
 ```sh
-printf '%s  %s\n' '764eb6f79811d5211fe9df341120882ba9994c7a61b897d7bf3fb662e53bc536' scrcpy-server-v5.0.1 | sha256sum -c - &&
-  install -D -m 600 scrcpy-server-v5.0.1 "$HOME/.graftdeck/android/scrcpy/scrcpy-server-v5.0.1"
+printf '%s  %s\n' '7adb82c9634e015df3b34d7eef44a2a0fde4cd2a5d302a886e438e47f15c1739' scrcpy-server-v5.1 | sha256sum -c - &&
+  install -D -m 600 scrcpy-server-v5.1 "$HOME/.graftdeck/android/scrcpy/scrcpy-server-v5.1"
 ```
 
 Before switching engines, set `pool.size` to zero, restart to drain the old engine's spares,

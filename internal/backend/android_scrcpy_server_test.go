@@ -8,9 +8,11 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -24,7 +26,7 @@ func TestAndroidScrcpyDownloadVerifiesBeforeAtomicReplace(t *testing.T) {
 	data := []byte("test scrcpy server")
 	a.cfg.Scrcpy.SHA256 = fmt.Sprintf("%x", sha256.Sum256(data))
 	a.cfg.Scrcpy.ServerMaxBytes = 32
-	wantPath := filepath.Join(root, "local/scrcpy/scrcpy-server-v5.0.1")
+	wantPath := filepath.Join(root, "local/scrcpy/scrcpy-server-v5.1")
 	if got := a.scrcpyServerPath(); got != wantPath {
 		t.Fatalf("cache path = %q, want %q", got, wantPath)
 	}
@@ -45,7 +47,7 @@ func TestAndroidScrcpyDownloadVerifiesBeforeAtomicReplace(t *testing.T) {
 
 	var payload []byte
 	client := &http.Client{Transport: scrcpyRoundTrip(func(r *http.Request) (*http.Response, error) {
-		if r.Method != http.MethodGet || r.URL.Path != "/Genymobile/scrcpy/releases/download/v5.0.1/scrcpy-server-v5.0.1" {
+		if r.Method != http.MethodGet || r.URL.Path != "/Genymobile/scrcpy/releases/download/v5.1/scrcpy-server-v5.1" {
 			return nil, fmt.Errorf("unexpected server request %s %s", r.Method, r.URL.Path)
 		}
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(bytes.NewReader(payload))}, nil
@@ -232,5 +234,71 @@ func TestAndroidEmulatorFetchResult(t *testing.T) {
 	a.cfg.Scrcpy.SHA256 = strings.Repeat("0", 64)
 	if err := a.FetchImage(t.Context(), &progress); !errors.Is(err, errScrcpyDigest) || !strings.Contains(progress.String(), "sdkmanager") || strings.Contains(progress.String(), "server verified") {
 		t.Fatalf("corrupt download: %q, %v", progress.String(), err)
+	}
+}
+
+// A pinned scrcpy server that is missing (Graftdeck was updated to a new version, test PC 14 Dec 2026) is fetched in
+// the background when a live screen asks for it, so the next one gets scrcpy; a failed fetch is not tried again by
+// every live screen.
+func TestAndroidScrcpyMissingServerIsFetchedInTheBackground(t *testing.T) {
+	data := []byte("pinned scrcpy server")
+	var hits atomic.Int32
+	status := atomic.Int32{}
+	status.Store(http.StatusOK)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		if code := int(status.Load()); code != http.StatusOK {
+			w.WriteHeader(code)
+			return
+		}
+		w.Write(data)
+	}))
+	defer srv.Close()
+	setup := func() *Android {
+		a, _ := androidFixture(t)
+		a.cfg.Scrcpy.SHA256 = fmt.Sprintf("%x", sha256.Sum256(data))
+		a.cfg.Scrcpy.ServerMaxBytes = 64
+		a.cfg.Scrcpy.URL = srv.URL + "/scrcpy-server-v{version}"
+		return a
+	}
+	idle := func(a *Android) {
+		t.Helper()
+		deadline := time.Now().Add(5 * time.Second)
+		for a.scrcpyFetching.Load() {
+			if time.Now().After(deadline) {
+				t.Fatal("the background fetch did not finish")
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+
+	a := setup()
+	if _, err := a.startScrcpy(t.Context(), t.Context(), Device{ID: "gd-any"}); !errors.Is(err, errScrcpyMissing) {
+		t.Fatalf("start without the server file: %v", err)
+	}
+	idle(a)
+	if got, err := a.verifiedScrcpyServer(); err != nil || !bytes.Equal(got, data) {
+		t.Fatalf("the missing server was not fetched: %q, %v", got, err)
+	}
+
+	// a failed fetch waits before another live screen tries again
+	status.Store(http.StatusNotFound)
+	a = setup()
+	before := hits.Load()
+	a.fetchScrcpyServerLater()
+	idle(a)
+	a.fetchScrcpyServerLater()
+	idle(a)
+	if hits.Load()-before != 1 || a.scrcpyFetchAfter.Load() <= time.Now().UnixNano() {
+		t.Fatalf("a failed fetch was tried %d times; retry after %d", hits.Load()-before, a.scrcpyFetchAfter.Load())
+	}
+	// off: nothing is fetched
+	a = setup()
+	a.cfg.Scrcpy.Enabled = "off"
+	before = hits.Load()
+	a.fetchScrcpyServerLater()
+	idle(a)
+	if hits.Load() != before {
+		t.Fatal("scrcpy off fetched the server")
 	}
 }

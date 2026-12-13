@@ -99,6 +99,31 @@ func (a *Android) fetchScrcpyServer(ctx context.Context, w io.Writer) error {
 	return a.downloadScrcpyServer(ctx, client)
 }
 
+// scrcpyFetchRetry is how long a failed background fetch of the scrcpy server waits before another live screen may try.
+const scrcpyFetchRetry = 10 * time.Minute
+
+// fetchScrcpyServerLater fetches the pinned scrcpy server in the background when it is missing: a Graftdeck update that
+// pins a new version found no file for it until `graftdeck android-image fetch` ran again, and every live screen fell
+// back to screenrecord (test PC, 14 Dec 2026, after the move to 5.1). The viewer that finds it missing gets
+// screenrecord; the next one gets scrcpy. One fetch at a time, and a failed one is not tried again for a while.
+func (a *Android) fetchScrcpyServerLater() {
+	if a.cfg.Scrcpy.Enabled == "off" || time.Now().UnixNano() < a.scrcpyFetchAfter.Load() || !a.scrcpyFetching.CompareAndSwap(false, true) {
+		return
+	}
+	go func() {
+		defer a.scrcpyFetching.Store(false)
+		err := a.fetchScrcpyServer(context.Background(), nil)
+		log := logx.For("android")
+		if err != nil {
+			a.scrcpyFetchAfter.Store(time.Now().Add(scrcpyFetchRetry).UnixNano())
+			log.Warn("could not fetch the scrcpy server; live screens use screenrecord", "event", "android.scrcpy.fetch",
+				"version", a.cfg.Scrcpy.Version, "err", err.Error())
+			return
+		}
+		log.Info("fetched the scrcpy server", "event", "android.scrcpy.fetch", "version", a.cfg.Scrcpy.Version)
+	}()
+}
+
 func (a *Android) downloadScrcpyServer(ctx context.Context, client *http.Client) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, a.cfg.Scrcpy.DownloadURL(), nil)
 	if err != nil {
@@ -206,11 +231,14 @@ func (a *Android) prepareScrcpyGuest(ctx context.Context, transport, cache, laun
 	return nil
 }
 
-// scrcpy v5.0.1 app/src/server.c, Options.java and DesktopConnection.java
+// scrcpy v5.0.1 and v5.1 (whose server protocol is the same) app/src/server.c, Options.java and DesktopConnection.java
 // define the forward handshake, server flags and socket order.
 func (a *Android) startScrcpy(life, start context.Context, d Device) (scrcpySockets, error) {
 	cfg := a.cfg.Scrcpy
 	data, err := a.verifiedScrcpyServer()
+	if errors.Is(err, errScrcpyMissing) {
+		a.fetchScrcpyServerLater()
+	}
 	if err != nil {
 		return scrcpySockets{}, err
 	}

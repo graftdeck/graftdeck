@@ -8,7 +8,7 @@ import (
 	"time"
 )
 
-// scrcpy v5.0.1 Streamer.java and app/src/demuxer.c use one codec ID,
+// scrcpy v5.0.1 and v5.1 (whose server protocol is the same) Streamer.java and app/src/demuxer.c use one codec ID,
 // then 12-byte session and media headers. Media payloads are complete units.
 const (
 	scrcpySessionFlag = 1 << 63
@@ -160,7 +160,7 @@ func (v *scrcpyVideo) frame(p scrcpyPacket, limit int, budget *scrcpyVideoBudget
 	return append(unit, p.data...), nil
 }
 
-// scrcpy v5.0.1 app/src/control_msg.[ch] and ControlMessageReader.java
+// scrcpy v5.0.1 and v5.1 (whose server protocol is the same) app/src/control_msg.[ch] and ControlMessageReader.java
 // define the message IDs, actions and big-endian control fields.
 const (
 	scrcpyInjectKey   = 0
