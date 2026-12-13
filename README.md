@@ -193,7 +193,7 @@ available to WSL2.
 | --- | --- | --- |
 | A large SwiftUI production app (Firebase, RevenueCat, test plans) | iPhone 17 Pro | Cold build 237 s; **Run again** 64 s with the install skipped; its unit tests 16/16 |
 | The same app | iPad Pro 11-inch (M5) | Build 163 s, app opens |
-| The same app | Apple TV 4K, tvOS 27.2 | Build 126 s, app opens. Its tvOS test plan passed 734 tests before the client that started it gave up at 40 minutes |
+| The same app | Apple TV 4K, tvOS 27.2 | Build 126 s, app opens. Its tvOS test plan had passed 734 tests when our test script's own 40-minute time limit closed the call, which also stopped the run ([Test runs that end early](#status-and-known-limitations)) |
 | React Native 0.89 with Hermes | iPhone | Metro starts for the device and the app runs; its log (5,011 lines) stays with the session |
 | Flutter counter app | iPhone | Runs and answers taps |
 | Google's architecture-samples (two Gradle modules) | Cuttlefish, Android 17 | Builds and runs |
