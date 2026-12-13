@@ -453,6 +453,15 @@ keeps it off, also when the installer runs again:
 printf 'w /sys/kernel/mm/ksm/run - - - - 0\n' | sudo tee /etc/tmpfiles.d/graftdeck-ksm.conf >/dev/null && echo 2 | sudo tee /sys/kernel/mm/ksm/run
 ```
 
+#### Faster device copies on XFS (optional)
+
+x86sim makes every pool device from a template folder. On ext4 it copies the folder; on XFS or btrfs it clones it with
+reflinks ("clones: full copy" in `x86sim pool status` means ext4). On the Windows test PC (13 Dec 2026), copying the
+1.8 GB iPhone template took 9.2 s on ext4; on an XFS file system the reflink clone took 0.87–0.90 s and used 8 MB of
+disk instead of 1.8 GB. That shortens filling and resetting pool devices by those seconds and saves the disk of each
+device, not memory. On native Linux, put `~/.local/share/x86sim/var` on an XFS (`mkfs.xfs -m reflink=1`) or btrfs
+file system. On WSL2 that needs an extra virtual disk mounted into the distro, which was not tried with Graftdeck.
+
 ## 6b. Android (Cuttlefish)
 
 The android engine runs AOSP's Cuttlefish virtual device with KVM on the same host.
