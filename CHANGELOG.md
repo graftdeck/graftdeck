@@ -108,6 +108,8 @@ with guidance. Graftdeck is experimental: settings, the panel API and the MCP to
 - **An Android app slow to draw its first screen counts as launched** when its process runs. `am start -W` stops
   waiting with "Status: timeout" (after 51 s on the Windows test PC), and Graftdeck reported a failed run although the
   app was on screen a moment later.
+- **`graftdeck mcp` on a fresh installation says to create the owner account first** instead of answering every
+  tool as unknown: until that account exists there is no organization to act in.
 - **Closing a session on a pooled Emulator device frees it.** The Emulator's shared `netsimd` lives in the scope of
   the first device that started it; when the pool had already started the next spare, that scope never went away and
   the release failed with "scope disappearance unconfirmed", keeping the device's slot. Graftdeck now moves `netsimd`

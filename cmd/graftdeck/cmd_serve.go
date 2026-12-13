@@ -187,6 +187,11 @@ func cmdMCP(cfg config.Config, args []string) error {
 	if o := os.Getenv("GRAFTDECK_ORG"); o != "" {
 		org = o
 	}
+	if org == "" && !ms.AllowAdmin {
+		// A fresh installation has no organization until its owner account exists; without one every tool was refused
+		// as "unknown tool status" (a clean install on the Windows test PC, 13 Dec 2026).
+		return errors.New("Graftdeck has no organization yet: create the owner account in the panel with the setup code the installer printed, then start graftdeck mcp again")
+	}
 	mcp.Register(ms, mcp.Deps{Manager: m, ConfigFile: config.Path(configFlag), LogsDir: cfg.Paths.Logs, XcodesDir: cfg.Paths.Xcodes,
 		CacheDir: cfg.Paths.Cache, ProjectsDir: cfg.Paths.Projects, DefaultDevice: cfg.Session.DefaultDevice,
 		DevicePublicURL: cfg.Panel.DevicePublicURL, PanelURL: cfg.Panel.PublicURL, Host: &hoststat.Reader{Dir: cfg.Paths.Home, TTL: 3 * time.Second},

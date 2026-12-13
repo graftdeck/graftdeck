@@ -172,3 +172,11 @@ func TestCLIConfigRejectsUnknownKeysBeforeDispatch(t *testing.T) {
 		t.Fatalf("expected invalid configuration error for %s, got status=%d stdout=%q diagnostics=%q", path, status, out, diagnostics)
 	}
 }
+
+// graftdeck mcp on a fresh installation (no owner yet) says what to do instead of refusing every tool as unknown.
+func TestMCPWithoutAnOrganizationSaysToCreateTheOwner(t *testing.T) {
+	_, stderr, status := runCLI(t, "", t.TempDir(), `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`+"\n", nil, "mcp")
+	if status == 0 || !strings.Contains(stderr, "no organization yet: create the owner account") {
+		t.Fatalf("status %d, stderr %q", status, stderr)
+	}
+}
