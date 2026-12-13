@@ -189,6 +189,11 @@ func (a *Android) Launch(ctx context.Context, d Device, pkg string) error {
 			}
 		}
 		err = fmt.Errorf("Android launch of %s failed: %s", pkg, truncate(out, 600))
+		// A release drops the device's ADB connection first, so a launch under way when its session closes ends with
+		// "Starting: Intent ..." and no status: say so rather than leave a failed launch to explain (test PC, 13 Dec 2026).
+		if !strings.Contains(out, "Status:") && errors.Is(a.checkLease(ctx, d.ID), errAndroidLeaseEnded) {
+			err = fmt.Errorf("Android launch of %s stopped: %w", pkg, errAndroidLeaseEnded)
+		}
 	}
 	return err
 }

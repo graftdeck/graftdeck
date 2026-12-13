@@ -1091,3 +1091,27 @@ func TestAndroidScrcpyEndsTheScreenOfAnEndedLease(t *testing.T) {
 		t.Fatalf("the current session's viewer: %v; the ended lease's screen was not ended", err)
 	}
 }
+
+// A launch under way when its session closes ends with "Starting: Intent ..." and no status, because the release drops
+// the device's ADB connection: the error says the session's device was released, not that the launch failed. A launch
+// cut short while the lease holds still fails as before.
+func TestAndroidLaunchCutByTheReleaseSaysSo(t *testing.T) {
+	a, root := androidSnapshotFixture(t)
+	ctx := t.Context()
+	checkAndroidPool(t, a)
+	first := WithLeaseSession(ctx, "first")
+	d, err := a.Create(first, "first", Target{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeAndroidFile(t, filepath.Join(root, "launch-cut"), nil, 0o600)
+	if err := a.Launch(first, d, testPackage); err == nil || !strings.Contains(err.Error(), "failed: Starting: Intent") {
+		t.Fatalf("a launch cut short while leased: %v", err)
+	}
+	// the release marks the lease ending while am waits
+	hook := "sed -i.bak 's/\"ready\":true/\"ready\":true,\"ending\":true/' " + shellQuote(a.spareRecordsPath()) + "\n"
+	writeAndroidFile(t, filepath.Join(root, "on-launch-cut"), []byte(hook), 0o600)
+	if err := a.Launch(first, d, testPackage); !errors.Is(err, errAndroidLeaseEnded) || !strings.Contains(err.Error(), "launch of "+testPackage+" stopped") {
+		t.Fatalf("a launch cut by the release: %v", err)
+	}
+}

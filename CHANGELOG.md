@@ -111,6 +111,9 @@ with guidance. Graftdeck is experimental: settings, the panel API and the MCP to
 - **An Android app slow to draw its first screen counts as launched** when its process runs. `am start -W` stops
   waiting with "Status: timeout" (after 51 s on the Windows test PC), and Graftdeck reported a failed run although the
   app was on screen a moment later.
+- **An Android launch cut short by its session's close says so.** The release drops the device's ADB connection first,
+  so a launch under way ended with "launch failed: Starting: Intent …"; it now says the session's device was
+  released.
 - **`session_open` refuses a device model the engine does not list**, at once and with the models of that name: an
   unknown name such as `iPad` made a session that failed only when the engine created the device, and the error that
   listed the models reached the agent cut off.

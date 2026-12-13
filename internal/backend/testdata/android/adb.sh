@@ -66,7 +66,11 @@ shell)
         if [ -e "$root/never-boot" ]; then echo 0; else echo 1; fi;;
     "'cmd' 'package' 'resolve-activity' "*) printf 'priority=0\ncom.example.graftdeck/.MainActivity\n';;
     "'am' 'start' '-W' '-n' 'com.example.graftdeck/.MainActivity'")
-        if [ -e "$root/launch-timeout" ]; then printf 'Status: timeout\nLaunchState: UNKNOWN (-1)\nWaitTime: 51191\nComplete\n'
+        # launch-cut: the ADB connection closed while am waited (a release), so only its first line came
+        if [ -e "$root/launch-cut" ]; then
+            if [ -f "$root/on-launch-cut" ]; then sh "$root/on-launch-cut"; fi
+            echo 'Starting: Intent { cmp=com.example.graftdeck/.MainActivity }'
+        elif [ -e "$root/launch-timeout" ]; then printf 'Status: timeout\nLaunchState: UNKNOWN (-1)\nWaitTime: 51191\nComplete\n'
         else echo 'Status: ok'; fi;;
     "'am' 'force-stop' 'com.example.graftdeck'") ;;
     "'pm' 'list' 'packages' '-3'") echo 'package:com.example.graftdeck';;
