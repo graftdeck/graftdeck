@@ -109,3 +109,44 @@ func TestCmdADBEndsWhenThePanelRefuses(t *testing.T) {
 		t.Fatal("graftdeck adb kept running after the panel refused the tunnel")
 	}
 }
+
+// Over HTTPS (any panel not on this machine) the upgrade works the same: the client stays on HTTP/1.1 through TLS.
+func TestOpenADBTunnelOverTLS(t *testing.T) {
+	// the server offers HTTP/2 as a TLS panel behind a modern proxy does; an upgrade has no place in HTTP/2
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Upgrade") != "graftdeck-adb" || r.ProtoMajor != 1 {
+			http.Error(w, "refused", http.StatusBadRequest)
+			return
+		}
+		c, rw, err := http.NewResponseController(w).Hijack()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer c.Close()
+		io.WriteString(c, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: graftdeck-adb\r\nConnection: Upgrade\r\n\r\n")
+		line, _ := rw.ReadString('\n')
+		io.WriteString(c, "tls "+line)
+	}))
+	srv.EnableHTTP2 = true
+	srv.StartTLS()
+	defer srv.Close()
+	old := adbTunnelClient
+	tr := old.Transport.(*http.Transport).Clone()
+	tr.TLSClientConfig = srv.Client().Transport.(*http.Transport).TLSClientConfig
+	adbTunnelClient = &http.Client{Transport: tr}
+	t.Cleanup(func() { adbTunnelClient = old })
+	url, err := adbTunnelURL(srv.URL, "s1")
+	if err != nil || !strings.HasPrefix(url, "https://") {
+		t.Fatalf("%q, %v", url, err)
+	}
+	tunnel, err := openADBTunnel(t.Context(), url, "tok")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tunnel.Close()
+	io.WriteString(tunnel, "hello\n")
+	if line, err := bufio.NewReader(tunnel).ReadString('\n'); err != nil || line != "tls hello\n" {
+		t.Fatalf("through the TLS tunnel: %q, %v", line, err)
+	}
+}

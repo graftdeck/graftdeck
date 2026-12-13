@@ -234,6 +234,12 @@ Proxy your panel URL (for example `https://deck.example.com`) to `127.0.0.1:7390
 
 The device relay serves Graftdeck's live-screen viewer under `panel.device_viewer_path` (default `/graftdeck`). Route that path and WebSocket traffic to the relay. Set `panel.device_viewer_path` to `""` to show x86sim's own device page instead.
 
+`graftdeck adb` opens its tunnel with `POST /api/sessions/{id}/adb` and `Upgrade: graftdeck-adb` over HTTP/1.1, so the
+proxy must pass that upgrade on to the panel as it passes WebSocket upgrades. Caddy's `reverse_proxy` passes any
+upgrade; with nginx forward the headers yourself (`proxy_http_version 1.1; proxy_set_header Upgrade $http_upgrade;
+proxy_set_header Connection "upgrade";`) for the panel's location. Not tried behind a proxy yet: the tunnel was checked
+directly against the panel.
+
 ## 4. Sign in the first time
 
 1. Open the panel address printed by the installer (by default `http://127.0.0.1:7390/`).
