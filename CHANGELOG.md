@@ -127,7 +127,7 @@ with guidance. Graftdeck is experimental: settings, the panel API and the MCP to
   expiring live link to its screen (watch only by default, `preview-access: touch` for touch and keys) and posts or
   updates one comment on the pull request with the link and its expiry.
 - **Secrets for agents.** Organization admins store named secrets (passwords, API keys) in an encrypted vault
-  (`PUT /api/org/secrets/{name}`); agents type them into a device with `device_type_secret {session, name, target?}`
+  (`PUT /api/org/secrets/{name}`); agents type them into a device with `device_type_secret {session, name, target?}` (only into a password field: iOS `securefield`, Android `password`)
   and list their names with `secrets_list`. Agents never see a value: the answer and the timeline say
   "typed secret NAME".
 - **Maestro flows on Android.** `session_test {flow, env, app}` runs a Maestro flow file or folder of the upload or
@@ -261,6 +261,18 @@ with guidance. Graftdeck is experimental: settings, the panel API and the MCP to
 
 ### Security
 
+- **Secrets go only into password fields.** `device_type_secret` reads the screen first and types only
+  into a field the engine reports as a password field (iOS `securefield`, Android `password`): the focused
+  one, or `target`. It types by that snapshot's ref, so the engine's own label matching cannot pick
+  another field. Engines that cannot tell are refused.
+- **Exports mask replaced and deleted secrets.** An organization's last 200 old secret values stay sealed
+  in the vault for masking exports only, because an app's saved log can still hold them. A secret is now
+  at least 8 bytes (without surrounding spaces), the shortest value exports can mask. PINs can no longer
+  be stored.
+- **The vault does not follow links.** `secrets.key` and `secrets.json` must be regular files: a link
+  there is refused. Writes go through
+  a new private temporary file instead of the fixed name `secrets.json.tmp`, where a link could redirect
+  the write.
 - **CI trust rules follow the repository, not its name.** A GitHub Actions trust rule is pinned to GitHub's
   `repository_id` and `repository_owner_id`. An admin can give them when making the rule (`POST /api/org/ci-trusts`).
   Otherwise the first run that signs in pins every rule of the organization for that repository (audited as
@@ -287,7 +299,9 @@ with guidance. Graftdeck is experimental: settings, the panel API and the MCP to
   it, and a release cleans only the phone it leased, even after the configuration changed.
 - Secret values are stored with AES-256-GCM under `<home>/secrets.key` (made once, 0600, never regenerated), bound to
   their organization and name; they never appear in API answers, tool results, timelines, Graftdeck's log or the audit,
-  and session and log exports mask them (values of 8 characters or more) in case the app under test prints what was
+  and session and log exports mask them, and the old values of replaced or deleted secrets too (an
+  organization's last 200), in case the app under test prints what was typed into it; a value is 8 to
+  4096 bytes in case the app under test prints what was
   typed into it.
 - CI tokens from a trust rule last at most the rule's `max_ttl_seconds` (5 min to 24 h, default 3 h), are revoked when
   the rule is deleted, and are dropped from `identity.json` a day after they expire. A rule gives at most the developer

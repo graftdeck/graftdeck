@@ -4,7 +4,8 @@
 // Values are sealed with AES-256-GCM under one key in <home>/secrets.key (32 random bytes, hex, mode 0600, made once)
 // and stored in <home>/secrets.json (0600, written atomically). Each value's organization and name are the sealing's
 // additional data, so a record moved to another organization or name in the file no longer opens. Values are never
-// returned by the panel or the MCP server; only Value (for typing) and Values (for masking exports) read them.
+// returned by the panel or the MCP server; only Value (for typing) and Values (for masking exports) read them. A
+// replaced or deleted value is kept sealed for Values (document).
 package vault
 
 import (
@@ -15,24 +16,34 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
 	"time"
 	"unicode/utf8"
+
+	"github.com/graftdeck/graftdeck/internal/redact"
 )
 
 const (
 	KeyFile  = "secrets.key"
 	DataFile = "secrets.json"
-	// MaxValue is the longest secret (a long API key or a JWT fits); MaxPerOrg bounds one organization's secrets.
+	// MinValue is the shortest secret, without spaces at either end: exports mask a stored value wherever an app's log
+	// repeats it, and the masker leaves shorter text alone (redact.MinLiteral), so a PIN of 4 or 6 digits is not taken.
+	// MaxValue is the longest (a long API key or a JWT fits); MaxPerOrg bounds one organization's secrets.
+	MinValue  = redact.MinLiteral
 	MaxValue  = 4096
 	MaxPerOrg = 200
-	version   = 1
+	// MaxRetired bounds the old values one organization keeps for masking exports (document); past it the oldest goes.
+	// It is MaxPerOrg: replacing every secret of a full organization once keeps all their old values.
+	MaxRetired = MaxPerOrg
+	version    = 1
 )
 
 var (
@@ -56,11 +67,18 @@ type record struct {
 	By      string    `json:"by"`
 	Created time.Time `json:"created"`
 	Updated time.Time `json:"updated"`
+	Retired time.Time `json:"retired,omitzero"` // when another value replaced it, or it was deleted
 }
 
+// A secret's value that was replaced or deleted stays in Retired, sealed as it was, only for Values: an app under test
+// can have printed it into a log an export holds (a session's saved app logs), and an export masks it there. No age
+// bounds what an export may hold (a session is kept until retention.archive_days after it closed, a live one longer;
+// a saved device state brings an app's stored data into later sessions), so an organization keeps its last
+// MaxRetired old values.
 type document struct {
 	Version int      `json:"version"`
 	Secrets []record `json:"secrets"`
+	Retired []record `json:"retired,omitempty"`
 }
 
 // Info is what a list shows of a secret: never its value.
@@ -108,51 +126,94 @@ func Open(home string) (*Vault, error) {
 }
 
 // loadKey reads the key, or makes it when there is no file. A file that is there but not a key is an error, never
-// replaced: a new key would make every stored secret unreadable.
+// replaced: a new key would make every stored secret unreadable. A link there is an error too (openRegular). Two tries:
+// another process can make the key between the look and the create (O_EXCL then fails), and the second look reads it.
 func loadKey(path string) ([]byte, error) {
-	b, err := os.ReadFile(path)
-	if errors.Is(err, os.ErrNotExist) {
-		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-			return nil, err
-		}
-		key := make([]byte, 32)
-		if _, err := rand.Read(key); err != nil {
-			return nil, err
-		}
-		f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
-		if errors.Is(err, os.ErrExist) { // another process made it just now
-			return loadKey(path)
+	for range 2 {
+		f, fi, err := openRegular(path)
+		if errors.Is(err, os.ErrNotExist) {
+			key, err := makeKey(path)
+			if errors.Is(err, os.ErrExist) {
+				continue
+			}
+			return key, err
 		}
 		if err != nil {
 			return nil, err
 		}
-		_, werr := f.Write([]byte(hex.EncodeToString(key) + "\n"))
-		if cerr := f.Close(); werr == nil {
-			werr = cerr
+		b, err := io.ReadAll(io.LimitReader(f, 1024))
+		f.Close()
+		if err != nil {
+			return nil, err
 		}
-		if werr != nil {
-			os.Remove(path)
-			return nil, werr
+		if runtime.GOOS != "windows" && fi.Mode().Perm()&0o077 != 0 {
+			return nil, fmt.Errorf("%s can be read by other users (mode %o): chmod 600 it", path, fi.Mode().Perm())
+		}
+		key, err := hex.DecodeString(strings.TrimSpace(string(b)))
+		if err != nil || len(key) != 32 {
+			return nil, fmt.Errorf("%s is not a Graftdeck secrets key (64 hex digits); restore it from a backup: without it the stored secrets cannot be read", path)
 		}
 		return key, nil
 	}
+	return nil, fmt.Errorf("%s came and went while Graftdeck opened it: start Graftdeck again", path)
+}
+
+// makeKey writes a new key to path, which must not exist: O_EXCL also fails on a link there, never writing through it.
+func makeKey(path string) ([]byte, error) {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return nil, err
+	}
+	key := make([]byte, 32)
+	if _, err := rand.Read(key); err != nil {
+		return nil, err
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY|noFollow, 0o600)
 	if err != nil {
 		return nil, err
 	}
-	if runtime.GOOS != "windows" {
-		if fi, err := os.Stat(path); err == nil && fi.Mode().Perm()&0o077 != 0 {
-			return nil, fmt.Errorf("%s can be read by other users (mode %o): chmod 600 it", path, fi.Mode().Perm())
-		}
+	_, werr := f.Write([]byte(hex.EncodeToString(key) + "\n"))
+	if cerr := f.Close(); werr == nil {
+		werr = cerr
 	}
-	key, err := hex.DecodeString(strings.TrimSpace(string(b)))
-	if err != nil || len(key) != 32 {
-		return nil, fmt.Errorf("%s is not a Graftdeck secrets key (64 hex digits); restore it from a backup: without it the stored secrets cannot be read", path)
+	if werr != nil {
+		os.Remove(path)
+		return nil, werr
 	}
 	return key, nil
 }
 
+// openRegular opens path to read only when it is a regular file itself. The vault's files are Graftdeck's own in its
+// home: a symbolic link there (a dangling one made ReadFile answer "no such file" while O_EXCL found one, and loadKey
+// called itself without end) or a file swapped in after the look is refused, never followed.
+func openRegular(path string) (*os.File, os.FileInfo, error) {
+	lfi, err := os.Lstat(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	if !lfi.Mode().IsRegular() {
+		kind := "not a regular file"
+		if lfi.Mode()&os.ModeSymlink != 0 {
+			kind = "a symbolic link"
+		}
+		return nil, nil, fmt.Errorf("%s is %s: Graftdeck does not follow links there; put the file itself there", path, kind)
+	}
+	f, err := os.OpenFile(path, os.O_RDONLY|noFollow, 0)
+	if err != nil {
+		return nil, nil, err
+	}
+	fi, err := f.Stat()
+	if err == nil && !os.SameFile(lfi, fi) {
+		err = fmt.Errorf("%s was replaced while Graftdeck opened it", path)
+	}
+	if err != nil {
+		f.Close()
+		return nil, nil, err
+	}
+	return f, fi, nil
+}
+
 func (v *Vault) reload() error {
-	fi, err := os.Stat(v.Path)
+	f, fi, err := openRegular(v.Path)
 	if errors.Is(err, os.ErrNotExist) {
 		v.d, v.mtime, v.size = document{Version: version}, time.Time{}, 0
 		return nil
@@ -160,10 +221,11 @@ func (v *Vault) reload() error {
 	if err != nil {
 		return err
 	}
+	defer f.Close()
 	if fi.ModTime().Equal(v.mtime) && fi.Size() == v.size {
 		return nil
 	}
-	b, err := os.ReadFile(v.Path)
+	b, err := io.ReadAll(f)
 	if err != nil {
 		return err
 	}
@@ -178,33 +240,35 @@ func (v *Vault) reload() error {
 	return nil
 }
 
+// save writes d through a new temporary file of its own (0600, O_EXCL: never a file or link another made at a fixed
+// name) and renames it over the vault's file, which replaces a link there rather than writing through it.
 func (v *Vault) save(d document) error {
 	d.Version = version
 	b, err := json.MarshalIndent(d, "", " ")
 	if err != nil {
 		return err
 	}
-	tmp := v.Path + ".tmp"
-	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	f, err := os.CreateTemp(filepath.Dir(v.Path), filepath.Base(v.Path)+".*.tmp")
 	if err != nil {
 		return err
 	}
-	if _, err := f.Write(append(b, '\n')); err != nil {
-		f.Close()
-		return err
+	tmp := f.Name()
+	_, err = f.Write(append(b, '\n'))
+	if err == nil {
+		err = f.Sync()
 	}
-	if err := f.Sync(); err != nil {
-		f.Close()
-		return err
+	if cerr := f.Close(); err == nil {
+		err = cerr
 	}
-	if err := f.Close(); err != nil {
-		return err
+	if err == nil {
+		err = os.Rename(tmp, v.Path)
 	}
-	if err := os.Rename(tmp, v.Path); err != nil {
+	if err != nil {
+		os.Remove(tmp)
 		return err
 	}
 	v.d = d
-	if fi, err := os.Stat(v.Path); err == nil {
+	if fi, err := os.Lstat(v.Path); err == nil {
 		v.mtime, v.size = fi.ModTime(), fi.Size()
 	}
 	return nil
@@ -220,8 +284,8 @@ func (v *Vault) Set(org, name, value, by string) (replaced bool, err error) {
 	if err := ValidName(name); err != nil {
 		return false, err
 	}
-	if value == "" || len(value) > MaxValue || !utf8.ValidString(value) || strings.ContainsRune(value, 0) {
-		return false, fmt.Errorf("a secret's value is 1 to %d bytes of text", MaxValue)
+	if len(strings.TrimSpace(value)) < MinValue || len(value) > MaxValue || !utf8.ValidString(value) || strings.ContainsRune(value, 0) {
+		return false, fmt.Errorf("a secret's value is %d to %d bytes of text, not counting spaces at either end (exports could not mask a shorter one)", MinValue, MaxValue)
 	}
 	v.mu.Lock()
 	defer v.mu.Unlock()
@@ -235,7 +299,7 @@ func (v *Vault) Set(org, name, value, by string) (replaced bool, err error) {
 	}
 	now := v.Now().UTC()
 	rec := record{Org: org, Name: name, Nonce: nonce, Sealed: v.aead.Seal(nil, nonce, []byte(value), aad(org, name)), By: by, Created: now, Updated: now}
-	d := document{Secrets: append([]record(nil), v.d.Secrets...)}
+	d := document{Secrets: append([]record(nil), v.d.Secrets...), Retired: append([]record(nil), v.d.Retired...)}
 	n := 0
 	for i, x := range d.Secrets {
 		if x.Org != org {
@@ -245,6 +309,9 @@ func (v *Vault) Set(org, name, value, by string) (replaced bool, err error) {
 		if x.Name == name {
 			rec.Created = x.Created
 			d.Secrets[i] = rec
+			if old, err := v.open(x); err == nil && old != value {
+				retire(&d, x, now)
+			}
 			return true, v.save(d)
 		}
 	}
@@ -280,11 +347,12 @@ func (v *Vault) Delete(org, name string) error {
 	if err := v.reload(); err != nil {
 		return err
 	}
-	d := document{}
+	d := document{Retired: append([]record(nil), v.d.Retired...)}
 	found := false
 	for _, x := range v.d.Secrets {
 		if x.Org == org && x.Name == name {
 			found = true
+			retire(&d, x, v.Now().UTC())
 			continue
 		}
 		d.Secrets = append(d.Secrets, x)
@@ -293,6 +361,26 @@ func (v *Vault) Delete(org, name string) error {
 		return ErrNotFound
 	}
 	return v.save(d)
+}
+
+// retire keeps x's sealed value for masking (document), dropping the organization's oldest past MaxRetired.
+func retire(d *document, x record, now time.Time) {
+	x.Retired = now
+	d.Retired = append(d.Retired, x)
+	n := 0
+	for _, r := range d.Retired {
+		if r.Org == x.Org {
+			n++
+		}
+	}
+	for i := 0; n > MaxRetired && i < len(d.Retired); {
+		if d.Retired[i].Org == x.Org { // appended in order: the first is the oldest
+			d.Retired = slices.Delete(d.Retired, i, i+1)
+			n--
+			continue
+		}
+		i++
+	}
 }
 
 // Value opens org's secret name: only for typing it into a device.
@@ -318,8 +406,8 @@ func (v *Vault) open(x record) (string, error) {
 	return string(b), nil
 }
 
-// Values opens every secret of org ("": of every organization), for masking text that leaves Graftdeck. Secrets that
-// do not open are left out.
+// Values opens every secret of org ("": of every organization), the replaced and deleted ones it keeps too, for
+// masking text that leaves Graftdeck. Secrets that do not open are left out.
 func (v *Vault) Values(org string) []string {
 	v.mu.Lock()
 	defer v.mu.Unlock()
@@ -327,9 +415,11 @@ func (v *Vault) Values(org string) []string {
 		return nil
 	}
 	var out []string
-	for _, x := range v.d.Secrets {
+	seen := map[string]bool{}
+	for _, x := range append(append([]record(nil), v.d.Secrets...), v.d.Retired...) {
 		if org == "" || x.Org == org {
-			if s, err := v.open(x); err == nil {
+			if s, err := v.open(x); err == nil && !seen[s] {
+				seen[s] = true
 				out = append(out, s)
 			}
 		}

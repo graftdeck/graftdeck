@@ -131,3 +131,39 @@ func TestExportsMaskStoredSecrets(t *testing.T) {
 		}
 	}
 }
+
+// A replaced or deleted secret's old value is still masked: an app's saved log from before can hold it. A value too
+// short to mask is not stored.
+func TestExportsMaskRetiredSecrets(t *testing.T) {
+	e := vaultEnv(t)
+	const old, second = "first-Pa55word", "second-Pa55word"
+	for _, v := range []string{old, second} {
+		if code, b := e.do(t, "PUT", "/api/org/secrets/LOGIN_PASSWORD", map[string]any{"value": v}); code != 200 {
+			t.Fatalf("set: %d %s", code, b)
+		}
+	}
+	if code, b := e.do(t, "PUT", "/api/org/secrets/API_KEY", map[string]any{"value": "removed-api-key"}); code != 200 {
+		t.Fatalf("set: %d %s", code, b)
+	}
+	if code, _ := e.do(t, "DELETE", "/api/org/secrets/API_KEY", nil); code != 200 {
+		t.Fatal("delete")
+	}
+	if code, b := e.do(t, "PUT", "/api/org/secrets/PIN", map[string]any{"value": "4711"}); code != 400 || !strings.Contains(string(b), "8 to 4096 bytes") {
+		t.Fatalf("a short value: %d %s", code, b)
+	}
+	sess, err := e.m.Up(context.Background(), store.Actor{Kind: "human", Name: "Owner", Org: e.org, Owner: "user:x"}, "", backend.Target{}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	logs := filepath.Join(e.m.Store.Dir(sess.ID), "logs")
+	os.MkdirAll(logs, 0o700)
+	os.WriteFile(filepath.Join(logs, "app.log"), []byte("login with "+old+"\nnow "+second+"\nkey removed-api-key\n"), 0o600)
+	resp, b := e.get(t, e.owner, "/api/sessions/"+sess.ID+"/export")
+	if resp.StatusCode != 200 {
+		t.Fatalf("export: %d %s", resp.StatusCode, b)
+	}
+	files, _ := unzip(t, b)
+	if got := files["logs/app.log"]; got != "login with [masked]\nnow [masked]\nkey [masked]\n" {
+		t.Fatalf("app.log in the export: %q", got)
+	}
+}

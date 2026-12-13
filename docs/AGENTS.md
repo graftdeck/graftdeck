@@ -173,7 +173,12 @@ session_close {session}
 - One operation runs per session at a time (a second `session_run` during a build is refused with the running
   operation's name); device tools are not blocked by a build.
 - For a password or API key, ask an admin to store it (`PUT /api/org/secrets/{name}`) and call
-  `device_type_secret {session, name, target?}`: you never see the value.
+  `device_type_secret {session, name, target?}`. You never see the value. It types only into a password
+  field: the focused field, or `target` (a ref from `device_snapshot`, `id:<identifier>` or the field's
+  label). Graftdeck reads the screen first and refuses any field the engine does not report as a
+  password field (iOS `securefield`, Android `password`). Tap the password field first, or pass its ref.
+  The app under test still receives the value: what the app does with it (a show-password toggle, its
+  own log through `session_app_log`) can be seen by whoever drives or watches the device.
 - Close a session when you are done with it. A ready session nobody used for `session.idle_timeout` (default `2h`: no
   tool call, run, test, app action, or live screen opened or renewed) is closed and its device goes back to the pool,
   and so is one open longer than `session.max_lifetime` (default `12h`, `"0"` turns it off). A session with a build or
@@ -424,7 +429,7 @@ RevenueCat, test plans) on 12 Dec 2026:
 Graftdeck's own tools: `status`, `backends`, `sessions_list`, `session_open`, `session_wait`, `session_get`,
 `session_run`, `session_test`, `session_screenshot` (PNG), `session_apps`, `session_app` (launch, terminate, uninstall),
 `session_app_log`, `session_timeline`, `session_export_test`, `session_replay`, `device_type_secret` (types a stored
-secret of the session's organization into the focused field or `target`; the answer and the timeline say only "typed
+secret of the session's organization into a password field only (the focused one or `target`); the answer and the timeline say only "typed
 secret NAME"), `secrets_list` (names only), `session_live_link` (a browser link to the live screen for a person),
 `session_record` (MP4), `session_close`, `devices_models`, `devices_list`, `device_power`, `hosted_screen` and `hosted_input` (the macOS that xnulinux hosts: its screen as a
 picture, and mouse and keyboard events into it), `xcodes_list`,

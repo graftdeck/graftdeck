@@ -32,9 +32,9 @@ func registerSecrets(s *Server, d Deps) {
 			}
 			return []Content{JSON(map[string]any{"secrets": out})}, nil
 		}})
-	s.Add(Tool{Name: "device_type_secret", Description: "Type one of your organization's stored secrets (secrets_list names them; an admin stores them in the panel) into the focused field of the session's device, or into target (an element ref such as @e3 from device_snapshot: it is tapped first). You never see the value: the answer and the session's timeline say only \"typed secret NAME\". Android types printable ASCII only.",
+	s.Add(Tool{Name: "device_type_secret", Description: "Type one of your organization's stored secrets (secrets_list names them; an admin stores them in the panel) into a password field of the session's device: the focused field, or target (an element ref such as @e3 from device_snapshot, id:<identifier> or the field's label; it is tapped first). Graftdeck reads the screen first and refuses any field the engine does not report as a password field (iOS securefield, Android password), so the value never shows in a snapshot. You never see the value: the answer and the session's timeline say only \"typed secret NAME\". Android types printable ASCII only.",
 		Schema: Object(map[string]any{"session": sessionArg(), "name": P("string", "the secret's name"),
-			"target": P("string", "optional: the field to type into, as device_tap's target")}, "session", "name"),
+			"target": P("string", "optional: the password field to type into: a ref from device_snapshot, id:<identifier> or its label")}, "session", "name"),
 		Run: func(ctx context.Context, c Caller, a map[string]any) ([]Content, error) {
 			id, err := Need(a, "session")
 			if err != nil {

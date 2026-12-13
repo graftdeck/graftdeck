@@ -22,7 +22,8 @@ import (
 const typedSecret = "Zq8 vK\"m2#" // no 4 bytes of it are in an ordinary answer (vault.Leaks would hold that back)
 
 // typist is a backend whose type tool echoes what it typed, as x86sim's does ("its value now"), and audits each call
-// as the engine's own MCP audit does. Without target in its type schema it is like Android: target is tapped first.
+// as the engine's own MCP audit does. Its snapshot shows x86sim's lines: a readable Email field and the focused
+// Password securefield.
 type typist struct {
 	fake
 	mu        sync.Mutex
@@ -33,6 +34,8 @@ type typist struct {
 	audit     []backend.AuditEntry
 }
 
+const typistScreen = "@e2 textfield \"Email\" (100,100)\n@e3 securefield \"Password\" [focused] (100,150)"
+
 func (f *typist) DeviceTools(context.Context) ([]backend.ToolDef, error) {
 	props := `"phone":{"type":"string"},"text":{"type":"string"},"target":{"type":"string"}`
 	if f.noTarget {
@@ -41,6 +44,7 @@ func (f *typist) DeviceTools(context.Context) ([]backend.ToolDef, error) {
 	return []backend.ToolDef{
 		{Name: "type", Description: "Type text", InputSchema: json.RawMessage(`{"type":"object","properties":{` + props + `},"required":["text"]}`)},
 		{Name: "tap", Description: "Tap", InputSchema: json.RawMessage(`{"type":"object","properties":{"target":{"type":"string"}}}`)},
+		{Name: "snapshot", Description: "Screen", InputSchema: json.RawMessage(`{"type":"object","properties":{}}`)},
 	}, nil
 }
 
@@ -50,6 +54,9 @@ func (f *typist) CallDeviceTool(_ context.Context, d backend.Device, name string
 	b, _ := json.Marshal(args)
 	f.calls = append(f.calls, name+":"+string(b))
 	f.audit = append(f.audit, backend.AuditEntry{Time: time.Now().UTC(), Tool: name, Device: d.ID, Who: "graftdeck"})
+	if name == "snapshot" {
+		return json.Marshal(map[string]any{"content": []map[string]string{{"type": "text", "text": typistScreen}}})
+	}
 	text, _ := args["text"].(string)
 	msg := "field Password, value now " + text
 	if f.failTyped && f.failText != "" {
@@ -103,9 +110,10 @@ func TestTypeSecretReachesTheDeviceAndNothingElse(t *testing.T) {
 	if isErr || txt != "typed secret LOGIN_PASSWORD" {
 		t.Fatalf("answer %q %v", txt, isErr)
 	}
-	// the value went to the device through its type tool, with the target, and only there
+	// the field was checked on a new snapshot; the value went to the device through its type tool, with the target,
+	// and only there
 	want, _ := json.Marshal(map[string]any{"target": "@e3", "text": typedSecret})
-	if len(fb.calls) != 1 || fb.calls[0] != "type:"+string(want) {
+	if len(fb.calls) != 2 || fb.calls[0] != "snapshot:{}" || fb.calls[1] != "type:"+string(want) {
 		t.Fatalf("device calls %q", fb.calls)
 	}
 	// the timeline says what was typed by name, once (the engine's own audit of the same call is merged away)
@@ -117,14 +125,17 @@ func TestTypeSecretReachesTheDeviceAndNothingElse(t *testing.T) {
 	if strings.Contains(string(b), "Zq8") || !strings.Contains(string(b), "typed secret LOGIN_PASSWORD") {
 		t.Fatalf("timeline %s", b)
 	}
-	typed := 0
+	typed, direct := 0, 0
 	for _, e := range tl {
 		if strings.Contains(e.Event, "type") {
 			typed++
 		}
+		if strings.HasPrefix(e.Event, "mcp.") {
+			direct++
+		}
 	}
-	if typed != 1 {
-		t.Fatalf("%d type entries in the timeline, want 1: %s", typed, b)
+	if typed != 1 || direct != 0 {
+		t.Fatalf("%d type entries in the timeline (want 1), %d engine calls of Graftdeck's shown as an agent's: %s", typed, direct, b)
 	}
 	// neither the session's events nor Graftdeck's log hold it
 	for _, f := range []string{filepath.Join(m.Store.Dir(x.ID), "events.jsonl"), filepath.Join(logs, "graftdeck.jsonl")} {
@@ -204,25 +215,33 @@ func TestTypeSecretOrganizationsAndRoles(t *testing.T) {
 	}
 }
 
-// Android's type tool takes no target: the target is tapped first, then the text typed.
-func TestTypeSecretTapsTheTargetWhereTypeHasNone(t *testing.T) {
-	fb := &typist{noTarget: true}
+// A driver cannot point a secret at a field it can read back: a text field is refused before anything is typed, and so
+// is an engine whose type tool cannot name the checked field (a tap, then a type, could land elsewhere).
+func TestTypeSecretRefusesReadableFields(t *testing.T) {
+	fb := &typist{}
 	s, m, v, _ := secretServer(t, fb)
-	v.Set("o1", "PIN", "Qz7#", "user:u1")
+	v.Set("o1", "LOGIN_PASSWORD", typedSecret, "user:u1")
 	alice := agentTok("t_alice", "alice", identity.Developer)
 	x, err := m.Up(t.Context(), store.Actor{Kind: "agent", Name: "alice", Org: "o1", Owner: "token:t_alice"}, "fake", backend.Target{}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if txt, isErr := typeSecretCall(t, s, alice, map[string]any{"session": x.ID, "name": "PIN", "target": "@e7"}); isErr || strings.Contains(txt, "Qz7#") {
-		t.Fatalf("answer %q %v", txt, isErr)
+	txt, isErr := typeSecretCall(t, s, alice, map[string]any{"session": x.ID, "name": "LOGIN_PASSWORD", "target": "@e2"})
+	if !isErr || !strings.Contains(txt, "types only into a password field") || strings.Contains(txt, "Zq8") {
+		t.Fatalf("a text field: %q %v", txt, isErr)
 	}
-	if strings.Join(fb.calls, " ") != `tap:{"target":"@e7"} type:{"text":"Qz7#"}` {
-		t.Fatalf("device calls %q", fb.calls)
+	fb.noTarget = true
+	if txt, isErr = typeSecretCall(t, s, alice, map[string]any{"session": x.ID, "name": "LOGIN_PASSWORD", "target": "@e3"}); !isErr || !strings.Contains(txt, "cannot show") {
+		t.Fatalf("type without target: %q %v", txt, isErr)
+	}
+	for _, c := range fb.calls {
+		if strings.HasPrefix(c, "type:") || strings.HasPrefix(c, "tap:") {
+			t.Fatalf("a refused call reached the device: %q", fb.calls)
+		}
 	}
 	tl, _ := m.Timeline(context.Background(), x.ID)
 	b, _ := json.Marshal(tl)
-	if strings.Contains(string(b), "Qz7#") {
-		t.Fatalf("a short secret reached the timeline: %s", b)
+	if strings.Contains(string(b), "Zq8") {
+		t.Fatalf("the value reached the timeline: %s", b)
 	}
 }

@@ -171,3 +171,16 @@ func TestCopyLinesFiltersAndStops(t *testing.T) {
 		t.Fatalf("a cancelled copy went on: %v", err)
 	}
 }
+
+// A literal that starts another (an old password and the new one made from it) leaves no part of the longer behind,
+// whatever order they come in; one shorter than MinLiteral is left alone.
+func TestLongerLiteralsFirst(t *testing.T) {
+	for _, m := range []*Masker{New("rotate-me-1", "rotate-me-12"), New("rotate-me-12", "rotate-me-1")} {
+		if got := m.String("old rotate-me-1 new rotate-me-12\n"); got != "old [masked] new [masked]\n" {
+			t.Fatalf("masked %q", got)
+		}
+	}
+	if got := New(strings.Repeat("7", MinLiteral-1)).String("pin 7777777"); got != "pin 7777777" {
+		t.Fatalf("a short literal masked: %q", got)
+	}
+}

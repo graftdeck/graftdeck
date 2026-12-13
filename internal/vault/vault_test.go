@@ -4,11 +4,15 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
+	"runtime/debug"
 	"strings"
 	"testing"
+
+	"github.com/graftdeck/graftdeck/internal/redact"
 )
 
 const secret = "hunter2-correct-horse"
@@ -125,21 +129,77 @@ func TestKeyFileIsNeverReplaced(t *testing.T) {
 
 func TestInputLimits(t *testing.T) {
 	v := open(t, t.TempDir())
+	const ok = "value-123"
 	for _, bad := range []struct{ org, name, value string }{
-		{"", "A", "x"}, {"o1", "", "x"}, {"o1", "1A", "x"}, {"o1", "A B", "x"}, {"o1", strings.Repeat("A", 65), "x"},
-		{"o1", "A", ""}, {"o1", "A", strings.Repeat("x", MaxValue+1)}, {"o1", "A", "a\x00b"}, {"o1", "A", "\xff"},
+		{"", "A", ok}, {"o1", "", ok}, {"o1", "1A", ok}, {"o1", "A B", ok}, {"o1", strings.Repeat("A", 65), ok},
+		{"o1", "A", ""}, {"o1", "A", strings.Repeat("x", MaxValue+1)}, {"o1", "A", "abcd\x00efgh"}, {"o1", "A", "abcdefg\xff"},
+		// shorter than an export masks (redact.MinLiteral), also with spaces around it
+		{"o1", "A", "1234567"}, {"o1", "A", "  1234567  "}, {"o1", "A", "x"},
 	} {
 		if _, err := v.Set(bad.org, bad.name, bad.value, "u"); err == nil {
 			t.Errorf("accepted %q %q (%d bytes)", bad.org, bad.name, len(bad.value))
 		}
 	}
+	if _, err := v.Set("o1", "A", "12345678", "u"); err != nil {
+		t.Fatalf("a value of MinValue bytes: %v", err)
+	}
+	if got := redact.New(strings.Repeat("x", MinValue)).String(strings.Repeat("x", MinValue)); got != redact.Mask {
+		t.Fatalf("the masker leaves a value of MinValue bytes: %q", got)
+	}
+	v.Delete("o1", "A")
 	for i := range MaxPerOrg {
-		if _, err := v.Set("o1", "K"+strings.Repeat("x", i%10)+string(rune('a'+i%26))+string(rune('a'+i/26)), "v", "u"); err != nil {
+		if _, err := v.Set("o1", "K"+strings.Repeat("x", i%10)+string(rune('a'+i%26))+string(rune('a'+i/26)), ok, "u"); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if _, err := v.Set("o1", "ONE_MORE", "v", "u"); err == nil {
-		t.Fatal("more than MaxPerOrg secrets")
+	if _, err := v.Set("o1", "ONE_MORE", ok, "u"); err == nil || !strings.Contains(err.Error(), "at most") {
+		t.Fatalf("more than MaxPerOrg secrets: %v", err)
+	}
+}
+
+// A value that was replaced or deleted is still masked in exports (an app's saved log can hold it), but never typed,
+// listed or counted, and kept sealed like the others.
+func TestReplacedAndDeletedValuesAreKeptForMasking(t *testing.T) {
+	home := t.TempDir()
+	v := open(t, home)
+	v.Set("o1", "LOGIN", "first-password", "u")
+	v.Set("o1", "LOGIN", "second-password", "u")
+	v.Set("o1", "LOGIN", "second-password", "u") // the same value again retires nothing
+	v.Set("o2", "LOGIN", "other-org-value", "u")
+	if got, _ := v.Value("o1", "LOGIN"); got != "second-password" {
+		t.Fatalf("value %q", got)
+	}
+	if vals := v.Values("o1"); strings.Join(vals, ",") != "second-password,first-password" {
+		t.Fatalf("values after a replace: %q", vals)
+	}
+	if err := v.Delete("o1", "LOGIN"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := v.Value("o1", "LOGIN"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("a deleted secret is typed: %v", err)
+	}
+	if names, _ := v.Names("o1"); len(names) != 0 {
+		t.Fatalf("names %+v", names)
+	}
+	// another process reads the same file
+	if vals := open(t, home).Values("o1"); strings.Join(vals, ",") != "first-password,second-password" {
+		t.Fatalf("values after a delete: %q", vals)
+	}
+	raw, _ := os.ReadFile(filepath.Join(home, DataFile))
+	if bytes.Contains(raw, []byte("password")) || bytes.Count(raw, []byte(`"retired":`)) != 3 { // the list and its two records
+		t.Fatalf("the file: %s", raw)
+	}
+	// an organization keeps its last MaxRetired old values; other organizations' are not touched
+	for i := range MaxRetired + 5 {
+		if _, err := v.Set("o1", "ROTATED", fmt.Sprintf("rotation-%03d", i), "u"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	vals := strings.Join(v.Values("o1"), ",")
+	// the current value and the last MaxRetired old ones: the two passwords and rotations 0 to 3 went
+	if strings.Count(vals, "rotation-") != MaxRetired+1 || strings.Contains(vals, "password") || strings.Contains(vals, "rotation-003") || !strings.Contains(vals, "rotation-004") ||
+		!strings.Contains(vals, fmt.Sprintf("rotation-%03d", MaxRetired+4)) || len(v.Values("o2")) != 1 {
+		t.Fatalf("values after %d rotations: %s", MaxRetired+5, vals)
 	}
 }
 
@@ -166,5 +226,62 @@ func TestFormsAndLeaks(t *testing.T) {
 	}
 	if !Leaks("value Qz7", "Qz7") || Leaks("value Qz", "Qz7") {
 		t.Error("a value shorter than the window")
+	}
+}
+
+// The vault's files are never reached through a link: a dangling secrets.key link is an error (it once made loadKey
+// call itself until the stack ran out), and a link at a temporary file's name is not written through.
+func TestLinksAreNotFollowed(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("making links needs a privilege on Windows")
+	}
+	home := t.TempDir()
+	key := filepath.Join(home, KeyFile)
+	if err := os.Symlink(filepath.Join(t.TempDir(), "missing"), key); err != nil {
+		t.Fatal(err)
+	}
+	// the unbounded recursion this guards against ends in a fatal stack overflow: keep it small
+	defer debug.SetMaxStack(debug.SetMaxStack(8 << 20))
+	if _, err := Open(home); err == nil || !strings.Contains(err.Error(), "symbolic link") {
+		t.Fatalf("dangling key link: %v", err)
+	}
+	// a link to a real key is refused too, and left as it was
+	other := t.TempDir()
+	open(t, other)
+	os.Remove(key)
+	os.Symlink(filepath.Join(other, KeyFile), key)
+	if _, err := Open(home); err == nil || !strings.Contains(err.Error(), "symbolic link") {
+		t.Fatalf("key link: %v", err)
+	}
+	if fi, err := os.Lstat(key); err != nil || fi.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("the link was replaced: %v %v", fi, err)
+	}
+
+	// links at the names a write could use, pointing at a file outside: it keeps its content
+	home = t.TempDir()
+	v := open(t, home)
+	victim := filepath.Join(t.TempDir(), "victim")
+	os.WriteFile(victim, []byte("keep me\n"), 0o600)
+	for _, name := range []string{DataFile + ".tmp", DataFile + ".1.tmp"} {
+		os.Symlink(victim, filepath.Join(home, name))
+	}
+	if _, err := v.Set("o1", "A_KEY", secret, "u"); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(victim); string(b) != "keep me\n" {
+		t.Fatalf("a write went through a link: %q", b)
+	}
+	if got, err := open(t, home).Value("o1", "A_KEY"); err != nil || got != secret {
+		t.Fatalf("after the write: %q %v", got, err)
+	}
+	ents, _ := os.ReadDir(home)
+	if len(ents) != 4 { // key, data and the two links: no temporary file left behind
+		t.Fatalf("files in the home: %v", ents)
+	}
+	// a data file that is a link is refused, not read through
+	os.Remove(filepath.Join(home, DataFile))
+	os.Symlink(victim, filepath.Join(home, DataFile))
+	if _, err := Open(home); err == nil || !strings.Contains(err.Error(), "symbolic link") {
+		t.Fatalf("data file link: %v", err)
 	}
 }

@@ -738,8 +738,16 @@ damaged one: without it the stored secrets cannot be read. Anyone who can read b
 engine running under the same account, a backup) can read the secrets. A typed value reaches the device as input: on
 Android over adb `input text` (briefly visible in the engine host's process list) when scrcpy is not running; the
 engine's own logs are outside Graftdeck's control. An app can show the value on screen or in its log (exports mask
-values of 8 characters or more; live app logs and `device_snapshot` of a field that is not a password field show what
+stored values and the old values of replaced or deleted ones; live app logs and a field the app copies the value into show what
 the app shows).
+
+A secret's value is 8 to 4096 bytes, not counting spaces at either end. Exports mask stored values
+wherever an app's log repeats them, and shorter text cannot be masked without hiding ordinary log text,
+so a short PIN is not stored. When a secret is replaced or deleted, its old value stays in
+`secrets.json`, sealed under the same key, so that exports still mask it in logs written before.
+Graftdeck keeps an organization's last 200 old values. `secrets.key` and `secrets.json` must be regular
+files in Graftdeck's home: Graftdeck refuses symbolic links there, so copy a key from a mounted secret
+rather than linking it.
 
 **CI sign-in (GitHub Actions OIDC).** The panel fetches GitHub's signing keys from
 `https://token.actions.githubusercontent.com/.well-known/jwks` (cached for an hour, refetched at most once a minute for

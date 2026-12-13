@@ -11,6 +11,7 @@ import (
 	"errors"
 	"io"
 	"regexp"
+	"sort"
 	"strings"
 )
 
@@ -44,14 +45,20 @@ type Masker struct {
 	home     []byte
 }
 
-// New returns a masker that also masks each literal secret (shorter than 8 bytes: ignored, it would hit ordinary text).
+// MinLiteral is the shortest literal secret New masks, counted without spaces at either end: a shorter one would hit
+// ordinary text. The secrets vault takes no shorter value (vault.MinValue).
+const MinLiteral = 8
+
+// New returns a masker that also masks each literal secret (shorter than MinLiteral: ignored). The longest are masked
+// first, so a secret that starts another (an old value and the new one made from it) leaves none of the other behind.
 func New(literals ...string) *Masker {
 	m := &Masker{}
 	for _, l := range literals {
-		if l = strings.TrimSpace(l); len(l) >= 8 {
+		if l = strings.TrimSpace(l); len(l) >= MinLiteral {
 			m.literals = append(m.literals, []byte(l))
 		}
 	}
+	sort.SliceStable(m.literals, func(i, j int) bool { return len(m.literals[i]) > len(m.literals[j]) })
 	return m
 }
 
