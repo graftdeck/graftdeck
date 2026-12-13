@@ -27,6 +27,7 @@ func newBackend(cfg config.Config, kind string) (backend.Backend, error) {
 		b.SSHOpts = x.SSHOptions
 		b.MaxFrameBytes, b.InputCleanup = int64(x.MaxFrameBytes), config.Dur(x.InputCleanup)
 		b.LinuxHost, b.ConfFile, b.ToolsDir, b.Service = x.LinuxHost, x.ConfFile, x.ToolsDir, x.Service
+		b.Simslim = x.Simslim
 		for _, p := range x.StderrIgnore {
 			re, err := regexp.Compile(p)
 			if err != nil {

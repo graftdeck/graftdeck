@@ -49,6 +49,10 @@ with guidance. Graftdeck is experimental: settings, the panel API and the MCP to
   Windows test PC. It scans 100 pages at a time, so merging starts after about 7 minutes; faster scanning slowed app
   launches in an Android Emulator on the same host while it merged. **Engines** shows whether KSM is on and how much is
   shared, with a warning when more than one organization shares the devices.
+- **Slim simulators on xnulinux.** `backend.xnulinux.simslim` names [simslim](https://github.com/MobAI-App/simslim) in
+  the hosted macOS, and every new simulator boots with about 170 background services off. In the 8 GB lab a stock
+  simulator lost processes to jetsam and its CoreSimulator died during an install; slim, HelloWorld built in 15–19 s,
+  installed and launched with no jetsam event, using 632–716 MB.
 
 ### Changed
 

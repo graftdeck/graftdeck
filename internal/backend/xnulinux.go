@@ -38,6 +38,7 @@ type XNULinux struct {
 	ToolsDir      string           // xnulinux's tools/hosted on the Linux host (fb2png.py)
 	Service       string           // systemd unit that runs the hosted system ("" = none)
 	Ignore        []*regexp.Regexp // stderr lines left out of error messages (config: stderr_ignore)
+	Simslim       string           // simslim inside the hosted macOS: new simulators boot slim ("" = stock)
 	log           *slog.Logger
 }
 
@@ -190,6 +191,17 @@ func (x *XNULinux) Create(ctx context.Context, sessionID string, t Target) (Devi
 }
 
 func (x *XNULinux) Boot(ctx context.Context, d Device) error {
+	if x.Simslim != "" {
+		// A stock simulator does not survive a build in an 8 GB hosted macOS: in the lab (13 Dec 2026) jetsam killed
+		// processes with "vm-compressor-space-shortage" and CoreSimulator died during the install, load average 744.
+		// Slim (simslim turns its background services off while it is shut down, then boots it), HelloWorld built in
+		// 15-19 s, installed and launched with no jetsam event, using 632 MB. The overrides stay with the device, so a
+		// later simctl boot is slim too.
+		start := time.Now()
+		_, err := x.must(ctx, shellQuote(x.Simslim)+" on "+shellQuote(d.ID)+" && xcrun simctl bootstatus "+shellQuote(d.ID)+" -b")
+		x.log.Info("simulator booted slim", "event", "xnulinux.slim", "device", d.ID, logx.Since(start), "err", errString(err))
+		return err
+	}
 	_, err := x.must(ctx, "xcrun simctl boot "+shellQuote(d.ID)+" && xcrun simctl bootstatus "+shellQuote(d.ID)+" -b")
 	return err
 }

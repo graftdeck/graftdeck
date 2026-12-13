@@ -290,6 +290,9 @@ type Config struct {
 			ToolsDir      string `json:"tools_dir"`
 			Service       string `json:"service"`
 			Workspace     string `json:"workspace"` // session workspaces inside the hosted macOS
+			// Simslim: path of simslim (github.com/MobAI-App/simslim) inside the hosted macOS; when set, every new
+			// simulator boots slim, with about 170 background services off ("" = stock simulators)
+			Simslim string `json:"simslim"`
 			// StderrIgnore: regular expressions for stderr lines left out of error messages (lines every Metal
 			// client prints in the hosted macOS would otherwise push the real error out of the message)
 			StderrIgnore []string `json:"stderr_ignore"`

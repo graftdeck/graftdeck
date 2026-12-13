@@ -777,6 +777,16 @@ The engine itself (its kernel module, the memory carve-out and reboot, the kerne
 set up by following xnulinux's own README. Graftdeck drives it once it runs (`backend.xnulinux`: the hosted macOS over
 SSH and its Linux host).
 
+**Slim simulators.** A hosted macOS with 8 GB does not keep a stock simulator alive through a build: in the lab
+(4 CPUs, 8 GB, 13 Dec 2026) jetsam ended processes for lack of memory and CoreSimulator died during an install, at a load
+average of 744. [simslim](https://github.com/MobAI-App/simslim) (MIT) turns a simulator's background services off.
+Slim, the same HelloWorld built in 15–19 s, installed and launched with no jetsam event, and the simulator used
+632–716 MB. Build simslim on a Mac (`go build ./cmd/simslim` in its source; it runs on macOS only), copy it into the
+hosted macOS and set `backend.xnulinux.simslim` to its path there, for example `"/var/root/simslim"`. Each new
+simulator then boots slim (simslim needs about 15 s more on a first boot); leave the setting empty for stock simulators.
+An app that needs one of the services turned off (iCloud, push, Siri and others; `simslim profiles` lists them) needs
+a stock simulator.
+
 macOS itself is licensed for Apple hardware only.
 
 xnulinux will remain experimental until it has:

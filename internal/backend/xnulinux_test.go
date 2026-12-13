@@ -143,3 +143,31 @@ func TestXNULinuxInstallDoesNotRetryOtherFailures(t *testing.T) {
 		t.Fatalf("install: %v\ncalls:\n%s", err, got)
 	}
 }
+
+// With simslim configured, a new simulator boots slim (simslim slims it while it is shut down and boots it); without
+// it, simctl boots it stock.
+func TestXNULinuxBootsSlimWhenSimslimIsSet(t *testing.T) {
+	for _, tc := range []struct {
+		name, simslim, want, notWant string
+	}{
+		{"slim", "/var/root/simslim", "'/var/root/simslim' on 'DEV-1' && xcrun simctl bootstatus 'DEV-1' -b", "simctl boot "},
+		{"stock", "", "xcrun simctl boot 'DEV-1' && xcrun simctl bootstatus 'DEV-1' -b", "simslim"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bin, state := t.TempDir(), t.TempDir()
+			calls := filepath.Join(state, "calls")
+			if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte("#!/bin/bash\necho \"${@: -1}\" >> "+calls+"\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			x := NewXNULinux("hosted", "root", "", "", t.TempDir())
+			x.SSHBin, x.Simslim = filepath.Join(bin, "ssh"), tc.simslim
+			if err := x.Boot(t.Context(), Device{ID: "DEV-1"}); err != nil {
+				t.Fatal(err)
+			}
+			got, _ := os.ReadFile(calls)
+			if !strings.Contains(string(got), tc.want) || strings.Contains(string(got), tc.notWant) {
+				t.Fatalf("boot ran %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
