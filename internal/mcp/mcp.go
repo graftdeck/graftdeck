@@ -137,6 +137,8 @@ type Server struct {
 	ClientInfoBytes int
 	BuildTailBytes  int
 	WatchTools      []string
+	// ProgressEvery is how often a long tool call sends progress to a client that asked for it (0: 15 s).
+	ProgressEvery time.Duration
 	// Dynamic returns tools discovered at list time (device tools); they are merged with the static ones.
 	Dynamic func(ctx context.Context) []Tool
 
@@ -274,12 +276,17 @@ func (s *Server) Handle(ctx context.Context, c *Caller, raw []byte) *response {
 		var p struct {
 			Name      string         `json:"name"`
 			Arguments map[string]any `json:"arguments"`
+			Meta      struct {
+				ProgressToken json.RawMessage `json:"progressToken"`
+			} `json:"_meta"`
 		}
 		if err := json.Unmarshal(req.Params, &p); err != nil {
 			resp.Error = &rpcError{-32602, "invalid params: " + err.Error()}
 			break
 		}
+		stop := s.startProgress(ctx, p.Meta.ProgressToken, p.Name)
 		resp.Result = s.call(ctx, *c, p.Name, p.Arguments)
+		stop()
 	default:
 		resp.Error = &rpcError{-32601, "method not found: " + req.Method}
 	}
@@ -340,13 +347,22 @@ func (s *Server) ServeStdio(ctx context.Context, r io.Reader, w io.Writer, p ide
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 1<<20), 32<<20)
 	enc := json.NewEncoder(w)
+	var mu sync.Mutex // progress notifications and answers share the output
+	ctx = withProgressSink(ctx, func(msg []byte) error {
+		mu.Lock()
+		defer mu.Unlock()
+		return enc.Encode(json.RawMessage(msg))
+	})
 	for sc.Scan() {
 		line := strings.TrimSpace(sc.Text())
 		if line == "" {
 			continue
 		}
 		if resp := s.Handle(ctx, c, []byte(line)); resp != nil {
-			if err := enc.Encode(resp); err != nil {
+			mu.Lock()
+			err := enc.Encode(resp)
+			mu.Unlock()
+			if err != nil {
 				return err
 			}
 		}
@@ -410,7 +426,32 @@ func (s *Server) HTTP(who func(*http.Request) Caller) http.Handler {
 		oldName := caller.Client
 		mu.Unlock()
 		w.Header().Set("Mcp-Session-Id", sid)
-		resp := s.Handle(r.Context(), &caller, body)
+		// A client that accepts an event stream gets progress while a long call runs: the answer switches to
+		// text/event-stream at the first notification; a call that ends before it answers as plain JSON.
+		var (
+			wmu       sync.Mutex
+			streaming bool
+		)
+		ctx := r.Context()
+		flusher, canFlush := w.(http.Flusher)
+		if canFlush && strings.Contains(r.Header.Get("Accept"), "text/event-stream") {
+			ctx = withProgressSink(ctx, func(msg []byte) error {
+				wmu.Lock()
+				defer wmu.Unlock()
+				if !streaming {
+					w.Header().Set("Content-Type", "text/event-stream")
+					w.Header().Set("Cache-Control", "no-cache")
+					w.WriteHeader(http.StatusOK)
+					streaming = true
+				}
+				if _, err := fmt.Fprintf(w, "event: message\ndata: %s\n\n", msg); err != nil {
+					return err
+				}
+				flusher.Flush()
+				return nil
+			})
+		}
+		resp := s.Handle(ctx, &caller, body)
 		if caller.Client != oldName {
 			mu.Lock()
 			c.Client = caller.Client
@@ -418,6 +459,14 @@ func (s *Server) HTTP(who func(*http.Request) Caller) http.Handler {
 		}
 		if resp == nil {
 			w.WriteHeader(http.StatusAccepted)
+			return
+		}
+		wmu.Lock()
+		defer wmu.Unlock()
+		if streaming {
+			msg, _ := json.Marshal(resp)
+			_, _ = fmt.Fprintf(w, "event: message\ndata: %s\n\n", msg)
+			flusher.Flush()
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")

@@ -17,6 +17,13 @@ Make a token on the panel's **AI agents** page (or let the client sign in throug
 | Any MCP client (Cursor, Zed, …) | Streamable HTTP at `http://<panel>/mcp` with `Authorization: Bearer <token>` |
 | On the Graftdeck machine | `claude mcp add graftdeck -- graftdeck mcp` (stdio: an admin of the first organization, `GRAFTDECK_ORG` picks another; installation tools only with `GRAFTDECK_MCP_ADMIN=1`) |
 
+**Long calls.** Builds, runs and test runs can take minutes. A client that sends a progress token with its call (Claude
+Code does) gets a progress notification every 15 s while the call runs, over Streamable HTTP as an event stream and on
+stdio as extra lines; a call that ends sooner answers as plain JSON. Claude Code 2.1 ends a call that sends nothing for
+60 s ("The operation timed out"); with these notifications a 400 s call finished (13 Dec 2026, against a test server).
+Codex stops a tool call after `tool_timeout_sec` (60 s by default): set it higher, for example
+`-c mcp_servers.graftdeck.tool_timeout_sec=3000`. Closing a call stops its run (a test run keeps the tests that finished).
+
 Graftdeck negotiates MCP protocol revisions `2025-06-18`, `2025-03-26`, and `2024-11-05`. It echoes a supported
 revision requested by the client and otherwise offers `2025-06-18`.
 
@@ -51,6 +58,48 @@ resource_metadata=".../.well-known/oauth-protected-resource/mcp"`, the client re
 dynamic registration), opens the panel's consent page, and you choose the organization, the highest role and how long
 it lasts. Access tokens last `agents.oauth_access` (8 h) and are refreshed by the client (rotating refresh tokens); they
 work only at `/mcp` and the upload endpoints. Disconnect them under Agents. The browser flow has automated test coverage.
+
+### Agents in Paperclip
+
+Tested on 13 Dec 2026 with [Paperclip](https://github.com/paperclipai/paperclip) v2026.1207.0 on macOS and Graftdeck on
+the Windows test PC: a Claude Code agent (`claude_local`) took an issue, uploaded the HelloWorld example, opened an
+iPhone, built and ran it, read a screenshot, closed the session and reported on the issue.
+
+Connect the agent's own CLI to Graftdeck. Paperclip's MCP connections under **Apps** go through its gateway, which
+stops a tool call after 30 s (60 s at most), and builds and test runs take longer.
+
+1. Keep the token in a Paperclip secret, not in the agent's arguments:
+   `paperclipai secrets create --company-id <company> --name graftdeck-token --value-env GRAFTDECK_TOKEN`.
+2. Give the agent an MCP file that reads the token from its environment:
+
+   ```json
+   {"mcpServers": {"graftdeck": {"type": "http", "url": "http://<panel>/mcp", "timeout": 3000000,
+     "headersHelper": "printf '{\"Authorization\":\"Bearer %s\"}' \"$GRAFTDECK_TOKEN\""}}}
+   ```
+
+3. Create the agent with that file and the secret (`paperclipai agent create --company-id <company> --payload-json …`):
+
+   ```json
+   {"name": "SimTester", "adapterType": "claude_local",
+    "adapterConfig": {"engine": "cli", "cwd": "/path/to/work", "timeoutSec": 0,
+      "instructionsFilePath": "/path/to/instructions.md",
+      "extraArgs": ["--mcp-config", "/path/to/graftdeck-mcp.json", "--strict-mcp-config"],
+      "env": {"GRAFTDECK_TOKEN": {"type": "secret_ref", "secretId": "<secret id>", "version": "latest"},
+              "MCP_TIMEOUT": "60000"}}}
+   ```
+
+   Assigning an issue to the agent starts its run. Paperclip starts Claude Code with permission prompts skipped and
+   with your own `~/.claude` settings; the tested agent also had `--setting-sources project,local` and
+   `--disallowedTools Edit,Write,NotebookEdit,WebFetch,WebSearch` in `extraArgs`, so it only used Graftdeck, reading
+   and the shell.
+
+For a `codex_local` agent (not tested), pass `-c mcp_servers.graftdeck.url="http://<panel>/mcp"`,
+`-c mcp_servers.graftdeck.bearer_token_env_var="GRAFTDECK_TOKEN"` and `-c mcp_servers.graftdeck.tool_timeout_sec=3000`
+in `extraArgs` (Codex stops a tool call after 60 s by default), with the same secret in `env`.
+
+Other ways to join the two, none tested yet: a Paperclip skill that drives the `graftdeck` command line (no MCP time
+limits), Paperclip's `process` or `http` adapters, a Paperclip routine webhook that Graftdeck calls, or Graftdeck
+opening issues and comments through Paperclip's REST API.
 
 ## The loop
 

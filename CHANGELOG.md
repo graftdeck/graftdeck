@@ -96,6 +96,10 @@ with guidance. Graftdeck is experimental: settings, the panel API and the MCP to
 - **An Android app slow to draw its first screen counts as launched** when its process runs. `am start -W` stops
   waiting with "Status: timeout" (after 51 s on the Windows test PC), and Graftdeck reported a failed run although the
   app was on screen a moment later.
+- **Long MCP calls no longer time out in Claude Code.** Claude Code ends a tool call that sends nothing for 60 s, so a
+  build or test run over MCP failed with "The operation timed out". A call from a client that asks for progress now
+  sends a progress notification every 15 s (Streamable HTTP switches that answer to an event stream; stdio adds
+  lines); short calls answer as before. [docs/AGENTS.md](docs/AGENTS.md) also names Codex's `tool_timeout_sec`.
 - **A test run that stops early keeps the tests that had finished.** When the MCP call that started it is closed
   (its client cancelled it or reached its own time limit), the deadline passes or the engine dies, the result lists
   the passed, failed and skipped tests that had finished (read from the run's log when the engine wrote no report),
