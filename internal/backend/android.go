@@ -136,6 +136,9 @@ func (a *Android) Create(ctx context.Context, sessionID string, t Target) (Devic
 	if d, err := a.takeSpare(ctx, groups, spares, id, t.Device); d.ID != "" || err != nil {
 		return d, err
 	}
+	if d, err := a.restoreParkedForSession(ctx, groups, spares, id, t.Device); d.ID != "" || err != nil {
+		return d, err
+	}
 	if err := a.vm().image(ctx); err != nil {
 		return Device{}, err
 	}

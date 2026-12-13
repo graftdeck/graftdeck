@@ -5,8 +5,10 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -558,4 +560,49 @@ func (a *Android) keepParked(g *androidVMGroup, s androidSpare) bool {
 	}
 	inst := g.Instances[0]
 	return strings.EqualFold(inst.Status, "stopped") && inst.number() == s.Slot && inst.modelID() == androidModelID(s.Model)
+}
+
+// restoreParkedForSession gives a session with no ready spare a parked device back from its snapshot (13-16 s) instead
+// of evicting that device for a cold-booted one (about 45 s): on the test PC (13 Dec 2026) two sessions in ten waited
+// 43-45 s while a parked device with its snapshot was removed to make room. A failed restore removes the device and
+// the caller goes on as before.
+func (a *Android) restoreParkedForSession(ctx context.Context, groups []androidVMGroup, spares androidSpares, session, model string) (Device, error) {
+	if !a.snapshotReset() || model != a.cfg.PoolModel() {
+		return Device{}, nil
+	}
+	id := ""
+	for _, k := range slices.Sorted(maps.Keys(spares)) {
+		if a.keepParked(findAndroidVM(groups, k), spares[k]) {
+			id = k
+			break
+		}
+	}
+	if id == "" {
+		return Device{}, nil
+	}
+	log := logx.For("android")
+	s := spares[id]
+	s.Parked, s.Ready, s.Session = false, false, session
+	spares[id] = s
+	if err := a.writeSpareRecords(spares); err != nil {
+		return Device{}, err
+	}
+	unlock, err := a.lock(ctx, id, true)
+	if err != nil {
+		return Device{}, err
+	}
+	_, err = a.restoreDevice(ctx, id, "session")
+	unlock()
+	if err != nil {
+		log.Warn("could not restore the parked Android device for a session; removing it", "event", "android.snapshot.fallback",
+			"device", id, "from", "session", "reason", "restore failed", "err", err.Error())
+		return Device{}, a.retireSpare(ctx, spares, id)
+	}
+	s.Ready = true
+	spares[id] = s
+	if err := a.writeSpareRecords(spares); err != nil {
+		return Device{}, err
+	}
+	log.Info("leased ready Android device", "event", "pool.take", "device", id, "model", model, "reason", "restored parked spare")
+	return Device{ID: id, Name: model, Runtime: s.Runtime, State: "running"}, nil
 }

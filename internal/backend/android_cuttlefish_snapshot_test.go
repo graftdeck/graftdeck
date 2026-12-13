@@ -601,3 +601,52 @@ func TestAndroidSnapshotUnrootIsRetried(t *testing.T) {
 		t.Fatalf("restore %v, fallback %v", events("android.snapshot.restore"), events("android.snapshot.fallback"))
 	}
 }
+
+// A session that finds no ready spare gets a parked device back from its snapshot instead of a cold-booted one; the
+// parked device used to be evicted to make room (two sessions in ten waited 43-45 s on the test PC).
+func TestAndroidSnapshotSessionGetsAParkedDeviceBack(t *testing.T) {
+	events := androidSnapshotLogs(t)
+	a, root := androidSnapshotFixture(t)
+	ctx := t.Context()
+	checkAndroidPool(t, a)
+	g := onlyAndroidGroup(t, a)
+	d, err := a.Create(ctx, "first", Target{})
+	if err != nil || d.ID != g {
+		t.Fatalf("lease = %+v, %v", d, err)
+	}
+	// the pool is making its next device, so the released one is parked
+	spares, err := a.readSpareRecords()
+	if err != nil {
+		t.Fatal(err)
+	}
+	booting := a.groupPrefix + "0000000000000000000b"
+	spares[booting] = androidSpare{Model: a.cfg.PoolModel(), Runtime: a.runtime()}
+	if err := a.writeSpareRecords(spares); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Release(WithLeaseSession(ctx, "first"), d); err != nil {
+		t.Fatal(err)
+	}
+	if len(events("android.snapshot.park")) != 1 {
+		t.Fatalf("not parked: %v", events("android.snapshot.park"))
+	}
+	spares, _ = a.readSpareRecords()
+	delete(spares, booting) // that device never came
+	if err := a.writeSpareRecords(spares); err != nil {
+		t.Fatal(err)
+	}
+	before := len(androidCallLines(t, root))
+	next, err := a.Create(ctx, "second", Target{})
+	if err != nil || next.ID != g || next.State != "running" {
+		t.Fatalf("second session = %+v, %v", next, err)
+	}
+	calls := androidCallLines(t, root)[before:]
+	androidNoCall(t, calls, " create ", " remove")
+	restored := events("android.snapshot.restore")
+	if len(restored) != 1 || restored[0]["from"] != "session" {
+		t.Fatalf("restore log %v", restored)
+	}
+	if s, _ := androidSpareRecord(t, a, g); s.Session == "" || s.Parked || !s.Ready {
+		t.Fatalf("record after the session's restore: %+v", s)
+	}
+}
