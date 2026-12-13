@@ -67,6 +67,18 @@ shell)
     "'cmd' 'package' 'list' 'packages' '-U' 'com.example.graftdeck'")
         printf 'package:com.example.graftdeck.test uid:10124\npackage:com.example.graftdeck uid:10123\n';;
     "'sh' '-c' "*) printf '%s\n' "$2" >> "$root/awake";;
+    "'id' '-u'") if [ -e "$root/rooted-$num" ]; then echo 0; else echo 2000; fi;;
+    "'date' '+%s'")
+        skew=0
+        if [ -f "$root/clock-$num" ]; then read -r skew < "$root/clock-$num"; fi
+        echo $(( $(date +%s) - skew ));;
+    "'date' '-u' '@'"[0-9]*)
+        if [ ! -e "$root/rooted-$num" ]; then echo 'date: cannot set date: Operation not permitted' >&2; exit 1; fi
+        # clock-ignore-N: the next N sets exit 0 and leave the clock as it was
+        if [ -f "$root/clock-ignore" ] && read -r n < "$root/clock-ignore" && [ "$n" -gt 0 ]; then
+            echo $((n - 1)) > "$root/clock-ignore"; echo 'Sun Dec 13 00:00:00 UTC 2026'; exit 0
+        fi
+        rm -f "$root/clock-$num";;
     "'wm' 'size'") printf 'Physical size: 720x1348\n';;
     "'input' "*) sh -c "set -- $2; printf '%s\n' \"\$*\"" >> "$root/input";;
     *) exit 23;;
@@ -75,6 +87,15 @@ install)
     [ "$2" = -r ] && [ -s "$3" ]
     if [ -e "$root/fail-install" ]; then echo 'Failure [INSTALL_FAILED_INVALID_APK]'; else echo Success; fi;;
 uninstall) [ "$2" = com.example.graftdeck ]; echo Success;;
+root)
+    if [ -e "$root/no-root" ]; then echo 'adbd cannot run as root in production builds' >&2; exit 1; fi
+    touch "$root/rooted-$num"; echo 'restarting adbd as root';;
+unroot)
+    # unroot-fail-N: the next N unroot calls fail as a restarting adbd did once
+    if [ -f "$root/unroot-fail" ] && read -r n < "$root/unroot-fail" && [ "$n" -gt 0 ]; then
+        echo $((n - 1)) > "$root/unroot-fail"; echo 'adb: unable to connect for unroot: closed' >&2; exit 1
+    fi
+    rm -f "$root/rooted-$num"; echo 'restarting adbd as non root';;
 exec-out)
     case "$2" in
     screenrecord)

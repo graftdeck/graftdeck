@@ -136,7 +136,11 @@ func (a *Android) cvdCreate(group, model string, num int) string {
 		` --host_path="$image" --product_path="$image"`
 }
 
-func (a *Android) cvdStart(group, model string) string {
+func (a *Android) cvdStart(group, model string) string { return a.cvdLaunch(group, model, group, "") }
+
+// cvdLaunch starts a group in the systemd scope graftdeck-android-<unit>; extra is appended to cvd's arguments as shell
+// words.
+func (a *Android) cvdLaunch(group, model, unit, extra string) string {
 	args := []string{"--daemon=true", fmt.Sprintf("--cpus=%d", a.cfg.CPUs), fmt.Sprintf("--memory_mb=%d", a.cfg.MemoryMB),
 		"--serial_number=" + group, "--start_webrtc=false", "--report_anonymous_usage_stats=n"}
 	if display := a.cfg.Models[model]; display != "" {
@@ -148,7 +152,7 @@ func (a *Android) cvdStart(group, model string) string {
 	line := `scope=; `
 	if a.cfg.SystemdScope == "auto" {
 		line += `if command -v systemd-run >/dev/null 2>&1 && systemctl --user show-environment >/dev/null 2>&1; then ` +
-			`scope="systemd-run --user --scope --quiet --collect --unit=graftdeck-android-` + group + `"; fi; `
+			`scope="systemd-run --user --scope --quiet --collect --unit=graftdeck-android-` + unit + `"; fi; `
 	}
 	switch a.cfg.CrosvmSandbox {
 	case "off":
@@ -157,9 +161,9 @@ func (a *Android) cvdStart(group, model string) string {
 		// crosvm's minijail cannot bind-mount /usr/lib in WSL2 ("cannot mount '/usr/lib' as '/var/empty/usr/lib' with
 		// flags 0x1001: Invalid argument", then VIRTUAL_DEVICE_BOOT_FAILED; a Windows 11 test PC, 12 Dec 2026); elsewhere it stays on
 		line += `case "$(uname -r)" in *[Mm]icrosoft*|*WSL*) set -- --enable_sandbox=false;; *) set --;; esac; `
-		return line + `exec $scope ` + a.groupCommand(group, "start", args...) + ` "$@"`
+		return line + `exec $scope ` + a.groupCommand(group, "start", args...) + extra + ` "$@"`
 	}
-	return line + `exec $scope ` + a.groupCommand(group, "start", args...)
+	return line + `exec $scope ` + a.groupCommand(group, "start", args...) + extra
 }
 
 func (a *Android) fleetCommand() string { return "exec " + a.cvdArgs("fleet") }

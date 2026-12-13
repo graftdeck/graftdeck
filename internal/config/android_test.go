@@ -13,7 +13,7 @@ func TestAndroidConfigDefaultsAndOverrides(t *testing.T) {
 	a := c.Backend.Android
 	if a.Build != DefaultAndroidBuild || a.ADBPortBase != 6520 || a.MaxInstances != 2 || a.CVD[0] != "/usr/bin/cvd" ||
 		a.SDKDir != "/opt/sdk" || a.DefaultModel != "Tablet" || a.LiveScreenURL != "https://relay.example/android" || a.Models["Tablet"] == "" ||
-		a.LiveBitRate != 4000000 || a.CrosvmSandbox != "auto" || a.SystemdScope != "auto" || !a.KeepAwake {
+		a.LiveBitRate != 4000000 || a.CrosvmSandbox != "auto" || a.SystemdScope != "auto" || !a.KeepAwake || a.SnapshotReset != "off" {
 		t.Fatalf("Android defaults and overrides: %+v", a)
 	}
 	if a.Pool.Size != 0 || a.PoolModel() != "Tablet" || a.Pool.ReserveMB != 3072 || a.Pool.CheckEvery != "30s" ||
@@ -68,7 +68,7 @@ func TestAndroidConfigRejectsInvalidValues(t *testing.T) {
 		"pool.reserve_mb": `"pool":{"reserve_mb":-1}`, "pool.check_every": `"pool":{"check_every":"0s"}`,
 		"pool.meminfo_path": `"pool":{"meminfo_path":"proc/meminfo"}`, "snapshot_dir": `"snapshot_dir":"/data/../data"`,
 		"snapshot_max_bytes": `"snapshot_max_bytes":0`, "snapshot_max_refs": `"snapshot_max_refs":65537`,
-		"snapshot_timeout": `"snapshot_timeout":"later"`,
+		"snapshot_timeout": `"snapshot_timeout":"later"`, "snapshot_reset": `"snapshot_reset":"auto"`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := Parse([]byte(`{"backend":{"kind":"android","android":{` + field + `}}}`))
@@ -76,5 +76,17 @@ func TestAndroidConfigRejectsInvalidValues(t *testing.T) {
 				t.Fatalf("validation error for %s: %v", field, err)
 			}
 		})
+	}
+}
+
+func TestAndroidSnapshotResetOverride(t *testing.T) {
+	c, err := Parse([]byte(`{"backend":{"kind":"android","android":{"snapshot_reset":"on","pool":{"size":1}}}}`))
+	if err != nil || c.Backend.Android.SnapshotReset != "on" {
+		t.Fatalf("snapshot_reset override = %q (%v)", c.Backend.Android.SnapshotReset, err)
+	}
+	t.Setenv("GRAFTDECK_BACKEND_ANDROID_SNAPSHOT_RESET", "on")
+	c, err = Parse(nil)
+	if err != nil || c.Backend.Android.SnapshotReset != "on" {
+		t.Fatalf("snapshot_reset environment override = %q (%v)", c.Backend.Android.SnapshotReset, err)
 	}
 }

@@ -39,6 +39,7 @@ type Android struct {
 	CrosvmSandbox        string            `json:"crosvm_sandbox"` // auto (off in WSL, where it cannot start), on or off
 	SystemdScope         string            `json:"systemd_scope"`  // auto: devices start in a user systemd scope of their own (they outlive a restart of Graftdeck), or off
 	KeepAwake            bool              `json:"keep_awake"`     // after boot: no lock screen, the screen always on
+	SnapshotReset        string            `json:"snapshot_reset"` // on: a pool device comes back from a snapshot of its first boot on release (Cuttlefish, pool.size above 0), or off
 	Models               map[string]string `json:"models"`         // model name → Cuttlefish --display0, or "" for image defaults
 	DefaultModel         string            `json:"default_model"`
 	Pool                 AndroidPool       `json:"pool"`
@@ -72,6 +73,10 @@ func defaultAndroid() Android {
 		Workspace: "~/.local/state/graftdeck/android", MaxInstances: 2, InstanceBase: 1,
 		BootTimeout: "10m", FetchTimeout: "2h", CPUs: 2, MemoryMB: 4096,
 		ADBHost: "localhost", ADBPortBase: DefaultAndroidADBPort, MaxFrameBytes: 16 << 20, LiveStreamsPerDevice: 3, LiveBitRate: 4000000, CrosvmSandbox: "auto", SystemdScope: "auto", KeepAwake: true,
+		// Off until a live run shows it: snapshot take, restore and the clock fix were measured by hand (restore 6.9–9.8 s
+		// to boot_completed at 0.08–0.10 cores, against 39–41 s at ~2 cores; a Windows 11 test PC, 13 Dec 2026), but not
+		// through Graftdeck's pool, and each snapshot keeps ~4.1 GB of disk per slot.
+		SnapshotReset: "off",
 		// Screen sizes on the one Android image: bigger screens draw more pixels and run slower without a GPU.
 		Models: map[string]string{"Phone": "", "Phone (Full HD)": "width=1080,height=2400,dpi=420",
 			"Foldable (open)": "width=2208,height=1840,dpi=420", "Tablet": "width=1600,height=1000,dpi=240"}, DefaultModel: "Phone",
@@ -170,6 +175,9 @@ func (a Android) validate() []string {
 	}
 	if a.SystemdScope != "auto" && a.SystemdScope != "off" {
 		add("systemd_scope", "must be auto or off")
+	}
+	if a.SnapshotReset != "on" && a.SnapshotReset != "off" {
+		add("snapshot_reset", "must be on or off")
 	}
 	if _, ok := a.Models[a.DefaultModel]; a.DefaultModel == "" || !ok {
 		add("default_model", "must name a model from models")

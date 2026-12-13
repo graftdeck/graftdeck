@@ -186,7 +186,10 @@ func (a *Android) freeSlot(groups []androidVMGroup) int {
 
 const androidBootPoll = time.Second
 
-func (a *Android) Boot(ctx context.Context, d Device) error {
+func (a *Android) Boot(ctx context.Context, d Device) error { return a.boot(ctx, d, "") }
+
+// boot starts a stopped device; extra (Cuttlefish only) adds shell words to cvd start, the snapshot flags of a pool device.
+func (a *Android) boot(ctx context.Context, d Device, extra string) error {
 	ctx, cancel := context.WithTimeout(ctx, a.bootTimeout())
 	defer cancel()
 	if !a.owns(d.ID) {
@@ -217,7 +220,11 @@ func (a *Android) Boot(ctx context.Context, d Device) error {
 		if _, ok := a.cfg.Models[model]; !ok {
 			return fmt.Errorf("Android device model for %s is missing from configuration", d.ID)
 		}
-		if err := vm.start(ctx, d.ID, model, inst); err != nil {
+		if extra != "" && !a.cfg.IsEmulator() {
+			if _, err := a.output(ctx, "cvd start", a.cvdLaunch(d.ID, model, d.ID, extra)); err != nil {
+				return err
+			}
+		} else if err := vm.start(ctx, d.ID, model, inst); err != nil {
 			return err
 		}
 	}
@@ -289,6 +296,9 @@ func (a *Android) Release(ctx context.Context, d Device) error {
 		logx.For("android").Warn("could not stop the live screen before release", "event", "android.scrcpy.cleanup", "device", d.ID, "err", err.Error())
 	}
 	stopDone()
+	if returned, err := a.releaseSnapshotDevice(ctx, d); returned {
+		return err
+	}
 	if err := a.releaseGroup(ctx, d); err != nil {
 		return err
 	}
@@ -333,7 +343,13 @@ func (a *Android) releaseGroup(ctx context.Context, d Device) error {
 	if err := vm.remove(ctx, d.ID, g != nil); err != nil {
 		return err
 	}
-	_, err = a.output(ctx, "remove Android workspace", "rm -rf -- "+a.workspacePath(d.ID))
+	remove := a.workspacePath(d.ID)
+	if g != nil && !a.cfg.IsEmulator() {
+		// A snapshot is bound to its group (a removed group's snapshot could not open the group's home), so the slot's
+		// snapshot goes with the group that holds the slot.
+		remove += " " + a.snapshotPath(g.Instances[0].number())
+	}
+	_, err = a.output(ctx, "remove Android workspace", "rm -rf -- "+remove)
 	if err != nil {
 		return err
 	}

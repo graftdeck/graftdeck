@@ -45,7 +45,32 @@ start)
     read -r id model state num < "$file"
     [ "$state" = Stopped ]
     printf '%s\n' "$@" | grep -qx -- "--serial_number=$group"
+    rm -f "$root/rooted-$num"
+    for arg; do
+        case "$arg" in
+        --snapshot_path=*)
+            snap=${arg#*=}
+            if [ -f "$root/fail-restore" ]; then echo "restore failed" >&2; exit 1; fi
+            [ -s "$snap/assembly/cuttlefish_config.json" ]
+            read -r taken < "$snap/num"
+            if [ "$taken" != "$num" ]; then echo "Expected \"target_num\" == \"snapshot_num\" but was $num vs $taken" >&2; exit 1; fi
+            # the guest clock stays at the snapshot's time
+            echo 30 > "$root/clock-$num";;
+        esac
+    done
     printf '%s %s Running %s\n' "$id" "$model" "$num" > "$file";;
+snapshot_take)
+    file="$root/group-$group"
+    read -r id model state num < "$file"
+    [ "$state" = Running ] && [ "$#" = 2 ] && [ "$1" = --auto_suspend ]
+    case "$2" in --snapshot_path=/*) dest=${2#*=};; *) exit 27;; esac
+    [ ! -e "$dest" ] && [ -d "${dest%/*}" ]
+    if [ -f "$root/fail-snapshot-take" ]; then echo "snapshot failed" >&2; exit 1; fi
+    mkdir -p "$dest/assembly"
+    echo '{}' > "$dest/assembly/cuttlefish_config.json"
+    printf '%s\n' "$num" > "$dest/num"
+    # --auto_suspend stops the guest while the snapshot is written
+    echo 8 > "$root/clock-$num";;
 stop)
     file="$root/group-$group"
     read -r id model state num < "$file"

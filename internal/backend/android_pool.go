@@ -25,6 +25,8 @@ type androidSpare struct {
 	Session string `json:"session,omitempty"` // the deterministic group the session would otherwise own
 	Ready   bool   `json:"ready,omitempty"`
 	Discard bool   `json:"discard,omitempty"`
+	Slot    int    `json:"snapshot_slot,omitempty"` // snapshot_reset: the instance whose snapshot the device comes back from
+	Parked  bool   `json:"parked,omitempty"`        // stopped until the pool restores it from its snapshot
 }
 
 type androidSpares map[string]androidSpare
@@ -68,7 +70,8 @@ func (a *Android) readSpareRecords() (androidSpares, error) {
 	}
 	sessions := make(map[string]bool)
 	for id, spare := range spares {
-		if !a.owns(id) || spare.Model == "" || spare.Runtime == "" {
+		if !a.owns(id) || spare.Model == "" || spare.Runtime == "" || spare.Slot < 0 ||
+			(spare.Parked && (spare.Session != "" || spare.Ready || spare.Slot == 0)) {
 			return nil, errors.New("invalid Android spare record")
 		}
 		if spare.Session != "" {
@@ -166,11 +169,21 @@ func (a *Android) runningSpare(g *androidVMGroup, model string) string {
 }
 
 func (a *Android) evictSpare(ctx context.Context, groups []androidVMGroup, spares androidSpares) (int, error) {
-	// Prefer a group already through boot, since stopping it does not have to wait for an in-flight start to exit.
-	for _, ready := range []bool{true, false} {
+	// Prefer a parked group (stopped, it costs a snapshot but no ready device), then one already through boot, since
+	// stopping it does not have to wait for an in-flight start to exit.
+	rank := func(s androidSpare) int {
+		switch {
+		case s.Parked:
+			return 0
+		case s.Ready:
+			return 1
+		}
+		return 2
+	}
+	for pass := range 3 {
 		for i, g := range groups {
 			s, ok := spares[g.Name]
-			if !ok || s.Session != "" || s.Ready != ready || len(g.Instances) != 1 {
+			if !ok || s.Session != "" || rank(s) != pass || len(g.Instances) != 1 {
 				continue
 			}
 			remaining := append(slices.Clone(groups[:i]), groups[i+1:]...)
@@ -215,7 +228,7 @@ func (a *Android) PoolStatus(ctx context.Context) (PoolStatus, error) {
 		switch {
 		case s.Session != "":
 			status.Leased++
-		case s.Discard || s.Model != status.Model || s.Runtime != status.Runtime || status.Size == 0:
+		case s.Discard || s.Parked || s.Model != status.Model || s.Runtime != status.Runtime || status.Size == 0:
 		case s.Ready:
 			status.Ready++
 		default:
@@ -302,20 +315,32 @@ func (a *Android) poolTick(ctx context.Context) (string, error) {
 		return "another process is checking the pool", nil
 	}
 	defer unlock()
-	d, note, err := a.prepareSpare(ctx)
+	d, restore, note, err := a.prepareSpare(ctx)
 	if d.ID == "" {
 		return note, err
 	}
-	if err == nil {
+	slot := 0
+	switch {
+	case err != nil:
+	case restore:
+		if err = a.restoreSpare(ctx, d); err != nil {
+			note = "spare did not come back from its snapshot"
+		}
+	default:
 		err = a.bootSpare(ctx, d)
 		if err != nil {
 			note = "spare did not complete Android boot"
+		} else if a.snapshotReset() {
+			slot, err = a.takeSpareSnapshot(ctx, d)
+			if err != nil {
+				note = "spare did not answer after its snapshot"
+			}
 		}
 	}
 	if ctx.Err() != nil {
 		return note, ctx.Err()
 	}
-	discarded, finishErr := a.finishSpare(ctx, d.ID, err == nil)
+	discarded, finishErr := a.finishSpare(ctx, d.ID, err == nil, slot)
 	if finishErr != nil {
 		return "cannot finish spare reservation or removal", errors.Join(err, finishErr)
 	}
@@ -325,84 +350,104 @@ func (a *Android) poolTick(ctx context.Context) (string, error) {
 	return note, err
 }
 
-func (a *Android) prepareSpare(ctx context.Context) (Device, string, error) {
+// prepareSpare reserves the pool's next device: a parked one to restore from its snapshot (restore), or a new group.
+func (a *Android) prepareSpare(ctx context.Context) (d Device, restore bool, note string, err error) {
 	ctx, cancel := context.WithTimeout(ctx, a.bootTimeout())
 	defer cancel()
 	unlock, busy, err := a.tryLock(ctx, "engine")
 	if err != nil {
-		return Device{}, "cannot lock the Android engine", err
+		return Device{}, false, "cannot lock the Android engine", err
 	}
 	if busy {
-		return Device{}, "Android engine is busy", nil
+		return Device{}, false, "Android engine is busy", nil
 	}
 	defer unlock()
 	if note, err := a.spareSessionPriority(ctx); note != "" {
-		return Device{}, note, err
+		return Device{}, false, note, err
 	}
 	spares, err := a.readSpareRecords()
 	if err != nil {
-		return Device{}, "cannot read spare records", err
+		return Device{}, false, "cannot read spare records", err
 	}
 	if a.cfg.Pool.Size == 0 && !spares.hasUnleased() {
-		return Device{}, "", nil
+		return Device{}, false, "", nil
 	}
 	groups, err := a.fleet(ctx)
 	if err != nil {
-		return Device{}, "cannot read " + a.engineName() + " fleet", err
+		return Device{}, false, "cannot read " + a.engineName() + " fleet", err
 	}
 	ready, groups, err := a.reconcileSpares(ctx, groups, spares)
 	if err != nil {
-		return Device{}, "cannot reconcile Android spares", err
+		return Device{}, false, "cannot reconcile Android spares", err
 	}
 	if ready >= a.cfg.Pool.Size {
-		return Device{}, "", nil
+		return Device{}, false, "", nil
 	}
-	num := a.freeSlot(groups)
-	if num == 0 {
-		return Device{}, "no free " + a.engineName() + " instance slot", nil
+	parked := ""
+	for _, id := range slices.Sorted(maps.Keys(spares)) {
+		if spares[id].Parked {
+			parked = id // reconcileSpares kept only parked devices the pool can restore
+			break
+		}
+	}
+	num := 0
+	if parked == "" {
+		if num = a.freeSlot(groups); num == 0 {
+			return Device{}, false, "no free " + a.engineName() + " instance slot", nil
+		}
 	}
 	out, err := a.output(ctx, "Android host memory", a.meminfoCommand())
 	if err != nil {
-		return Device{}, "cannot read host MemAvailable", err
+		return Device{}, false, "cannot read host MemAvailable", err
 	}
 	available, err := androidMemAvailableMB(out)
 	if err != nil {
-		return Device{}, "invalid host MemAvailable", err
+		return Device{}, false, "invalid host MemAvailable", err
 	}
 	if available < uint64(a.cfg.MemoryMB)+uint64(a.cfg.Pool.ReserveMB) {
-		return Device{}, "host memory would fall below the Android reserve", nil
+		return Device{}, false, "host memory would fall below the Android reserve", nil
 	}
 	if err := a.vm().image(ctx); err != nil {
 		note := "Android image missing or inaccessible"
 		if !a.cfg.IsEmulator() {
 			note += "; run graftdeck android-image fetch"
 		}
-		return Device{}, note, err
+		return Device{}, false, note, err
 	}
 	if note, err := a.spareSessionPriority(ctx); note != "" {
-		return Device{}, note, err
+		return Device{}, false, note, err
+	}
+	if parked != "" {
+		// No longer parked: a crash from here on leaves a stopped, unready record, which the next check removes.
+		s := spares[parked]
+		s.Parked = false
+		spares[parked] = s
+		if err := a.writeSpareRecords(spares); err != nil {
+			return Device{}, false, "cannot record spare reservation", err
+		}
+		return Device{ID: parked, Name: s.Model, Runtime: s.Runtime, State: "stopped"}, true, "", nil
 	}
 	var random [10]byte
 	rand.Read(random[:])
 	id := fmt.Sprintf("%s%x", a.groupPrefix, random)
 	if _, exists := spares[id]; exists || findAndroidVM(groups, id) != nil {
-		return Device{}, "generated an existing spare ID", errors.New("Android spare ID collision")
+		return Device{}, false, "generated an existing spare ID", errors.New("Android spare ID collision")
 	}
 	model := a.cfg.PoolModel()
 	spares[id] = androidSpare{Model: model, Runtime: a.runtime()}
 	// Record first so that a partial create can be found after a crash.
 	if err := a.writeSpareRecords(spares); err != nil {
-		return Device{}, "cannot record spare reservation", err
+		return Device{}, false, "cannot record spare reservation", err
 	}
 	if note, err := a.spareSessionPriority(ctx); note != "" {
 		delete(spares, id)
-		return Device{}, note, errors.Join(err, a.writeSpareRecords(spares))
+		return Device{}, false, note, errors.Join(err, a.writeSpareRecords(spares))
 	}
-	d, err := a.createGroup(ctx, id, model, num)
+	d, err = a.createGroup(ctx, id, model, num)
 	if err != nil {
-		return d, "cannot create Android spare", err
+		return d, false, "cannot create Android spare", err
 	}
-	return d, "", nil
+	return d, false, "", nil
 }
 
 func (a *Android) spareSessionPriority(ctx context.Context) (string, error) {
@@ -421,7 +466,7 @@ func (a *Android) reconcileSpares(ctx context.Context, groups []androidVMGroup, 
 	ready := 0
 	for _, id := range slices.Sorted(maps.Keys(spares)) {
 		s := spares[id]
-		if s.Session != "" {
+		if s.Session != "" || a.keepParked(findAndroidVM(groups, id), s) {
 			continue
 		}
 		serial := a.runningSpare(findAndroidVM(groups, id), s.Model)
@@ -450,6 +495,23 @@ func (a *Android) reconcileSpares(ctx context.Context, groups []androidVMGroup, 
 				continue
 			}
 		}
+		if g := findAndroidVM(groups, id); serial != "" && !s.Discard && s.Slot > 0 && a.snapshotReset() &&
+			s.Model == a.cfg.PoolModel() && s.Runtime == a.runtime() && g != nil && len(g.Instances) == 1 {
+			// One ready device more than the pool needs, with a snapshot: stopped, it holds no memory and the pool can
+			// restore it later, where removing it threw its snapshot away.
+			if err := (cuttlefishVM{a}).stop(ctx, id, g.Instances[0]); err == nil {
+				s.Ready, s.Parked = false, true
+				spares[id] = s
+				if err := a.writeSpareRecords(spares); err != nil {
+					return 0, nil, err
+				}
+				logx.For("android").Info("parked a ready Android spare the pool does not need", "event", "android.snapshot.park",
+					"device", id, "slot", s.Slot, "from", "pool")
+				continue
+			}
+		}
+		logx.For("android").Info("removing an Android spare", "event", "pool.retire", "device", id, "ready", s.Ready,
+			"discard", s.Discard, "running", serial != "", "pool_ready", ready, "pool_size", a.cfg.Pool.Size)
 		if err := a.retireSpare(ctx, spares, id); err != nil {
 			return 0, nil, err
 		}
@@ -475,6 +537,11 @@ func androidMemAvailableMB(meminfo string) (uint64, error) {
 }
 
 func (a *Android) bootSpare(ctx context.Context, d Device) error {
+	return a.whileSpare(ctx, d.ID, func(ctx context.Context) error { return a.boot(ctx, d, a.spareStartFlags()) })
+}
+
+// whileSpare runs fn until it returns or a session claims the spare's slot (its record gone or marked Discard).
+func (a *Android) whileSpare(ctx context.Context, id string, fn func(context.Context) error) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	done := make(chan struct{})
@@ -484,7 +551,7 @@ func (a *Android) bootSpare(ctx context.Context, d Device) error {
 		defer ticker.Stop()
 		for {
 			spares, err := a.readSpareRecords()
-			s, exists := spares[d.ID]
+			s, exists := spares[id]
 			if err != nil || !exists || s.Discard {
 				cancel()
 				return
@@ -496,13 +563,14 @@ func (a *Android) bootSpare(ctx context.Context, d Device) error {
 			}
 		}
 	}()
-	err := a.Boot(ctx, d)
+	err := fn(ctx)
 	cancel()
 	<-done
 	return err
 }
 
-func (a *Android) finishSpare(ctx context.Context, id string, booted bool) (discarded bool, err error) {
+// finishSpare marks a booted spare ready, with the slot of the snapshot it was restored from or just took (0: none).
+func (a *Android) finishSpare(ctx context.Context, id string, booted bool, slot int) (discarded bool, err error) {
 	ctx, cancel := context.WithTimeout(ctx, a.bootTimeout())
 	defer cancel()
 	unlock, err := a.lock(ctx, "engine", true)
@@ -522,6 +590,9 @@ func (a *Android) finishSpare(ctx context.Context, id string, booted bool) (disc
 		return s.Discard, a.retireSpare(ctx, spares, id)
 	}
 	s.Ready = true
+	if slot > 0 {
+		s.Slot = slot
+	}
 	spares[id] = s
 	return false, a.writeSpareRecords(spares)
 }
