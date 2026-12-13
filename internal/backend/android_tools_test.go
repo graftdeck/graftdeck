@@ -612,3 +612,20 @@ func TestAndroidUIDumpForAnEndedLease(t *testing.T) {
 		t.Fatalf("UI dump for the ended session: %v", err)
 	}
 }
+
+// A UI dump that is not a hierarchy (cut short, empty) is taken once more before a tool fails.
+func TestAndroidUIDumpIsRetriedOnce(t *testing.T) {
+	a, root := androidUIFixture(t)
+	d := startFakeAndroid(t, a, "redump", "")
+	old := androidRedumpAfter
+	androidRedumpAfter = time.Millisecond
+	t.Cleanup(func() { androidRedumpAfter = old })
+	queueAndroidScreens(t, root, `<?xml version="1.0"?><hierarchy rotation="0"><node class="android.widget.Fr`)
+	if _, err := callAndroidTool(t, t.Context(), a, d, "snapshot", map[string]any{}); err != nil {
+		t.Fatalf("one cut-short dump failed the snapshot: %v", err)
+	}
+	queueAndroidScreens(t, root, "", "")
+	if _, err := callAndroidTool(t, t.Context(), a, d, "snapshot", map[string]any{}); err == nil || !strings.Contains(err.Error(), "hierarchy") {
+		t.Fatalf("two bad dumps in a row: %v", err)
+	}
+}

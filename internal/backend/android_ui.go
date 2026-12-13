@@ -9,6 +9,7 @@ import (
 	"encoding/xml"
 	"errors"
 	"fmt"
+	"github.com/graftdeck/graftdeck/internal/logx"
 	"image"
 	"io"
 	"net/url"
@@ -17,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync/atomic"
+	"time"
 
 	"github.com/graftdeck/graftdeck/internal/config"
 )
@@ -114,6 +116,25 @@ func (a *Android) androidSnapshot(ctx context.Context, d Device) (json.RawMessag
 // readUI dumps the screen's UI hierarchy and makes its refs the device's current ones (the old ones are forgotten
 // first, also when the dump fails).
 func (a *Android) readUI(ctx context.Context, d Device) (androidUIScreen, error) {
+	screen, err := a.readUIOnce(ctx, d)
+	if !errors.Is(err, errAndroidHierarchy) || ctx.Err() != nil {
+		return screen, err
+	}
+	// One dump that is not a hierarchy (seen once on the Windows test PC, 14 Dec 2026: a replayed scroll right after
+	// the app's first launch; what the file held was not recorded) is taken again after a moment; the first one is
+	// logged with its shape, never its text, so the next one shows whether dumps come back empty or cut short.
+	select {
+	case <-ctx.Done():
+		return screen, err
+	case <-time.After(androidRedumpAfter):
+	}
+	return a.readUIOnce(ctx, d)
+}
+
+// androidRedumpAfter is the pause before a UI dump that was not a hierarchy is taken again.
+var androidRedumpAfter = 400 * time.Millisecond
+
+func (a *Android) readUIOnce(ctx context.Context, d Device) (androidUIScreen, error) {
 	a.forgetUIRefs(d.ID)
 	t, err := a.transport(ctx, d)
 	if err != nil {
@@ -140,6 +161,10 @@ func (a *Android) readUI(ctx context.Context, d Device) (androidUIScreen, error)
 	}
 	screen, err := parseAndroidHierarchy(ctx, data, a.cfg.SnapshotRefs)
 	if err != nil {
+		trimmed := bytes.TrimSpace(data)
+		logx.For("android").Warn("UI dump was not a hierarchy", "event", "android.ui_dump_invalid", "device", d.ID,
+			"bytes", len(data), "xml_header", bytes.HasPrefix(trimmed, []byte("<?xml")),
+			"has_root", bytes.Contains(data, []byte("<hierarchy")), "closed", bytes.HasSuffix(trimmed, []byte("</hierarchy>")))
 		return androidUIScreen{}, err
 	}
 	a.rememberUIRefs(d.ID, screen.nodes)

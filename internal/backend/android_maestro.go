@@ -147,18 +147,22 @@ func (a *Android) maestroTest(ctx context.Context, d Device, req TestRequest, lo
 	var shots [][]byte
 	list, err := a.output(ctx, "list Maestro screenshots",
 		"exec find "+shellQuote(dir)+" -type f -name '*.png' -size -"+fmt.Sprint(maestroShotBytes/1024)+"k")
-	if err == nil {
-		files := strings.Fields(list)
-		sort.Strings(files)
-		for _, f := range files {
-			if len(shots) == maestroShots || !strings.HasPrefix(f, dir+"/") {
-				break
-			}
-			if png, err := a.capture(ctx, "read Maestro screenshot", "exec cat -- "+shellQuote(f), maestroShotBytes); err == nil {
-				shots = append(shots, png)
-			}
+	if err != nil {
+		fmt.Fprintf(log, "Maestro's pictures could not be listed: %v\n", err)
+	}
+	files := strings.Fields(list)
+	sort.Strings(files)
+	var kept []string
+	for _, f := range files {
+		if len(shots) == maestroShots || !strings.HasPrefix(f, dir+"/") {
+			break
+		}
+		if png, err := a.capture(ctx, "read Maestro screenshot", "exec cat -- "+shellQuote(f), maestroShotBytes); err == nil {
+			shots = append(shots, png)
+			kept = append(kept, strings.TrimPrefix(f, dir+"/"))
 		}
 	}
+	fmt.Fprintf(log, "Maestro pictures kept: %d %v\n", len(shots), kept)
 	return TestOutput{JUnit: report, Screenshots: shots}, runErr
 }
 
