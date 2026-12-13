@@ -872,6 +872,8 @@ func Register(s *Server, d Deps) {
 		type toolSource struct {
 			index   int
 			android bool
+			watch   map[string]bool // per engine: may a viewer use it on that engine's sessions
+			reads   bool            // every engine's tool of this name only reads
 		}
 		seen := map[string]toolSource{}
 		for _, n := range m.Names() {
@@ -883,20 +885,35 @@ func Register(s *Server, d Deps) {
 			}
 			for _, def := range defs {
 				name := "device_" + def.Name
-				t := deviceTool(m, name, def, n != "android" && slices.Contains(s.WatchTools, def.Name), who, own)
+				watch := map[string]bool{n: n != "android" && slices.Contains(s.WatchTools, def.Name)}
+				var hint struct {
+					ReadOnly bool `json:"readOnlyHint"`
+				}
+				_ = json.Unmarshal(def.Annotations, &hint)
+				reads := watch[n] || n == "android" && hint.ReadOnly
+				t := deviceTool(m, name, def, watch, who, own)
 				if source, ok := seen[name]; ok {
 					if n == "android" || source.android {
+						// A name both engines have keeps each engine's rights, checked per call for the session's
+						// engine: x86sim's watch tools stay a viewer's on iOS sessions when Android has a read-only
+						// tool of that name, and Android's need drive rights. One whose Android tool acts on the
+						// device is never read-only.
 						first := out[source.index]
 						first.Schema = map[string]any{"type": "object", "anyOf": []any{first.Schema, t.Schema}}
 						first.Description += " " + t.Description
-						if !t.ReadOnly {
-							first.ReadOnly, first.Raw = false, t.Raw
+						source.watch[n] = watch[n]
+						source.reads = source.reads && reads
+						watched := false
+						for _, w := range source.watch {
+							watched = watched || w
 						}
+						first.ReadOnly = source.reads && watched
+						seen[name] = source
 						out[source.index] = first
 					}
 					continue
 				}
-				seen[name] = toolSource{len(out), n == "android"}
+				seen[name] = toolSource{len(out), n == "android", watch, reads}
 				out = append(out, t)
 			}
 		}
@@ -904,8 +921,9 @@ func Register(s *Server, d Deps) {
 	}
 }
 
-// deviceTool wraps a backend device tool: "phone" becomes "session" (Graftdeck fills in the session's device).
-func deviceTool(m *session.Manager, name string, def backend.ToolDef, watchSafe bool, who func(Caller) store.Actor, own func(Caller, map[string]any, bool) (string, error)) Tool {
+// deviceTool wraps a backend device tool: "phone" becomes "session" (Graftdeck fills in the session's device). watch
+// says per engine whether a viewer may use it on that engine's sessions (only reads that change nothing).
+func deviceTool(m *session.Manager, name string, def backend.ToolDef, watch map[string]bool, who func(Caller) store.Actor, own func(Caller, map[string]any, bool) (string, error)) Tool {
 	var schema map[string]any
 	_ = json.Unmarshal(def.InputSchema, &schema)
 	if schema == nil {
@@ -932,8 +950,16 @@ func deviceTool(m *session.Manager, name string, def backend.ToolDef, watchSafe 
 	}
 	_ = json.Unmarshal(def.Annotations, &ann)
 	tool := def.Name
-	return Tool{Name: name, Description: "[device] " + def.Description, Schema: schema, ReadOnly: watchSafe, Destructive: ann.Destructive,
+	readOnly := false
+	for _, w := range watch {
+		readOnly = readOnly || w
+	}
+	return Tool{Name: name, Description: "[device] " + def.Description, Schema: schema, ReadOnly: readOnly, Destructive: ann.Destructive,
 		Raw: func(ctx context.Context, c Caller, a map[string]any) (json.RawMessage, error) {
+			watchSafe := false
+			if x, err := m.Store.Get(Str(a, "session")); err == nil {
+				watchSafe = watch[x.Backend]
+			}
 			id, err := own(c, a, !watchSafe || deviceToolWrites(tool, a))
 			if err != nil {
 				return nil, err

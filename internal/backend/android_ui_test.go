@@ -36,7 +36,14 @@ if [ "${1:-}" = -t ]; then
     "'uiautomator' 'dump' "*)
       eval "set -- $4"
       [ "$#" = 3 ]
-      cp "$root/ui.xml" "$3"
+      src="$root/ui.xml"
+      # ui-queue: the hierarchies the next dumps show, one file name a line, before ui.xml again
+      if [ -s "$root/ui-queue" ]; then
+        src="$root/$(head -n 1 "$root/ui-queue")"
+        tail -n +2 "$root/ui-queue" > "$root/ui-queue.next" && mv "$root/ui-queue.next" "$root/ui-queue"
+      fi
+      echo dump >> "$root/dumps"
+      cp "$src" "$3"
       printf '%s\n' "$3" > "$root/ui-path"
       if [ -f "$root/fail-dump" ]; then echo 'private guest data' >&2; exit 1; fi
       exit;;

@@ -32,7 +32,7 @@ type Android struct {
 	addresses          sync.Map // group ID to ADB address
 	poolNote           atomic.Pointer[string]
 	uiMu               sync.Mutex
-	uiRefs             map[string]map[string]androidUITap
+	uiRefs             map[string]map[string]androidUINode
 	scrcpyFetching     atomic.Bool  // a background fetch of the pinned scrcpy server runs
 	scrcpyFetchAfter   atomic.Int64 // unix nanoseconds before which a failed fetch is not tried again
 }
@@ -317,6 +317,10 @@ func (a *Android) Release(ctx context.Context, d Device) error {
 	// that went back to the pool, or on to another session, touches neither its live screen nor the device; nor does
 	// one whose records are gone or cannot be read.
 	session := leaseSession(ctx)
+	if session != "" {
+		// the session's screen_compare baselines end with it, also when its pool device already went on
+		defer a.removeBaselines(session)
+	}
 	onDemand := session != "" && d.ID == a.group(session)
 	if session != "" && !onDemand {
 		// one release of a pool device at a time, from this check to the reset or removal: a retry that overtook the

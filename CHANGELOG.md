@@ -99,6 +99,13 @@ with guidance. Graftdeck is experimental: settings, the panel API and the MCP to
   device tools, waits up to `wait_s` for each step's element and answers every step's result, the first failure and a
   screenshot of it.
 - **Android snapshots mark password fields** (`password`), as uiautomator reports them.
+- **Android device tools match iOS.** Android sessions gain `device_long_press`, `device_scroll`, `device_scroll_to`,
+  `device_wait_for`, `device_expect`, `device_wait`, `device_batch`, `device_press` (home, back, recents, power,
+  volume, enter …), `device_screenshot` (crop, scale, JPEG), `device_screen_compare` (pixel diff against a baseline
+  with tolerance, threshold, masks and a diff image), `device_sim_orientation`, `device_sim_location` (Android Emulator
+  only), `device_app_clear_data` and `device_app_logs` (crash and ANR reports from Android's dropbox, plus the app's
+  log). They take the same names and arguments as the iOS tools. Element targets work as on iOS: a ref, `id:<resource-id>`
+  or label text.
 - **Your own adb on a session's Android device.** `graftdeck adb SESSION` opens a local port that tunnels through the
   panel (`POST /api/sessions/{id}/adb`) to the device, for Android Studio, `adb reverse`, Appium or Maestro. Only a
   token that may drive the session gets a tunnel, and it ends when the session closes. On the Windows test PC
@@ -111,6 +118,11 @@ with guidance. Graftdeck is experimental: settings, the panel API and the MCP to
 
 ### Changed
 
+- **Android `device_tap` takes `id:` and label targets** (as well as refs), plus `hold_ms` (500 or more is a long
+  press). **Android `device_type`** takes `target` (tapped first) and `submit` (Enter after). **Android
+  `device_swipe`** also takes `direction` and `ms`. Android `device_type` refuses iOS's `clear` and `keys`, and
+  `device_key` refuses `hold_ms` and `action` down/up, instead of ignoring them. The Android snapshot now marks
+  selected elements (`selected`).
 - **Unused sessions close.** A ready session nobody used for `session.idle_timeout` (2 h: no tool call, run, test,
   app action, or live screen opened or renewed) is now closed and its device released, and so is one open longer than
   `session.max_lifetime` (12 h, `"0"` turns it off), unless a build or test run is still going. Before, only sessions
@@ -137,6 +149,10 @@ with guidance. Graftdeck is experimental: settings, the panel API and the MCP to
 
 ### Fixed
 
+- **iOS watch tools stay with viewers when Android is enabled.** On an installation with both engines,
+  `device_snapshot` was offered only to people with drive rights, including on iOS sessions where x86sim lists it as a
+  watch tool. The same would have happened to `app_logs`, `expect`, `screenshot` and `wait_for` once Android had those
+  tools too. Rights are now checked against the session's own engine.
 - **Real apps build and test on x86sim** (found with an app using Firebase, RevenueCat and test plans on a Windows
   PC): tests get Swift Build's environment (`'swift' not found on PATH`) and XCTest's platform files; a test plan's
   StoreKit configuration is left out with a note instead of stopping the run; a hosted test bundle's dSYM no longer

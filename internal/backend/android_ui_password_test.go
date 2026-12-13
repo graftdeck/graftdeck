@@ -13,15 +13,15 @@ func TestAndroidSnapshotMarksPasswordFields(t *testing.T) {
   <node class="android.widget.EditText" resource-id="app:id/user" password="false" bounds="[0,0][100,40]"/>
   <node class="android.widget.EditText" resource-id="app:id/pin" password="true" focused="true" bounds="[0,50][100,90]"/>
 </hierarchy>`
-	screen, refs, err := parseAndroidHierarchy(t.Context(), []byte(xml), 10)
+	screen, err := parseAndroidHierarchy(t.Context(), []byte(xml), 10)
 	if err != nil {
 		t.Fatal(err)
 	}
-	lines := strings.Split(screen, "\n")
-	if len(lines) != 2 || len(refs) != 2 {
-		t.Fatalf("snapshot: %q", screen)
+	lines := strings.Split(screen.text, "\n")
+	if len(lines) != 2 || len(screen.nodes) != 2 {
+		t.Fatalf("snapshot: %q", screen.text)
 	}
 	if strings.Contains(lines[0], "password") || !strings.HasSuffix(lines[1], `EditText resource-id="app:id/pin" focused editable password bounds=[0,50][100,90]`) {
-		t.Fatalf("password flag: %q", screen)
+		t.Fatalf("password flag: %q", screen.text)
 	}
 }

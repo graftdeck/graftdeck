@@ -9,6 +9,7 @@ import (
 	"encoding/xml"
 	"errors"
 	"fmt"
+	"image"
 	"io"
 	"net/url"
 	"path"
@@ -20,7 +21,29 @@ import (
 	"github.com/graftdeck/graftdeck/internal/config"
 )
 
-type androidUITap struct{ x, y int }
+// androidUINode is one meaningful element of a UI dump: the line the snapshot prints for it and what a target
+// (id:..., label text, a ref) is matched against.
+type androidUINode struct {
+	ref                                    string
+	class, text, desc, id                  string
+	bounds                                 image.Rectangle
+	onScreen                               bool // bounds parsed and not empty: it can be touched
+	clickable, checkable, checked, focused bool
+	editable, scrollable, selected         bool
+	disabled, password                     bool
+	line                                   string // the snapshot line without the ref
+}
+
+func (n androidUINode) center() (int, int) {
+	return (n.bounds.Min.X + n.bounds.Max.X) / 2, (n.bounds.Min.Y + n.bounds.Max.Y) / 2
+}
+
+// androidUIScreen is one parsed UI dump: the snapshot text and its elements (those that got a ref), in document order.
+type androidUIScreen struct {
+	text  string
+	nodes []androidUINode
+	area  image.Rectangle // the union of every node's bounds, plain layouts too: the window the dump shows
+}
 
 var (
 	errAndroidTapArguments = errors.New("Android tap needs either ref or x and y")
@@ -41,15 +64,15 @@ func (a *Android) uiTimeout(ctx context.Context) (context.Context, context.Cance
 	return context.WithTimeout(ctx, config.Dur(a.cfg.SnapshotWait))
 }
 
-func (a *Android) lookupUIRef(id string, value any) (androidUITap, error) {
+func (a *Android) lookupUIRef(id string, value any) (androidUINode, error) {
 	ref, _ := value.(string)
 	ref = strings.TrimPrefix(ref, "@") // "@e3" as agents write it on iOS, "e3" as the snapshot prints it
 	a.uiMu.Lock()
 	defer a.uiMu.Unlock()
-	if tap, ok := a.uiRefs[id][ref]; ok {
-		return tap, nil
+	if node, ok := a.uiRefs[id][ref]; ok {
+		return node, nil
 	}
-	return androidUITap{}, errAndroidStaleRef
+	return androidUINode{}, errAndroidStaleRef
 }
 
 func (a *Android) forgetUIRefs(id string) {
@@ -58,11 +81,17 @@ func (a *Android) forgetUIRefs(id string) {
 	delete(a.uiRefs, id)
 }
 
-func (a *Android) rememberUIRefs(id string, refs map[string]androidUITap) {
+func (a *Android) rememberUIRefs(id string, nodes []androidUINode) {
+	refs := make(map[string]androidUINode, len(nodes))
+	for _, n := range nodes {
+		if n.onScreen {
+			refs[n.ref] = n
+		}
+	}
 	a.uiMu.Lock()
 	defer a.uiMu.Unlock()
 	if a.uiRefs == nil {
-		a.uiRefs = make(map[string]map[string]androidUITap)
+		a.uiRefs = make(map[string]map[string]androidUINode)
 	}
 	// A device can disappear through a separate process without this instance seeing Release.
 	if len(a.uiRefs) >= a.cfg.MaxInstances {
@@ -75,10 +104,20 @@ func (a *Android) rememberUIRefs(id string, refs map[string]androidUITap) {
 }
 
 func (a *Android) androidSnapshot(ctx context.Context, d Device) (json.RawMessage, error) {
+	screen, err := a.readUI(ctx, d)
+	if err != nil {
+		return nil, err
+	}
+	return androidUIText(screen.text)
+}
+
+// readUI dumps the screen's UI hierarchy and makes its refs the device's current ones (the old ones are forgotten
+// first, also when the dump fails).
+func (a *Android) readUI(ctx context.Context, d Device) (androidUIScreen, error) {
 	a.forgetUIRefs(d.ID)
 	t, err := a.transport(ctx, d)
 	if err != nil {
-		return nil, androidUICommandError("connect to the device", err)
+		return androidUIScreen{}, androidUICommandError("connect to the device", err)
 	}
 	file := path.Join(a.cfg.SnapshotDir, "graftdeck-ui-"+rand.Text()+".xml")
 	dumpErr := a.runCommand(ctx, "dump UI hierarchy", a.uiDumpCommand(t, file), nil, io.Discard, androidCommandBytes)
@@ -97,14 +136,14 @@ func (a *Android) androidSnapshot(ctx context.Context, d Device) (json.RawMessag
 		androidUICommandError("read the UI hierarchy", readErr),
 		androidUICommandError("remove the temporary UI hierarchy", rmErr),
 	); err != nil {
-		return nil, err
+		return androidUIScreen{}, err
 	}
-	screen, refs, err := parseAndroidHierarchy(ctx, data, a.cfg.SnapshotRefs)
+	screen, err := parseAndroidHierarchy(ctx, data, a.cfg.SnapshotRefs)
 	if err != nil {
-		return nil, err
+		return androidUIScreen{}, err
 	}
-	a.rememberUIRefs(d.ID, refs)
-	return androidUIText(screen)
+	a.rememberUIRefs(d.ID, screen.nodes)
+	return screen, nil
 }
 
 func androidUICommandError(action string, err error) error {
@@ -114,6 +153,8 @@ func androidUICommandError(action string, err error) error {
 		return nil
 	case errors.As(err, &limit):
 		return limit // an outer error can contain output from the device
+	case errors.Is(err, errAndroidLeaseEnded):
+		return errAndroidLeaseEnded
 	case errors.Is(err, context.DeadlineExceeded):
 		return fmt.Errorf("Android could not %s: %w", action, context.DeadlineExceeded)
 	case errors.Is(err, context.Canceled):
@@ -124,107 +165,122 @@ func androidUICommandError(action string, err error) error {
 	}
 }
 
-func parseAndroidHierarchy(ctx context.Context, data []byte, maxRefs int) (string, map[string]androidUITap, error) {
+func parseAndroidHierarchy(ctx context.Context, data []byte, maxRefs int) (androidUIScreen, error) {
 	dec := xml.NewDecoder(bytes.NewReader(data))
-	refs := make(map[string]androidUITap)
+	var screen androidUIScreen
 	var out strings.Builder
-	count, depth := 0, 0
+	depth := 0
 	root, limited := false, false
 	for {
 		if err := ctx.Err(); err != nil {
-			return "", nil, err
+			return androidUIScreen{}, err
 		}
 		token, err := dec.Token()
 		if errors.Is(err, io.EOF) && root && depth == 0 {
 			break
 		}
 		if err != nil {
-			return "", nil, errAndroidHierarchy
+			return androidUIScreen{}, errAndroidHierarchy
 		}
 		switch token := token.(type) {
 		case xml.StartElement:
 			if depth == 0 {
 				if root || token.Name.Local != "hierarchy" {
-					return "", nil, errAndroidHierarchy
+					return androidUIScreen{}, errAndroidHierarchy
 				}
 				root = true
 			}
 			depth++
 			if token.Name.Local == "node" {
-				line, tap, ok := androidNodeLine(token)
-				if line == "" {
+				node, ok := androidNode(token)
+				if r, valid := androidBounds(nodeAttr(token, "bounds")); valid {
+					screen.area = screen.area.Union(r)
+				}
+				if !ok {
 					continue
 				}
-				if count == maxRefs {
+				if len(screen.nodes) == maxRefs {
 					limited = true
 					continue
 				}
-				ref := "e" + strconv.FormatUint(androidUIRefBase+androidUIRefSequence.Add(1), 10)
-				fmt.Fprintf(&out, "%s %s\n", ref, line)
-				if ok {
-					refs[ref] = tap
-				}
-				count++
+				node.ref = "e" + strconv.FormatUint(androidUIRefBase+androidUIRefSequence.Add(1), 10)
+				fmt.Fprintf(&out, "%s %s\n", node.ref, node.line)
+				screen.nodes = append(screen.nodes, node)
 			}
 		case xml.EndElement:
 			depth--
 		case xml.CharData:
 			if depth == 0 && len(bytes.TrimSpace(token)) != 0 {
-				return "", nil, errAndroidHierarchy
+				return androidUIScreen{}, errAndroidHierarchy
 			}
 		case xml.Directive:
-			return "", nil, errAndroidHierarchy
+			return androidUIScreen{}, errAndroidHierarchy
 		}
 	}
 	if limited {
 		fmt.Fprintf(&out, "[Snapshot limited to %d elements]\n", maxRefs)
 	}
-	if out.Len() == 0 {
-		return "No meaningful Android UI nodes", refs, nil
+	screen.text = strings.TrimSuffix(out.String(), "\n")
+	if screen.text == "" {
+		screen.text = "No meaningful Android UI nodes"
 	}
-	return strings.TrimSuffix(out.String(), "\n"), refs, nil
+	return screen, nil
 }
 
-func androidNodeLine(node xml.StartElement) (string, androidUITap, bool) {
-	var class, text, desc, id, bounds, enabled string
-	var clickable, checkable, checked, focused, editable, scrollable, password bool
-	for _, attr := range node.Attr {
+func nodeAttr(token xml.StartElement, name string) string {
+	for _, attr := range token.Attr {
+		if attr.Name.Local == name {
+			return attr.Value
+		}
+	}
+	return ""
+}
+
+// androidNode reads one uiautomator node; ok is false for a node with nothing to show or act on (a plain layout).
+func androidNode(token xml.StartElement) (androidUINode, bool) {
+	var n androidUINode
+	var bounds, enabled string
+	for _, attr := range token.Attr {
 		switch attr.Name.Local {
 		case "class":
-			class = attr.Value[strings.LastIndexByte(attr.Value, '.')+1:]
+			n.class = attr.Value[strings.LastIndexByte(attr.Value, '.')+1:]
 		case "text":
-			text = attr.Value
+			n.text = attr.Value
 		case "content-desc":
-			desc = attr.Value
+			n.desc = attr.Value
 		case "resource-id":
-			id = attr.Value
+			n.id = attr.Value
 		case "bounds":
 			bounds = attr.Value
 		case "enabled":
 			enabled = attr.Value
 		case "clickable":
-			clickable = attr.Value == "true"
+			n.clickable = attr.Value == "true"
 		case "checkable":
-			checkable = attr.Value == "true"
+			n.checkable = attr.Value == "true"
 		case "checked":
-			checked = attr.Value == "true"
+			n.checked = attr.Value == "true"
 		case "focused":
-			focused = attr.Value == "true"
+			n.focused = attr.Value == "true"
 		case "editable":
-			editable = attr.Value == "true"
+			n.editable = attr.Value == "true"
 		case "scrollable":
-			scrollable = attr.Value == "true"
+			n.scrollable = attr.Value == "true"
 		case "password":
 			// uiautomator writes node.isPassword() (AOSP cmds/uiautomator/library/core-src/com/android/uiautomator/
 			// core/AccessibilityNodeInfoDumper.java): a replay recording keeps text typed into such a field out
-			password = attr.Value == "true"
+			n.password = attr.Value == "true"
+		case "selected":
+			n.selected = attr.Value == "true"
 		}
 	}
 	// Standard uiautomator dumps may omit the editable attribute for Android text fields.
-	editable = editable || class == "EditText" || class == "AutoCompleteTextView" || class == "MultiAutoCompleteTextView"
-	if text == "" && desc == "" && id == "" && !clickable && !checkable && !editable && !scrollable {
-		return "", androidUITap{}, false
+	n.editable = n.editable || n.class == "EditText" || n.class == "AutoCompleteTextView" || n.class == "MultiAutoCompleteTextView"
+	n.disabled = enabled == "false"
+	if n.text == "" && n.desc == "" && n.id == "" && !n.clickable && !n.checkable && !n.editable && !n.scrollable {
+		return androidUINode{}, false
 	}
+	class := n.class
 	if class == "" {
 		class = "node"
 	} else if !activityClass.MatchString(class) {
@@ -232,7 +288,7 @@ func androidNodeLine(node xml.StartElement) (string, androidUITap, bool) {
 	}
 	var line strings.Builder
 	line.WriteString(class)
-	for _, field := range []struct{ label, value string }{{"text", text}, {"content-desc", desc}, {"resource-id", id}} {
+	for _, field := range []struct{ label, value string }{{"text", n.text}, {"content-desc", n.desc}, {"resource-id", n.id}} {
 		if field.value != "" {
 			fmt.Fprintf(&line, " %s=%s", field.label, strconv.Quote(field.value))
 		}
@@ -241,39 +297,41 @@ func androidNodeLine(node xml.StartElement) (string, androidUITap, bool) {
 		label string
 		set   bool
 	}{
-		{"clickable", clickable}, {"checkable", checkable}, {"checked", checked}, {"focused", focused},
-		{"enabled=false", enabled == "false"}, {"editable", editable}, {"password", password}, {"scrollable", scrollable},
+		{"clickable", n.clickable}, {"checkable", n.checkable}, {"checked", n.checked}, {"selected", n.selected},
+		{"focused", n.focused}, {"enabled=false", n.disabled}, {"editable", n.editable}, {"password", n.password},
+		{"scrollable", n.scrollable},
 	} {
 		if flag.set {
 			line.WriteByte(' ')
 			line.WriteString(flag.label)
 		}
 	}
-	tap, ok := androidBoundsCenter(bounds)
-	if !ok {
+	n.bounds, n.onScreen = androidBounds(bounds)
+	if !n.onScreen {
 		bounds = "invalid"
 	}
 	fmt.Fprintf(&line, " bounds=%s", bounds)
-	return line.String(), tap, ok
+	n.line = line.String()
+	return n, true
 }
 
-func androidBoundsCenter(bounds string) (androidUITap, bool) {
+func androidBounds(bounds string) (image.Rectangle, bool) {
 	matches := androidUIBounds.FindStringSubmatch(bounds)
 	if matches == nil {
-		return androidUITap{}, false
+		return image.Rectangle{}, false
 	}
 	var xy [4]int
 	for i, s := range matches[1:] {
 		n, err := strconv.Atoi(s)
 		if err != nil {
-			return androidUITap{}, false
+			return image.Rectangle{}, false
 		}
 		xy[i] = n
 	}
 	if _, err := androidPointArgs(nil, &xy[0], &xy[1], &xy[2], &xy[3]); err != nil || xy[0] >= xy[2] || xy[1] >= xy[3] {
-		return androidUITap{}, false
+		return image.Rectangle{}, false
 	}
-	return androidUITap{(xy[0] + xy[2]) / 2, (xy[1] + xy[3]) / 2}, true
+	return image.Rect(xy[0], xy[1], xy[2], xy[3]), true
 }
 
 func androidURLArgument(args map[string]any) any {
@@ -285,22 +343,27 @@ func androidURLArgument(args map[string]any) any {
 	return raw
 }
 
-func (a *Android) openAndroidURL(ctx context.Context, d Device, value any) (json.RawMessage, error) {
+// androidURL checks an open_url link (the argument's raw value: the map the session logs holds "[redacted]").
+func androidURL(value any) (string, error) {
 	raw, _ := value.(string)
 	scheme, _, _ := strings.Cut(raw, ":")
 	u, err := url.Parse(raw)
 	if err != nil || !androidURLScheme.MatchString(scheme) || strings.ContainsAny(raw, " \t\r\n") {
-		return nil, errors.New("Android open_url needs a valid HTTP(S) URL or app deep link")
+		return "", errors.New("Android open_url needs a valid HTTP(S) URL or app deep link")
 	}
 	switch strings.ToLower(scheme) {
 	case "http", "https":
 		if u.Hostname() == "" {
-			return nil, errors.New("Android HTTP(S) URL needs a host")
+			return "", errors.New("Android HTTP(S) URL needs a host")
 		}
 		raw = strings.ToLower(scheme) + raw[len(scheme):]
 	case "file", "content", "data", "javascript", "intent", "android-app", "about", "blob":
-		return nil, errors.New("Android open_url only accepts HTTP(S) or app deep links")
+		return "", errors.New("Android open_url only accepts HTTP(S) or app deep links")
 	}
+	return raw, nil
+}
+
+func (a *Android) openAndroidURL(ctx context.Context, d Device, raw string) (json.RawMessage, error) {
 	t, err := a.transport(ctx, d)
 	if err != nil {
 		return nil, androidUICommandError("connect to the device", err)

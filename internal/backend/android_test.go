@@ -430,8 +430,8 @@ func TestAndroidLiveRelayIsScopedAndRevocable(t *testing.T) {
 	for _, def := range defs {
 		names = append(names, def.Name)
 	}
-	if !slices.Equal(names, androidDeviceTools) {
-		t.Fatalf("Android device tools %v, accepted names %v", names, androidDeviceTools)
+	if !slices.Equal(names, androidToolOrder) {
+		t.Fatalf("Android device tools %v, accepted names %v", names, androidToolOrder)
 	}
 }
 

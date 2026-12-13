@@ -184,6 +184,40 @@ Use `session_screenshot` to get the Android screen in pixels. Android input tool
 `session_apps`, `session_app` and `session_app_log` preserve the `bundle_id` field. Pass the Android package
 name, such as `com.example.app`. Close the session to release its Cuttlefish instance.
 
+Android has most iOS device tools, with the same arguments. Coordinates are pixels, and a target is a ref from the
+latest snapshot (`@e3`), `id:<resource-id>` (in full or just the name after `:id/`), or label text matched against
+text or content description: exact first, then prefix, then substring.
+
+- `device_tap {session,target|ref|x,y,hold_ms}`: `hold_ms` of 500 or more is a long press.
+- `device_type {session,text,target,submit}`: `target` is tapped first, and `submit` presses Enter afterwards.
+  `clear` and `keys` are refused.
+- `device_long_press {session,target|x,y,ms}`: touch and hold, 800 ms by default.
+- `device_swipe {session,direction}`: a quick swipe up, down, left or right through the middle of the screen. The
+  form with `x1…y2` and `duration_ms` (or `ms`) still works.
+- `device_scroll {session,direction,amount,target}`: a slow swipe. `direction` is where you want to see more, and
+  `amount` is in screens.
+- `device_scroll_to {session,target,direction,max_steps}`: scrolls the largest scrollable view until the target is
+  on screen. It fails when the target never shows or the content stops moving.
+- `device_wait_for {session,target,gone,timeout}`: reads the screen about every 0.25 s and answers with the
+  snapshot. The timeout is at most 60 s.
+- `device_expect {session,target,exists,label,value,contains,enabled,selected,focused,count,timeout}`: answers
+  PASS, or FAIL as an error result that shows what is there instead.
+- `device_wait {session,seconds}`: lets time pass.
+- `device_batch {session,steps,stop_on_error}`: checks every step before the first one runs. A batch holds the
+  device for at most 90 s, and a step that alone needs longer (such as `wait` of 120 s) is refused up front.
+- `device_press {session,button,ms}`: home, back, recents, power, volup, voldown, mute, enter, menu, playpause
+  or select. `ms` ≥ 500 sends a long press.
+- `device_screenshot {session,target|region,scale,format}`: returns the picture in the answer.
+- `device_screen_compare {session,baseline,tolerance,threshold,masks,mask_elements,diff,record_missing}`:
+  baselines are kept per session under their file name (a path's folders are ignored) and removed when the
+  session closes.
+- `device_sim_orientation {session,set|rotate}`: sets or rotates the display orientation, or reports it.
+- `device_sim_location {session,action:"set",lat,lon}`: Android Emulator only.
+- `device_app_clear_data {session,bundle_id}`: runs `pm clear`.
+- `device_app_logs {session,bundle_id,lines}`: crash and ANR reports, then the app's last log lines.
+
+Android action tools answer "Input sent". Take a snapshot to see the result; `after` is accepted but ignored.
+
 For an Android source project, supply the Gradle wrapper. Source builds are enabled when the administrator
 installs Android SDK components on the engine host, accepts the SDK licences themselves and sets
 `backend.android.sdk_dir`. Use a prebuilt APK when SDK builds are disabled.

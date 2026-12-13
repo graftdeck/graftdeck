@@ -56,6 +56,10 @@ forward)
     case "$*" in
         'emu avd path') printf '%s\r\nOK\r\n' "$(cat "$file")";;
         'emu kill') if [ ! -e "$root/linger" ]; then rm "$file"; fi;;
+        # geo-ko: a console that refuses the fix, as it answers malformed coordinates
+        'emu geo fix '*)
+            printf '%s\n' "$*" >> "$root/geo"
+            if [ -e "$root/geo-ko" ]; then printf 'KO: bad GPS coordinates\r\n'; else printf 'OK\r\n'; fi;;
         *) exit 26;;
     esac
     exit;;
@@ -117,6 +121,18 @@ shell)
         fi
         rm -f "$root/clock-$num";;
     "'wm' 'size'") printf 'Physical size: 720x1348\n';;
+    # rotation: what `wm user-rotation` answers ("lock N"; free without the file)
+    "'wm' 'user-rotation'") if [ -f "$root/rotation" ]; then cat "$root/rotation"; else echo free; fi;;
+    "'wm' 'user-rotation' 'lock' '"[0-3]"'") eval "set -- $2"; echo "lock $4" > "$root/rotation";;
+    "'settings' 'get' 'system' 'user_rotation'") echo 2;;
+    # pm clear answers Failed with exit status 0 for a package it does not know
+    "'pm' 'clear' 'com.example.graftdeck'") echo 'Success'; touch "$root/cleared";;
+    "'pm' 'clear' "*) echo 'Failed';;
+    # dropbox-TAG: the entries `dumpsys dropbox --print TAG` prints
+    "'dumpsys' 'dropbox' '--print' "*)
+        eval "set -- $2"
+        echo 'Drop box contents: 3 entries'
+        if [ -f "$root/dropbox-$4" ]; then cat "$root/dropbox-$4"; else echo '(No entries found.)'; fi;;
     "'input' "*) sh -c "set -- $2; printf '%s\n' \"\$*\"" >> "$root/input";;
     *) exit 23;;
     esac;;
