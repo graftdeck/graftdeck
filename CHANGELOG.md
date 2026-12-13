@@ -104,6 +104,8 @@ with guidance. Graftdeck is experimental: settings, the panel API and the MCP to
   the first device that started it; when the pool had already started the next spare, that scope never went away and
   the release failed with "scope disappearance unconfirmed", keeping the device's slot. Graftdeck now moves `netsimd`
   into a scope of its own. With a pool of one, a session on Google's Emulator is ready in 0.19 s instead of 31–37 s.
+  **Engines** now says when Android's ready devices are off: switching the Android engine needs the pool at 0, and it
+  stayed off unseen on the test PC afterwards.
 - **Long MCP calls no longer time out in Claude Code.** Claude Code ends a tool call that sends nothing for 60 s, so a
   build or test run over MCP failed with "The operation timed out". A call from a client that asks for progress now
   sends a progress notification every 15 s (Streamable HTTP switches that answer to an event stream; stdio adds

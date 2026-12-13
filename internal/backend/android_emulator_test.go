@@ -703,3 +703,28 @@ rm -f "$FAKE_ANDROID_ROOT/scope-present"
 		})
 	}
 }
+
+// With the pool at 0 (an engine switch needs that and nothing turns it back on), Engines says that every session
+// boots its device and how to keep ready ones; with a pool it says nothing.
+func TestAndroidToolchainNamesAPoolThatIsOff(t *testing.T) {
+	for _, size := range []int{0, 1} {
+		a, _ := androidEmulatorFixture(t)
+		a.cfg.Pool.Size = size
+		info, err := a.Toolchain(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		var found *Check
+		for i, c := range info.Checks {
+			if c.Name == androidPoolCheck {
+				found = &info.Checks[i]
+			}
+		}
+		if size == 0 && (found == nil || found.Status != "optional" || !strings.Contains(found.Fix, "Pool size to 1")) {
+			t.Fatalf("pool off: check %+v", found)
+		}
+		if size > 0 && found != nil {
+			t.Fatalf("pool on still names the pool: %+v", found)
+		}
+	}
+}

@@ -125,6 +125,14 @@ func (a *Android) Health(ctx context.Context) (map[string]string, error) {
 
 func (a *Android) Toolchain(ctx context.Context) (ToolchainInfo, error) {
 	checks, sdk := a.checks(ctx)
+	if a.cfg.Pool.Size == 0 {
+		// Switching the Android engine needs the pool at 0 and nothing turns it back on, so it can stay off unseen
+		// (the Windows test PC after its switch to the Emulator, 13 Dec 2026).
+		checks = append(checks, Check{Status: "optional", Name: androidPoolCheck,
+			Detail: "Off: every new Android session boots its device first (31–37 s with Google's Emulator and 39–46 s with " +
+				"Cuttlefish on the test PC); with one ready device it was ready in about 0.2 s",
+			Fix: "Set Pool size to 1 or more under Engines and restart Graftdeck. Each ready device keeps its memory (about 3–3.5 GB)."})
+	}
 	t := ToolchainInfo{SDKReady: sdk, Checks: checks, Runtimes: []Runtime{}}
 	for _, c := range checks {
 		switch {
@@ -143,6 +151,8 @@ func (a *Android) Toolchain(ctx context.Context) (ToolchainInfo, error) {
 	}
 	return t, nil
 }
+
+const androidPoolCheck = "Ready Android devices"
 
 func (a *Android) ImageBuild() string {
 	if a.cfg.IsEmulator() {
