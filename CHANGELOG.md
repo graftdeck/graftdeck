@@ -83,6 +83,8 @@ with guidance. Graftdeck is experimental: settings, the panel API and the MCP to
 - **xnulinux** boots a session's simulator again when it stopped after its boot (the hosted macOS ends simulator
   processes when it runs short of memory) instead of failing the install, and two runtimes with one name show their
   builds.
+- **Android app logs** are kept for an app that has stopped (after an instrumented test, for example), so a closed
+  session's History and export have them; an iOS-only device tool called on an Android session says what Android has.
 - **MCP actions are checked before they act.** `session_record` and `device_power` accept only `start` and `stop`
   (a typo no longer stops a recording or a device), and `config_set` refuses a missing or empty text instead of
   emptying the configuration.
