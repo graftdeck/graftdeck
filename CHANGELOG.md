@@ -183,6 +183,8 @@ with guidance. Graftdeck is experimental: settings, the panel API and the MCP to
 
 ### Fixed
 
+- On stdio, `notifications/cancelled` for a numeric id above 2^53 stops that request. Before, such ids could collide
+  and the cancellation stopped another call.
 - Physical Android phones: an app install (session_install, an instrumentation run, a Maestro flow's app) under way
   when its session closed could land after the release had cleaned the phone and stay for the next session. The
   release now waits for the install and uninstalls it.
@@ -259,6 +261,27 @@ with guidance. Graftdeck is experimental: settings, the panel API and the MCP to
 
 ### Security
 
+- **CI trust rules follow the repository, not its name.** A GitHub Actions trust rule is pinned to GitHub's
+  `repository_id` and `repository_owner_id`. An admin can give them when making the rule (`POST /api/org/ci-trusts`).
+  Otherwise the first run that signs in pins every rule of the organization for that repository (audited as
+  `ci_trust.pin`), and rules added later for it take the same ids. A repository that later takes the name after a rename, transfer or deletion is refused, and so is
+  an ID token without these ids.
+- **A GitHub ID token signs in once.** `POST /oauth/ci/github` exchanges each ID token once. A replay is refused with
+  401 and counts toward the address's throttle. A trust rule gives at most 256 tokens an hour and an organization at
+  most 1024 (429 with `Retry-After`).
+- **Cached GitHub keys expire.** While GitHub's key endpoint cannot be reached, keys fetched earlier verify for at
+  most 24 hours after the last successful fetch (then 502), no longer indefinitely.
+- MCP tasks no longer let a caller fill Graftdeck's memory with kept answers.
+  - A task tool called with an invalid session id answers at once in its request.
+  - The "no session" error quotes at most 64 bytes of the id.
+  - Finished task answers are capped in bytes (16 MiB per token, 128 MiB in all). Only the caller's own oldest answers
+    make room, and an answer that does not fit is kept as a short error naming its size.
+- MCP tasks stop with the credential that started them. The work's deadline is the token's expiry (for an MCP sign-in,
+  its grant's end, since refreshes renew the access token). A task whose token is revoked, or whose user is disabled
+  or loses the role, is cancelled within 30 s.
+- MCP 2026-07-28 over HTTP refuses a request that spells the field mirrored by `Mcp-Name` another way (`NAME`, or
+  `taſkId` with U+017F). Before, encoding/json could run a tool other than the one the header named. Such a request now
+  gets 400 / -32020.
 - Physical Android phones: one phone listed under two adb serials (its USB serial and its Wi-Fi address) is rejected,
   as it could be leased twice, to two organizations. A lease records the phone's `ro.serialno` and holds the phone by
   it, and a release cleans only the phone it leased, even after the configuration changed.

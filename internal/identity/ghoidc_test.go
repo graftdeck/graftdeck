@@ -29,7 +29,9 @@ func TestOIDCAcceptsGitHubsToken(t *testing.T) {
 		t.Fatal(err)
 	}
 	if c.Repository != "octo-org/app" || c.RepositoryOwner != "octo-org" || c.Ref != "refs/heads/main" || c.RunID != "42" ||
-		c.JobWorkflowRef != "octo-org/app/.github/workflows/ci.yml@refs/heads/main" {
+		c.JobWorkflowRef != "octo-org/app/.github/workflows/ci.yml@refs/heads/main" ||
+		c.RepositoryID != oidctest.ID("octo-org/app") || c.RepositoryOwnerID != oidctest.ID("octo-org") ||
+		len(c.Assertion) != 64 || !c.ValidUntil.Equal(now.Add(5*time.Minute+time.Minute)) {
 		t.Fatalf("claims %+v", c)
 	}
 	// aud as an array (RFC 7519) that holds this installation's audience
@@ -37,6 +39,36 @@ func TestOIDCAcceptsGitHubsToken(t *testing.T) {
 	claims["aud"] = []string{"https://other.example", aud}
 	if _, err := v.Verify(context.Background(), gh.Sign(claims), aud); err != nil {
 		t.Fatalf("aud array: %v", err)
+	}
+	// ids as JSON numbers, as GitHub's REST API gives them
+	claims = oidctest.Claims(aud, "octo-org/app", *now)
+	claims["repository_id"], claims["repository_owner_id"] = 74, 65
+	if c, err := v.Verify(context.Background(), gh.Sign(claims), aud); err != nil || c.RepositoryID != "74" || c.RepositoryOwnerID != "65" {
+		t.Fatalf("numeric ids: %+v %v", c, err)
+	}
+}
+
+// The digest that makes a token usable once is the signed part's: the same token spelled another way (base64url
+// decoding skips line breaks) still verifies, and has the same digest; another token has another.
+func TestOIDCAssertionDigestIgnoresSpelling(t *testing.T) {
+	v, gh, now := verifier(t)
+	token := gh.Sign(oidctest.Claims(aud, "octo-org/app", *now))
+	parts := strings.Split(token, ".")
+	respelled := parts[0] + "." + parts[1] + "." + parts[2][:20] + "\n" + parts[2][20:]
+	a, err := v.Verify(context.Background(), token, aud)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := v.Verify(context.Background(), respelled, aud)
+	if err != nil {
+		t.Fatalf("respelled token: %v", err)
+	}
+	if a.Assertion != b.Assertion {
+		t.Fatalf("a respelled token has another digest: %s, %s", a.Assertion, b.Assertion)
+	}
+	c, err := v.Verify(context.Background(), gh.Sign(oidctest.Claims(aud, "octo-org/app", *now)), aud)
+	if err != nil || c.Assertion == a.Assertion {
+		t.Fatalf("another token of the same second: %s %v", c.Assertion, err)
 	}
 }
 
@@ -74,6 +106,9 @@ func TestOIDCRefusals(t *testing.T) {
 		"two parts":            {payload[0] + "." + payload[1], "three"},
 		"crit header":          {oidctest.SignWith(map[string]any{"alg": "RS256", "kid": "k1", "crit": []string{"x"}}, good(), false), "critical"},
 		"no repository":        {gh.Sign(with("repository", nil)), "repository"},
+		"no repository_id":     {gh.Sign(with("repository_id", nil)), "repository_id"},
+		"no owner id":          {gh.Sign(with("repository_owner_id", nil)), "repository_owner_id"},
+		"repository_id 0":      {gh.Sign(with("repository_id", "0")), "repository_id"},
 		"too long":             {strings.Repeat("a", 17<<10), "longer"},
 	}
 	for name, tc := range cases {
@@ -108,6 +143,29 @@ func TestOIDCKeyFetchesAreBounded(t *testing.T) {
 	}
 	if n := gh.Fetches.Load(); n != 2 {
 		t.Fatalf("%d fetches after a rotation, want 2", n)
+	}
+}
+
+// While GitHub's key endpoint is down, the cached key keeps verifying for a day after the last good fetch, then no
+// longer: a key GitHub withdrew is not trusted for as long as Graftdeck cannot reach GitHub.
+func TestOIDCStaleKeysExpire(t *testing.T) {
+	v, gh, now := verifier(t)
+	sign := func() string { return gh.Sign(oidctest.Claims(aud, "octo-org/app", *now)) }
+	if _, err := v.Verify(context.Background(), sign(), aud); err != nil {
+		t.Fatal(err)
+	}
+	gh.Close()
+	*now = now.Add(2 * time.Hour) // past the hour a fetch is fresh: the refetch fails, the cached key is used
+	if _, err := v.Verify(context.Background(), sign(), aud); err != nil {
+		t.Fatalf("2 h after the last fetch: %v", err)
+	}
+	*now = now.Add(22*time.Hour + 30*time.Minute)
+	for _, when := range []string{"after a failed refetch", "within the minute after it"} {
+		_, err := v.Verify(context.Background(), sign(), aud)
+		if err == nil || errors.Is(err, identity.ErrOIDC) || !strings.Contains(err.Error(), "could not be read") {
+			t.Fatalf("24.5 h after the last fetch, %s: %v, want the keys reported unreadable", when, err)
+		}
+		*now = now.Add(10 * time.Second)
 	}
 }
 

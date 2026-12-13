@@ -164,6 +164,7 @@ type Data struct {
 	Resets    []Reset      `json:"resets"`
 	Clients   []Client     `json:"oauth_clients,omitempty"`
 	Trusts    []TrustRule  `json:"ci_trusts,omitempty"` // GitHub Actions OIDC trust rules (ci_trust.go)
+	CIUsed    []CIUse      `json:"ci_used,omitempty"`   // GitHub ID tokens exchanged, until they expire (ci_trust.go)
 }
 
 const dataVersion = 2

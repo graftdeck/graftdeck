@@ -1,9 +1,13 @@
 package panel
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -68,6 +72,11 @@ func TestGitHubActionsSignInWithoutAStoredToken(t *testing.T) {
 	if !strings.HasPrefix(tok, "gdk_") || out["role"] != "developer" || out["org"] != e.org {
 		t.Fatalf("exchange answer %v", out)
 	}
+	// the same GitHub token again (a copy from a log or a proxy) gives nothing
+	if code, out := bare(t, e, "POST", "/oauth/ci/github", "", map[string]any{"token": jwt}); code != 401 || out["token"] != nil ||
+		!strings.Contains(fmt.Sprint(out["error"]), "already exchanged") {
+		t.Fatalf("replayed GitHub token: %d %v", code, out)
+	}
 	// asked for 2 h, the rule allows 30 min (exactly: the action compares it with what it asked for)
 	if ttl, _ := out["ttl_seconds"].(float64); ttl != 1800 {
 		t.Fatalf("lifetime %v s, want at most the rule's 1800", out["ttl_seconds"])
@@ -87,13 +96,16 @@ func TestGitHubActionsSignInWithoutAStoredToken(t *testing.T) {
 	}
 	// the audit names the repository and the run
 	entries, _ := e.s.Audit.Query(e.org, 50)
-	var created, issued bool
+	var created, issued, pinned bool
 	for _, x := range entries {
 		created = created || x.Action == "ci_trust.create" && x.Target == "octo-org/app"
 		issued = issued || x.Action == "ci.token" && x.Target == "octo-org/app" && x.Detail["run_id"] == "42" && x.Detail["rule"] == made.Rule.ID &&
 			strings.HasPrefix(x.Actor, "token:")
+		// the first run pinned the rule to the repository's ids
+		pinned = pinned || x.Action == "ci_trust.pin" && x.Target == "octo-org/app" && x.Detail["id"] == made.Rule.ID &&
+			x.Detail["repository_id"] == oidctest.ID("octo-org/app") && x.Detail["repository_owner_id"] == oidctest.ID("octo-org")
 	}
-	if !created || !issued {
+	if !created || !issued || !pinned {
 		t.Fatalf("audit %+v", entries)
 	}
 	for _, x := range entries {
@@ -214,5 +226,101 @@ func TestTrustRulesAreAdminsAndPeople(t *testing.T) {
 	_, lb, _ := e.send(t, admin, "GET", "/api/org/ci-trusts", nil)
 	if strings.Contains(string(lb), rule.Rule.ID) {
 		t.Fatalf("another organization lists the rule: %s", lb)
+	}
+}
+
+// A rule follows the repository, not its name: ids given when it is made (numbers or strings) pin it at once, and a
+// rule made without them is pinned by its first run, so a repository that later takes the name gets nothing.
+func TestGitHubActionsTrustFollowsTheRepositoryNotItsName(t *testing.T) {
+	e, gh := ciEnv(t)
+	for _, bad := range []map[string]any{
+		{"repository": "octo-org/lib", "repository_id": 74},
+		{"repository": "octo-org/lib", "repository_id": "seventy", "repository_owner_id": 65},
+		{"repository": "octo-org/lib", "repository_id": -74, "repository_owner_id": 65},
+	} {
+		if code, b := e.do(t, "POST", "/api/org/ci-trusts", bad); code != 400 {
+			t.Fatalf("rule %v: %d %s", bad, code, b)
+		}
+	}
+	code, b := e.do(t, "POST", "/api/org/ci-trusts", map[string]any{"repository": "octo-org/lib", "repository_id": 74, "repository_owner_id": "65"})
+	var made struct{ Rule identity.TrustRule }
+	if json.Unmarshal(b, &made); code != 200 || made.Rule.RepositoryID != "74" || made.Rule.RepositoryOwnerID != "65" {
+		t.Fatalf("rule with ids: %d %s", code, b)
+	}
+	sign := func(repo, id, ownerID string) string {
+		c := oidctest.Claims(e.srv.URL, repo, time.Now())
+		if id != "" {
+			c["repository_id"], c["repository_owner_id"] = id, ownerID
+		}
+		return gh.Sign(c)
+	}
+	exchange := func(jwt string) (int, map[string]any) {
+		e.s.limits = throttle{} // refusals here are expected; the throttle is tested above
+		return bare(t, e, "POST", "/oauth/ci/github", "", map[string]any{"token": jwt})
+	}
+	// before any run, another repository named octo-org/lib is refused; the answer names the token's ids
+	code, out := exchange(sign("octo-org/lib", "", ""))
+	if msg, _ := out["error"].(string); code != 403 || !strings.Contains(msg, "repository_id "+oidctest.ID("octo-org/lib")) {
+		t.Fatalf("other ids for a rule made with ids: %d %v", code, out)
+	}
+	if code, out := exchange(sign("octo-org/lib", "74", "65")); code != 200 {
+		t.Fatalf("the ids the rule was made with: %d %v", code, out)
+	}
+	// a rule made without ids: the first run pins it, a later repository under the name is refused
+	if code, b := e.do(t, "POST", "/api/org/ci-trusts", map[string]any{"repository": "octo-org/app"}); code != 200 {
+		t.Fatalf("rule: %d %s", code, b)
+	}
+	if code, out := exchange(sign("octo-org/app", "", "")); code != 200 {
+		t.Fatalf("first run: %d %v", code, out)
+	}
+	if code, out := exchange(sign("octo-org/app", "999999", oidctest.ID("octo-org"))); code != 403 || out["token"] != nil {
+		t.Fatalf("a new repository under the old name: %d %v", code, out)
+	}
+	_, lb := e.do(t, "GET", "/api/org/ci-trusts", nil)
+	if !strings.Contains(string(lb), `"repository_id":"`+oidctest.ID("octo-org/app")+`"`) {
+		t.Fatalf("the list does not show the pinned id: %s", lb)
+	}
+}
+
+// A workflow that mints in a loop is answered 429 with Retry-After once its rule gave an hour's tokens.
+func TestGitHubActionsIssuanceIsBounded(t *testing.T) {
+	e, gh := ciEnv(t)
+	if code, b := e.do(t, "POST", "/api/org/ci-trusts", map[string]any{"repository": "octo-org/app"}); code != 200 {
+		t.Fatalf("rule: %d %s", code, b)
+	}
+	jwt := func() string { return gh.Sign(oidctest.Claims(e.srv.URL, "octo-org/app", time.Now())) }
+	// fill the rule's hour through the store (as many exchanges would): a bound, but not one a CI meets
+	ctx := context.Background()
+	for i := 0; ; i++ {
+		c, err := e.s.CIVerifier.Verify(ctx, jwt(), e.srv.URL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = e.s.Identity.ExchangeCI(c, "", 0)
+		var busy *identity.CIBusyError
+		if errors.As(err, &busy) {
+			if i < 100 {
+				t.Fatalf("refused after %d tokens: %v", i, err)
+			}
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if i == 300 {
+			t.Fatal("one rule gave 300 tokens within the hour")
+		}
+	}
+	req, _ := http.NewRequest("POST", e.srv.URL+"/oauth/ci/github", strings.NewReader(`{"token":"`+jwt()+`"}`))
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var out map[string]any
+	json.NewDecoder(resp.Body).Decode(&out)
+	if wait, _ := strconv.Atoi(resp.Header.Get("Retry-After")); resp.StatusCode != 429 || wait < 3500 || wait > 3600 || out["token"] != nil {
+		t.Fatalf("over the bound: %d Retry-After %q %v", resp.StatusCode, resp.Header.Get("Retry-After"), out)
 	}
 }

@@ -4,10 +4,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -286,5 +290,164 @@ func TestTaskToolsAreRegistered(t *testing.T) {
 		if _, ok := tools[name]; !ok {
 			t.Errorf("task tool %s is not registered", name)
 		}
+	}
+}
+
+// A session id that cannot be one is answered at once in the request, quoted only as far as an id can be long: no
+// task keeps an error that quotes the megabytes a viewer sent. A well-formed id still becomes a task.
+func TestTaskNotMadeForAnInvalidSessionID(t *testing.T) {
+	s, _, _ := newServer(t)
+	viewer := agentTok("t_v", "v", identity.Viewer)
+	wait := func(id string) map[string]any {
+		return call(t, s, viewer, "tools/call", with26(map[string]any{"name": "session_wait", "arguments": map[string]any{"session": id}}, true))
+	}
+	r := wait("../" + strings.Repeat("x", 1<<20))
+	txt, isErr := toolText(t, r)
+	if res := result(t, r); res["resultType"] != "complete" || !isErr || !strings.HasPrefix(txt, "no session ") || len(txt) > 200 {
+		t.Fatalf("session_wait of a 1 MiB id: %v, %d bytes %.80q", res["resultType"], len(txt), txt)
+	}
+	s.tasks.mu.Lock()
+	n := len(s.tasks.tasks)
+	s.tasks.mu.Unlock()
+	if n != 0 {
+		t.Fatalf("%d tasks kept for an invalid session id", n)
+	}
+	if res := result(t, wait("20261214-000000-0123456789abcdef01234567")); res["resultType"] != "task" {
+		t.Fatalf("a well-formed id: %v", res)
+	}
+}
+
+// Finished answers are bounded in bytes as they are in number: a caller's oldest give way to its newest, an answer
+// past the caller's bound is kept as a short error, and when all tasks together are full a caller with nothing of
+// its own to give up gets that short error too, while the others' answers stay.
+func TestTaskAnswersAreBoundedInBytes(t *testing.T) {
+	callerBytes, total := maxCallerBytes, maxTaskBytes
+	t.Cleanup(func() { maxCallerBytes, maxTaskBytes = callerBytes, total })
+	maxCallerBytes, maxTaskBytes = 4096, 10000
+	s, _ := eraServer(t)
+	s.Add(Tool{Name: "session_wait", ReadOnly: true, Schema: Object(map[string]any{}), Run: func(_ context.Context, _ Caller, a map[string]any) ([]Content, error) {
+		return nil, errors.New(strings.Repeat("x", Int(a, "n", 0))) // as a tool error that quotes its argument
+	}})
+	finished := func(c *Caller, n int) (string, map[string]any) {
+		r := call(t, s, c, "tools/call", with26(map[string]any{"name": "session_wait", "arguments": map[string]any{"n": n}}, true))
+		id, _ := result(t, r)["taskId"].(string)
+		if id == "" {
+			t.Fatalf("no task: %v", r)
+		}
+		return id, pollUntil(t, s, c, id)
+	}
+	text := func(res map[string]any) string {
+		inner, _ := res["result"].(map[string]any)
+		txt, _ := toolText(t, map[string]any{"result": inner})
+		return txt
+	}
+	gone := func(c *Caller, id string) bool { _, e := taskOp(t, s, c, "tasks/get", id)["error"]; return e }
+	alice := agentTok("t_a", "alice", identity.Viewer)
+	if _, res := finished(alice, 8000); res["status"] != "completed" || !strings.Contains(text(res), "was 8") ||
+		!strings.Contains(text(res), "more than Graftdeck keeps for a task") {
+		t.Fatalf("an answer past the caller's bound: %v %.80q", res["status"], text(res))
+	}
+	var alices []string
+	for i := 0; i < 3; i++ {
+		id, res := finished(alice, 1500)
+		if text(res) != strings.Repeat("x", 1500) {
+			t.Fatalf("alice's answer %d: %.80q", i, text(res))
+		}
+		alices = append(alices, id)
+	}
+	if !gone(alice, alices[0]) || gone(alice, alices[1]) || gone(alice, alices[2]) {
+		t.Fatal("past alice's bytes, not exactly her oldest answer gave way")
+	}
+	bob, carol, dave := agentTok("t_b", "bob", identity.Viewer), agentTok("t_c", "carol", identity.Viewer), agentTok("t_d", "dave", identity.Viewer)
+	bobs, _ := finished(bob, 1500)
+	finished(bob, 1500)
+	finished(carol, 1500)
+	if _, res := finished(dave, 2500); !strings.Contains(text(res), "more than Graftdeck keeps for a task") {
+		t.Fatalf("dave's answer past the bound of all tasks: %.80q", text(res))
+	}
+	if gone(bob, bobs) || gone(alice, alices[1]) {
+		t.Fatal("dave's answer pushed out another principal's")
+	}
+	s.tasks.mu.Lock()
+	defer s.tasks.mu.Unlock()
+	sum := 0
+	for _, x := range s.tasks.tasks {
+		sum += x.size
+	}
+	if sum != s.tasks.bytes || sum > maxTaskBytes {
+		t.Fatalf("kept %d bytes, counted %d (bound %d)", sum, s.tasks.bytes, maxTaskBytes)
+	}
+}
+
+// A task's work stops once the credential that started it no longer holds (the panel's Caller.Holds: a revoked token,
+// a user disabled or lowered), asked again while it works; Holds reaches the task through the HTTP transport.
+func TestTaskStopsWhenItsCredentialNoLongerHolds(t *testing.T) {
+	s, lt := eraServer(t)
+	logged := logTo(s)
+	s.tasks.recheck = 10 * time.Millisecond
+	var holds atomic.Bool
+	holds.Store(true)
+	alice := *agentTok("t_a", "alice", identity.Developer)
+	alice.Holds = holds.Load
+	h := s.HTTP(func(*http.Request) Caller { return alice })
+	_, m := post26(t, h, "tools/call", with26(map[string]any{"name": "session_run", "arguments": map[string]any{}}, true), nil)
+	id, _ := result(t, m)["taskId"].(string)
+	<-lt.started
+	select {
+	case err := <-lt.ended:
+		t.Fatalf("the work stopped while its credential held: %v", err)
+	case <-time.After(60 * time.Millisecond): // several rechecks
+	}
+	holds.Store(false)
+	select {
+	case err := <-lt.ended:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("the work ended with %v, want its context cancelled", err)
+		}
+	case <-time.After(2 * time.Second):
+		close(lt.release)
+		t.Fatal("the work went on after its credential stopped holding")
+	}
+	_, m = post26(t, h, "tasks/get", with26(map[string]any{"taskId": id}, true), nil)
+	if res := result(t, m); res["status"] != "cancelled" || !strings.Contains(fmt.Sprint(res["statusMessage"]), "credential") {
+		t.Fatalf("after the credential lapsed: %v", res)
+	}
+	if !strings.Contains(logged.String(), "task stopped: its credential no longer holds") {
+		t.Fatalf("not in the log:\n%s", logged.String())
+	}
+}
+
+// A token's expiry is its task's deadline; an MCP sign-in's access token is renewed by refresh, so only its grant's
+// end is.
+func TestTaskWorkEndsWithItsToken(t *testing.T) {
+	s, lt := eraServer(t)
+	soon := time.Now().Add(100 * time.Millisecond)
+	alice := agentTok("t_a", "alice", identity.Developer)
+	alice.P.Token.Expires = &soon
+	startTaskCall(t, s, alice, "session_run")
+	<-lt.started
+	select {
+	case err := <-lt.ended:
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("the work ended with %v, want its token's deadline", err)
+		}
+	case <-time.After(2 * time.Second):
+		close(lt.release)
+		t.Fatal("the work went on past its token's expiry")
+	}
+	access, grant := time.Now().Add(50*time.Millisecond), time.Now().Add(time.Hour)
+	bob := &Caller{Transport: "test", DefaultOrg: "o1", P: identity.Principal{Kind: "token", Org: "o1", Role: identity.Developer, Via: "oauth",
+		User: &identity.User{ID: "u_b"}, Token: &identity.Token{ID: "t_b", Kind: identity.Personal, Org: "o1", User: "u_b", Label: "Claude Code",
+			Client: "client-1", Expires: &access, RefreshExpires: &grant}}}
+	startTaskCall(t, s, bob, "session_run")
+	<-lt.started
+	select {
+	case err := <-lt.ended:
+		t.Fatalf("a sign-in's work ended with its access token: %v", err)
+	case <-time.After(200 * time.Millisecond):
+	}
+	close(lt.release)
+	if err := <-lt.ended; err != nil {
+		t.Fatal(err)
 	}
 }

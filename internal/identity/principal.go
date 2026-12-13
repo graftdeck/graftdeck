@@ -1,6 +1,7 @@
 package identity
 
 import (
+	"cmp"
 	"errors"
 	"time"
 )
@@ -167,6 +168,73 @@ func (s *Store) ForToken(t Token, u *User) Principal {
 	}
 	return p
 }
+
+// Lapses is when p's credential ends at the latest: its token's expiry or, for an MCP sign-in (OAuth), its grant's
+// end, since a refresh replaces the access token but never extends the grant (RefreshOAuth). Zero: no fixed end (this
+// machine; a browser session, which slides with use).
+func (p Principal) Lapses() time.Time {
+	switch {
+	case p.Token == nil:
+		return time.Time{}
+	case p.Token.renews():
+		return *p.Token.RefreshExpires
+	case p.Token.Expires != nil:
+		return *p.Token.Expires
+	}
+	return time.Time{}
+}
+
+// Holds says whether p's token still stands with the rights p was let in with: it is neither revoked nor expired
+// (for an MCP sign-in, its grant: a refresh revokes the access token it replaces), and a personal token's user is
+// neither disabled nor below p's role or instance rights now. A principal without a token (this machine, a browser
+// session) holds. It only reads, without the raw token: work that outlives its request (an MCP task) asks it again
+// while it runs, as the panel's live streams recheck theirs. A document that cannot be read does not hold.
+func (s *Store) Holds(p Principal) bool {
+	if p.Token == nil {
+		return true
+	}
+	now := s.Now()
+	held := false
+	_ = s.read(func(d *Data) error {
+		held = d.holds(p, now)
+		return nil
+	})
+	return held
+}
+
+func (d *Data) holds(p Principal, now time.Time) bool {
+	live := false
+	grant := cmp.Or(p.Token.Grant, p.Token.ID) // a sign-in's first token is its grant until a refresh names it
+	for _, t := range d.Tokens {
+		switch {
+		case t.Revoked != nil:
+		case p.Token.renews():
+			live = cmp.Or(t.Grant, t.ID) == grant && t.RefreshExpires != nil && now.Before(*t.RefreshExpires)
+		default:
+			live = t.ID == p.Token.ID && (t.Expires == nil || now.Before(*t.Expires))
+		}
+		if live {
+			break
+		}
+	}
+	if !live {
+		return false
+	}
+	if p.User == nil { // an agent token: its own role, which no one changes
+		return true
+	}
+	u := d.user(p.User.ID)
+	switch {
+	case u == nil || u.Disabled || p.InstanceAdmin && !u.InstanceAdmin:
+		return false
+	case u.InstanceAdmin || p.Role == "":
+		return true
+	}
+	return d.role(p.Org, u.ID).AtLeast(p.Role)
+}
+
+// renews: an MCP sign-in's access token, which a refresh replaces within its grant (issueOAuth).
+func (t *Token) renews() bool { return t.Client != "" && t.RefreshExpires != nil }
 
 // Local is this machine's principal (the setup key, `graftdeck mcp` on stdio): an instance admin in org.
 func Local(org, via string) Principal {

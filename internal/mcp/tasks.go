@@ -7,8 +7,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"runtime/debug"
+	"slices"
 	"sync"
 	"time"
+
+	"github.com/graftdeck/graftdeck/internal/store"
 )
 
 // A 2026-07-28 client that declares the tasks extension (io.modelcontextprotocol/tasks in its request's
@@ -34,6 +37,12 @@ const maxCallerTasks = 8
 var (
 	maxCallerKept = 32
 	maxTasks      = 1000
+	// Bytes of finished tasks' answers kept, one principal's and in all, on the same terms. An answer is small (a
+	// build's first errors and log tail, a test run's counts and failures), but a tool's error can quote an argument
+	// the caller made as long as its request (32 MiB on /mcp), and every answer stays in memory for keep: one that
+	// does not fit is kept as a short error instead.
+	maxCallerBytes = 16 << 20
+	maxTaskBytes   = 128 << 20
 )
 
 const (
@@ -41,6 +50,8 @@ const (
 	defaultTaskKeep   = time.Hour
 	defaultTaskPoll   = 5 * time.Second
 	defaultTaskMaxRun = 3 * time.Hour
+	// as often as the panel's live streams recheck theirs (config.DefaultStreamRecheck)
+	defaultTaskRecheck = 30 * time.Second
 )
 
 // taskStore keeps tasks in memory: a restart forgets them, and tasks/get then says the task is not found, which the
@@ -48,10 +59,12 @@ const (
 type taskStore struct {
 	mu    sync.Mutex
 	tasks map[string]*task
+	bytes int // the size of the answers in tasks
 	// keep: how long a finished task's answer stays readable. poll: the polling interval suggested to clients.
 	// maxRun: the longest a task's work may run (a run's own steps end long before: build 45 min, install 20 min).
+	// recheck: how often a working task asks whether its caller's credential still holds (Caller.Holds).
 	// Zero: the defaults; tests shorten them.
-	keep, poll, maxRun time.Duration
+	keep, poll, maxRun, recheck time.Duration
 }
 
 type task struct {
@@ -60,13 +73,14 @@ type task struct {
 	updated, ended  time.Time // ended: when it became completed, failed or cancelled (zero while working)
 	status, message string
 	result          json.RawMessage // completed: the tools/call result
+	size            int             // len(result), counted in taskStore.bytes
 	failure         *rpcError       // failed: the JSON-RPC error
 	cancel          context.CancelFunc
 	done            chan struct{} // closed when the work has returned
 }
 
-func (ts *taskStore) durations() (keep, poll, maxRun time.Duration) {
-	keep, poll, maxRun = ts.keep, ts.poll, ts.maxRun
+func (ts *taskStore) durations() (keep, poll, maxRun, recheck time.Duration) {
+	keep, poll, maxRun, recheck = ts.keep, ts.poll, ts.maxRun, ts.recheck
 	if keep <= 0 {
 		keep = defaultTaskKeep
 	}
@@ -75,6 +89,9 @@ func (ts *taskStore) durations() (keep, poll, maxRun time.Duration) {
 	}
 	if maxRun <= 0 {
 		maxRun = defaultTaskMaxRun
+	}
+	if recheck <= 0 {
+		recheck = defaultTaskRecheck
 	}
 	return
 }
@@ -90,27 +107,40 @@ func (t *task) working() bool {
 
 // sweep drops tasks kept past their time. Called with ts.mu held.
 func (ts *taskStore) sweep(now time.Time) {
-	keep, _, _ := ts.durations()
-	for id, t := range ts.tasks {
+	keep, _, _, _ := ts.durations()
+	for _, t := range ts.tasks {
 		if !t.ended.IsZero() && now.Sub(t.ended) > keep {
 			t.cancel() // a cancelled task's work may still be ending
-			delete(ts.tasks, id)
+			ts.drop(t)
 		}
 	}
 }
 
+// drop removes a task from the table. Called with ts.mu held.
+func (ts *taskStore) drop(t *task) {
+	delete(ts.tasks, t.id)
+	ts.bytes -= t.size
+}
+
 // startTask starts a long call as a task when the caller may make it and there is room; nil: the call runs in its
 // request. The work runs on a context of its own: the request's ends with the request (and carries its progress
-// stream), while the task goes on until it ends, is cancelled with tasks/cancel, or runs past maxRun.
+// stream), while the task goes on until it ends, is cancelled with tasks/cancel, runs past maxRun, or its caller's
+// credential lapses: its expiry is the work's deadline too, and a revoked one stops it (watch).
 func (s *Server) startTask(ctx context.Context, c Caller, name string, args map[string]any) map[string]any {
 	if !taskTools[name] {
 		return nil
+	}
+	// A session id that cannot be one fails at once, in the request: a task would only keep the error that quotes it.
+	if v, ok := args["session"]; ok {
+		if id, _ := v.(string); !store.ValidID(id) {
+			return nil
+		}
 	}
 	if _, ok := s.find(ctx, c, name); !ok { // an unknown or forbidden tool answers at once, in the request
 		return nil
 	}
 	ts := &s.tasks
-	_, _, maxRun := ts.durations()
+	_, _, maxRun, _ := ts.durations()
 	now := time.Now()
 	owner := c.key()
 	ts.mu.Lock()
@@ -139,23 +169,68 @@ func (s *Server) startTask(ctx context.Context, c Caller, name string, args map[
 		if oldest == nil {
 			return nil
 		}
-		delete(ts.tasks, oldest.id)
+		ts.drop(oldest)
 	}
 	b := make([]byte, 16) // task ids must not be guessable (tasks.md "Security Considerations")
 	_, _ = rand.Read(b)
 	t := &task{id: hex.EncodeToString(b), owner: owner, tool: name, created: now, updated: now, status: "working",
 		message: name + " is running; tasks/get returns its result when it ends", done: make(chan struct{})}
+	deadline := now.Add(maxRun)
+	if end := c.P.Lapses(); !end.IsZero() && end.Before(deadline) {
+		deadline = end
+	}
 	var work context.Context
-	work, t.cancel = context.WithTimeout(withProgressSink(context.WithoutCancel(ctx), nil), maxRun)
+	work, t.cancel = context.WithDeadline(withProgressSink(context.WithoutCancel(ctx), nil), deadline)
 	ts.tasks[t.id] = t
 	s.log.Info("tool started as a task", "event", "mcp.task", "tool", name, "client", c.Client, "agent", c.Name(), "org", c.P.Org, "transport", c.Transport)
 	go func() {
 		defer close(t.done)
 		defer t.cancel()
 		result, failure := s.runTask(work, c, name, args)
-		ts.finish(t, result, failure)
+		ts.finish(t, result, failure, func(size int) json.RawMessage { return s.tooLarge(name, size) })
 	}()
+	if c.Holds != nil {
+		go s.watch(t, work, c)
+	}
 	return ts.view(t, now)
+}
+
+// watch stops a task once its caller's credential no longer holds (revoked, expired, its user disabled or its role
+// lowered), asking every recheck: the work must not go on with rights its caller has lost, and the lost credential
+// could not cancel it any more. It ends with the work.
+func (s *Server) watch(t *task, work context.Context, c Caller) {
+	_, _, _, every := s.tasks.durations()
+	tick := time.NewTicker(every)
+	defer tick.Stop()
+	for {
+		select {
+		case <-work.Done():
+			return
+		case <-tick.C:
+		}
+		if c.Holds() {
+			continue
+		}
+		s.tasks.mu.Lock()
+		stopped := t.stop(time.Now(), "stopped: the credential that started it was revoked or expired, or lost its rights")
+		s.tasks.mu.Unlock()
+		if stopped {
+			s.log.Warn("task stopped: its credential no longer holds", "event", "mcp.task", "tool", t.tool, "agent", c.Name(), "org", c.P.Org, "transport", c.Transport)
+		}
+		return
+	}
+}
+
+// stop ends a working task as cancelled, cooperatively (tasks.md "Task Cancellation"): the work's context ends now,
+// and a test run stops and keeps what it had, as when a request's caller goes away. False when it had already ended.
+// Called with the store's mu held.
+func (t *task) stop(now time.Time, message string) bool {
+	if !t.ended.IsZero() {
+		return false
+	}
+	t.status, t.message, t.updated, t.ended = "cancelled", message, now, now
+	t.cancel()
+	return true
 }
 
 // runTask runs the call. A tool's error is a completed task whose result has isError, as in a request; only a call
@@ -176,7 +251,15 @@ func (s *Server) runTask(ctx context.Context, c Caller, name string, args map[st
 	return b, nil
 }
 
-func (ts *taskStore) finish(t *task, result json.RawMessage, failure *rpcError) {
+// tooLarge stands for an answer larger than a task may keep.
+func (s *Server) tooLarge(name string, size int) json.RawMessage {
+	b, _ := json.Marshal(s.decorate(map[string]any{"isError": true, "content": []Content{Text(fmt.Sprintf(
+		"the answer of %s was %d bytes, more than Graftdeck keeps for a task; session_get lists the session's logs and test results, and session_log reads them", name, size))}}, "complete"))
+	return b
+}
+
+// finish records the work's end. A failure's message is Graftdeck's own (runTask), so only results count in bytes.
+func (ts *taskStore) finish(t *task, result json.RawMessage, failure *rpcError, tooLarge func(size int) json.RawMessage) {
 	ts.mu.Lock()
 	defer ts.mu.Unlock()
 	if !t.ended.IsZero() {
@@ -188,13 +271,43 @@ func (ts *taskStore) finish(t *task, result json.RawMessage, failure *rpcError) 
 		t.status, t.message, t.failure = "failed", failure.Message, failure
 		return
 	}
-	t.status, t.message, t.result = "completed", "", result
+	if !ts.room(t, len(result)) {
+		result = tooLarge(len(result))
+	}
+	t.status, t.message, t.result, t.size = "completed", "", result, len(result)
+	ts.bytes += t.size
+}
+
+// room makes room for size bytes of t's answer within the byte bounds: only its owner's oldest answers give way,
+// never another principal's (as for the counts). False, with nothing removed, when even all of them would not do.
+// Called with ts.mu held.
+func (ts *taskStore) room(t *task, size int) bool {
+	var own []*task
+	ownBytes := 0
+	for _, x := range ts.tasks {
+		if x.owner == t.owner && x.size > 0 {
+			own = append(own, x)
+			ownBytes += x.size
+		}
+	}
+	if size > maxCallerBytes || ts.bytes-ownBytes+size > maxTaskBytes {
+		return false
+	}
+	slices.SortFunc(own, func(a, b *task) int { return a.ended.Compare(b.ended) })
+	for _, x := range own {
+		if ownBytes+size <= maxCallerBytes && ts.bytes+size <= maxTaskBytes {
+			break
+		}
+		ownBytes -= x.size
+		ts.drop(x)
+	}
+	return true
 }
 
 // view is the task as tasks/get shows it. ttlMs counts from its creation (tasks.md): while it works the end is not
 // known, so the TTL grows with it, and a finished task is kept for keep after it ended.
 func (ts *taskStore) view(t *task, now time.Time) map[string]any {
-	keep, poll, _ := ts.durations()
+	keep, poll, _, _ := ts.durations()
 	end := now
 	if !t.ended.IsZero() {
 		end = t.ended
@@ -237,11 +350,7 @@ func (s *Server) taskRequest(c Caller, req request) (map[string]any, *rpcError) 
 	case "tasks/get":
 		return ts.view(t, now), nil
 	case "tasks/cancel":
-		// Cooperative (tasks.md "Task Cancellation"): the work's context ends now and the task is cancelled; a test
-		// run stops and keeps what it had, as when a request's caller goes away.
-		if t.ended.IsZero() {
-			t.status, t.message, t.updated, t.ended = "cancelled", "cancelled by the client", now, now
-			t.cancel()
+		if t.stop(now, "cancelled by the client") {
 			s.log.Info("task cancelled", "event", "mcp.task", "tool", t.tool, "agent", c.Name(), "org", c.P.Org, "transport", c.Transport)
 		}
 	}

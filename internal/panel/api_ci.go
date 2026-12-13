@@ -1,8 +1,10 @@
 package panel
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -84,31 +86,45 @@ func (s *Server) ciExchange(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadGateway, err.Error())
 		return
 	}
-	raw, t, rule, err := s.Identity.ExchangeCI(claims, req.Org, time.Duration(req.TTL)*time.Second)
+	g, err := s.Identity.ExchangeCI(claims, req.Org, time.Duration(req.TTL)*time.Second)
 	if err != nil {
 		code := http.StatusForbidden
+		var busy *identity.CIBusyError
 		switch {
 		case errors.Is(err, identity.ErrNoTrust):
 			s.limits.failed(key)
 			// the token is GitHub's and valid: its claims are what a missing or wrong rule needs (nothing about rules)
-			err = fmt.Errorf("%w (repository %s, ref %s, environment %q, workflow %s)", err, claims.Repository, claims.Ref, claims.Environment, claims.JobWorkflowRef)
+			err = fmt.Errorf("%w (repository %s, repository_id %s, repository_owner_id %s, ref %s, environment %q, workflow %s)", err,
+				claims.Repository, claims.RepositoryID, claims.RepositoryOwnerID, claims.Ref, claims.Environment, claims.JobWorkflowRef)
+		case errors.Is(err, identity.ErrOIDC): // already exchanged: a replay counts as a failed try
+			s.limits.failed(key)
+			code = http.StatusUnauthorized
 		case errors.Is(err, identity.ErrTrustAmbiguous):
 			code = http.StatusConflict
+		case errors.As(err, &busy):
+			code = http.StatusTooManyRequests
+			w.Header().Set("Retry-After", strconv.Itoa(int(math.Ceil(busy.Wait.Seconds()))))
 		default:
 			fail(w, err)
 			return
 		}
-		s.log.Info("CI token refused", "event", "ci.exchange_refused", "ip", ip, "repository", claims.Repository, "ref", claims.Ref, "err", err.Error())
+		s.log.Info("CI token refused", "event", "ci.exchange_refused", "ip", ip, "repository", claims.Repository,
+			"repository_id", claims.RepositoryID, "ref", claims.Ref, "err", err.Error())
 		writeError(w, code, err.Error())
 		return
 	}
 	s.limits.ok(key)
+	t, rule := g.Token, g.Rule
 	p := s.Identity.ForToken(t, nil)
+	for _, id := range g.Pinned {
+		s.audit(r, p, t.Org, "ci_trust.pin", claims.Repository, map[string]string{"id": id,
+			"repository_id": claims.RepositoryID, "repository_owner_id": claims.RepositoryOwnerID})
+	}
 	s.audit(r, p, t.Org, "ci.token", claims.Repository, map[string]string{"id": t.ID, "rule": rule.ID, "role": string(t.Role),
-		"ref": claims.Ref, "environment": claims.Environment, "workflow": claims.JobWorkflowRef, "event": claims.EventName,
-		"run_id": claims.RunID, "sha": claims.SHA, "expires": t.Expires.UTC().Format(time.RFC3339)})
+		"repository_id": claims.RepositoryID, "ref": claims.Ref, "environment": claims.Environment, "workflow": claims.JobWorkflowRef,
+		"event": claims.EventName, "run_id": claims.RunID, "sha": claims.SHA, "expires": t.Expires.UTC().Format(time.RFC3339)})
 	s.log.Info("CI token issued", "event", "ci.exchange", "org", t.Org, "token", t.ID, "rule", rule.ID, "repository", claims.Repository, "ref", claims.Ref)
-	writeJSON(w, map[string]any{"token": raw, "expires": t.Expires, "ttl_seconds": int(t.Expires.Sub(t.Created).Seconds()),
+	writeJSON(w, map[string]any{"token": g.Raw, "expires": t.Expires, "ttl_seconds": int(t.Expires.Sub(t.Created).Seconds()),
 		"org": t.Org, "role": t.Role, "rule": rule.ID, "label": t.Label})
 }
 
@@ -127,12 +143,15 @@ func (s *Server) ciTrustCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Repository  string `json:"repository"`
-		Ref         string `json:"ref"`
-		Environment string `json:"environment"`
-		Workflow    string `json:"workflow"`
-		Role        string `json:"role"`
-		MaxTTL      int    `json:"max_ttl_seconds"`
+		Repository string `json:"repository"`
+		// GitHub's ids, as numbers or strings (the API's .id and .owner.id): they pin the rule from the start
+		RepositoryID      json.Number `json:"repository_id"`
+		RepositoryOwnerID json.Number `json:"repository_owner_id"`
+		Ref               string      `json:"ref"`
+		Environment       string      `json:"environment"`
+		Workflow          string      `json:"workflow"`
+		Role              string      `json:"role"`
+		MaxTTL            int         `json:"max_ttl_seconds"`
 	}
 	if err := decode(r, &req); err != nil {
 		badRequest(w, "body: "+err.Error())
@@ -143,7 +162,8 @@ func (s *Server) ciTrustCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// A rule's role is at most developer (NewTrustRule) and only admins reach this route: never above the creator's.
-	rule, err := identity.NewTrustRule(p.Org, req.Repository, req.Ref, req.Environment, req.Workflow, identity.Role(req.Role), time.Duration(req.MaxTTL)*time.Second)
+	rule, err := identity.NewTrustRule(p.Org, req.Repository, req.RepositoryID.String(), req.RepositoryOwnerID.String(), req.Ref,
+		req.Environment, req.Workflow, identity.Role(req.Role), time.Duration(req.MaxTTL)*time.Second)
 	if err != nil {
 		badRequest(w, err.Error())
 		return
@@ -157,7 +177,8 @@ func (s *Server) ciTrustCreate(w http.ResponseWriter, r *http.Request) {
 		badRequest(w, err.Error())
 		return
 	}
-	s.audit(r, p, p.Org, "ci_trust.create", rule.Repository, map[string]string{"id": rule.ID, "role": string(rule.Role), "ref": rule.Ref,
+	s.audit(r, p, p.Org, "ci_trust.create", rule.Repository, map[string]string{"id": rule.ID, "role": string(rule.Role),
+		"repository_id": rule.RepositoryID, "repository_owner_id": rule.RepositoryOwnerID, "ref": rule.Ref,
 		"environment": rule.Environment, "workflow": rule.Workflow, "max_ttl_seconds": strconv.Itoa(rule.MaxTTL)})
 	writeJSON(w, map[string]any{"rule": rule, "audience": s.ciAudience()})
 }

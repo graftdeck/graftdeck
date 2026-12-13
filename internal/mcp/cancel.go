@@ -1,9 +1,9 @@
 package mcp
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
-	"strconv"
 	"sync"
 	"sync/atomic"
 )
@@ -52,17 +52,24 @@ func messageHead(line []byte) (id string, cancel bool) {
 	return idKey(head.ID), len(head.ID) == 0 && head.Method == "notifications/cancelled"
 }
 
-// idKey names a request id as JSON-RPC compares them (1 and "1" are different ids); "" for none or an invalid one.
+// idKey names a request id as JSON-RPC compares them (1 and "1" are different ids); "" for none or an invalid one. A
+// number is keyed by its text, not as a float64: ids past 2^53 (9007199254740992 and 9007199254740993) round to the same
+// float, and the later request then took the earlier one's entry, so a cancellation stopped the wrong call.
 func idKey(raw json.RawMessage) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	d := json.NewDecoder(bytes.NewReader(raw))
+	d.UseNumber()
 	var v any
-	if len(raw) == 0 || json.Unmarshal(raw, &v) != nil {
+	if d.Decode(&v) != nil {
 		return ""
 	}
 	switch v := v.(type) {
 	case string:
 		return "s" + v
-	case float64:
-		return "n" + strconv.FormatFloat(v, 'g', -1, 64)
+	case json.Number:
+		return "n" + v.String()
 	}
 	return ""
 }

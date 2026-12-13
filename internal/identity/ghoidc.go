@@ -7,6 +7,7 @@ import (
 	"crypto/rsa"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -37,6 +38,7 @@ const (
 	maxJWKSBytes  = 256 << 10
 	maxJWKSKeys   = 32
 	jwksTTL       = time.Hour        // how long fetched keys are trusted without asking again
+	jwksMaxStale  = 24 * time.Hour   // while GitHub cannot be reached, cached keys still verify for at most this long
 	jwksMinFetch  = time.Minute      // an unknown key id refetches at most this often (rotation, not a flood)
 	jwksTimeout   = 10 * time.Second // one fetch
 	oidcSkew      = time.Minute      // clock difference allowed on exp, nbf and iat
@@ -52,13 +54,23 @@ var ErrOIDC = errors.New("GitHub OIDC token refused")
 type CIClaims struct {
 	Repository      string `json:"repository"`
 	RepositoryOwner string `json:"repository_owner"`
-	Ref             string `json:"ref"`
-	Environment     string `json:"environment,omitempty"`
-	JobWorkflowRef  string `json:"job_workflow_ref"`
-	EventName       string `json:"event_name,omitempty"`
-	RunID           string `json:"run_id,omitempty"`
-	SHA             string `json:"sha,omitempty"`
-	Subject         string `json:"sub,omitempty"`
+	// GitHub's numeric repository_id and repository_owner_id: unlike the names, never given to another repository or
+	// owner. Verify reads them as numbers or strings.
+	RepositoryID      string `json:"-"`
+	RepositoryOwnerID string `json:"-"`
+	Ref               string `json:"ref"`
+	Environment       string `json:"environment,omitempty"`
+	JobWorkflowRef    string `json:"job_workflow_ref"`
+	EventName         string `json:"event_name,omitempty"`
+	RunID             string `json:"run_id,omitempty"`
+	SHA               string `json:"sha,omitempty"`
+	Subject           string `json:"sub,omitempty"`
+	// Set by Verify. Assertion is the SHA-256 of the token's signed part: the signature covers exactly these bytes,
+	// so no respelling of the token changes it (base64url decoding ignores line breaks and unused trailing bits of
+	// the signature). ValidUntil is the last moment Verify accepts the token (exp plus the allowed skew). ExchangeCI
+	// uses both to exchange each token once.
+	Assertion  string    `json:"-"`
+	ValidUntil time.Time `json:"-"`
 }
 
 // OIDCVerifier checks GitHub Actions ID tokens. The zero value verifies against GitHub; tests set JWKSURL, Client and
@@ -138,11 +150,13 @@ func (v *OIDCVerifier) Verify(ctx context.Context, raw, audience string) (CIClai
 	}
 	var claims struct {
 		CIClaims
-		Iss string          `json:"iss"`
-		Aud json.RawMessage `json:"aud"`
-		Exp *json.Number    `json:"exp"`
-		Nbf *json.Number    `json:"nbf"`
-		Iat *json.Number    `json:"iat"`
+		RepositoryID      json.Number     `json:"repository_id"`
+		RepositoryOwnerID json.Number     `json:"repository_owner_id"`
+		Iss               string          `json:"iss"`
+		Aud               json.RawMessage `json:"aud"`
+		Exp               *json.Number    `json:"exp"`
+		Nbf               *json.Number    `json:"nbf"`
+		Iat               *json.Number    `json:"iat"`
 	}
 	if err := decodePart(parts[1], &claims); err != nil {
 		return c, refuse("claims: %v", err)
@@ -175,11 +189,17 @@ func (v *OIDCVerifier) Verify(ctx context.Context, raw, audience string) (CIClai
 	if c.Repository == "" || c.RepositoryOwner == "" {
 		return CIClaims{}, refuse("no repository or repository_owner claim")
 	}
+	// A trust rule is pinned to these ids (ci_trust.go): a token without them is refused rather than matched by name.
+	c.RepositoryID, c.RepositoryOwnerID = claims.RepositoryID.String(), claims.RepositoryOwnerID.String()
+	if !githubID.MatchString(c.RepositoryID) || !githubID.MatchString(c.RepositoryOwnerID) {
+		return CIClaims{}, refuse("no numeric repository_id or repository_owner_id claim")
+	}
 	for _, s := range []string{c.Repository, c.RepositoryOwner, c.Ref, c.Environment, c.JobWorkflowRef, c.EventName, c.RunID, c.SHA, c.Subject} {
 		if len(s) > maxClaimBytes {
 			return CIClaims{}, refuse("a claim is longer than %d bytes", maxClaimBytes)
 		}
 	}
+	c.Assertion, c.ValidUntil = hex.EncodeToString(sum[:]), exp.Add(oidcSkew)
 	return c, nil
 }
 
@@ -233,24 +253,32 @@ func unix(n *json.Number, required bool) (time.Time, error) {
 }
 
 // key returns the public key with id kid: from the cache while it is fresh, else fetched again (an unknown id fetches
-// at most once per jwksMinFetch, so tokens with made-up ids cannot make Graftdeck hammer GitHub).
+// at most once per jwksMinFetch, so tokens with made-up ids cannot make Graftdeck hammer GitHub). When the refetch
+// fails, a cached key still verifies until jwksMaxStale after the last good fetch: GitHub's keys rotate slowly, but a
+// key GitHub withdrew must not stay trusted for as long as Graftdeck cannot reach GitHub.
 func (v *OIDCVerifier) key(ctx context.Context, kid string) (*rsa.PublicKey, error) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	now := v.now()
-	if k, ok := v.keys[kid]; ok && now.Sub(v.fetched) < jwksTTL {
+	k, cached := v.keys[kid]
+	if cached && now.Sub(v.fetched) < jwksTTL {
 		return k, nil
 	}
+	usable := cached && now.Sub(v.fetched) < jwksMaxStale
 	if !v.tried.IsZero() && now.Sub(v.tried) < jwksMinFetch {
-		if k, ok := v.keys[kid]; ok { // stale but the refetch just failed: GitHub's keys rotate slowly
+		if usable { // stale but the refetch just failed
 			return k, nil
+		}
+		if cached { // the last refetch failed (else v.fetched would be recent) and the key is too old to use
+			return nil, fmt.Errorf("GitHub's OIDC keys could not be read since %s (cached keys verify for %s)",
+				v.fetched.UTC().Format(time.RFC3339), jwksMaxStale)
 		}
 		return nil, refuse("unknown key id %q", cut(kid))
 	}
 	v.tried = now
 	keys, err := v.fetch(ctx)
 	if err != nil {
-		if k, ok := v.keys[kid]; ok {
+		if usable {
 			return k, nil
 		}
 		return nil, fmt.Errorf("GitHub's OIDC keys could not be read: %w", err)

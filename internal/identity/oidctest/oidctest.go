@@ -8,10 +8,13 @@ import (
 	"crypto/rsa"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
+	"hash/fnv"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -73,6 +76,8 @@ func JWK(kid string, pub *rsa.PublicKey) map[string]string {
 }
 
 // Claims are a GitHub Actions token's claims for repository, issued now for audience, valid 5 minutes (as GitHub's).
+// Like GitHub's, each has its own jti (RS256 is deterministic: without it two tokens of the same second would be the
+// same token), and the repository and its owner have numeric ids, the same for the same name (ID).
 func Claims(audience, repository string, now time.Time) map[string]any {
 	owner := repository
 	for i := range repository {
@@ -81,10 +86,22 @@ func Claims(audience, repository string, now time.Time) map[string]any {
 			break
 		}
 	}
+	jti := make([]byte, 16)
+	if _, err := rand.Read(jti); err != nil {
+		panic(err)
+	}
 	return map[string]any{"iss": Issuer, "aud": audience, "sub": "repo:" + repository + ":ref:refs/heads/main",
-		"repository": repository, "repository_owner": owner, "ref": "refs/heads/main",
+		"jti": hex.EncodeToString(jti), "repository": repository, "repository_owner": owner,
+		"repository_id": ID(repository), "repository_owner_id": ID(owner), "ref": "refs/heads/main",
 		"job_workflow_ref": repository + "/.github/workflows/ci.yml@refs/heads/main", "event_name": "push",
 		"run_id": "42", "sha": "abc123", "iat": now.Unix(), "nbf": now.Add(-10 * time.Minute).Unix(), "exp": now.Add(5 * time.Minute).Unix()}
+}
+
+// ID is the numeric id Claims gives a repository or owner name, as a string (GitHub's claims are strings).
+func ID(name string) string {
+	h := fnv.New32a()
+	h.Write([]byte(name))
+	return strconv.FormatUint(uint64(h.Sum32())+1, 10)
 }
 
 // Sign makes an RS256 token with kid signed by the served key.

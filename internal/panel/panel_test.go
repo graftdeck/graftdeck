@@ -1126,3 +1126,27 @@ func TestCookieNamePerPort(t *testing.T) {
 		}
 	}
 }
+
+// The caller an /mcp request is let in as rechecks its token against the identity store, without the raw token: an
+// MCP task started with it stops once the token is revoked (mcp tasks.go watch).
+func TestMCPOverHTTPCallerRechecksItsToken(t *testing.T) {
+	e := newEnv(t)
+	raw, tok, err := e.s.Identity.CreateToken(identity.Agent, e.org, "", "ci", identity.Developer, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got mcp.Caller
+	h := e.s.mcpAuth(func(_ http.ResponseWriter, r *http.Request) { got = MCPIdentity(r) })
+	r := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader("{}"))
+	r.Header.Set("Authorization", "Bearer "+raw)
+	h(httptest.NewRecorder(), r)
+	if got.Holds == nil || !got.Holds() {
+		t.Fatalf("a live token's caller: holds %v", got.Holds != nil)
+	}
+	if err := e.s.Identity.RevokeToken(tok.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got.Holds() {
+		t.Fatal("the caller of a revoked token still holds")
+	}
+}

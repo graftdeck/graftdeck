@@ -98,11 +98,21 @@ func NewID() string {
 // "../uploads/<org>/<upload>/src" once made a member's own upload pass for a session record (security scan, 11 Dec 2026).
 var idRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`)
 
+// maxIDBytes is the longest id idRe accepts.
+const maxIDBytes = 64
+
 // ValidID says whether id can be a session id.
 func ValidID(id string) bool { return idRe.MatchString(id) }
 
 // errNoSession is the answer for an id that is not a session, whatever the reason, so the answer tells nothing more.
-func errNoSession(id string) error { return fmt.Errorf("no session %q", id) }
+// The id is the caller's and can be as long as a request (32 MiB on /mcp): the answer quotes at most as much of it as
+// an id can hold, since tool errors are logged and a task keeps its answer for an hour (MCP review, 14 Dec 2026).
+func errNoSession(id string) error {
+	if len(id) > maxIDBytes {
+		id = strings.ToValidUTF8(id[:maxIDBytes], "") + "…"
+	}
+	return fmt.Errorf("no session %q", id)
+}
 
 // Dir is a session's folder. An id that cannot be one maps to a name Create never makes, so every read there fails.
 func (s *Store) Dir(id string) string {

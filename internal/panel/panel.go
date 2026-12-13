@@ -410,7 +410,8 @@ func (s *Server) mcpAuth(next http.HandlerFunc) http.HandlerFunc {
 			s.challenge401(w, r, msg)
 			return
 		}
-		c := mcp.Caller{P: p, DefaultOrg: s.Identity.LegacyOrg(), PanelURL: s.base(r), DeviceURL: s.deviceBase(r)}
+		c := mcp.Caller{P: p, DefaultOrg: s.Identity.LegacyOrg(), PanelURL: s.base(r), DeviceURL: s.deviceBase(r),
+			Holds: func() bool { return s.Identity.Holds(p) }}
 		next(w, r.WithContext(context.WithValue(r.Context(), identityKey{}, c)))
 	}
 }

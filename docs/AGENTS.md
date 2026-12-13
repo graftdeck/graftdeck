@@ -49,7 +49,10 @@ the same.
 5 s is suggested) until the task is `completed` (the call's normal result, an error result included) or `failed`;
 `tasks/cancel` stops the work. The work does not depend on the connection, and the result is kept for an hour after
 the task ends. Only the token that started a task can read or cancel it, and a Graftdeck restart forgets running
-tasks. A principal has at most 8 tasks running; a further call answers in its request as before.
+tasks. A principal has at most 8 tasks running; a further call answers in its request as before. A task's work ends with the token that started it: at the token's expiry (for a browser sign-in of the MCP client,
+at the end of that sign-in, since refreshes keep it going), and within 30 s once the token is revoked or its user
+is disabled or loses the role (the task is then `cancelled`). A result too large to keep (over 16 MiB) comes back as
+an error result that names its size; `session_get` and `session_log` read the run's files.
 
 Graftdeck speaks MCP 2026-07-28 and the earlier revisions 2025-11-25, 2025-06-18, 2025-03-26 and 2024-11-05. A
 client that sends its protocol version with each request (2026-07-28) needs no `initialize` and gets no session:
@@ -304,6 +307,13 @@ deadline shrinks so the session is still released in time). With trust rules of 
 A rule's role (viewer or developer) is what every matching run gets; CI never signs in as an admin, so it cannot
 make tokens, invitations or secrets. Restrict `ref` (for example `refs/heads/main`) or `environment` for workflows that
 also run on `pull_request_target` or on branches others can push.
+
+A rule is bound to the repository, not just its name: GitHub reuses names after a rename, transfer or deletion,
+never ids. Give `repository_id` and `repository_owner_id` when making the rule
+(`gh api repos/OWNER/NAME --jq '.id, .owner.id'`) to bind it from the start; otherwise the first run that signs in
+binds every rule of the organization for that repository, and rules added later for it take the same ids. After
+renaming the repository, or to trust a new repository under an old name, delete all of the organization's rules
+for that repository and make them again (or give the new ids). Each run's ID token signs in once.
 
 Use a runner with network access to the panel. Replace `OWNER`, the action ref, and the example
 repository and scheme with your own values.

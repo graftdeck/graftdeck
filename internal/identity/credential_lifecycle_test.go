@@ -147,3 +147,81 @@ func TestPersonalTokenCannotExceedCurrentMembership(t *testing.T) {
 		t.Fatalf("token kept developer access after demotion: %+v", p)
 	}
 }
+
+// Holds follows the credential a principal was let in with, without its raw value: an agent token until it is revoked
+// or expires; a personal token while its user keeps the role; an MCP sign-in across refreshes (each revokes the access
+// token it replaces) until its grant is revoked. Lapses is the token's end, and a sign-in's grant end.
+func TestHoldsFollowsTheCredential(t *testing.T) {
+	s := newStore(t)
+	now := time.Now()
+	s.Now = func() time.Time { return now }
+	owner, o := setup(t, s)
+	_, agent, err := s.CreateToken(Agent, o.ID, owner.ID, "ci", Developer, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pa := s.ForToken(agent, nil)
+	if !s.Holds(pa) || !pa.Lapses().Equal(*agent.Expires) {
+		t.Fatalf("a new agent token: holds %v, lapses %v", s.Holds(pa), pa.Lapses())
+	}
+	now = now.Add(2 * time.Hour)
+	if s.Holds(pa) {
+		t.Fatal("an expired agent token holds")
+	}
+	now = now.Add(-2 * time.Hour)
+	if err := s.RevokeToken(agent.ID); err != nil || s.Holds(pa) {
+		t.Fatalf("a revoked agent token holds (%v)", err)
+	}
+
+	dev := createTestUser(t, s, "dev@example.com")
+	if err := s.AddMember(o.ID, dev.ID, Developer); err != nil {
+		t.Fatal(err)
+	}
+	_, personal, err := s.CreateToken(Personal, o.ID, dev.ID, "laptop", "", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pp := s.ForToken(personal, &dev)
+	if !s.Holds(pp) {
+		t.Fatal("a new personal token does not hold")
+	}
+	if err := s.AddMember(o.ID, dev.ID, Viewer); err != nil || s.Holds(pp) {
+		t.Fatalf("a personal token holds after its user's role was lowered (%v)", err)
+	}
+	if err := s.AddMember(o.ID, dev.ID, Developer); err != nil || !s.Holds(pp) {
+		t.Fatalf("a personal token does not hold with its user's role back (%v)", err)
+	}
+	if err := s.SetDisabled(dev.ID, true); err != nil || s.Holds(pp) {
+		t.Fatalf("a disabled user's token holds (%v)", err)
+	}
+	if err := s.SetDisabled(dev.ID, false); err != nil {
+		t.Fatal(err)
+	}
+
+	_, refresh, signIn, err := s.CreateOAuthToken(o.ID, dev.ID, "client-1", "Claude Code", "mcp", Developer, time.Hour, 24*time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	po := s.ForToken(signIn, &dev)
+	if !s.Holds(po) || !po.Lapses().Equal(*signIn.RefreshExpires) {
+		t.Fatalf("a sign-in: holds %v, lapses %v (want the grant's end %v)", s.Holds(po), po.Lapses(), *signIn.RefreshExpires)
+	}
+	now = now.Add(2 * time.Hour) // the access token has expired; the client refreshes it
+	_, _, renewed, err := s.RefreshOAuth(refresh, "client-1", time.Hour, 24*time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !s.Holds(po) {
+		t.Fatal("a refresh ended the sign-in's grant")
+	}
+	// the refreshed token is the same principal to an MCP task (subject, organization, role), so it still finds it
+	if pr := s.ForToken(renewed, &dev); pr.Subject() != po.Subject() || pr.Org != po.Org || pr.Role != po.Role || pr.InstanceAdmin != po.InstanceAdmin {
+		t.Fatalf("after a refresh: %s %s %s, before: %s %s %s", pr.Subject(), pr.Org, pr.Role, po.Subject(), po.Org, po.Role)
+	}
+	if err := s.RevokeToken(renewed.ID); err != nil || s.Holds(po) {
+		t.Fatalf("a revoked sign-in holds (%v)", err)
+	}
+	if !s.Holds(Local(o.ID, "stdio")) {
+		t.Fatal("this machine does not hold")
+	}
+}

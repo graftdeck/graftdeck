@@ -84,6 +84,9 @@ type Caller struct {
 	Client              string
 	Transport           string
 	P                   identity.Principal
+	// Holds, when set, says whether the credential the request came with still stands with P's rights (the panel's
+	// identity store); nil where it cannot lapse (stdio). A task asks it again while its work runs (tasks.go).
+	Holds func() bool
 	// DefaultOrg owns sessions from before organizations existed.
 	DefaultOrg string
 	legacyOrg  func() string
@@ -516,7 +519,7 @@ func (s *Server) HTTP(who func(*http.Request) Caller) http.Handler {
 			mu.Unlock()
 			w.Header().Set("Mcp-Session-Id", sid)
 		}
-		caller.P, caller.DefaultOrg = id.P, id.DefaultOrg
+		caller.P, caller.DefaultOrg, caller.Holds = id.P, id.DefaultOrg, id.Holds
 		caller.PanelURL, caller.DeviceURL = id.PanelURL, id.DeviceURL
 		oldName := caller.Client
 		// A client that accepts an event stream gets progress while a long call runs: the answer switches to

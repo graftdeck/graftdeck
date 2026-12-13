@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -229,8 +230,20 @@ func (h *mcpHeaders) check(req request) string {
 		return ""
 	}
 	var p map[string]json.RawMessage
+	if json.Unmarshal(req.Params, &p) != nil {
+		return "" // no such value in the body: the method itself refuses the request
+	}
+	// The method reads params into a struct, and encoding/json fills a field from any key equal to its name under
+	// bytes.EqualFold, the last such key winning (encoding/json/fold.go; decode.go: "preferring an exact match but also
+	// accepting a case-insensitive match"). The header is checked against the exact key, so another spelling could
+	// carry the value that runs past it ({"NAME": ...} alone, or after "name"): any other spelling is refused.
+	for k := range p {
+		if k != field && strings.EqualFold(k, field) {
+			return "params has " + strconv.Quote(k) + ", another spelling of " + field
+		}
+	}
 	var body string
-	if json.Unmarshal(req.Params, &p) != nil || json.Unmarshal(p[field], &body) != nil {
+	if json.Unmarshal(p[field], &body) != nil {
 		return "" // no such value in the body: the method itself refuses the request
 	}
 	if !h.hasName {

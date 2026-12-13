@@ -127,3 +127,32 @@ func TestStdioCancelDropsAQueuedCall(t *testing.T) {
 		t.Fatalf("ServeStdio %v, answers %q, count ran %d times (want calls 1 and 3 answered, count once)", err, out, counted.Load())
 	}
 }
+
+// Ids past 2^53 are distinct requests even where float64 cannot tell them apart: cancelling 9007199254740993 stops that
+// call, and 9007199254740992, which waits behind it, still runs and is answered.
+func TestStdioCancelKeysLargeIdsExactly(t *testing.T) {
+	s, lt := eraServer(t)
+	var counted atomic.Int32
+	s.Add(Tool{Name: "count", ReadOnly: true, Schema: Object(map[string]any{}), Run: func(context.Context, Caller, map[string]any) ([]Content, error) {
+		counted.Add(1)
+		return []Content{Text("counted")}, nil
+	}})
+	send, _, finish := stdioPipe(t, s)
+	send(`{"jsonrpc":"2.0","id":9007199254740993,"method":"tools/call","params":{"name":"session_run"}}`)
+	<-lt.started
+	send(`{"jsonrpc":"2.0","id":9007199254740992,"method":"tools/call","params":{"name":"count"}}`)
+	send(`{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":9007199254740993}}`)
+	select {
+	case err := <-lt.ended:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("the call ended with %v, want its context cancelled", err)
+		}
+	case <-time.After(2 * time.Second):
+		close(lt.release)
+		t.Fatal("cancelling 9007199254740993 did not stop it")
+	}
+	err, out := finish()
+	if err != nil || len(out) != 1 || !strings.Contains(out[0], `"id":9007199254740992,`) || counted.Load() != 1 {
+		t.Fatalf("ServeStdio %v, answers %q, count ran %d times (want only 9007199254740992 answered, count once)", err, out, counted.Load())
+	}
+}

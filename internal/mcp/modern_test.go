@@ -399,3 +399,41 @@ func TestModernLongCallStreamsProgress(t *testing.T) {
 		t.Fatalf("a closed call kept running: %s", rec.Body.String())
 	}
 }
+
+// The header is checked against the value the method will use: a body that spells the mirrored field another way
+// (which encoding/json still reads into the method's struct) is refused, whichever comes last, so no tool runs other
+// than the one Mcp-Name names. U+017F (ſ) and U+212A (Kelvin K) fold to s and k as well.
+func TestModernHTTPRefusesOtherSpellingsOfTheMirroredField(t *testing.T) {
+	s, _ := eraServer(t)
+	h := s.HTTP(func(*http.Request) Caller { return *agentTok("t_a", "a", identity.Developer) })
+	meta, _ := json.Marshal(meta26(true))
+	var probe struct {
+		TaskID string `json:"taskId"`
+	}
+	if json.Unmarshal([]byte(`{"taſkId":"long s","tasKId":"kelvin"}`), &probe) != nil || probe.TaskID != "kelvin" {
+		t.Fatalf("encoding/json no longer binds folded spellings (%q): revisit this test", probe.TaskID)
+	}
+	for _, tc := range []struct{ name, method, header, params string }{
+		{"NAME alone", "tools/call", "whoami", `{"NAME":"session_test"}`},
+		{"NAME after name", "tools/call", "whoami", `{"name":"whoami","NAME":"session_test"}`},
+		{"NAME before name", "tools/call", "whoami", `{"NAME":"session_test","name":"whoami"}`},
+		{"taskId spelled with U+017F", "tasks/get", "x", `{"taskId":"x","taſkId":"y"}`},
+		{"taskId spelled with U+212A", "tasks/cancel", "x", `{"tasKId":"y"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			params := strings.TrimSuffix(tc.params, "}") + `,"_meta":` + string(meta) + "}"
+			body := `{"jsonrpc":"2.0","id":3,"method":"` + tc.method + `","params":` + params + "}"
+			r := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(body))
+			r.Header.Set("MCP-Protocol-Version", "2026-07-28")
+			r.Header.Set("Mcp-Method", tc.method)
+			r.Header.Set("Mcp-Name", tc.header)
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, r)
+			var m map[string]any
+			_ = json.Unmarshal(w.Body.Bytes(), &m)
+			if code, _ := rpcErr(t, m); w.Code != 400 || code != -32020 || !strings.Contains(w.Body.String(), "another spelling of") {
+				t.Fatalf("%d %s", w.Code, w.Body.String())
+			}
+		})
+	}
+}

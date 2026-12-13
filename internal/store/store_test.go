@@ -151,3 +151,17 @@ func TestSessionIDsStayInsideTheSessionsFolder(t *testing.T) {
 		}
 	}
 }
+
+// An id that is not a session is quoted in the answer only as far as an id can be long: the caller chooses it, and a
+// request can make it megabytes long (the answer is logged, and an MCP task keeps it).
+func TestNoSessionAnswerQuotesABoundedID(t *testing.T) {
+	st, _ := New(t.TempDir())
+	long := strings.Repeat("\x00", 1<<20)
+	if _, err := st.Get(long); err == nil || len(err.Error()) > 4*maxIDBytes+32 || !strings.HasPrefix(err.Error(), "no session ") {
+		t.Fatalf("Get of a 1 MiB id answered %d bytes: %.80q", len(err.Error()), err)
+	}
+	id := strings.Repeat("a", maxIDBytes) // the longest id stays whole
+	if _, err := st.Get(id); err == nil || err.Error() != fmt.Sprintf("no session %q", id) {
+		t.Fatalf("Get(%q): %v", id, err)
+	}
+}
