@@ -61,7 +61,9 @@ shell)
     "'am' 'force-stop' 'com.example.graftdeck'") ;;
     "'pm' 'list' 'packages' '-3'") echo 'package:com.example.graftdeck';;
     "'pm' 'list' 'packages' '-s'") echo 'package:android';;
-    "'pidof' '-s' 'com.example.graftdeck'") echo 321;;
+    "'pidof' '-s' 'com.example.graftdeck'") if [ -e "$root/app-stopped" ]; then exit 1; fi; echo 321;;
+    "'cmd' 'package' 'list' 'packages' '-U' 'com.example.graftdeck'")
+        printf 'package:com.example.graftdeck.test uid:10124\npackage:com.example.graftdeck uid:10123\n';;
     "'sh' '-c' "*) printf '%s\n' "$2" >> "$root/awake";;
     "'wm' 'size'") printf 'Physical size: 720x1348\n';;
     "'input' "*) sh -c "set -- $2; printf '%s\n' \"\$*\"" >> "$root/input";;
@@ -83,6 +85,7 @@ exec-out)
         cat "$root/frame.png";;
     esac;;
 logcat)
+    if [ "$2 $3 $4 $5" = '-v threadtime --uid=10123 -t' ]; then echo 'Earlier app log line'; exit 0; fi
     [ "$2 $3 $4" = '-v threadtime --pid=321' ]
     [ "$5" = -t ] || [ "$5" = -T ]
     echo 'App log line';;

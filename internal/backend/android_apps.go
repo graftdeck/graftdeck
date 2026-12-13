@@ -195,17 +195,44 @@ func (a *Android) AppLog(ctx context.Context, d Device, pkg string, lines int, f
 	if err != nil {
 		return err
 	}
-	pid, err := a.output(ctx, "Android app PID", a.appPID(t, pkg))
-	if err != nil {
-		return fmt.Errorf("could not find a running PID for Android package %s: %w", pkg, err)
-	}
-	if !positiveAndroidNumber(pid) {
-		return fmt.Errorf("no running process for Android package %s", pkg)
-	}
 	if lines <= 0 {
 		lines = 200
 	}
-	return a.stream(ctx, "Android logcat", a.appLogCommand(t, pid, min(lines, 10000), follow), w)
+	lines = min(lines, 10000)
+	pid, err := a.output(ctx, "Android app PID", a.appPID(t, pkg))
+	if err == nil && positiveAndroidNumber(pid) {
+		return a.stream(ctx, "Android logcat", a.appLogCommand(t, pid, lines, follow), w)
+	}
+	if follow {
+		if err == nil {
+			err = errors.New("no process")
+		}
+		return fmt.Errorf("could not find a running PID for Android package %s: %w", pkg, err)
+	}
+	// An app that is not running has no PID; its earlier lines are still in logcat under its user ID. Without this the
+	// app log saved when a session closed was empty after an instrumented test run, which leaves the app stopped
+	// (Emulator on the Windows test PC, 13 Dec 2026: "could not find a running PID", no app log in the export).
+	uid, uerr := a.appUID(ctx, t, pkg)
+	if uerr != nil {
+		return fmt.Errorf("Android package %s is not running, and its earlier log could not be found: %w", pkg, uerr)
+	}
+	return a.stream(ctx, "Android logcat", a.appUIDLogCommand(t, uid, lines), w)
+}
+
+// appUID is the package's Linux user ID from `cmd package list packages -U`, which also lists packages that only
+// contain the name (a test package), so only the exact package counts.
+func (a *Android) appUID(ctx context.Context, transport, pkg string) (string, error) {
+	out, err := a.output(ctx, "Android app UID", a.guest(transport, "cmd", "package", "list", "packages", "-U", pkg))
+	if err != nil {
+		return "", err
+	}
+	for _, line := range strings.Split(out, "\n") {
+		name, uid, ok := strings.Cut(strings.TrimSpace(line), " uid:")
+		if ok && name == "package:"+pkg && positiveAndroidNumber(uid) {
+			return uid, nil
+		}
+	}
+	return "", fmt.Errorf("package %s is not installed", pkg)
 }
 
 func (a *Android) Screenshot(ctx context.Context, d Device, w io.Writer) error {

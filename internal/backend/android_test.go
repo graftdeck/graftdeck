@@ -127,6 +127,18 @@ func TestAndroidLifecycleAndApps(t *testing.T) {
 			t.Fatalf("log = %q %v", logs.String(), err)
 		}
 	}
+	// a stopped app's earlier lines come by its user ID (not the test package's); following it needs a process
+	writeAndroidFile(t, filepath.Join(root, "app-stopped"), nil, 0o600)
+	var earlier bytes.Buffer
+	if err := a.AppLog(ctx, d1, testPackage, 12, false, &earlier); err != nil || earlier.String() != "Earlier app log line\n" {
+		t.Fatalf("stopped app's log = %q %v", earlier.String(), err)
+	}
+	if err := a.AppLog(ctx, d1, testPackage, 12, true, &earlier); err == nil || !strings.Contains(err.Error(), "running PID") {
+		t.Fatalf("following a stopped app: %v", err)
+	}
+	if err := os.Remove(filepath.Join(root, "app-stopped")); err != nil {
+		t.Fatal(err)
+	}
 	if err := a.Terminate(ctx, d1, testPackage); err != nil {
 		t.Fatal(err)
 	}
