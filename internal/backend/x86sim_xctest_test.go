@@ -124,9 +124,11 @@ func TestX86SimTestStopsProcessGroupOnDeadline(t *testing.T) {
 	}
 	ws := t.TempDir()
 	bin := filepath.Join(ws, "x86sim")
+	// A 3 s deadline: with 1 s, a loaded machine (the full check with eight packages at once, 13 Dec 2026) had not
+	// started the fake process yet when the deadline came, and the test failed on "fake process did not start".
 	writeAndroidFile(t, bin, []byte(`#!/bin/sh
 : >"$STARTED"
-sleep 2
+sleep 4
 : >"$SURVIVED"
 `), 0700)
 	started, survived := filepath.Join(ws, "started"), filepath.Join(ws, "survived")
@@ -135,17 +137,17 @@ sleep 2
 	x := NewX86Sim([]string{bin}, []string{"sh", "-c"}, ws, time.Minute)
 	x.ShellBin = bin
 	start := time.Now()
-	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
 	var log strings.Builder
 	_, err := x.Test(ctx, Device{ID: "leased-phone"}, TestRequest{Session: "s", Run: "test-123", Workspace: ws, MaxBytes: 4096}, &log)
-	if err == nil || time.Since(start) > 1800*time.Millisecond {
+	if err == nil || time.Since(start) > 3800*time.Millisecond {
 		t.Fatalf("hung process did not reach its deadline: %v after %s", err, time.Since(start))
 	}
 	if _, err := os.Stat(started); err != nil {
 		t.Fatalf("fake process did not start: %v", err)
 	}
-	<-time.After(time.Until(start.Add(2200 * time.Millisecond)))
+	<-time.After(time.Until(start.Add(4400 * time.Millisecond)))
 	if _, err := os.Stat(survived); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("timed-out process kept running: %v", err)
 	}
