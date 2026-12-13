@@ -1,7 +1,10 @@
 package session
 
 import (
+	"bytes"
 	"context"
+	"image"
+	"image/png"
 	"io"
 	"os"
 	"path/filepath"
@@ -21,7 +24,10 @@ type flowRunner struct {
 func (*flowRunner) Name() string { return "android" }
 func (f *flowRunner) Test(_ context.Context, _ backend.Device, req backend.TestRequest, _ io.Writer) (backend.TestOutput, error) {
 	f.got = append(f.got, req)
-	return backend.TestOutput{JUnit: []byte(`<testsuites><testsuite name="Test Suite" tests="1" failures="0"><testcase name="login" classname="login" time="1"/></testsuite></testsuites>`)}, nil
+	var shot bytes.Buffer
+	_ = png.Encode(&shot, image.NewRGBA(image.Rect(0, 0, 2, 2)))
+	return backend.TestOutput{JUnit: []byte(`<testsuites><testsuite name="Test Suite" tests="1" failures="0"><testcase name="login" classname="login" time="1"/></testsuite></testsuites>`),
+		Screenshots: [][]byte{shot.Bytes()}}, nil
 }
 
 // session_test {flow, env} reaches an Android engine with the flow and its variables; a flow that is not in the
@@ -46,7 +52,7 @@ func TestMaestroFlowOptions(t *testing.T) {
 		t.Fatal(err)
 	}
 	result, err := m.Test(t.Context(), store.Actor{}, s.ID, TestOptions{Flow: "flows/login.yaml", Env: map[string]string{"PASSWORD": "hunter2-secret"}}, nil)
-	if err != nil || result.Passed != 1 || len(runner.got) != 1 || runner.got[0].Flow != "flows/login.yaml" || runner.got[0].Env["PASSWORD"] != "hunter2-secret" {
+	if err != nil || result.Passed != 1 || len(result.Screenshots) != 1 || len(runner.got) != 1 || runner.got[0].Flow != "flows/login.yaml" || runner.got[0].Env["PASSWORD"] != "hunter2-secret" {
 		t.Fatalf("flow run: %+v, %v, %+v", result, err, runner.got)
 	}
 	for name, options := range map[string]TestOptions{

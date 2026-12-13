@@ -162,9 +162,16 @@ func (a *Android) readUIOnce(ctx context.Context, d Device) (androidUIScreen, er
 	screen, err := parseAndroidHierarchy(ctx, data, a.cfg.SnapshotRefs)
 	if err != nil {
 		trimmed := bytes.TrimSpace(data)
+		// Screen text only appears inside the XML's attributes, so a short answer without any '<' is uiautomator's
+		// own message (14 Dec 2026: 92 bytes, no XML, right after an app's first launch) and is logged as it is.
+		var said string
+		if len(trimmed) <= 200 && !bytes.ContainsRune(trimmed, '<') {
+			said = strings.ToValidUTF8(string(trimmed), "?")
+		}
 		logx.For("android").Warn("UI dump was not a hierarchy", "event", "android.ui_dump_invalid", "device", d.ID,
 			"bytes", len(data), "xml_header", bytes.HasPrefix(trimmed, []byte("<?xml")),
-			"has_root", bytes.Contains(data, []byte("<hierarchy")), "closed", bytes.HasSuffix(trimmed, []byte("</hierarchy>")))
+			"has_root", bytes.Contains(data, []byte("<hierarchy")), "closed", bytes.HasSuffix(trimmed, []byte("</hierarchy>")),
+			"said", said)
 		return androidUIScreen{}, err
 	}
 	a.rememberUIRefs(d.ID, screen.nodes)

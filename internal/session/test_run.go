@@ -209,7 +209,9 @@ func (m *Manager) Test(ctx context.Context, actor store.Actor, id string, option
 		runErr = fmt.Errorf("the run stopped after %d finished tests (%d passed, %d failed, %d skipped): %w",
 			result.Passed+result.Failed+result.Skipped, result.Passed, result.Failed, result.Skipped, runErr)
 	}
-	if result.Failed > 0 {
+	// XCTest's pictures matter when a test failed; a Maestro flow's takeScreenshot was asked for, so a passing flow's
+	// pictures are kept too.
+	if result.Failed > 0 || req.Flow != "" {
 		runErr = errors.Join(runErr, result.saveScreenshots(runDir, engine.Screenshots, limit))
 	}
 	footerErr := runErr
