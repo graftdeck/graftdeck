@@ -106,9 +106,10 @@ with guidance. Graftdeck is experimental: settings, the panel API and the MCP to
   only), `device_app_clear_data` and `device_app_logs` (crash and ANR reports from Android's dropbox, plus the app's
   log). They take the same names and arguments as the iOS tools. Element targets work as on iOS: a ref, `id:<resource-id>`
   or label text.
-- **MCP 2026-07-28.** A client that speaks the stateless revision (Claude Code 2.1.3xx asks for it first) is served
+- **MCP 2026-07-28.** A client that speaks the stateless revision (Claude Code 2.1.319 did against the Windows test PC's panel on 14 Dec 2026: `server/discover`, then `status` without `initialize`) is served
   without `initialize` or a session: `server/discover`, the protocol version and client in each request, and a
-  `resultType` on each result. Clients of 2025-11-25 and earlier are served as before.
+  `resultType` on each result. Clients of 2025-11-25 and earlier are served as before (Codex 0.177.1 started with
+  `initialize` and its `status` call worked the same day).
 - **Long calls as tasks.** A 2026-07-28 client that supports the tasks extension gets `session_run`, `session_test`,
   `session_wait` and `state_save` back at once as a task and polls `tasks/get` for the result; the work goes on if the
   connection drops, `tasks/cancel` stops it, and a finished task's result is kept for an hour, readable only by the
