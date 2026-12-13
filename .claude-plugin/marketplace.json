@@ -1,0 +1,15 @@
+{
+  "name": "graftdeck",
+  "owner": {
+    "name": "Graftdeck",
+    "url": "https://github.com/graftdeck"
+  },
+  "description": "Graftdeck: iOS simulators and Android devices for AI agents, on your own server",
+  "plugins": [
+    {
+      "name": "graftdeck",
+      "source": "./",
+      "description": "The Graftdeck MCP server and the skill that teaches agents to open a device, build and run an app, read the screen, tap and type, and run tests."
+    }
+  ]
+}

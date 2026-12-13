@@ -52,6 +52,7 @@ func commands() []command {
 		{"android-image", "fetch or update the configured Cuttlefish image: android-image fetch", cmdAndroidImage},
 		{"serve", "run the control panel, the device relay, the MCP endpoint and housekeeping", cmdServe},
 		{"mcp", "MCP server for AI agents on stdin/stdout (claude mcp add graftdeck -- graftdeck mcp)", cmdMCP},
+		{"init", "connect this machine's AI agents to a panel: init [--client NAME|--all] [--url URL] [--token-file F] [--skill] [--dry-run] [--force]", cmdInit},
 		{"users", "accounts on this machine: users list | reset EMAIL | admin EMAIL on|off | enable|disable EMAIL", cmdUsers},
 		{"update", "install the newest release (checksum verified): update [--check] [--url BASE] [--force] [--rollback]", cmdUpdate},
 		{"backup", "save accounts, configuration and sessions: backup [--small] [FILE.tar.gz]", cmdBackup},

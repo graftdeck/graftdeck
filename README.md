@@ -111,6 +111,36 @@ For Claude Code or Codex, open **Agents → Connect an agent** in the panel. The
 | Paperclip | Give the agent's Claude Code (`claude_local`) Graftdeck with `--mcp-config` and the token in a Paperclip secret ([Agents in Paperclip](docs/AGENTS.md#agents-in-paperclip)). Tested on 13 Dec 2026: an agent uploaded, built and ran an app on an iPhone and reported on its issue. Not Paperclip's own **Apps** MCP connections: they stop a call after 30–60 s, shorter than a build. |
 | Any Streamable HTTP MCP client | Use the panel’s `/mcp` endpoint with `Authorization: Bearer <token>`, or use browser sign-in if the client supports MCP OAuth. |
 
+### Connect your agent in one step
+
+Make a token on the panel under **Agents › Connect an agent** and save it in a file only you can read (for example
+`~/.config/graftdeck/token`, mode 600). Then, on the machine where your agent runs:
+
+```bash
+graftdeck init                                   # which agents are installed here
+graftdeck init --all --skill --url https://your-panel --token-file ~/.config/graftdeck/token --dry-run
+graftdeck init --all --skill --url https://your-panel --token-file ~/.config/graftdeck/token
+```
+
+`init` writes the Graftdeck MCP server into Claude Code, Codex, Gemini CLI, VS Code and Cursor (each file is backed up
+first; an existing different entry is replaced only with `--force`) and, with `--skill`, installs the Graftdeck skill for
+Claude Code and Codex. Codex reads the token from `GRAFTDECK_TOKEN` in the shell that starts it. Start a new agent session
+afterwards and ask it to call the Graftdeck `status` tool. Tokens expire (30 days by default): with a new token, run the
+same command with `--force`. Release binaries exist for Linux and macOS; on Windows use the
+panel's Connect an agent dialog.
+
+**Or paste this into Claude Code or Codex** (fill in the two values):
+
+```text
+Connect this machine to my Graftdeck server at <PANEL_URL>; my token is in the file <TOKEN_FILE>, and you must never print, echo or paste the token itself. If `graftdeck` is not on PATH, download the binary for this OS and CPU (graftdeck-linux-amd64, graftdeck-linux-arm64, graftdeck-darwin-arm64 or graftdeck-darwin-amd64) from the newest release at https://github.com/graftdeck/graftdeck/releases (pre-releases included), check it against the .sha256 file next to it, and put it in ~/.local/bin. Run `graftdeck init` to see which agents are here, then `graftdeck init --all --skill --url <PANEL_URL> --token-file <TOKEN_FILE> --dry-run`, show me what it would change, and after I agree run it again without --dry-run; if it reports a different existing graftdeck entry or skill, ask me before adding --force. Finally tell me to start a new session (Codex also needs GRAFTDECK_TOKEN set from that file in the shell that starts it), and in that session call the Graftdeck `status` tool with {} and report the backends and my role.
+```
+
+**Plugins and skills.** Claude Code: `/plugin marketplace add graftdeck/graftdeck` then `/plugin install graftdeck@graftdeck`
+(the skill and the MCP server; set `GRAFTDECK_URL` and `GRAFTDECK_TOKEN` in the shell that starts Claude Code). Use the
+plugin's server **or** `graftdeck init --client claude`, not both: both give a `graftdeck` server with the same tools.
+Codex: `codex plugin marketplace add graftdeck/graftdeck` and `codex plugin add graftdeck@graftdeck` (the skill; the server
+comes from `graftdeck init --client codex`). Any other agent: `npx skills add graftdeck/graftdeck`.
+
 For example, open a session with a test project attached and set `run: true`. Wait for `session_wait` to report `ready` and for the app to open. Read the screen with `device_snapshot` and pass an element reference to `device_tap`. Then rerun the app, run the tests, and release the device.
 
 ```text

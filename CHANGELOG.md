@@ -73,6 +73,17 @@ with guidance. Graftdeck is experimental: settings, the panel API and the MCP to
   for the first session that needs it, stops it cleanly from `POST /api/backends/{name}/hosted/stop` (never by
   killing QEMU), and shows `vmapple-cli doctor` and `probe` under Engines with fixes. `install.sh --backend xnulinux`
   also says whether the host can run it. Not yet tried on a vmapple-capable host.
+- `graftdeck init` connects the AI agents on a machine to a Graftdeck panel: it finds Claude Code, Codex, Gemini CLI,
+  VS Code and Cursor and writes the entry the panel's Connect an agent dialog shows into each one's user settings
+  (`--client`, `--all`, `--url`, `--token-file` or `GRAFTDECK_TOKEN`, `--dry-run`, `--force`). JSON settings are merged,
+  every changed file is backed up first, a different existing entry is replaced only with `--force`, and the token is
+  never printed.
+- An agent skill (`skills/graftdeck/SKILL.md`) that teaches the session loop, reading the screen as text, refs and
+  labels, long calls, test results (partial runs included), saved states and Android differences. `graftdeck init --skill`
+  installs it for Claude Code and Codex; `npx skills add graftdeck/graftdeck` installs it for other agents.
+- Claude Code plugin and marketplace (`/plugin marketplace add graftdeck/graftdeck`, `/plugin install graftdeck@graftdeck`):
+  the skill and the MCP server from `GRAFTDECK_URL` and `GRAFTDECK_TOKEN`. Codex plugin and marketplace with the skill
+  (`codex plugin marketplace add graftdeck/graftdeck`).
 - **Your own adb on a session's Android device.** `graftdeck adb SESSION` opens a local port that tunnels through the
   panel (`POST /api/sessions/{id}/adb`) to the device, for Android Studio, `adb reverse`, Appium or Maestro. Only a
   token that may drive the session gets a tunnel, and it ends when the session closes. On the Windows test PC

@@ -6,6 +6,14 @@ panel (and can take over: the live screen in the panel is the same device).
 
 ## Connect
 
+**One step.** On the agent's machine, `graftdeck init --all --skill --url http://<panel> --token-file <file>` writes the
+entries below into every client it finds (Claude Code `~/.claude.json`, Codex `~/.codex/config.toml`, Gemini CLI
+`~/.gemini/settings.json`, VS Code's user `mcp.json`, Cursor `~/.cursor/mcp.json`) and installs the Graftdeck skill for
+Claude Code (`~/.claude/skills/graftdeck`) and Codex (`~/.agents/skills/graftdeck`). `--dry-run` shows the changes;
+every changed file is backed up as `<file>.bak-<time>`; a different existing `graftdeck` entry is replaced only with
+`--force` (so a renewed token needs `--force`); the token is never printed. Run `graftdeck init` alone to see what it
+finds.
+
 Make a token on the panel's **AI agents** page (or let the client sign in through the browser, below), then:
 
 | Client | How (tested on 11 Dec 2026 where marked) |
@@ -15,8 +23,16 @@ Make a token on the panel's **AI agents** page (or let the client sign in throug
 | Paperclip | A Claude Code agent (`claude_local`) given Graftdeck with `--mcp-config`: [Agents in Paperclip](#agents-in-paperclip) (tested 13 Dec 2026) |
 | Gemini CLI | `~/.gemini/settings.json`: `{"mcpServers": {"graftdeck": {"httpUrl": "http://<panel>/mcp", "headers": {"Authorization": "Bearer <token>"}}}}` (format from Gemini CLI's docs; not tested: no Gemini sign-in on the lab machine) |
 | VS Code | `.vscode/mcp.json`: `{"servers": {"graftdeck": {"type": "http", "url": "http://<panel>/mcp", "headers": {"Authorization": "Bearer <token>"}}}}` (format from VS Code's docs; not tested) |
+| Cursor | `~/.cursor/mcp.json`: `{"mcpServers": {"graftdeck": {"url": "http://<panel>/mcp", "headers": {"Authorization": "Bearer <token>"}}}}` (written by `graftdeck init`; format from add-mcp, not tested) |
 | Any MCP client (Cursor, Zed, …) | Streamable HTTP at `http://<panel>/mcp` with `Authorization: Bearer <token>` |
 | On the Graftdeck machine | `claude mcp add graftdeck -- graftdeck mcp` (stdio: an admin of the first organization, `GRAFTDECK_ORG` picks another; installation tools only with `GRAFTDECK_MCP_ADMIN=1`) |
+
+**Plugins.** The repository is a Claude Code plugin (`/plugin marketplace add graftdeck/graftdeck`,
+`/plugin install graftdeck@graftdeck`): the skill plus an MCP server at `${GRAFTDECK_URL}/mcp` (default
+`http://127.0.0.1:7390`) with `Authorization: Bearer ${GRAFTDECK_TOKEN}` (Claude Code 2.1.319 expanded both in a
+plugin's server, 14 Dec 2026; with that header set Claude Code does not fall back to browser sign-in). It is also a
+Codex plugin with the skill only, since Codex's plugin servers take a fixed address. `npx skills add graftdeck/graftdeck`
+installs the skill for other agents.
 
 **Long calls.** Builds, runs and test runs can take minutes. A client that sends a progress token with its call (Claude
 Code does; a string or a number of up to 256 bytes) gets a progress notification every 15 s while the call runs, over Streamable HTTP as an event stream and on

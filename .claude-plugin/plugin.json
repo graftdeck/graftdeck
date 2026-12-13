@@ -1,0 +1,22 @@
+{
+  "name": "graftdeck",
+  "displayName": "Graftdeck",
+  "description": "iOS simulators and Android devices on your own Graftdeck server: its MCP server (GRAFTDECK_URL, GRAFTDECK_TOKEN) and a skill that teaches the session loop.",
+  "author": {
+    "name": "Graftdeck",
+    "url": "https://github.com/graftdeck"
+  },
+  "homepage": "https://github.com/graftdeck/graftdeck",
+  "repository": "https://github.com/graftdeck/graftdeck",
+  "license": "Apache-2.0",
+  "keywords": ["ios", "android", "simulator", "emulator", "xcode", "testing", "mcp"],
+  "mcpServers": {
+    "graftdeck": {
+      "type": "http",
+      "url": "${GRAFTDECK_URL:-http://127.0.0.1:7390}/mcp",
+      "headers": {
+        "Authorization": "Bearer ${GRAFTDECK_TOKEN}"
+      }
+    }
+  }
+}

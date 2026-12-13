@@ -1,0 +1,20 @@
+{
+  "name": "graftdeck",
+  "interface": {
+    "displayName": "Graftdeck"
+  },
+  "plugins": [
+    {
+      "name": "graftdeck",
+      "source": {
+        "source": "local",
+        "path": "./"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Developer Tools"
+    }
+  ]
+}
