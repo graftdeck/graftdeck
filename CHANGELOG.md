@@ -111,6 +111,11 @@ with guidance. Graftdeck is experimental: settings, the panel API and the MCP to
 
 ### Changed
 
+- **Unused sessions close.** A ready session nobody used for `session.idle_timeout` (2 h: no tool call, run, test,
+  app action, or live screen opened or renewed) is now closed and its device released, and so is one open longer than
+  `session.max_lifetime` (12 h, `"0"` turns it off), unless a build or test run is still going. Before, only sessions
+  stuck opening or closing were reaped and `max_lifetime` was never read, so the device of an agent that went away
+  without `session_close` stayed taken until someone closed it.
 - **Android devices count 3.5 GiB in the pool estimate** (was 3 GiB): Google's Emulator used 3.1–3.5 GB on the test
   PC. The installers' automatic pool sizing and the Engines estimate use it.
 - **Switching the Android engine keeps a ready device.** The switch needs the pool at 0; it now sets it back to one

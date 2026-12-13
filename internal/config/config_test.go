@@ -367,3 +367,13 @@ func TestX86SimSavedConfiguration(t *testing.T) {
 		}
 	}
 }
+
+// session.max_lifetime now closes sessions, so a value that is not a duration is refused instead of read as "never".
+func TestSessionMaxLifetimeIsADuration(t *testing.T) {
+	for value, ok := range map[string]bool{"12h": true, "0": true, "soon": false, "-1h": false, "": false} {
+		_, err := Parse([]byte(`{"session":{"max_lifetime":"` + value + `"}}`))
+		if (err == nil) != ok || err != nil && !strings.Contains(err.Error(), "session.max_lifetime") {
+			t.Errorf("max_lifetime %q: %v", value, err)
+		}
+	}
+}

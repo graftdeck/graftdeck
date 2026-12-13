@@ -50,6 +50,8 @@ type Manager struct {
 	Timeouts      Timeouts
 	// LinkTTL is the lifetime of a live-screen link a session hands out.
 	LinkTTL time.Duration
+	// IdleTimeout closes a ready session nobody used for this long, and MaxLifetime one open longer than this (0: never).
+	IdleTimeout, MaxLifetime time.Duration
 	// LaunchCheck: how long after a launch Run asks the backend whether the app still runs (session.launch_check).
 	// An app that closed by then is reported as a crash with its reason, not as running. 0: no check.
 	LaunchCheck     time.Duration
@@ -972,6 +974,8 @@ func (m *Manager) liveLink(ctx context.Context, actor store.Actor, id, who, suff
 	l, done := m.logger(s, actor)
 	defer done()
 	l.Info("live screen opened", "event", "live.link", "expires", link.Expires, "control", control)
+	// a person on the live screen is using the session: the panel renews a frame with control every ControlTTL
+	m.touch(id, nil)
 	return link, nil
 }
 
@@ -1212,7 +1216,51 @@ func (m *Manager) Reap(ctx context.Context, maxAge time.Duration) (int, error) {
 		}
 		n++
 	}
+	closed, errs := m.closeIdle(ctx)
+	n += closed
+	failures = append(failures, errs...)
 	return n, errors.Join(append(failures, m.pruneProjectWorkspaces(ctx))...)
+}
+
+// closeIdle closes ready sessions nobody used for IdleTimeout (no tool call, run, test, app action or live screen
+// opened or renewed) and sessions open longer than MaxLifetime, so the device of an agent that went away (its process
+// ended without session_close) goes back to the pool. A session with an operation running, such as a build or a test
+// run longer than the timeout, is left until it ends.
+func (m *Manager) closeIdle(ctx context.Context) (int, []error) {
+	if m.IdleTimeout <= 0 && m.MaxLifetime <= 0 {
+		return 0, nil
+	}
+	live, err := m.Store.List(true)
+	if err != nil {
+		return 0, []error{err}
+	}
+	n, now := 0, time.Now()
+	var failures []error
+	for _, s := range live {
+		if s.State != store.Ready {
+			continue
+		}
+		var why string
+		switch {
+		case m.MaxLifetime > 0 && now.Sub(s.Created) > m.MaxLifetime:
+			why = fmt.Sprintf("closed: open longer than session.max_lifetime (%s)", m.MaxLifetime)
+		case m.IdleTimeout > 0 && now.Sub(s.LastActive) > m.IdleTimeout:
+			why = fmt.Sprintf("closed: unused for session.idle_timeout (%s)", m.IdleTimeout)
+		default:
+			continue
+		}
+		unlock, err := m.Store.Begin(s.ID, "idle check")
+		if err != nil {
+			continue // an operation still runs (or the session just went): the next round looks again
+		}
+		unlock()
+		if err := m.Down(ctx, store.Actor{Kind: "system", Name: "reaper"}, s.ID, why); err != nil {
+			failures = append(failures, fmt.Errorf("close idle %s: %w", s.ID, err))
+			continue
+		}
+		n++
+	}
+	return n, failures
 }
 
 const statLostSince = "lost_since"

@@ -70,7 +70,7 @@ func newManager(cfg config.Config) (*session.Manager, error) {
 	}
 	m := &session.Manager{Store: st, Backends: map[string]backend.Backend{}, Default: cfg.Backend.Kind,
 		Versions: map[string]string{"graftdeck": version, "x86sim": cfg.Versions.X86Sim.Version}, LinkTTL: config.Dur(cfg.Backend.X86Sim.Serve.LinkTTL),
-		ProjectKeep: config.Dur(cfg.Session.ProjectKeep)}
+		ProjectKeep: config.Dur(cfg.Session.ProjectKeep), IdleTimeout: config.Dur(cfg.Session.IdleTimeout), MaxLifetime: config.Dur(cfg.Session.MaxLifetime)}
 	// The CLI and the stdio MCP server use the same pools as serve: they read the accounts file (reread on every
 	// question) so a single-team installation gets the fast reset there too; with no accounts file they act as if there
 	// were several organizations (erase). On the Windows test PC a CLI session took the pool with erase and the next

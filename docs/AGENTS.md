@@ -160,6 +160,10 @@ session_close {session}
   **lost** past `session.lost_close` (default `10m`, disabled by `"0"` or an empty string).
 - One operation runs per session at a time (a second `session_run` during a build is refused with the running
   operation's name); device tools are not blocked by a build.
+- Close a session when you are done with it. A ready session nobody used for `session.idle_timeout` (default `2h`: no
+  tool call, run, test, app action, or live screen opened or renewed) is closed and its device goes back to the pool,
+  and so is one open longer than `session.max_lifetime` (default `12h`, `"0"` turns it off). A session with a build or
+  a test run still going is left until it ends.
 
 ### Android workflow
 

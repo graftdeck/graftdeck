@@ -243,8 +243,8 @@ type Config struct {
 		DefaultIOSEngine string `json:"default_ios_engine"` // empty follows backend.kind when it runs iOS
 		CPUs             string `json:"cpus"`               // per-session CPU limit (container --cpus)
 		Memory           string `json:"memory"`             // per-session memory limit (container --memory)
-		IdleTimeout      string `json:"idle_timeout"`       // reap sessions idle this long (Go duration)
-		MaxLifetime      string `json:"max_lifetime"`
+		IdleTimeout      string `json:"idle_timeout"`       // close a ready session unused this long; reap one stuck opening or closing (Go duration)
+		MaxLifetime      string `json:"max_lifetime"`       // close a session open this long, busy or not between operations ("0": never)
 		BuildTailBytes   int    `json:"build_tail_bytes"`
 		MaxConcurrent    int    `json:"max_concurrent"`
 		WarmPool         int    `json:"warm_pool"` // legacy fallback for backend.x86sim.pool.size
@@ -814,6 +814,9 @@ func (c Config) Validate() error {
 		if d, err := time.ParseDuration(value); err != nil || d < 0 {
 			errs = append(errs, "session.lost_close must be a nonnegative duration or empty")
 		}
+	}
+	if d, err := time.ParseDuration(c.Session.MaxLifetime); err != nil || d < 0 {
+		errs = append(errs, fmt.Sprintf("session.max_lifetime %q is not a duration (e.g. 12h; 0 never closes a session for its age)", c.Session.MaxLifetime))
 	}
 	for name, d := range map[string]string{"session.idle_timeout": c.Session.IdleTimeout, "session.device_check": c.Session.DeviceCheck,
 		"session.launch_check": c.Session.LaunchCheck, "panel.pretranslation_stall": c.Panel.PretranslationStall, "panel.hosted_timeout": c.Panel.HostedTimeout, "backend.x86sim.boot_off_grace": c.Backend.X86Sim.BootOffGrace,
