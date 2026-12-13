@@ -28,10 +28,13 @@ import (
 	"github.com/graftdeck/graftdeck/internal/logx"
 )
 
-// ProtocolVersion is the MCP revision this server speaks (it answers the client's when it is one it knows).
-const ProtocolVersion = "2025-06-18"
+// ProtocolVersion is the newest MCP revision with the initialize handshake this server speaks: initialize gets the
+// client's revision when it is one it knows, else this one. 2025-11-25's server-side changes are all optional or
+// already Graftdeck's behaviour (input errors are tool errors, SEP-1303; no icons, elicitation or 2025 tasks are
+// offered). A request naming 2026-07-28 in its _meta is served by modern.go instead.
+const ProtocolVersion = "2025-11-25"
 
-var knownVersions = map[string]bool{"2025-06-18": true, "2025-03-26": true, "2024-11-05": true}
+var knownVersions = map[string]bool{"2025-11-25": true, "2025-06-18": true, "2025-03-26": true, "2024-11-05": true}
 
 // MaxHTTPSessions bounds the agent sessions kept for the HTTP endpoint: each request without a known Mcp-Session-Id
 // starts one, so an unbounded table grows with every such request. The least recently used one goes first.
@@ -146,6 +149,7 @@ type Server struct {
 	mu    sync.Mutex
 	tools map[string]Tool
 	log   *slog.Logger
+	tasks taskStore // long calls of 2026-07-28 clients that take tasks (tasks.go)
 }
 
 func New(name, version, instructions string) *Server {
@@ -224,6 +228,7 @@ type request struct {
 type rpcError struct {
 	Code    int    `json:"code"`
 	Message string `json:"message"`
+	Data    any    `json:"data,omitempty"`
 }
 
 type response struct {
@@ -233,11 +238,19 @@ type response struct {
 	Error   *rpcError       `json:"error,omitempty"`
 }
 
-// Handle answers one message; a notification (no id) gets nil.
+// Handle answers one message; a notification (no id) gets nil. A request whose _meta names its protocol version is
+// served statelessly (modern.go); any other keeps the initialize era's behaviour below.
 func (s *Server) Handle(ctx context.Context, c *Caller, raw []byte) *response {
 	var req request
 	if err := json.Unmarshal(raw, &req); err != nil {
-		return &response{JSONRPC: "2.0", ID: json.RawMessage("null"), Error: &rpcError{-32700, "parse error: " + err.Error()}}
+		return &response{JSONRPC: "2.0", ID: json.RawMessage("null"), Error: &rpcError{Code: -32700, Message: "parse error: " + err.Error()}}
+	}
+	if in, refused := s.classify(req, nil); refused != nil {
+		s.logRefusal(*c, req.Method, refused.resp.Error)
+		return refused.resp
+	} else if in.modern {
+		resp, _ := s.modern(ctx, *c, in, nil)
+		return resp
 	}
 	if len(req.ID) == 0 {
 		return nil // notifications (initialized, cancelled) need no answer
@@ -267,31 +280,44 @@ func (s *Server) Handle(ctx context.Context, c *Caller, raw []byte) *response {
 	case "ping":
 		resp.Result = map[string]any{}
 	case "tools/list":
-		var list []map[string]any
-		for _, t := range s.all(ctx, *c) {
-			list = append(list, map[string]any{"name": t.Name, "description": t.Description, "inputSchema": t.Schema,
-				"annotations": map[string]any{"readOnlyHint": t.ReadOnly, "destructiveHint": t.Destructive}})
-		}
-		resp.Result = map[string]any{"tools": list}
+		resp.Result = map[string]any{"tools": s.toolList(ctx, *c)}
 	case "tools/call":
-		var p struct {
-			Name      string         `json:"name"`
-			Arguments map[string]any `json:"arguments"`
-			Meta      struct {
-				ProgressToken json.RawMessage `json:"progressToken"`
-			} `json:"_meta"`
-		}
-		if err := json.Unmarshal(req.Params, &p); err != nil {
-			resp.Error = &rpcError{-32602, "invalid params: " + err.Error()}
+		p, err := parseCall(req.Params)
+		if err != nil {
+			resp.Error = &rpcError{Code: -32602, Message: "invalid params: " + err.Error()}
 			break
 		}
 		stop := s.startProgress(ctx, p.Meta.ProgressToken, p.Name)
 		resp.Result = s.call(ctx, *c, p.Name, p.Arguments)
 		stop()
 	default:
-		resp.Error = &rpcError{-32601, "method not found: " + req.Method}
+		resp.Error = &rpcError{Code: -32601, Message: "method not found: " + req.Method}
 	}
 	return resp
+}
+
+// toolList is tools/list's answer: the tools the caller may use.
+func (s *Server) toolList(ctx context.Context, c Caller) []map[string]any {
+	var list []map[string]any
+	for _, t := range s.all(ctx, c) {
+		list = append(list, map[string]any{"name": t.Name, "description": t.Description, "inputSchema": t.Schema,
+			"annotations": map[string]any{"readOnlyHint": t.ReadOnly, "destructiveHint": t.Destructive}})
+	}
+	return list
+}
+
+type callParams struct {
+	Name      string         `json:"name"`
+	Arguments map[string]any `json:"arguments"`
+	Meta      struct {
+		ProgressToken json.RawMessage `json:"progressToken"`
+	} `json:"_meta"`
+}
+
+func parseCall(params json.RawMessage) (callParams, error) {
+	var p callParams
+	err := json.Unmarshal(params, &p)
+	return p, err
 }
 
 func (s *Server) clientInfo(value string) string {
@@ -339,41 +365,82 @@ func (s *Server) logCall(c Caller, name string, start time.Time, err error) {
 }
 
 // ServeStdio reads one JSON-RPC message per line and writes one answer per line, until r ends. Calls run one at a
-// time in order (an agent's client waits for each answer anyway).
+// time in order (an agent's client waits for each answer anyway) while the next lines are already read, so a
+// notifications/cancelled reaches the running or a queued call: its context ends and it gets no answer (cancel.go).
 func (s *Server) ServeStdio(ctx context.Context, r io.Reader, w io.Writer, p identity.Principal, defaultOrg string, legacy ...func() string) error {
 	c := &Caller{Client: "stdio", Transport: "stdio", P: p, DefaultOrg: defaultOrg}
 	if len(legacy) > 0 {
 		c.legacyOrg = legacy[0]
 	}
-	sc := bufio.NewScanner(r)
-	sc.Buffer(make([]byte, 1<<20), 32<<20)
 	enc := json.NewEncoder(w)
 	var mu sync.Mutex // progress notifications and answers share the output
-	ctx = withProgressSink(ctx, func(msg []byte) error {
-		mu.Lock()
-		defer mu.Unlock()
-		return enc.Encode(json.RawMessage(msg))
-	})
-	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
-		if line == "" {
-			continue
-		}
-		if resp := s.Handle(ctx, c, []byte(line)); resp != nil {
-			mu.Lock()
-			err := enc.Encode(resp)
-			mu.Unlock()
-			if err != nil {
-				return err
+	calls := &inflights{}
+	queue, quit := make(chan queuedCall, stdioQueue), make(chan struct{})
+	defer close(quit)
+	var readErr error
+	go func() {
+		defer close(queue) // the end of input lets the queued calls finish: it cancels nothing
+		sc := bufio.NewScanner(r)
+		sc.Buffer(make([]byte, 1<<20), 32<<20)
+		for sc.Scan() {
+			line := []byte(strings.TrimSpace(sc.Text()))
+			if len(line) == 0 {
+				continue
+			}
+			id, cancel := messageHead(line)
+			if cancel {
+				calls.cancel(line)
+				continue
+			}
+			q := queuedCall{line: line}
+			q.ctx, q.stop = context.WithCancel(ctx)
+			q.flight = calls.add(id, q.stop)
+			select {
+			case queue <- q:
+			case <-quit:
+				q.stop()
+				return
 			}
 		}
+		readErr = sc.Err()
+	}()
+	for q := range queue {
+		if q.flight.wasCancelled() { // cancelled while it waited: it never starts
+			s.logCancel(c, calls.done(q.flight))
+			q.stop()
+			continue
+		}
+		qctx := withProgressSink(q.ctx, func(msg []byte) error {
+			mu.Lock()
+			defer mu.Unlock()
+			if err := q.ctx.Err(); err != nil {
+				return err // cancelled: nothing more is sent for it
+			}
+			return enc.Encode(json.RawMessage(msg))
+		})
+		resp := s.Handle(qctx, c, q.line)
+		reason := calls.done(q.flight)
+		var err error
+		mu.Lock()
+		if resp != nil && !q.flight.wasCancelled() {
+			err = enc.Encode(resp)
+		}
+		mu.Unlock()
+		if q.flight.wasCancelled() {
+			s.logCancel(c, reason)
+		}
+		q.stop()
+		if err != nil {
+			return err
+		}
 	}
-	return sc.Err()
+	return readErr
 }
 
-// HTTP serves Streamable HTTP: POST a JSON-RPC message, get its answer as JSON (202 for a notification). The client's
-// name is kept per Mcp-Session-Id so the log and the timeline name the agent. Authentication is the caller's: who
-// says which token the request carried (its label and scope); a session id is bound to that identity.
+// HTTP serves Streamable HTTP: POST a JSON-RPC message, get its answer as JSON (202 for a notification). For the
+// initialize era the client's name is kept per Mcp-Session-Id so the log and the timeline name the agent; a 2026-07-28
+// request names its client itself and has no session. Authentication is the caller's: who says which token the
+// request carried (its label and scope); a session id is bound to that identity.
 func (s *Server) HTTP(who func(*http.Request) Caller) http.Handler {
 	var mu sync.Mutex
 	clients := map[string]*Caller{}
@@ -408,31 +475,50 @@ func (s *Server) HTTP(who func(*http.Request) Caller) http.Handler {
 			return
 		}
 		id := who(r)
-		sid := r.Header.Get("Mcp-Session-Id")
-		mu.Lock()
-		c := clients[sid]
-		if c == nil || c.key() != id.key() { // a session id never carries another principal's rights
-			sid = newSessionID()
-			c = &Caller{Client: "http", Transport: "http", P: id.P, DefaultOrg: id.DefaultOrg}
-			if len(clients) >= MaxHTTPSessions { // every POST without a known id makes one: keep the table bounded
-				oldest, at := "", time.Now()
-				for k, t := range used {
-					if t.Before(at) {
-						oldest, at = k, t
-					}
-				}
-				delete(clients, oldest)
-				delete(used, oldest)
+		h := headersOf(r)
+		var in inbound
+		var req request
+		if json.Unmarshal(body, &req) == nil { // a body that is not JSON-RPC gets its parse error from Handle
+			var refused *refusal
+			if in, refused = s.classify(req, h); refused != nil {
+				s.logRefusal(Caller{Client: "http", Transport: "http", P: id.P}, req.Method, refused.resp.Error)
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(refused.status)
+				_ = json.NewEncoder(w).Encode(refused.resp)
+				return
 			}
-			clients[sid] = c
 		}
-		used[sid] = time.Now()
-		caller := *c
+		// A 2026-07-28 request is stateless: no Mcp-Session-Id is read, made or answered, so its rights are only the
+		// token's (streamable-http.mdx "Earlier Streamable HTTP Revisions"); the session table is the initialize era's.
+		var c *Caller
+		caller := Caller{Client: "http", Transport: "http"}
+		if !in.modern {
+			sid := r.Header.Get("Mcp-Session-Id")
+			mu.Lock()
+			c = clients[sid]
+			if c == nil || c.key() != id.key() { // a session id never carries another principal's rights
+				sid = newSessionID()
+				c = &Caller{Client: "http", Transport: "http", P: id.P, DefaultOrg: id.DefaultOrg}
+				if len(clients) >= MaxHTTPSessions { // every POST without a known id makes one: keep the table bounded
+					oldest, at := "", time.Now()
+					for k, t := range used {
+						if t.Before(at) {
+							oldest, at = k, t
+						}
+					}
+					delete(clients, oldest)
+					delete(used, oldest)
+				}
+				clients[sid] = c
+			}
+			used[sid] = time.Now()
+			caller = *c
+			mu.Unlock()
+			w.Header().Set("Mcp-Session-Id", sid)
+		}
 		caller.P, caller.DefaultOrg = id.P, id.DefaultOrg
 		caller.PanelURL, caller.DeviceURL = id.PanelURL, id.DeviceURL
 		oldName := caller.Client
-		mu.Unlock()
-		w.Header().Set("Mcp-Session-Id", sid)
 		// A client that accepts an event stream gets progress while a long call runs: the answer switches to
 		// text/event-stream at the first notification; a call that ends before it answers as plain JSON.
 		var (
@@ -449,6 +535,7 @@ func (s *Server) HTTP(who func(*http.Request) Caller) http.Handler {
 				if !streaming {
 					w.Header().Set("Content-Type", "text/event-stream")
 					w.Header().Set("Cache-Control", "no-cache")
+					w.Header().Set("X-Accel-Buffering", "no") // a proxy (nginx) must not hold the events back (streamable-http.mdx)
 					w.WriteHeader(http.StatusOK)
 					streaming = true
 				}
@@ -467,8 +554,14 @@ func (s *Server) HTTP(who func(*http.Request) Caller) http.Handler {
 				return err
 			})
 		}
-		resp := s.Handle(ctx, &caller, body)
-		if caller.Client != oldName {
+		var resp *response
+		status := http.StatusOK
+		if in.modern {
+			resp, status = s.modern(ctx, caller, in, h)
+		} else {
+			resp = s.Handle(ctx, &caller, body)
+		}
+		if c != nil && caller.Client != oldName {
 			mu.Lock()
 			c.Client = caller.Client
 			mu.Unlock()
@@ -488,6 +581,7 @@ func (s *Server) HTTP(who func(*http.Request) Caller) http.Handler {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
 		_ = json.NewEncoder(w).Encode(resp)
 	})
 }

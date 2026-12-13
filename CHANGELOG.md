@@ -106,6 +106,15 @@ with guidance. Graftdeck is experimental: settings, the panel API and the MCP to
   only), `device_app_clear_data` and `device_app_logs` (crash and ANR reports from Android's dropbox, plus the app's
   log). They take the same names and arguments as the iOS tools. Element targets work as on iOS: a ref, `id:<resource-id>`
   or label text.
+- **MCP 2026-07-28.** A client that speaks the stateless revision (Claude Code 2.1.3xx asks for it first) is served
+  without `initialize` or a session: `server/discover`, the protocol version and client in each request, and a
+  `resultType` on each result. Clients of 2025-11-25 and earlier are served as before.
+- **Long calls as tasks.** A 2026-07-28 client that supports the tasks extension gets `session_run`, `session_test`,
+  `session_wait` and `state_save` back at once as a task and polls `tasks/get` for the result; the work goes on if the
+  connection drops, `tasks/cancel` stops it, and a finished task's result is kept for an hour, readable only by the
+  token that started it.
+- **Cancelling a call over stdio.** `notifications/cancelled` now stops the call it names (a test run keeps the tests
+  that finished) instead of being ignored.
 - **Your own adb on a session's Android device.** `graftdeck adb SESSION` opens a local port that tunnels through the
   panel (`POST /api/sessions/{id}/adb`) to the device, for Android Studio, `adb reverse`, Appium or Maestro. Only a
   token that may drive the session gets a tunnel, and it ends when the session closes. On the Windows test PC
@@ -118,6 +127,8 @@ with guidance. Graftdeck is experimental: settings, the panel API and the MCP to
 
 ### Changed
 
+- `initialize` also negotiates MCP 2025-11-25 and offers it to a client asking for a revision Graftdeck does not know
+  (before: 2025-06-18).
 - **Android `device_tap` takes `id:` and label targets** (as well as refs), plus `hold_ms` (500 or more is a long
   press). **Android `device_type`** takes `target` (tapped first) and `submit` (Enter after). **Android
   `device_swipe`** also takes `direction` and `ms`. Android `device_type` refuses iOS's `clear` and `keys`, and
@@ -222,6 +233,9 @@ with guidance. Graftdeck is experimental: settings, the panel API and the MCP to
 
 ### Security
 
+- 2026-07-28 requests over HTTP must carry `MCP-Protocol-Version`, `Mcp-Method` and `Mcp-Name` equal to the body, so a
+  proxy that routes on the headers cannot be sent one call and run another. Task ids are 128-bit random and bound to
+  the principal, organization and role that started them.
 - **Typed secrets stay out of the timeline.** Text typed into a password field (x86sim `securefield`, Android
   `password`, or a field called password, PIN, passcode, token…) and text that is itself a credential are shown as a
   `${NAME}` placeholder in the timeline's `args` and in exports; the text of a `type` that failed, and the text and

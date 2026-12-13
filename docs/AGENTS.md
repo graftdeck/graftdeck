@@ -41,11 +41,20 @@ stdio as extra lines; a call that ends sooner answers as plain JSON. Claude Code
 60 s ("The operation timed out"); with these notifications a 400 s call finished (13 Dec 2026, against a test server).
 Codex 0.177 ends a tool call after 300 s whether or not progress arrives ("timed out awaiting tools/call after 300s";
 with `tool_timeout_sec = 3600` a 400 s call finished), so the Codex settings that **Agents → Connect an agent** makes
-set `tool_timeout_sec = 3600`; add it to an older entry. Closing a call stops its run (a test run keeps the tests that
-finished).
+set `tool_timeout_sec = 3600`; add it to an older entry. Closing a call stops its run (a test run keeps the tests that finished); over stdio, `notifications/cancelled` does
+the same.
 
-Graftdeck negotiates MCP protocol revisions `2025-06-18`, `2025-03-26`, and `2024-11-05`. It echoes a supported
-revision requested by the client and otherwise offers `2025-06-18`.
+**Tasks.** A 2026-07-28 client that declares the tasks extension (`io.modelcontextprotocol/tasks`) gets
+`session_run`, `session_test`, `session_wait` and `state_save` back at once as a task. It polls `tasks/get` (every
+5 s is suggested) until the task is `completed` (the call's normal result, an error result included) or `failed`;
+`tasks/cancel` stops the work. The work does not depend on the connection, and the result is kept for an hour after
+the task ends. Only the token that started a task can read or cancel it, and a Graftdeck restart forgets running
+tasks. A principal has at most 8 tasks running; a further call answers in its request as before.
+
+Graftdeck speaks MCP 2026-07-28 and the earlier revisions 2025-11-25, 2025-06-18, 2025-03-26 and 2024-11-05. A
+client that sends its protocol version with each request (2026-07-28) needs no `initialize` and gets no session:
+`server/discover` lists the revision and the capabilities, and every request carries the token as before. A client
+that starts with `initialize` gets the revision it asked for when Graftdeck knows it, otherwise 2025-11-25.
 
 After connecting, ask the client to call the Graftdeck `status` tool with `{}`. A working connection returns the
 configured backends, visible live sessions and the caller's role. If the client cannot use browser sign-in at that address, create

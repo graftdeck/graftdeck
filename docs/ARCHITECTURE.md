@@ -86,6 +86,6 @@ the launch then fails, and forgetting the fingerprint when Graftdeck uninstalls 
   past 15 minutes (load 31–67). A failed boot now records the engine's load in the timeline.
 - xnulinux input (xnulinux's `xnu-input.py` events showed no visible effect when tried); its console is watch only.
 - OpenID Connect sign-in, two-factor codes, a container image, an OpenAPI document, Prometheus metrics.
-- MCP `notifications/cancelled`: Graftdeck ignores it. Long calls send progress notifications, and an HTTP call stops
-  when its client closes the connection.
+- MCP 2026-07-28 `subscriptions/listen` and `notifications/tasks`: Graftdeck offers no list-change notifications
+  (it does not advertise `listChanged`) and tasks are polled; tasks live in memory only.
 - Xcode `.xip` preparation by Graftdeck itself for engines that have no installer of their own.

@@ -1,0 +1,125 @@
+package mcp
+
+import (
+	"context"
+	"encoding/json"
+	"strconv"
+	"sync"
+	"sync/atomic"
+)
+
+// On stdio a client cancels a request with notifications/cancelled naming its id: there is no per-request stream to
+// close. The server should stop the work and must not send anything more for it (2026-07-28
+// basic/transports/stdio.mdx "Cancellation", basic/patterns/cancellation.mdx; the same rule since 2024-11-05's
+// utilities/cancellation). Over Streamable HTTP closing the request's stream is the cancellation, and the call's
+// context already ends with it.
+
+// stdioQueue is how many messages ServeStdio reads ahead while a call runs. The reader must keep reading to see a
+// cancellation; past this many waiting calls it waits too.
+const stdioQueue = 256
+
+type queuedCall struct {
+	line   []byte
+	ctx    context.Context
+	stop   context.CancelFunc
+	flight *inflight // nil for a notification
+}
+
+// inflight is a request read from stdio that has not been answered yet.
+type inflight struct {
+	key       string
+	stop      context.CancelFunc
+	cancelled atomic.Bool
+	reason    string // the client's, set with cancelled under inflights.mu
+}
+
+func (f *inflight) wasCancelled() bool { return f != nil && f.cancelled.Load() }
+
+type inflights struct {
+	mu sync.Mutex
+	m  map[string]*inflight
+}
+
+// messageHead reads a line's id (as idKey) and whether it is a notifications/cancelled.
+func messageHead(line []byte) (id string, cancel bool) {
+	var head struct {
+		ID     json.RawMessage `json:"id"`
+		Method string          `json:"method"`
+	}
+	if json.Unmarshal(line, &head) != nil {
+		return "", false
+	}
+	return idKey(head.ID), len(head.ID) == 0 && head.Method == "notifications/cancelled"
+}
+
+// idKey names a request id as JSON-RPC compares them (1 and "1" are different ids); "" for none or an invalid one.
+func idKey(raw json.RawMessage) string {
+	var v any
+	if len(raw) == 0 || json.Unmarshal(raw, &v) != nil {
+		return ""
+	}
+	switch v := v.(type) {
+	case string:
+		return "s" + v
+	case float64:
+		return "n" + strconv.FormatFloat(v, 'g', -1, 64)
+	}
+	return ""
+}
+
+// add registers a request so that a later notifications/cancelled finds it (nil for a message without an id).
+func (t *inflights) add(key string, stop context.CancelFunc) *inflight {
+	if key == "" {
+		return nil
+	}
+	f := &inflight{key: key, stop: stop}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.m == nil {
+		t.m = map[string]*inflight{}
+	}
+	t.m[key] = f
+	return f
+}
+
+// cancel stops the call a notifications/cancelled names, if it is still running or waiting. One for an unknown or
+// finished request, or a malformed one, is ignored (cancellation.mdx "Error Handling").
+func (t *inflights) cancel(line []byte) {
+	var n struct {
+		Params struct {
+			RequestID json.RawMessage `json:"requestId"`
+			Reason    string          `json:"reason"`
+		} `json:"params"`
+	}
+	if json.Unmarshal(line, &n) != nil {
+		return
+	}
+	t.mu.Lock()
+	f := t.m[idKey(n.Params.RequestID)]
+	if f != nil && !f.cancelled.Load() {
+		f.reason = n.Params.Reason
+		f.cancelled.Store(true)
+	}
+	t.mu.Unlock()
+	if f != nil {
+		f.stop()
+	}
+}
+
+// done forgets a call that has ended; it returns the client's reason when the call was cancelled.
+func (t *inflights) done(f *inflight) string {
+	if f == nil {
+		return ""
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.m[f.key] == f {
+		delete(t.m, f.key)
+	}
+	return f.reason
+}
+
+func (s *Server) logCancel(c *Caller, reason string) {
+	s.log.Info("call cancelled", "event", "mcp.cancel", "client", c.Client, "agent", c.Name(), "org", c.P.Org, "transport", c.Transport,
+		"reason", s.clientInfo(reason))
+}
