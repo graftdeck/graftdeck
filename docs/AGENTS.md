@@ -169,6 +169,8 @@ session_close {session}
   **lost** past `session.lost_close` (default `10m`, disabled by `"0"` or an empty string).
 - One operation runs per session at a time (a second `session_run` during a build is refused with the running
   operation's name); device tools are not blocked by a build.
+- For a password or API key, ask an admin to store it (`PUT /api/org/secrets/{name}`) and call
+  `device_type_secret {session, name, target?}`: you never see the value.
 - Close a session when you are done with it. A ready session nobody used for `session.idle_timeout` (default `2h`: no
   tool call, run, test, app action, or live screen opened or renewed) is closed and its device goes back to the pool,
   and so is one open longer than `session.max_lifetime` (default `12h`, `"0"` turns it off). A session with a build or
@@ -280,8 +282,20 @@ stopped one, is not retried.
 
 ### GitHub Actions
 
-Make a developer agent token in **Agents** and save it as `GRAFTDECK_AGENT_TOKEN` in GitHub Actions
-secrets. Use a runner with network access to the panel. Replace `OWNER`, the action ref, and the example
+Sign in either way. **Without a stored secret (recommended):** an organization admin adds a trust rule for the
+repository under the organization's CI trust (`POST /api/org/ci-trusts {repository, role, ref?, environment?,
+workflow?, max_ttl_seconds?}`), and the job grants `permissions: id-token: write` (plus `contents: read`); leave
+`agent-token` out. The action asks GitHub for an ID token with the panel URL as its audience (or `oidc-audience`,
+which must equal the panel's `agents.ci_audience` when that is set) and exchanges it for an agent token that lasts the
+run (`timeout-seconds` + `request-timeout-seconds` + 60 s, at most the rule's `max_ttl_seconds`; with less, the run's
+deadline shrinks so the session is still released in time). With trust rules of several organizations, set
+`oidc-org`. **With a stored token:** make a developer agent token in **Agents** and save it as `GRAFTDECK_AGENT_TOKEN`.
+
+A rule's role (viewer or developer) is what every matching run gets; CI never signs in as an admin, so it cannot
+make tokens, invitations or secrets. Restrict `ref` (for example `refs/heads/main`) or `environment` for workflows that
+also run on `pull_request_target` or on branches others can push.
+
+Use a runner with network access to the panel. Replace `OWNER`, the action ref, and the example
 repository and scheme with your own values.
 
 ```yaml
@@ -304,6 +318,30 @@ For a prebuilt Android job, set `backend: android`, supply `bundle: dist/app-wit
 `app: app.apk` and `test-bundle: test.apk`, and omit the Git and scheme inputs. The zip is produced
 by an earlier step or job. The action uploads JUnit to the workflow's artifacts, requests session
 release after the run, and fails the job for test failures or a run that could not complete.
+
+**Pull request previews.** With `preview: true` the action builds and launches the pull request's app instead of
+running tests, makes a live link to the device and posts it as one comment on the pull request (updated on every
+push). The job needs `pull-requests: write`. The link is watch-only unless `preview-access: touch`; anyone who can read
+the pull request can open it until it expires (`backend.x86sim.serve.link_ttl`, 2 h, for watch links;
+`panel.control_ttl`, 15 min, for touch links), so keep `view` on public repositories. The session stays open for the
+link and is closed by housekeeping after `session.idle_timeout`; a later run cannot close an earlier run's session
+(each run signs in as its own token), so close stale previews in the panel when that matters. Pull requests from
+forks get no `id-token: write` or write access to comments under `pull_request`.
+
+```yaml
+on: pull_request
+permissions: { contents: read, id-token: write, pull-requests: write }
+jobs:
+  preview:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: graftdeck/graftdeck/.github/actions/graftdeck-test@YOUR_GRAFTDECK_REF
+        with:
+          panel-url: ${{ vars.GRAFTDECK_URL }}
+          preview: true
+          backend: android
+          bundle: dist/app.apk
+```
 
 ## Turn a session into a test
 
@@ -365,7 +403,9 @@ RevenueCat, test plans) on 12 Dec 2026:
 
 Graftdeck's own tools: `status`, `backends`, `sessions_list`, `session_open`, `session_wait`, `session_get`,
 `session_run`, `session_test`, `session_screenshot` (PNG), `session_apps`, `session_app` (launch, terminate, uninstall),
-`session_app_log`, `session_timeline`, `session_export_test`, `session_replay`, `session_live_link` (a browser link to the live screen for a person),
+`session_app_log`, `session_timeline`, `session_export_test`, `session_replay`, `device_type_secret` (types a stored
+secret of the session's organization into the focused field or `target`; the answer and the timeline say only "typed
+secret NAME"), `secrets_list` (names only), `session_live_link` (a browser link to the live screen for a person),
 `session_record` (MP4), `session_close`, `devices_models`, `devices_list`, `device_power`, `hosted_screen` and `hosted_input` (the macOS that xnulinux hosts: its screen as a
 picture, and mouse and keyboard events into it), `xcodes_list`,
 `logs_query`, `config_get`, `config_set`, `restart`, and `session_exec` when `panel.allow_exec` is on.

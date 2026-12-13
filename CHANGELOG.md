@@ -116,6 +116,20 @@ with guidance. Graftdeck is experimental: settings, the panel API and the MCP to
   token that started it.
 - **Cancelling a call over stdio.** `notifications/cancelled` now stops the call it names (a test run keeps the tests
   that finished) instead of being ignored.
+- **CI sign-in without a stored token.** An organization admin trusts a GitHub repository (optionally one ref,
+  environment or workflow, `*` at the end of a ref or workflow for a prefix) with a role (viewer or developer) and a
+  maximum token lifetime;
+  a GitHub Actions job of that repository exchanges its OIDC ID token at `POST /oauth/ci/github` for a short-lived agent
+  token of that organization. Graftdeck checks the token itself (RS256 against GitHub's published keys, issuer,
+  audience, expiry). The GitHub Action signs in this way when `agent-token` is empty and the job has
+  `permissions: id-token: write`.
+- **Pull request previews.** The GitHub Action's `preview: true` builds and launches the pull request's app, makes an
+  expiring live link to its screen (watch only by default, `preview-access: touch` for touch and keys) and posts or
+  updates one comment on the pull request with the link and its expiry.
+- **Secrets for agents.** Organization admins store named secrets (passwords, API keys) in an encrypted vault
+  (`PUT /api/org/secrets/{name}`); agents type them into a device with `device_type_secret {session, name, target?}`
+  and list their names with `secrets_list`. Agents never see a value: the answer and the timeline say
+  "typed secret NAME".
 - **Your own adb on a session's Android device.** `graftdeck adb SESSION` opens a local port that tunnels through the
   panel (`POST /api/sessions/{id}/adb`) to the device, for Android Studio, `adb reverse`, Appium or Maestro. Only a
   token that may drive the session gets a tunnel, and it ends when the session closes. On the Windows test PC
@@ -234,6 +248,15 @@ with guidance. Graftdeck is experimental: settings, the panel API and the MCP to
 
 ### Security
 
+- Secret values are stored with AES-256-GCM under `<home>/secrets.key` (made once, 0600, never regenerated), bound to
+  their organization and name; they never appear in API answers, tool results, timelines, Graftdeck's log or the audit,
+  and session and log exports mask them (values of 8 characters or more) in case the app under test prints what was
+  typed into it.
+- CI tokens from a trust rule last at most the rule's `max_ttl_seconds` (5 min to 24 h, default 3 h), are revoked when
+  the rule is deleted, and are dropped from `identity.json` a day after they expire. A rule gives at most the developer
+  role (an admin token could make long-lived tokens and invitations that outlive it), and no token creates trust rules.
+- A failure answer from the device's type tool that shows any 4 bytes of the secret (engines quote typed text,
+  shortened or escaped) is replaced by a fixed text.
 - 2026-07-28 requests over HTTP must carry `MCP-Protocol-Version`, `Mcp-Method` and `Mcp-Name` equal to the body, so a
   proxy that routes on the headers cannot be sent one call and run another. Task ids are 128-bit random and bound to
   the principal, organization and role that started them.

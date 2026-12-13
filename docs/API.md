@@ -45,6 +45,14 @@ Secrets travel in bodies, never in paths (the access log records paths).
 | PUT, DELETE | `/api/org/members/{uid}` | members | `{role}`; only owners touch owners, nobody grants above their own role |
 | GET, POST | `/api/org/invites` · POST `/api/org/invites/{iid}/revoke` | members | `{role, email?, note?, ttl_days}` → `{url}` |
 | GET | `/api/audit[?all=1][&limit=N]` | members | the organization's activity (`all`: installation admins) |
+| GET | `/api/org/ci-trusts` | tokens (admin) | `{rules, issuer, audience, exchange}`: the organization's GitHub Actions trust rules, the `aud` a workflow must request and the exchange URL |
+| POST | `/api/org/ci-trusts` | tokens (admin), a person signed in or the setup key (not a token) | `{repository: "owner/name", ref?, environment?, workflow?, role?: viewer\|developer (developer), max_ttl_seconds?: 300–86400 (10800)}` → `{rule, audience}`. `ref` and `workflow` (`job_workflow_ref`) may end in `*`. 409 for a rule with the same repository, ref, environment and workflow |
+| DELETE | `/api/org/ci-trusts/{rid}` | tokens (admin) | deletes the rule and revokes the tokens it gave → `{revoked_tokens}` |
+| GET | `/api/org/secrets` | tokens (admin) | `{secrets: [{name, by, created, updated}]}`: names only, never values |
+| PUT | `/api/org/secrets/{name}` | tokens (admin) | `{value}` (1–4096 bytes of text) → `{name, replaced}`. Names: a letter, then up to 63 letters, digits, `_ . -`. At most 200 per organization |
+| DELETE | `/api/org/secrets/{name}` | tokens (admin) | removes it |
+
+The secrets routes answer 501 when the vault did not open (Graftdeck's log says why).
 
 ## Sessions and apps
 
@@ -332,3 +340,4 @@ a device has `id, model, os, state, running, cpu_pct, memory_mb, home, build, wa
 | GET | `/oauth/authorize` | checks the request, then the consent page (`/#/authorize?…`) |
 | POST | `/oauth/token` | `authorization_code` (PKCE, resource) and `refresh_token` (rotating) |
 | POST | `/api/oauth/consent` · `/api/oauth/decide` | the consent page's calls (signed in) |
+| POST | `/oauth/ci/github` | `{token: <GitHub Actions OIDC ID token>, org?, ttl_seconds?}` → `{token, expires, ttl_seconds, org, role, rule, label}`. No cookie or Origin needed. 401: the token was refused (signature, issuer, audience, expiry); 403: no trust rule accepts it (the answer names the token's repository, ref, environment and workflow); 409: rules of several organizations accept it, name `org`; 429 after 5 refusals from one address; 502: GitHub's keys could not be read |

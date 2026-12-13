@@ -11,7 +11,8 @@ panel=${GD_PANEL_URL%/}
 if [[ ! $panel =~ ^https://[^/@?#]+(/[^?#]*)?$ && ! $panel =~ ^http://(localhost|127\.0\.0\.1|\[::1\])(:[0-9]+)?(/[^?#]*)?$ ]]; then
   die "Use an HTTPS panel URL, or HTTP on loopback."
 fi
-[[ -n $GD_AGENT_TOKEN && $GD_AGENT_TOKEN != *$'\n'* && $GD_AGENT_TOKEN != *$'\r'* ]] || die "An agent token is required."
+GD_AGENT_TOKEN=${GD_AGENT_TOKEN:-}
+[[ $GD_AGENT_TOKEN != *$'\n'* && $GD_AGENT_TOKEN != *$'\r'* ]] || die "The agent token is malformed."
 for seconds in "$GD_TIMEOUT" "$GD_REQUEST_TIMEOUT"; do
   [[ $seconds =~ ^[1-9][0-9]*$ ]] || die "Timeouts must be positive whole seconds."
 done
@@ -19,9 +20,48 @@ GD_RETRY_FAILED=${GD_RETRY_FAILED:-0}
 [[ $GD_RETRY_FAILED =~ ^[0-3]$ ]] || die "retry-failed must be a whole number from 0 to 3."
 [[ -z $GD_BUNDLE || -z $GD_GIT ]] || die "Supply one app/test bundle or a public git URL."
 [[ -n $GD_BUNDLE || $GD_GIT =~ ^https://[^/@?#]+/[^?#]+$ ]] || die "Supply a public HTTPS git URL without credentials or query parameters."
+GD_PREVIEW=${GD_PREVIEW:-false}
+[[ $GD_PREVIEW == true || $GD_PREVIEW == false ]] || die "preview is true or false."
+GD_PREVIEW_ACCESS=${GD_PREVIEW_ACCESS:-view}
+[[ $GD_PREVIEW_ACCESS == view || $GD_PREVIEW_ACCESS == touch ]] || die "preview-access is view or touch."
 
 deadline=$((SECONDS + GD_TIMEOUT))
 session=
+
+# Without an agent token, sign in with the job's GitHub OIDC ID token (the workflow grants `id-token: write`): Graftdeck
+# checks it against an organization's trust rule and gives a short-lived agent token. Neither token reaches the log
+# (::add-mask::) or a command line (headers and bodies go through file descriptors).
+if [[ -z $GD_AGENT_TOKEN ]]; then
+  [[ -n ${ACTIONS_ID_TOKEN_REQUEST_URL:-} && -n ${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-} ]] ||
+    die "Supply agent-token, or give the job 'permissions: id-token: write' to sign in with GitHub OIDC."
+  audience=${GD_OIDC_AUDIENCE:-$panel}
+  id_token=$(curl --disable --silent --show-error --fail --globoff --max-time "$GD_REQUEST_TIMEOUT" \
+    --header @<(printf 'Authorization: Bearer %s\n' "$ACTIONS_ID_TOKEN_REQUEST_TOKEN") \
+    "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$(jq -rn --arg a "$audience" '$a | @uri')" |
+    jq -er '.value | select(type == "string" and length > 0)') || die "GitHub gave no OIDC ID token."
+  printf '::add-mask::%s\n' "$id_token"
+  # the token must outlive the run and the session's release after it; the trust rule may grant less
+  want=$((GD_TIMEOUT + GD_REQUEST_TIMEOUT + 60))
+  ((want <= 86400)) || want=86400
+  exchanged=$(jq -nc --arg token "$id_token" --arg org "${GD_OIDC_ORG:-}" --argjson ttl "$want" \
+    '{ $token, $org, ttl_seconds: $ttl }' |
+    curl --disable --silent --show-error --fail-with-body --globoff --max-time "$GD_REQUEST_TIMEOUT" \
+      -H 'Content-Type: application/json' --data-binary @- "$panel/oauth/ci/github") ||
+    die "Graftdeck refused the GitHub OIDC token: $(jq -r '.error // empty' <<<"${exchanged:-}" 2>/dev/null)"
+  GD_AGENT_TOKEN=$(jq -er '.token | select(type == "string" and test("^gdk_[0-9a-f]+$"))' <<<"$exchanged") ||
+    die "Graftdeck's token exchange gave no token."
+  printf '::add-mask::%s\n' "$GD_AGENT_TOKEN"
+  granted=$(jq -er '.ttl_seconds | select(type == "number" and . > 0) | floor' <<<"$exchanged") || die "The token exchange named no lifetime."
+  # keep the run inside the token's life, with the release still before its end
+  if ((granted < want)); then
+    budget=$((granted - GD_REQUEST_TIMEOUT - 60))
+    ((budget >= 60)) || die "The trust rule's tokens last ${granted}s, too short for request-timeout-seconds; raise its max_ttl_seconds."
+    printf 'The trust rule grants %ss: the run is limited to %ss.\n' "$granted" "$budget" >&2
+    deadline=$((SECONDS + budget))
+  fi
+  printf 'Signed in to Graftdeck with GitHub OIDC (%s, organization %s).\n' "$(jq -r '.role' <<<"$exchanged")" "$(jq -r '.org' <<<"$exchanged")"
+fi
+[[ -n $GD_AGENT_TOKEN ]] || die "An agent token is required."
 request() {
   local remaining=$((deadline - SECONDS))
   ((remaining > 0)) || return 1
@@ -112,6 +152,13 @@ session=$(jq -er '.session_id | select(type == "string" and test("^[A-Za-z0-9_-]
 open_job=$(job_id <<<"$opened")
 ready=$(wait_job "$open_job") || die "Timed out or lost the session open job."
 jq -e '.state == "done" and .result.state == "ready"' >/dev/null <<<"$ready" || die "Graftdeck could not open the session."
+
+if [[ $GD_PREVIEW == true ]]; then
+  # shellcheck source-path=SCRIPTDIR source=preview.sh
+  source "$(dirname "${BASH_SOURCE[0]}")/preview.sh"
+  preview
+  exit
+fi
 
 data=$(jq -nc --arg scheme "$GD_SCHEME" --arg target "$GD_TARGET" --arg app "$GD_APP" \
   --arg test_bundle "$GD_TEST_BUNDLE" --arg component "$GD_COMPONENT" --argjson retry_failed "$GD_RETRY_FAILED" \

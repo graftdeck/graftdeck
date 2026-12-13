@@ -37,6 +37,7 @@ import (
 	"github.com/graftdeck/graftdeck/internal/projects"
 	"github.com/graftdeck/graftdeck/internal/session"
 	"github.com/graftdeck/graftdeck/internal/store"
+	"github.com/graftdeck/graftdeck/internal/vault"
 )
 
 //go:embed web
@@ -68,6 +69,13 @@ type Server struct {
 	OAuthAccessTTL   time.Duration // lifetime of an access token from the MCP sign-in (refresh tokens renew it)
 	MaxTokenDays     int           // longest lifetime of a token or an MCP sign-in
 	TrustedProxies   []*net.IPNet  // reverse proxies whose X-Forwarded-For names the client
+
+	// CI sign-in with GitHub Actions OIDC (api_ci.go): the aud a token must carry ("" = PublicURL), and its checker
+	// (nil: GitHub's keys; tests set one).
+	CIAudience string
+	CIVerifier *identity.OIDCVerifier
+	// Secrets: organizations' secrets for device_type_secret (api_secrets.go; nil: the vault is not open)
+	Secrets *vault.Vault
 
 	XcodesDir   string // Xcode_*.xip files
 	CacheDir    string // prepared Xcode parts
@@ -304,6 +312,8 @@ func (s *Server) Handler() http.Handler {
 	h("POST /oauth/token", pub, s.oauthToken)
 	h("POST /api/oauth/consent", in, s.oauthConsentInfo)
 	h("POST /api/oauth/decide", in, s.oauthDecide)
+	s.ciRoutes(h)     // CI sign-in with GitHub Actions OIDC (api_ci.go)
+	s.secretRoutes(h) // the organization's secrets (api_secrets.go)
 	if s.MCP != nil {
 		mux.HandleFunc("POST /mcp", s.mcpAuth(s.MCP.ServeHTTP))
 		mux.HandleFunc("DELETE /mcp", s.mcpAuth(s.MCP.ServeHTTP))

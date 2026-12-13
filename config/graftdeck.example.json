@@ -329,6 +329,8 @@
     "trusted_proxies": null
   },
   "agents": {
+    // the aud a GitHub Actions OIDC token must carry to sign in ("" = panel.public_url)
+    "ci_audience": "",
     "client_info_bytes": 256,
     "max_ttl_days": 30,
     "legacy_ttl": "720h",

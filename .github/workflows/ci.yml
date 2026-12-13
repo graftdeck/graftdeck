@@ -96,7 +96,10 @@ jobs:
       - name: shellcheck
         id: shellcheck
         continue-on-error: true
-        run: shellcheck scripts/*.sh
+        run: |
+          shellcheck scripts/*.sh
+          shellcheck -x .github/actions/graftdeck-test/*.sh integrations/agent-device/scripts/build.sh
+          bash .github/actions/graftdeck-test/run_test.sh
 
       - name: Builds for every release target
         id: build

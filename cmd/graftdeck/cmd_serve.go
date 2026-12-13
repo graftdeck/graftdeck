@@ -26,6 +26,7 @@ import (
 	"github.com/graftdeck/graftdeck/internal/relay"
 	"github.com/graftdeck/graftdeck/internal/session"
 	"github.com/graftdeck/graftdeck/internal/store"
+	"github.com/graftdeck/graftdeck/internal/vault"
 )
 
 // cmdServe runs the control panel, the relay to the device UI, the MCP endpoint and housekeeping until stopped.
@@ -57,11 +58,13 @@ func cmdServe(cfg config.Config, _ []string) error {
 	}
 
 	uploads := newUploads(cfg)
+	secrets := openVault(cfg)
 	ms := newMCPServer(cfg)
 	ms.AllowAdmin = true // installation tools need an instance admin's token
 	mcp.Register(ms, mcp.Deps{Manager: m, ConfigFile: cfgFile, LogsDir: cfg.Paths.Logs, XcodesDir: cfg.Paths.Xcodes, CacheDir: cfg.Paths.Cache,
 		ProjectsDir: cfg.Paths.Projects, DefaultDevice: cfg.Session.DefaultDevice, DevicePublicURL: cfg.Panel.DevicePublicURL, DeviceViewerPath: cfg.Panel.DeviceViewerPath,
-		PanelURL: cfg.Panel.PublicURL, Host: host, Restart: restart, AllowExec: cfg.Panel.AllowExec, Uploads: uploads, CheckoutsDir: cfg.Paths.Checkouts})
+		PanelURL: cfg.Panel.PublicURL, Host: host, Restart: restart, AllowExec: cfg.Panel.AllowExec, Uploads: uploads, CheckoutsDir: cfg.Paths.Checkouts,
+		Secrets: secrets})
 
 	srv := &panel.Server{Name: cfg.Name, Version: version, Manager: m, LogsDir: cfg.Paths.Logs,
 		Identity: ids, Audit: &audit.Log{Path: filepath.Join(cfg.Paths.Home, "audit.jsonl")}, SetupKey: tok, SetupKeyFile: cfg.Panel.TokenFile,
@@ -78,6 +81,8 @@ func cmdServe(cfg config.Config, _ []string) error {
 		Extra: map[string]string{"home": cfg.Paths.Home, "config": cfgFile, "projects": cfg.Paths.Projects, "xcodes": cfg.Paths.Xcodes,
 			"sessions": cfg.Paths.Sessions, "logs": cfg.Paths.Logs}}
 
+	srv.CIAudience = cfg.Agents.CIAudience // GitHub Actions OIDC sign-in ("" = panel.public_url)
+	srv.Secrets = secrets
 	m.Admit = func(a store.Actor) error { return srv.AdmitSession(a.Org) }
 	if !ids.NeedsSetup() {
 		srv.MigrateLegacyTokens(ids.LegacyOrg())
@@ -195,7 +200,7 @@ func cmdMCP(cfg config.Config, args []string) error {
 	mcp.Register(ms, mcp.Deps{Manager: m, ConfigFile: config.Path(configFlag), LogsDir: cfg.Paths.Logs, XcodesDir: cfg.Paths.Xcodes,
 		CacheDir: cfg.Paths.Cache, ProjectsDir: cfg.Paths.Projects, DefaultDevice: cfg.Session.DefaultDevice,
 		DevicePublicURL: cfg.Panel.DevicePublicURL, PanelURL: cfg.Panel.PublicURL, Host: &hoststat.Reader{Dir: cfg.Paths.Home, TTL: 3 * time.Second},
-		AllowExec: cfg.Panel.AllowExec, Uploads: newUploads(cfg), CheckoutsDir: cfg.Paths.Checkouts})
+		AllowExec: cfg.Panel.AllowExec, Uploads: newUploads(cfg), CheckoutsDir: cfg.Paths.Checkouts, Secrets: openVault(cfg)})
 	// this machine's own agent: an admin of the first organization (GRAFTDECK_ORG picks another); installation tools
 	// only with GRAFTDECK_MCP_ADMIN=1
 	p := identity.Principal{Kind: "local", Org: org, Role: identity.Admin, Via: "stdio"}
@@ -227,6 +232,17 @@ func wireOrganizations(m *session.Manager, ids *identity.Store) {
 	if a, ok := m.Backends["android"].(*backend.Android); ok {
 		a.SetSingleOrganization(single)
 	}
+}
+
+// openVault opens the organizations' secrets in the Graftdeck home. A vault that does not open (a damaged or too
+// widely readable key file) turns the secret tools off and says why; it never stops Graftdeck.
+func openVault(cfg config.Config) *vault.Vault {
+	v, err := vault.Open(cfg.Paths.Home)
+	if err != nil {
+		logx.For("serve").Warn("secrets vault not open: device_type_secret and the organization's secrets are off", "event", "vault.open", "err", err.Error())
+		return nil
+	}
+	return v
 }
 
 // openIdentity opens the accounts file in the Graftdeck home.

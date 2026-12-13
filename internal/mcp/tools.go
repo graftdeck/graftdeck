@@ -26,6 +26,7 @@ import (
 	"github.com/graftdeck/graftdeck/internal/relay"
 	"github.com/graftdeck/graftdeck/internal/session"
 	"github.com/graftdeck/graftdeck/internal/store"
+	"github.com/graftdeck/graftdeck/internal/vault"
 	"github.com/graftdeck/graftdeck/internal/xcodes"
 )
 
@@ -55,6 +56,7 @@ type Deps struct {
 	Uploads          *projects.Store // apps and projects sent by agents (upload_start); nil: no uploads
 	CheckoutsDir     string          // where git repositories are fetched ("" : no git)
 	Audit            *audit.Log
+	Secrets          *vault.Vault // organizations' secrets for device_type_secret (nil: no secret tools)
 }
 
 // Instructions tell an agent how to use Graftdeck in a few lines (sent at initialize).
@@ -919,6 +921,7 @@ func Register(s *Server, d Deps) {
 		}
 		return out
 	}
+	registerSecrets(s, d) // tools_secrets.go
 }
 
 // deviceTool wraps a backend device tool: "phone" becomes "session" (Graftdeck fills in the session's device). watch

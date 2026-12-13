@@ -17,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -138,6 +139,7 @@ type Token struct {
 	Grant          string     `json:"grant,omitempty"`
 	RefreshHash    string     `json:"refresh_hash,omitempty"`
 	RefreshExpires *time.Time `json:"refresh_expires,omitempty"`
+	Trust          string     `json:"trust,omitempty"` // the CI trust rule that gave this agent token (ci_trust.go)
 }
 
 // Reset is a one-time link that sets a user's password (made by an instance admin or `graftdeck users reset`).
@@ -161,6 +163,7 @@ type Data struct {
 	Tokens    []Token      `json:"tokens"`
 	Resets    []Reset      `json:"resets"`
 	Clients   []Client     `json:"oauth_clients,omitempty"`
+	Trusts    []TrustRule  `json:"ci_trusts,omitempty"` // GitHub Actions OIDC trust rules (ci_trust.go)
 }
 
 const dataVersion = 2
@@ -871,6 +874,7 @@ func (s *Store) DeleteOrg(id string) error {
 		}
 		d.Orgs = append(d.Orgs[:idx], d.Orgs[idx+1:]...)
 		d.Members = filterMembers(d.Members, func(m Member) bool { return m.Org != id })
+		d.Trusts = slices.DeleteFunc(d.Trusts, func(r TrustRule) bool { return r.Org == id })
 		now := s.Now()
 		for i := range d.Invites {
 			if d.Invites[i].Org == id && d.Invites[i].Revoked == nil {

@@ -1,12 +1,31 @@
 name: Graftdeck tests
-description: Run device tests on Graftdeck and preserve their JUnit report.
+description: Run device tests on Graftdeck and preserve their JUnit report, or post a live preview of a pull request's app.
 inputs:
   panel-url:
     description: Graftdeck panel URL (HTTPS, or loopback HTTP).
     required: true
   agent-token:
-    description: Graftdeck agent token, supplied from a GitHub secret.
-    required: true
+    description: >-
+      Graftdeck agent token, supplied from a GitHub secret. Leave it empty to sign in with GitHub OIDC instead: the job
+      needs `permissions: id-token: write` and an organization admin's trust rule for this repository in Graftdeck.
+    required: false
+  oidc-audience:
+    description: Audience of the GitHub OIDC token. Defaults to the panel URL (Graftdeck's agents.ci_audience if set).
+  oidc-org:
+    description: Graftdeck organization id, when trust rules of several organizations accept this repository.
+  preview:
+    description: >-
+      'true' builds and launches the app, then posts (or updates) one pull request comment with an expiring link to
+      the live device, instead of running tests. Needs `pull-requests: write`. The session stays open for the link.
+    default: 'false'
+  preview-access:
+    description: view (watch only) or touch (watch and drive). The link is in the comment, so keep view on public repositories.
+    default: view
+  github-token:
+    description: Token that posts the preview comment.
+    default: ${{ github.token }}
+  pr-number:
+    description: Pull request number for the preview comment. Defaults to the pull_request event's.
   bundle:
     description: Path to an upload with a built app and its tests.
   git:
@@ -48,6 +67,12 @@ outputs:
   failed:
     description: Number of failed tests.
     value: ${{ steps.run.outputs.failed }}
+  session:
+    description: The preview's Graftdeck session id (preview only).
+    value: ${{ steps.run.outputs.session }}
+  preview-expires:
+    description: When the preview link expires (preview only).
+    value: ${{ steps.run.outputs.preview-expires }}
 runs:
   using: composite
   steps:
@@ -71,6 +96,12 @@ runs:
         GD_RETRY_FAILED: ${{ inputs.retry-failed }}
         GD_TIMEOUT: ${{ inputs.timeout-seconds }}
         GD_REQUEST_TIMEOUT: ${{ inputs.request-timeout-seconds }}
+        GD_OIDC_AUDIENCE: ${{ inputs.oidc-audience }}
+        GD_OIDC_ORG: ${{ inputs.oidc-org }}
+        GD_PREVIEW: ${{ inputs.preview }}
+        GD_PREVIEW_ACCESS: ${{ inputs.preview-access }}
+        GD_GITHUB_TOKEN: ${{ inputs.preview == 'true' && inputs.github-token || '' }}
+        GD_PR: ${{ inputs.pr-number }}
       run: bash "$GITHUB_ACTION_PATH/run.sh"
     - name: Upload JUnit
       if: always() && steps.run.outputs.junit != ''

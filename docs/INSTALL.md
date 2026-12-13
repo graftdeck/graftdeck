@@ -705,6 +705,20 @@ Use a panel hostname on which browsers cannot reach the engine's raw port, or bl
 
 Graftdeck sends the engine's main key to `backend.x86sim.serve.url`. Keep that address on loopback or reach it over a private, authenticated link.
 
+**Secrets for agents.** Values are encrypted with AES-256-GCM under `<home>/secrets.key` (made on first start, mode
+0600) and stored in `<home>/secrets.json`. Graftdeck refuses a key file that other users can read and never replaces a
+damaged one: without it the stored secrets cannot be read. Anyone who can read both files (the service account, an
+engine running under the same account, a backup) can read the secrets. A typed value reaches the device as input: on
+Android over adb `input text` (briefly visible in the engine host's process list) when scrcpy is not running; the
+engine's own logs are outside Graftdeck's control. An app can show the value on screen or in its log (exports mask
+values of 8 characters or more; live app logs and `device_snapshot` of a field that is not a password field show what
+the app shows).
+
+**CI sign-in (GitHub Actions OIDC).** The panel fetches GitHub's signing keys from
+`https://token.actions.githubusercontent.com/.well-known/jwks` (cached for an hour, refetched at most once a minute for
+an unknown key id), so the panel host needs outbound HTTPS to it. A token must carry this installation's audience:
+`panel.public_url`, or `agents.ci_audience` when set. GitHub Enterprise Server issuers are not accepted.
+
 ## Upgrading
 
 - **Sign in again on HTTPS.** The browser session cookie now uses the secure `__Host-` prefix. If the panel reports conflicting cookies on HTTP, clear site cookies for the panel and its parent domain, then sign in again.
@@ -804,6 +818,7 @@ The backup contains regular files under `paths.home`, including the account data
 
 The archive excludes symlinks, lock files, the Xcode library, caches, uploads, and git checkouts. x86sim's runtimes and SDK live on the engine and are outside this recovery boundary. Uploads and git checkouts older than `uploads.keep_days` (14) are removed unless a live session uses them.
 
+The backup holds `secrets.key` and `secrets.json`: treat it like the key itself.
 ### Users and a forgotten password
 
 List users:

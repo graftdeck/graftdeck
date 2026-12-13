@@ -406,6 +406,8 @@ type Config struct {
 		MaxTTLDays      int    `json:"max_ttl_days"` // longest lifetime of a token or an MCP sign-in
 		LegacyTTL       string `json:"legacy_ttl"`   // lifetime given to old tokens with no expiry
 		OAuthAccess     string `json:"oauth_access"` // lifetime of an access token from the MCP sign-in (refreshed by the client)
+		// CIAudience: the aud a GitHub Actions OIDC token must carry to sign in ("" = panel.public_url)
+		CIAudience string `json:"ci_audience,omitempty"`
 	} `json:"agents"`
 
 	// Update: where `graftdeck update` finds releases (BASE/VERSION, BASE/graftdeck-<os>-<arch> and its .sha256).
