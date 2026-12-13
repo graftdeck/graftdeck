@@ -183,7 +183,7 @@ The iOS screen rendered on the CPU at about 24 frames per second while paging. T
 
 An Android device boots in 55–56 s at any of its screen sizes, uses about 200 % CPU for the first minutes after boot
 and 11–14 % at rest after six minutes. Opening Settings then takes 1.2–1.7 s. The pools hide the boot: a ready device
-has already booted. With [snapshot reset](docs/INSTALL.md#6b-android-cuttlefish) on, a released Cuttlefish device comes
+has already booted. With [snapshot reset](docs/INSTALL.md#6b-android-cuttlefish) (on by default), a released Cuttlefish device comes
 back from its snapshot in 12.6–16.0 s instead of booting again (13 Dec 2026, 23 GB for WSL2), also after a restart of
 WSL.
 

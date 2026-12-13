@@ -76,7 +76,7 @@ func defaultAndroid() Android {
 		// Off until a live run shows it: snapshot take, restore and the clock fix were measured by hand (restore 6.9–9.8 s
 		// to boot_completed at 0.08–0.10 cores, against 39–41 s at ~2 cores; a Windows 11 test PC, 13 Dec 2026), but not
 		// through Graftdeck's pool, and each snapshot keeps ~4.1 GB of disk per slot.
-		SnapshotReset: "off",
+		SnapshotReset: "on",
 		// Screen sizes on the one Android image: bigger screens draw more pixels and run slower without a GPU.
 		Models: map[string]string{"Phone": "", "Phone (Full HD)": "width=1080,height=2400,dpi=420",
 			"Foldable (open)": "width=2208,height=1840,dpi=420", "Tablet": "width=1600,height=1000,dpi=240"}, DefaultModel: "Phone",

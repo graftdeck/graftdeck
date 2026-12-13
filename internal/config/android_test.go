@@ -13,7 +13,7 @@ func TestAndroidConfigDefaultsAndOverrides(t *testing.T) {
 	a := c.Backend.Android
 	if a.Build != DefaultAndroidBuild || a.ADBPortBase != 6520 || a.MaxInstances != 2 || a.CVD[0] != "/usr/bin/cvd" ||
 		a.SDKDir != "/opt/sdk" || a.DefaultModel != "Tablet" || a.LiveScreenURL != "https://relay.example/android" || a.Models["Tablet"] == "" ||
-		a.LiveBitRate != 4000000 || a.CrosvmSandbox != "auto" || a.SystemdScope != "auto" || !a.KeepAwake || a.SnapshotReset != "off" {
+		a.LiveBitRate != 4000000 || a.CrosvmSandbox != "auto" || a.SystemdScope != "auto" || !a.KeepAwake || a.SnapshotReset != "on" {
 		t.Fatalf("Android defaults and overrides: %+v", a)
 	}
 	if a.Pool.Size != 0 || a.PoolModel() != "Tablet" || a.Pool.ReserveMB != 3072 || a.Pool.CheckEvery != "30s" ||
@@ -80,13 +80,13 @@ func TestAndroidConfigRejectsInvalidValues(t *testing.T) {
 }
 
 func TestAndroidSnapshotResetOverride(t *testing.T) {
-	c, err := Parse([]byte(`{"backend":{"kind":"android","android":{"snapshot_reset":"on","pool":{"size":1}}}}`))
-	if err != nil || c.Backend.Android.SnapshotReset != "on" {
+	c, err := Parse([]byte(`{"backend":{"kind":"android","android":{"snapshot_reset":"off","pool":{"size":1}}}}`))
+	if err != nil || c.Backend.Android.SnapshotReset != "off" {
 		t.Fatalf("snapshot_reset override = %q (%v)", c.Backend.Android.SnapshotReset, err)
 	}
-	t.Setenv("GRAFTDECK_BACKEND_ANDROID_SNAPSHOT_RESET", "on")
+	t.Setenv("GRAFTDECK_BACKEND_ANDROID_SNAPSHOT_RESET", "off")
 	c, err = Parse(nil)
-	if err != nil || c.Backend.Android.SnapshotReset != "on" {
+	if err != nil || c.Backend.Android.SnapshotReset != "off" {
 		t.Fatalf("snapshot_reset environment override = %q (%v)", c.Backend.Android.SnapshotReset, err)
 	}
 }

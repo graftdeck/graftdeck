@@ -15,10 +15,12 @@ with guidance. Graftdeck is experimental: settings, the panel API and the MCP to
 
 ### Added
 
-- **Cuttlefish devices come back from a snapshot.** With `backend.android.snapshot_reset: "on"` and an Android pool, a
-  device a session releases is restored from a snapshot of its first boot instead of being destroyed and booted again:
-  ready in 12.6–16.0 s instead of 39–41 s at about two cores (Windows 11, WSL2), with its clock set to the host's.
-  Off by default; each pool slot keeps one snapshot about the size of the device's memory.
+- **Cuttlefish devices come back from a snapshot.** With an Android pool, a device a session releases is restored from
+  a snapshot of its first boot instead of being destroyed and booted again: ready in 12.6–16.0 s instead of 39–41 s at
+  about two cores (Windows 11, WSL2), with its clock set to the host's; a session that finds no ready device gets a
+  parked one back the same way, and after a restart of WSL the pool restores its devices too. Two end-to-end runs of
+  ten iPhone and Android sessions each ended with every Android session ready in 2.1–2.5 s. On by default
+  (`backend.android.snapshot_reset`); each pool slot keeps one snapshot about the size of the device's memory.
 - **Ready device pools.** iOS (x86sim) and Android (Cuttlefish) keep booted devices waiting; a session is ready in
   0.3–0.9 s instead of a 40–220 s boot (Windows 11, Ryzen 9 5900X, WSL2).
 - **MCP for agents.** Claude Code, Codex and any Streamable HTTP client open devices, read the screen as text, tap

@@ -15,6 +15,7 @@ func androidPoolFixture(t *testing.T) (*Android, string) {
 	t.Helper()
 	a, root := androidFixture(t)
 	a.cfg.Pool.Size = 1
+	a.cfg.SnapshotReset = "off" // the pool without snapshots; androidSnapshotFixture turns them on
 	a.cfg.Pool.MeminfoPath = filepath.Join(root, "engine meminfo ' test")
 	setAndroidMemAvailable(t, a, 16<<20)
 	return a, root

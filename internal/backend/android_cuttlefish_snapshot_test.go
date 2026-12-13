@@ -444,7 +444,7 @@ func TestAndroidSnapshotResetOffKeepsTodaysCalls(t *testing.T) {
 	a.cfg.CrosvmSandbox = "on"
 	a.cfg.SystemdScope = "off"
 	if a.cfg.SnapshotReset != "off" || a.snapshotReset() {
-		t.Fatalf("snapshot_reset default %q", a.cfg.SnapshotReset)
+		t.Fatalf("snapshot_reset in the pool fixture %q", a.cfg.SnapshotReset)
 	}
 	ctx := t.Context()
 	checkAndroidPool(t, a)
