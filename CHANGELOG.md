@@ -27,7 +27,8 @@ with guidance. Graftdeck is experimental: settings, the panel API and the MCP to
 - **Saved x86sim device states**, and Android screen sizes (Phone, Tablet, Phone (Full HD), Foldable (open)) with the
   image's Android release shown in **New device**.
 - **One-command installers** for Windows (WSL2) and Linux that size the pools from memory.
-- **Google's Android Emulator** as an optional engine (tested with fake SDK tools only).
+- **Google's Android Emulator** as an optional engine. On the WSL2 host with a real SDK and the API 35 Google Play
+  image, Google's architecture-samples app built, ran and passed its 38 instrumented tests.
 - **Export a session to share it.** A device's page downloads its activity, build and test logs, test results and
   Graftdeck's own log lines about it as one zip, with a README that summarises it; tokens, passwords, cookies, keys
   and e-mail addresses are masked, and screenshots and recordings are only listed. Admins export Graftdeck's log
@@ -77,6 +78,11 @@ with guidance. Graftdeck is experimental: settings, the panel API and the MCP to
   uses `backend.android.sdk_dir` when it has no SDK root of its own.
 - **A runtime download waits for enough free memory** (`backend.x86sim.runtime_fetch_min_free_gb`) instead of pushing
   WSL out of memory, and the Windows installer makes `/bin/sh` bash, which React Native's build scripts need.
+- **Apple TV sessions start.** Every one failed at boot with "waiting for labelled home-screen app icons": tvOS's home
+  screen lists its apps as elements, not icons.
+- **xnulinux** boots a session's simulator again when it stopped after its boot (the hosted macOS ends simulator
+  processes when it runs short of memory) instead of failing the install, and two runtimes with one name show their
+  builds.
 - **MCP actions are checked before they act.** `session_record` and `device_power` accept only `start` and `stop`
   (a typo no longer stops a recording or a device), and `config_set` refuses a missing or empty text instead of
   emptying the configuration.

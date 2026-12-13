@@ -106,7 +106,7 @@ const ENGINE_GUIDE = {
     next: ["Check host shows what this machine still needs.", "After the restart, finish Setup under Platforms › iOS (Xcode and an iOS version)."]},
   cuttlefish: {best: true, text: "Android virtual devices from Google’s AOSP images. The image (about 3 GB) downloads itself. Needs KVM.",
     next: ["Check host shows what this machine still needs (KVM, Cuttlefish).", "After the restart, fetch the Android image under Platforms › Android."]},
-  emulator: {text: "Google’s Android Emulator, as in Android Studio, with Google Play images. You install the Android SDK and accept its licence yourself. Not yet tried with a real SDK.",
+  emulator: {text: "Google’s Android Emulator, as in Android Studio, with Google Play images. You install the Android SDK and accept its licence yourself.",
     next: ["Install the SDK packages and accept the licence with the commands Check host shows.", "Enter where the SDK is and which system image to use."]},
   xnulinux: {experimental: true, text: "Real macOS and Xcode on a separate arm64 Linux machine (Apple Silicon or an ARM server), reached over SSH.",
     next: ["That machine must already run xnulinux with a macOS disk made on a Mac.", "Enter its SSH details; Graftdeck never stores a password."]},

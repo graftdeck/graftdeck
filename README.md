@@ -209,11 +209,14 @@ Bring your own Xcode and review the terms that apply to your host. The operator 
 
 - **Experimental, before 1.0.** Settings, the panel API and the MCP tools may change between releases; the
   [changelog](CHANGELOG.md) says what changed. End-to-end Windows validation covered one Windows 11 WSL2 host. On that host, Codex CLI opened sessions, read the screen as text, and tapped elements by reference on both platforms.
-- **Android Emulator.** Automated tests use fake SDK tools. A run with a real SDK is pending.
-- **Engine switch and removal.** Covered by automated tests; a first run on a real host is pending.
+- **Android Emulator.** Verified on the WSL2 host with a real SDK and the API 35 Google Play image: an app with two
+  Gradle modules built, ran and passed its 38 instrumented tests.
+- **Engine switch and removal.** The switch from Cuttlefish to the Emulator ran on the WSL2 host; removal is covered by
+  automated tests only.
 - **Device isolation testing.** Real-host verification that an already-open iOS stream loses access before the next session is pending.
 - **Saved device states.** Verified on the WSL2 host (save 109 s with a 1.5 GB copy; a session from the state 146 s with the app installed). Opening from a state is a cold boot; one earlier save failed for a reason the logs did not yet capture.
-- **Experimental hosts.** xnulinux and x86sim on arm64 through FEX are experimental.
+- **Experimental hosts.** xnulinux and x86sim on arm64 through FEX are experimental. A hosted macOS with 8 GB and no
+  swap ended its simulator during and after builds; give it more memory.
 - **Ubuntu 26.04.** The installation guide records a toolchain blocker for x86sim source builds. [Build prerequisites](docs/INSTALL.md#building-from-source-on-ubuntu-2404)
 
 ## Contributing
