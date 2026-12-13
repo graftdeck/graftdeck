@@ -99,6 +99,11 @@ func (a *Android) Test(ctx context.Context, d Device, req TestRequest, log io.Wr
 	if err != nil {
 		return TestOutput{}, err
 	}
+	for _, pkg := range []string{appPackage, testPackage} {
+		if err := a.notePhoneInstall(ctx, d.ID, transport, pkg); err != nil {
+			return TestOutput{}, err
+		}
+	}
 	for _, apk := range []string{app, tests} {
 		command := "exec " + a.adbArgs("-t", transport, "install", "-r", "-t", apk)
 		out, err := a.output(ctx, "adb install APK for tests", command)

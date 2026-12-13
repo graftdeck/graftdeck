@@ -149,6 +149,21 @@ func (x *XNULinux) StopDevice(ctx context.Context, id string) error {
 
 // Toolchain: the hosted macOS's Xcode, runtimes, CPUs and memory.
 func (x *XNULinux) Toolchain(ctx context.Context) (ToolchainInfo, error) {
+	if x.VMApple != nil {
+		// the guest's own checks come first, and are shown also while it is stopped
+		checks := x.vmappleChecks(ctx)
+		ti, err := x.hostedToolchain(ctx)
+		if err != nil {
+			ti = ToolchainInfo{Runtimes: []Runtime{}, XcodeSource: "the Xcode installed in the hosted macOS"}
+			checks = append(checks, Check{Name: "Hosted macOS Xcode", Status: "check", Detail: "macOS does not answer over SSH: " + truncate(err.Error(), 300)})
+		}
+		ti.Checks = append(checks, ti.Checks...)
+		return ti, nil
+	}
+	return x.hostedToolchain(ctx)
+}
+
+func (x *XNULinux) hostedToolchain(ctx context.Context) (ToolchainInfo, error) {
 	out, err := x.must(ctx, `echo "macOS $(sw_vers -productVersion) ($(sw_vers -buildVersion))"; xcodebuild -version | tr '\n' ' '; echo; sysctl -n hw.ncpu hw.memsize; `+
 		`vm_stat | awk '/page size/{ps=$8} /Pages free/{f=$3} /Pages inactive/{i=$3} END{gsub(/\./,"",f); gsub(/\./,"",i); print (f+i)*ps/1048576}'; xcrun simctl list runtimes -j`)
 	if err != nil {

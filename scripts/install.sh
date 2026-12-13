@@ -629,6 +629,29 @@ xnulinux_checks() {
   [ "${mem:-0}" -ge 15 ] || { warn "xnulinux: ${mem:-0} GB of memory; at least 16 GB (24 GB with a simulator and a build)"; ok=0; }
   [ $ok = 1 ] && say "xnulinux: this host has what it needs (PAC, 4K pages, ${mem} GB)"
   say "xnulinux is set up by hand (kernel module, reboot, a macOS disk made on a Mac): docs/INSTALL.md, 'xnulinux'"
+  vmapple_checks
+}
+
+# xnulinux's vmapple mode (backend.xnulinux.host_mode "vmapple") boots macOS under KVM with vmapple-cli instead of the
+# kernel module: any page size, but pointer authentication (paca and pacg), /dev/kvm read/write and a CPU with a 16 KiB
+# stage 1 granule, which only `vmapple-cli probe` can tell (vmapple-cli's Documents/Research/host-compatibility.md).
+# GRAFTDECK_PROC_ROOT and GRAFTDECK_KVM stand in for /proc and /dev/kvm in tests.
+vmapple_checks() {
+  local cpuinfo="${GRAFTDECK_PROC_ROOT:-/proc}/cpuinfo" kvm="${GRAFTDECK_KVM:-/dev/kvm}" cli
+  if [ "$OS/$ARCH" != linux/arm64 ] || ! grep -qw paca "$cpuinfo" 2>/dev/null || ! grep -qw pacg "$cpuinfo" 2>/dev/null ||
+    ! { [ -r "$kvm" ] && [ -w "$kvm" ]; }; then
+    say "vmapple: not on this host (it needs arm64 Linux with pointer authentication and read/write $kvm)"
+    return 0
+  fi
+  cli=$(command -v vmapple-cli 2>/dev/null || :)
+  [ -n "$cli" ] || { [ -x "$HOME/.local/bin/vmapple-cli" ] && cli="$HOME/.local/bin/vmapple-cli"; } || :
+  if [ -z "$cli" ]; then
+    say "vmapple: PAC and $kvm are ready; install vmapple-cli and run 'vmapple-cli probe' to check the 16 KiB granule: docs/INSTALL.md, 'vmapple'"
+  elif "$cli" probe >/dev/null 2>&1; then
+    say "vmapple: this host can run it (PAC, $kvm, and vmapple-cli probe passed: 16 KiB granule, VMApple hypercalls, PSCI 1.1)"
+  else
+    warn "vmapple: vmapple-cli probe failed on this host; run '$cli probe' to see which check"
+  fi
 }
 [ "$BACKEND" = xnulinux ] && xnulinux_checks
 

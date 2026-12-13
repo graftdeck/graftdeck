@@ -51,8 +51,11 @@ func (s androidSpares) hasUnleased() bool {
 }
 
 func (a *Android) spareRecordsPath() string {
-	if a.cfg.IsEmulator() {
+	switch {
+	case a.cfg.IsEmulator():
 		return filepath.Join(a.state, "emulator-spares.json")
+	case a.cfg.IsPhysical():
+		return filepath.Join(a.state, "physical-spares.json") // never written: phones have no pool
 	}
 	return filepath.Join(a.state, "spares.json")
 }

@@ -456,3 +456,22 @@ func TestAndroidEngineSwitchTurnsThePoolBackOnWhenItFits(t *testing.T) {
 		}
 	}
 }
+
+// Physical phones are an Android engine of their own: the switch keeps their pool off (a phone is leased as it is,
+// and the configuration refuses a pool for phones) and the engine is labelled an Android one.
+func TestAndroidEngineSwitchToPhysicalPhones(t *testing.T) {
+	file := []byte(`{"backend":{"kind":"x86sim","enabled":["x86sim","android"],"android":{"pool":{"size":0},
+		"models":{"Pixel 8":""},"default_model":"Pixel 8","phones":[{"serial":"35221FDH2000AB","model":"Pixel 8","organization":"o_a1"}]}}}`)
+	req := addEngineRequest{Kind: config.AndroidPhysicalEngine, Switch: true, hostMemoryMiB: 64000}
+	out, err := req.apply(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := config.Parse(out)
+	if err != nil || !c.Backend.Android.IsPhysical() || c.Backend.Android.Pool.Size != 0 {
+		t.Fatalf("engine %q pool %d (%v)", c.Backend.Android.Engine, c.Backend.Android.Pool.Size, err)
+	}
+	if k := kindForBackend("android", c); k.ID != config.AndroidPhysicalEngine || k.Platform != "android" || k.Label != "Android · Physical phones" {
+		t.Fatalf("kind: %+v", k)
+	}
+}

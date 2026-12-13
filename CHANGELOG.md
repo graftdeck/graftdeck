@@ -61,6 +61,18 @@ with guidance. Graftdeck is experimental: settings, the panel API and the MCP to
   simulator lost processes to jetsam and its CoreSimulator died during an install; slim, HelloWorld built in 15–19 s,
   installed and launched with no jetsam event, using 632–716 MB.
 
+- **Physical Android phones (experimental).** `backend.android.engine: "physical"` leases phones attached to the
+  engine host over USB or paired Wi-Fi adb, listed in `backend.android.phones` with their model and the one
+  organization each belongs to: a phone is only ever leased to that organization's sessions. Boot checks the phone is
+  online, is the configured phone (`ro.serialno`) and has booted; release uninstalls the apps the session installed
+  (never one the phone had before), removes Graftdeck's scrcpy server and forwards, and frees the phone only once
+  that worked. Engines lists every phone with its state and what to do (unauthorized, offline, no permissions, not
+  attached). Not yet tried on a real phone.
+- **xnulinux on vmapple (experimental).** `backend.xnulinux.host_mode: "vmapple"` runs the hosted macOS as QEMU's
+  vmapple machine under KVM with [vmapple-cli](https://github.com/Lakr233/vmapple-cli): Graftdeck boots the guest
+  for the first session that needs it, stops it cleanly from `POST /api/backends/{name}/hosted/stop` (never by
+  killing QEMU), and shows `vmapple-cli doctor` and `probe` under Engines with fixes. `install.sh --backend xnulinux`
+  also says whether the host can run it. Not yet tried on a vmapple-capable host.
 - **Your own adb on a session's Android device.** `graftdeck adb SESSION` opens a local port that tunnels through the
   panel (`POST /api/sessions/{id}/adb`) to the device, for Android Studio, `adb reverse`, Appium or Maestro. Only a
   token that may drive the session gets a tunnel, and it ends when the session closes. On the Windows test PC

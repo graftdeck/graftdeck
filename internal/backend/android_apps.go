@@ -28,6 +28,17 @@ var errAndroidLeaseEnded = errors.New("this Android device no longer belongs to 
 // device outside the pool goes away with its session.
 func (a *Android) checkLease(ctx context.Context, id string) error {
 	session := leaseSession(ctx)
+	if a.cfg.IsPhysical() {
+		// A phone is never a session's own device: every call needs its lease, held by this session when one is named.
+		leases, err := a.readPhoneLeases()
+		if err != nil {
+			return err
+		}
+		if l, ok := leases[id]; !ok || l.Ending || (session != "" && id != a.group(session)) {
+			return errAndroidLeaseEnded
+		}
+		return nil
+	}
 	if session == "" {
 		return nil
 	}
@@ -136,6 +147,19 @@ func (a *Android) Install(ctx context.Context, d Device, apk string) error {
 	t, err := a.transport(ctx, d)
 	if err != nil {
 		return err
+	}
+	if a.cfg.IsPhysical() {
+		limit := a.inspectBytes
+		if limit <= 0 {
+			limit = projects.DefaultLimits.InspectBytes
+		}
+		pkg, err := a.testAPKPackage(ctx, apk, limit)
+		if err != nil {
+			return err
+		}
+		if err := a.notePhoneInstall(ctx, d.ID, t, pkg); err != nil {
+			return err
+		}
 	}
 	out, err := a.output(ctx, "adb install", a.installAPK(t, apk))
 	return adbSuccess("install", out, err)

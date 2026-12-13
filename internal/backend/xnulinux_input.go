@@ -322,6 +322,9 @@ func (x *XNULinux) linuxHostArgs(remote string) ([]string, error) {
 // hosted system's input queue (the kext reads it every few milliseconds), not when the screen shows their effect.
 // A call that is cut short lets go of the keys and buttons it had pressed.
 func (x *XNULinux) HostedInput(ctx context.Context, events []InputEvent) error {
+	if x.VMApple != nil {
+		return errVMAppleUnsupported("take input for the hosted macOS")
+	}
 	if len(events) == 0 {
 		return nil
 	}
@@ -440,6 +443,9 @@ var _ HostedInput = (*XNULinux)(nil)
 // Linux host needs nothing but cat for it, and a frame is a tenth of HostedScreen's PNG: what a screen someone
 // drives is refreshed with. quality is JPEG's 1..100 (0: 80).
 func (x *XNULinux) HostedFrame(ctx context.Context, w io.Writer, quality int) error {
+	if x.VMApple != nil {
+		return errVMAppleUnsupported("show a quick frame of the hosted macOS")
+	}
 	if quality <= 0 || quality > 100 {
 		quality = 80
 	}

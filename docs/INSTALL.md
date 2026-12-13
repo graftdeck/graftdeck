@@ -635,6 +635,46 @@ and close its Android sessions. Select `emulator` or `cuttlefish` and restart ag
 `pool.size` back to one when the memory estimate (`panel.pool_memory`) has room for a ready device; edit it if you want
 another size. When switching to Cuttlefish, follow the Cuttlefish setup above if its image is missing.
 
+### Physical Android phones (experimental)
+
+Graftdeck can lease real Android phones attached to the engine host: over USB, or paired over Wi-Fi with
+`adb pair` and `adb connect`. A phone cannot be reset like a virtual device, since its accounts, files and other
+apps stay on it, so each phone belongs to one organization and only that organization's sessions get it.
+
+**Requirements**: Android's platform-tools (`adb`) on the engine host; on each phone, Developer options with USB
+debugging (or Wireless debugging) on, and this computer allowed ("Always allow from this computer"). On Linux, a
+udev rule for the phone and the service user in `plugdev` (otherwise adb lists it as "no permissions"). Keep the
+phone unlocked with its screen on while sessions use it: Graftdeck does not change a phone's lock screen.
+
+**Configuration** (`graftdeck.json`; the organization ID is under **Settings › Organization**):
+
+```json
+"android": {
+  "engine": "physical",
+  "models": {"Pixel 8": "", "Galaxy S24": ""},
+  "default_model": "Pixel 8",
+  "pool": {"size": 0},
+  "phones": [
+    {"serial": "35221FDH2000AB", "model": "Pixel 8", "organization": "o_1a2b3c4d5e6f"},
+    {"serial": "192.168.1.20:5555", "serialno": "R5CT1234567", "model": "Galaxy S24", "organization": "o_6f5e4d3c2b1a"}
+  ]
+}
+```
+
+`serial` is what `adb devices` lists. For a Wi-Fi phone also set `serialno` to its `adb -s <serial> shell getprop
+ro.serialno`: Graftdeck checks it on every connection, so an address that moved to another phone is refused.
+
+**What a session does to a phone**: it installs and runs apps, takes screenshots, drives input and the live screen.
+When it closes, Graftdeck uninstalls the apps the session installed (an app that was on the phone before is left,
+in the version the session installed), deletes the scrcpy server it put on the phone and frees the phone. If the
+phone is unreachable then, it stays out of use and **Engines** shows "releasing" until the release is retried with
+the phone back. Graftdeck never reboots, resets, powers or unlocks a phone, and keeps no pool of phones.
+
+**Engines** lists every phone with its state and what to do: unauthorized (accept the USB debugging prompt),
+offline, no permissions, not attached or not connected.
+
+Not yet verified on real phones: everything here was tested against a fake adb.
+
 ## 7. Run a first app
 
 To verify the setup with the sample app in this repository ([examples/HelloWorld](../examples/HelloWorld/README.md)).
@@ -825,6 +865,49 @@ hosted macOS and set `backend.xnulinux.simslim` to its path there, for example `
 simulator then boots slim (simslim needs about 15 s more on a first boot); leave the setting empty for stock simulators.
 An app that needs one of the services turned off (iCloud, push, Siri and others; `simslim profiles` lists them) needs
 a stock simulator.
+
+### vmapple (experimental)
+
+Instead of xnulinux's kernel module, the hosted macOS can run as QEMU's `vmapple` machine under KVM, booted by
+[vmapple-cli](https://github.com/Lakr233/vmapple-cli) (MIT), with no Mac and no root. Its author has tested it only
+on NVIDIA DGX Spark.
+
+**Requirements** (from vmapple-cli's README and host-compatibility notes): bare-metal arm64 Linux 6.4 or later at
+EL2 with `/dev/kvm` writable by the Graftdeck user; a CPU with pointer authentication and a 16 KiB stage 1 granule
+(`vmapple-cli probe` checks it; the host's own page size does not matter); NVIDIA's Vulkan driver; about 100 GiB of
+disk for a restore. vmapple-cli also needs its patched QEMU, Reims, metal2vulkan and the OpenAVB ROM (see its
+README). The Linux host must keep the guest running after the SSH connection that started it ends (logind's
+`KillUserProcesses=no`, Ubuntu's default, or `loginctl enable-linger <user>`).
+
+**Set up the VM** on the Linux host with vmapple-cli, then make macOS reachable over SSH with a key, as for
+xnulinux: `vmapple-cli create`, `restore` (or `pull`), `account`, a first `boot`, Remote Login on in macOS with the
+Graftdeck key in the user's `authorized_keys`, Xcode and a simulator runtime installed. Stop it with
+`vmapple-cli stop`.
+
+**Configure** `backend.xnulinux`:
+
+```json
+"xnulinux": {
+  "host": "192.168.64.5", "user": "admin", "key_file": "/home/me/.ssh/graftdeck_macos",
+  "linux_host": "spark",
+  "host_mode": "vmapple",
+  "vmapple": {"cli": "~/.local/bin/vmapple-cli", "vm_dir": "~/vms/sonoma",
+              "qemu": "/opt/hmacos/qemu/build/qemu-system-aarch64", "rom": "/opt/OpenAVB/OpenAVB.bin",
+              "cpus": 4, "memory_gib": 8, "boot_timeout": "10m", "stop_timeout": "2m"}
+}
+```
+
+Graftdeck boots the guest with the first session that needs it (`vmapple-cli boot`, detached, its output in
+`<vm_dir>/graftdeck-boot.log`) and waits up to `boot_timeout` for macOS to answer over SSH. An admin stops it with
+`POST /api/backends/xnulinux/hosted/stop` once no session is open (`vmapple-cli stop`). Graftdeck never kills QEMU
+or the boot: vmapple-cli counts that as a failed boot, and after a few the guest starts in recovery. A guest that
+does not answer in time is left running and reported.
+
+**Engines** shows `vmapple-cli doctor` and `vmapple-cli probe` line by line with fixes, and whether the guest is
+stopped, starting or running. `install.sh --backend xnulinux` also says whether this host can run vmapple.
+
+Not yet verified on a vmapple-capable host: tested against a fake vmapple-cli. The hosted page's quick frame and
+its mouse and keyboard input work only with the xnulinux module; with vmapple it shows `vmapple-cli screenshot`.
 
 macOS itself is licensed for Apple hardware only.
 

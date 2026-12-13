@@ -43,6 +43,7 @@ type Android struct {
 	Models               map[string]string `json:"models"`         // model name → Cuttlefish --display0, or "" for image defaults
 	DefaultModel         string            `json:"default_model"`
 	Pool                 AndroidPool       `json:"pool"`
+	Phones               []AndroidPhone    `json:"phones"` // physical engine: the phones on this host and the organization each belongs to
 	SnapshotDir          string            `json:"snapshot_dir"`
 	SnapshotBytes        int               `json:"snapshot_max_bytes"`
 	SnapshotRefs         int               `json:"snapshot_max_refs"`
@@ -88,10 +89,11 @@ func defaultAndroid() Android {
 func (a Android) validate() []string {
 	var errs []string
 	add := func(key, problem string) { errs = append(errs, "backend.android."+key+" "+problem) }
-	if a.Engine != AndroidCuttlefish && a.Engine != AndroidEmulatorEngine {
-		add("engine", "must be cuttlefish or emulator")
+	if a.Engine != AndroidCuttlefish && a.Engine != AndroidEmulatorEngine && a.Engine != AndroidPhysicalEngine {
+		add("engine", "must be cuttlefish, emulator or physical")
 	}
 	a.androidEmulatorValidate(add)
+	a.androidPhysicalValidate(add)
 	for key, value := range map[string][]string{"cvd": a.CVD, "adb": a.ADB, "shell": a.Shell} {
 		if len(value) == 0 || strings.TrimSpace(value[0]) == "" || strings.ContainsRune(strings.Join(value, ""), 0) {
 			add(key, "must be a command argv array")

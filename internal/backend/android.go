@@ -40,8 +40,8 @@ type Android struct {
 func NewAndroid(cfg config.AndroidSettings, state string, syncGit bool, inspectBytes int64) *Android {
 	state, _ = filepath.Abs(state)
 	identity := state
-	if cfg.IsEmulator() {
-		identity += "\x00" + config.AndroidEmulatorEngine
+	if cfg.IsEmulator() || cfg.IsPhysical() {
+		identity += "\x00" + cfg.Engine
 	}
 	sum := sha256.Sum256([]byte(identity))
 	return &Android{cfg: cfg, state: state, groupPrefix: fmt.Sprintf("gd%x", sum[:6]), syncGit: syncGit, inspectBytes: inspectBytes}
@@ -108,6 +108,9 @@ func (a *Android) Create(ctx context.Context, sessionID string, t Target) (Devic
 	}
 	if _, ok := a.cfg.Models[t.Device]; !ok {
 		return Device{}, fmt.Errorf("android device model %q is unknown; list Android models", t.Device)
+	}
+	if a.cfg.IsPhysical() {
+		return a.leasePhone(ctx, sessionID, t)
 	}
 	if t.Runtime != "" && t.Runtime != a.runtime() {
 		return Device{}, fmt.Errorf("android uses the configured image build %s", a.runtime())
@@ -201,6 +204,9 @@ func (a *Android) Boot(ctx context.Context, d Device) error { return a.boot(ctx,
 
 // boot starts a stopped device; extra (Cuttlefish only) adds shell words to cvd start, the snapshot flags of a pool device.
 func (a *Android) boot(ctx context.Context, d Device, extra string) error {
+	if a.cfg.IsPhysical() {
+		return a.bootPhone(ctx, d)
+	}
 	ctx, cancel := context.WithTimeout(ctx, a.bootTimeout())
 	defer cancel()
 	if !a.owns(d.ID) {
@@ -303,6 +309,9 @@ func (a *Android) Release(ctx context.Context, d Device) error {
 	defer cancel()
 	if !a.owns(d.ID) {
 		return errors.New("invalid Android session device ID")
+	}
+	if a.cfg.IsPhysical() {
+		return a.releasePhone(ctx, d)
 	}
 	// A session's device is its own group or a pool device leased to it. A retried or late release of a pool device
 	// that went back to the pool, or on to another session, touches neither its live screen nor the device; nor does

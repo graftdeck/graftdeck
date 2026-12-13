@@ -3,9 +3,12 @@ package backend
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/graftdeck/graftdeck/internal/config"
 )
 
 // androidScreen is a model's screen size. Zero means the image chooses (Cuttlefish without --display0).
@@ -56,7 +59,10 @@ func (a *Android) screen(model string) androidScreen {
 func (a *Android) sortedModels() []string {
 	names := make([]string, 0, len(a.cfg.Models))
 	for name := range a.cfg.Models {
-		names = append(names, name)
+		// physical: only models some phone is (which organization's, the lease decides)
+		if !a.cfg.IsPhysical() || slices.ContainsFunc(a.cfg.Phones, func(p config.AndroidPhone) bool { return p.Model == name }) {
+			names = append(names, name)
+		}
 	}
 	sort.Slice(names, func(i, j int) bool {
 		x, y := a.screen(names[i]).area(), a.screen(names[j]).area()
@@ -76,6 +82,9 @@ func (a *Android) ModelNotes() map[string]string {
 	notes := make(map[string]string, len(a.cfg.Models))
 	for name := range a.cfg.Models {
 		notes[name] = a.screen(name).String()
+		if a.cfg.IsPhysical() {
+			notes[name] = "a physical phone"
+		}
 	}
 	return notes
 }

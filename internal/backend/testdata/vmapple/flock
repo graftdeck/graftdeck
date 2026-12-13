@@ -1,0 +1,3 @@
+#!/bin/sh
+# flock(1) stand-in: one test process at a time
+exit 0

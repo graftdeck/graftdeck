@@ -42,7 +42,7 @@ Graftdeck is a self-hosted layer over x86sim, Android Cuttlefish and Google's An
 | Develop | Run a source project or install a prebuilt app: Xcode projects (with the scheme's own build configuration), XcodeGen and Tuist projects, React Native and Expo (Metro starts for the device), Flutter, and Gradle projects with several modules. iPad and Apple TV simulators build for their own platform. x86sim and Android source builds can reuse work across sessions, and **Run again** can skip an unchanged install. Run XCTest or Android instrumentation tests, export JUnit XML, and use the included [GitHub Action](.github/actions/graftdeck-test/action.yml) in CI. |
 | Agents | Use MCP with about 100 device tools from x86sim, subject to role and device capabilities. Read the screen as text on iOS and Android, connect with browser OAuth or an expiring token, and let a teammate take over the live session. |
 | Teams | Manage organizations and roles, invite teammates by link, share watch-only device links, and review session activity and the organization audit log. |
-| Engines | **Engines › Add engine** shows each engine with what it needs and whether it fits this machine, checks the host before saving, switches the Android engine between Cuttlefish and the Emulator, changes the settings of the Android and xnulinux engines from their page (**Settings**), and removes engines. Changes apply after a restart from the panel. |
+| Engines | **Engines › Add engine** shows each engine with what it needs and whether it fits this machine, checks the host before saving, switches the Android engine between Cuttlefish, the Emulator and physical phones (experimental), changes the settings of the Android and xnulinux engines from their page (**Settings**), and removes engines. Changes apply after a restart from the panel. |
 | Operations | Install with one command on Windows or Linux. Use `graftdeck update` with a configured release source, `graftdeck update --rollback` to restore the previous binary, and `graftdeck backup` to archive Graftdeck state. **Export** on a device's page downloads its activity, logs and test results as one zip with secrets masked. Read saved app logs under **History › Logs › App**, on Android also for an app that has stopped. Admins export Graftdeck's log from **Settings › Logs**. |
 
 <table>
@@ -131,6 +131,7 @@ session_open → session_wait → device_snapshot → device_tap
 | [Android platform tools](https://developer.android.com/tools/releases/platform-tools) | `adb` for app installs, logs, and input. Graftdeck also uses Android’s `uiautomator` for UI snapshots and `screenrecord` as a streaming fallback. | Apache-2.0 (ADB source) |
 | [scrcpy](https://github.com/Genymobile/scrcpy) | The device server for Android live video and input. | Apache-2.0 |
 | [xnulinux](docs/INSTALL.md#xnulinux-experimental) | An experimental engine that runs macOS and Xcode on arm64 Linux. | See upstream project |
+| [vmapple-cli](https://github.com/Lakr233/vmapple-cli) | Optional: boots xnulinux's hosted macOS under KVM (experimental). Graftdeck runs it on the Linux host; it is not shipped. | MIT |
 | [FEX-Emu](https://github.com/FEX-Emu/FEX) and [Lima](https://github.com/lima-vm/lima) | The experimental setup for running x86sim on arm64 through translation in a Linux VM. | MIT and Apache-2.0, respectively |
 | [Model Context Protocol](https://modelcontextprotocol.io) | The agent interface over Streamable HTTP or local stdio, with OAuth 2.1 for browser sign-in. | Open specification |
 
@@ -142,6 +143,8 @@ session_open → session_wait → device_snapshot → device_tap
 | Android Cuttlefish | x86-64 Debian or Ubuntu, or Windows 11 with WSL2. Requires read/write access to `/dev/kvm`. The default device uses 4 GB RAM and 2 vCPUs. |
 | Google’s Android Emulator | Linux engine host, including WSL2 with KVM. Supply your own licensed SDK, Emulator, platform tools, and system image. |
 | xnulinux (experimental) | arm64 Linux with pointer authentication, 4 KiB pages, and the kernel at EL1. It requires a macOS system disk made on a Mac. |
+| Physical Android phones (experimental) | Phones attached to the engine host over USB or paired Wi-Fi adb, each assigned to one organization. Requires `adb` on the engine host. |
+| xnulinux on vmapple (experimental) | Bare-metal arm64 Linux 6.4+ with pointer authentication, a 16 KiB stage 1 granule, `/dev/kvm` and NVIDIA's Vulkan driver (tested upstream only on NVIDIA DGX Spark), with [vmapple-cli](https://github.com/Lakr233/vmapple-cli). |
 
 Android source builds also need an SDK configured on the engine host and permission to run Gradle.
 

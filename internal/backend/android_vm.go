@@ -24,22 +24,31 @@ type androidVM interface {
 }
 
 func (a *Android) vm() androidVM {
-	if a.cfg.IsEmulator() {
+	switch {
+	case a.cfg.IsEmulator():
 		return emulatorVM{a}
+	case a.cfg.IsPhysical():
+		return physicalVM{a}
 	}
 	return cuttlefishVM{a}
 }
 
 func (a *Android) runtime() string {
-	if a.cfg.IsEmulator() {
+	switch {
+	case a.cfg.IsEmulator():
 		return a.cfg.Emulator.SystemImage
+	case a.cfg.IsPhysical():
+		return "" // each phone runs its own Android
 	}
 	return a.cfg.Build
 }
 
 func (a *Android) engineName() string {
-	if a.cfg.IsEmulator() {
+	switch {
+	case a.cfg.IsEmulator():
 		return "Android Emulator"
+	case a.cfg.IsPhysical():
+		return "physical phone"
 	}
 	return "Cuttlefish"
 }

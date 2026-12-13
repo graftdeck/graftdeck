@@ -169,7 +169,8 @@
       "snapshot_dir": "/data/local/tmp",
       "snapshot_max_bytes": 4194304,
       "snapshot_max_refs": 2048,
-      "snapshot_timeout": "20s"
+      "snapshot_timeout": "20s",
+      "phones": []
     },
     "xnulinux": {
       "host": "192.168.77.37",
@@ -187,7 +188,10 @@
       "stderr_ignore": [
         "^XnuCpuMetal: ",
         "^metal2vulkan: "
-      ]
+      ],
+      "host_mode": "xnu",
+      "vmapple": {"cli": "~/.local/bin/vmapple-cli", "vm_dir": "", "qemu": "", "rom": "", "cpus": 4,
+        "memory_gib": 8, "boot_timeout": "10m", "stop_timeout": "2m"}
     },
     "x86sim": {
       "command": [

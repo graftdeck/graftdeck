@@ -296,6 +296,10 @@ type Config struct {
 			// StderrIgnore: regular expressions for stderr lines left out of error messages (lines every Metal
 			// client prints in the hosted macOS would otherwise push the real error out of the message)
 			StderrIgnore []string `json:"stderr_ignore"`
+			// HostMode: how the hosted macOS runs on the Linux host: xnu (xnulinux's kernel module) or vmapple
+			// (QEMU's vmapple machine under KVM, started and stopped by Graftdeck with vmapple-cli)
+			HostMode string  `json:"host_mode"`
+			VMApple  VMApple `json:"vmapple"`
 		} `json:"xnulinux"`
 		X86Sim struct {
 			Command   []string `json:"command"`   // argv that runs x86sim (host or container)
@@ -507,6 +511,8 @@ func Default() Config {
 	c.Backend.XNULinux.ConfFile = "/etc/xnulinux.conf"
 	c.Backend.XNULinux.ToolsDir = "/usr/share/xnulinux/tools/hosted"
 	c.Backend.XNULinux.Service = "xnulinux"
+	c.Backend.XNULinux.HostMode = XNUHostModule
+	c.Backend.XNULinux.VMApple = defaultVMApple()
 	c.Backend.X86Sim.Command = []string{"x86sim"}
 	c.Backend.X86Sim.ShellBin = "x86sim"
 	c.Backend.X86Sim.Shell = []string{"bash", "-c"}
@@ -747,6 +753,7 @@ func (c Config) Validate() error {
 	}
 	errs = append(errs, c.validatePanelDevices()...)
 	errs = append(errs, c.Backend.Android.validate()...)
+	errs = append(errs, validateVMApple(c.Backend.XNULinux.HostMode, c.Backend.XNULinux.VMApple, c.Backend.XNULinux.LinuxHost, c.Backend.XNULinux.Jump)...)
 	errs = append(errs, c.validateX86SimPool()...)
 	errs = append(errs, c.resolvedX86SimSaved().validate()...)
 	if c.Versions.X86Sim.Version == "" {

@@ -267,7 +267,8 @@ func (m *Manager) Start(ctx context.Context, actor store.Actor, id string) (*sto
 	noPool, _ := s.Stats[statNoPool].(bool)
 	t := backend.Target{Xcode: s.Xcode, Runtime: s.Runtime, Device: s.Device, NoPool: noPool}
 	start := time.Now()
-	ctx = backend.WithLeaseSession(ctx, id)
+	// the organization: a physical phone is leased only to its own organization's sessions
+	ctx = backend.WithLeaseOrganization(backend.WithLeaseSession(ctx, id), s.Org)
 	var d backend.Device
 	var createErr error
 	var restored backend.StateSaver

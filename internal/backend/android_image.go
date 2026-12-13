@@ -60,6 +60,9 @@ func (a *Android) checks(ctx context.Context) ([]Check, bool) {
 		probe("/dev/kvm", androidKVMProbe,
 			"/dev/kvm is missing or cannot be opened read/write. WSL2 needs nested virtualization and may need wsl --shutdown after configuration.",
 			`(sudo modprobe kvm_amd || sudo modprobe kvm_intel) && sudo usermod -aG kvm "$(id -un)"`+androidKVMRefresh)
+	} else if a.cfg.IsPhysical() {
+		probe("adb", a.adbArgs("version"), "adb version command failed", "Install Android's platform-tools (adb) on the engine host")
+		checks = append(checks, a.phoneChecks(ctx)...)
 	} else {
 		a.cuttlefishChecks(probe)
 	}
@@ -107,8 +110,8 @@ func (a *Android) cuttlefishChecks(probe func(name, line, missing, fix string)) 
 func (a *Android) Health(ctx context.Context) (map[string]string, error) {
 	checks, _ := a.checks(ctx)
 	facts := map[string]string{"backend": a.Name(), "build": a.runtime()}
-	if a.cfg.IsEmulator() {
-		facts["engine"] = config.AndroidEmulatorEngine
+	if a.cfg.IsEmulator() || a.cfg.IsPhysical() {
+		facts["engine"] = a.cfg.Engine
 	}
 	var problems []error
 	for _, c := range checks {
@@ -125,7 +128,7 @@ func (a *Android) Health(ctx context.Context) (map[string]string, error) {
 
 func (a *Android) Toolchain(ctx context.Context) (ToolchainInfo, error) {
 	checks, sdk := a.checks(ctx)
-	if a.cfg.Pool.Size == 0 {
+	if a.cfg.Pool.Size == 0 && !a.cfg.IsPhysical() {
 		// Switching the Android engine needs the pool at 0 and nothing turns it back on, so it can stay off unseen
 		// (the Windows test PC after its switch to the Emulator, 13 Dec 2026).
 		checks = append(checks, Check{Status: "optional", Name: androidPoolCheck,
@@ -155,7 +158,7 @@ func (a *Android) Toolchain(ctx context.Context) (ToolchainInfo, error) {
 const androidPoolCheck = "Ready Android devices"
 
 func (a *Android) ImageBuild() string {
-	if a.cfg.IsEmulator() {
+	if a.cfg.IsEmulator() || a.cfg.IsPhysical() {
 		return ""
 	}
 	return a.cfg.Build
@@ -169,6 +172,13 @@ func (a *Android) FetchImage(ctx context.Context, w io.Writer) error {
 	// so it also arrives while devices run (a ready spare always does: with the pool on, the image check below refused
 	// and the server was never fetched; a Windows 11 test PC, 12 Dec 2026) and on the Emulator engine.
 	fetchErr := a.fetchScrcpyServer(ctx, w)
+	if a.cfg.IsPhysical() {
+		// a phone has no image: only the live screen's server is fetched
+		if w != nil && fetchErr == nil && a.cfg.Scrcpy.Enabled != "off" {
+			fmt.Fprintf(w, "scrcpy server verified (%s)\n", a.cfg.Scrcpy.Version)
+		}
+		return fetchErr
+	}
 	if a.cfg.IsEmulator() {
 		if w != nil {
 			switch {

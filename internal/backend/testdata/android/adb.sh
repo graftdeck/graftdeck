@@ -9,6 +9,8 @@ version) echo 'Android Debug Bridge version 1.0.41'; exit;;
 connect)
     test "$#" = 2
     rm -f "$root/disconnected-$2"
+    # wifi-SERIAL: a paired Wi-Fi phone that adb lists once connected (its phone-SERIAL line)
+    if [ -f "$root/wifi-$2" ]; then cp "$root/wifi-$2" "$root/phone-$2"; fi
     echo "connected to $2"; exit;;
 disconnect)
     # a disconnected endpoint is not listed until it is connected again, as with a real adb server
@@ -32,6 +34,18 @@ devices)
         port=${f##*-}
         printf 'emulator-%s device product:fake transport_id:%s\n' "$port" "$port"
     done
+    # phone-SERIAL: a physical phone, "STATE TRANSPORT_ID RO.SERIALNO" (STATE: device, unauthorized, offline, no-permissions)
+    for f in "$root"/phone-*; do
+        [ -f "$f" ] || continue
+        read -r state tid serialno < "$f"
+        if [ "$state" = no-permissions ]; then state='no permissions (user in plugdev group; are your udev rules wrong?);'; fi
+        printf '%s %s usb:1-1 product:phone model:Phone transport_id:%s\n' "${f##*/phone-}" "$state" "$tid"
+    done
+    exit;;
+forward)
+    # forwards: the adb server's forward list ("SERIAL tcp:PORT localabstract:NAME" lines)
+    test "$2" = --list
+    if [ -f "$root/forwards" ]; then cat "$root/forwards"; fi
     exit;;
 -s)
     port=${2#emulator-}
@@ -55,13 +69,19 @@ for f in "$root"/group-*; do
     if [ "$n" = "$num" ] && [ "$state" = Running ]; then group=$id; break; fi
 done
 if [ -f "$root/emu-$num" ]; then group=emulator; fi
+for f in "$root"/phone-*; do
+    [ -f "$f" ] || continue
+    read -r state tid serialno < "$f"
+    if [ "$tid" = "$num" ] && [ "$state" = device ]; then group=phone; phone=${f##*/phone-}; break; fi
+done
+pkgs="$root/pkgs-$num"
 test -n "${group:-}"
 case "$1" in
 shell)
     [ "$#" = 2 ]
     case "$2" in
     "'getprop' 'ro.serialno'")
-        if [ -e "$root/wrong-serial" ]; then echo other-device; else echo "$group"; fi;;
+        if [ -e "$root/wrong-serial" ]; then echo other-device; elif [ "$group" = phone ]; then echo "$serialno"; else echo "$group"; fi;;
     "'getprop' 'sys.boot_completed'")
         if [ -e "$root/never-boot" ]; then echo 0; else echo 1; fi;;
     "'cmd' 'package' 'resolve-activity' "*) printf 'priority=0\ncom.example.graftdeck/.MainActivity\n';;
@@ -75,6 +95,11 @@ shell)
     "'am' 'force-stop' 'com.example.graftdeck'") ;;
     "'pm' 'list' 'packages' '-3'") echo 'package:com.example.graftdeck';;
     "'pm' 'list' 'packages' '-s'") echo 'package:android';;
+    "'pm' 'list' 'packages' '"*)
+        # a phone's apps (pkgs-TRANSPORT, one package a line), filtered by substring as pm does
+        test "$group" = phone
+        filter=${2##* }; filter=${filter#\'}; filter=${filter%\'}
+        if [ -f "$pkgs" ]; then grep -F -- "$filter" "$pkgs" | sed 's/^/package:/' || :; fi;;
     "'pidof' '-s' 'com.example.graftdeck'") if [ -e "$root/app-stopped" ]; then exit 1; fi; echo 321;;
     "'cmd' 'package' 'list' 'packages' '-U' 'com.example.graftdeck'")
         printf 'package:com.example.graftdeck.test uid:10124\npackage:com.example.graftdeck uid:10123\n';;
@@ -97,8 +122,20 @@ shell)
     esac;;
 install)
     [ "$2" = -r ] && [ -s "$3" ]
-    if [ -e "$root/fail-install" ]; then echo 'Failure [INSTALL_FAILED_INVALID_APK]'; else echo Success; fi;;
-uninstall) [ "$2" = com.example.graftdeck ]; echo Success;;
+    if [ -e "$root/fail-install" ]; then echo 'Failure [INSTALL_FAILED_INVALID_APK]'; exit; fi
+    if [ "$group" = phone ] && ! grep -qx com.example.graftdeck "$pkgs" 2>/dev/null; then echo com.example.graftdeck >> "$pkgs"; fi
+    echo Success;;
+uninstall)
+    if [ "$group" = phone ]; then
+        grep -qx -- "$2" "$pkgs"
+        grep -vx -- "$2" "$pkgs" > "$pkgs.new" || :; mv "$pkgs.new" "$pkgs"
+    else
+        [ "$2" = com.example.graftdeck ]
+    fi
+    echo Success;;
+forward)
+    [ "$2" = --remove ]
+    grep -v " $3 " "$root/forwards" > "$root/forwards.new" || :; mv "$root/forwards.new" "$root/forwards";;
 root)
     if [ -e "$root/no-root" ]; then echo 'adbd cannot run as root in production builds' >&2; exit 1; fi
     touch "$root/rooted-$num"; echo 'restarting adbd as root';;

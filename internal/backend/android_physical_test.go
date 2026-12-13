@@ -1,0 +1,311 @@
+package backend
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/graftdeck/graftdeck/internal/config"
+)
+
+// physicalFixture is the fake adb with phones instead of Cuttlefish groups. Each phone is "serial state transport
+// ro.serialno organization"; its adb line comes from a phone-<serial> file the test can change.
+func physicalFixture(t *testing.T, phones ...string) (*Android, string) {
+	t.Helper()
+	base, root := androidFixture(t)
+	cfg := base.cfg
+	cfg.Engine = config.AndroidPhysicalEngine
+	cfg.Models = map[string]string{"Pixel 8": "", "Galaxy S24": ""}
+	cfg.DefaultModel = "Pixel 8"
+	cfg.BootTimeout = "2s"
+	cfg.Phones = nil
+	for _, line := range phones {
+		f := strings.Fields(line)
+		cfg.Phones = append(cfg.Phones, config.AndroidPhone{Serial: f[0], SerialNo: f[3], Model: "Pixel 8", Organization: f[4]})
+		setPhone(t, root, f[0], f[1]+" "+f[2]+" "+f[3])
+	}
+	return NewAndroid(cfg, filepath.Join(root, "local"), false, 4096), root
+}
+
+func setPhone(t *testing.T, root, serial, line string) {
+	t.Helper()
+	writeAndroidFile(t, filepath.Join(root, "phone-"+serial), []byte(line+"\n"), 0o600)
+}
+
+func orgCtx(t *testing.T, org string) context.Context { return WithLeaseOrganization(t.Context(), org) }
+
+func leasedSerial(t *testing.T, a *Android, d Device) string {
+	t.Helper()
+	leases, err := a.readPhoneLeases()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return leases[d.ID].Serial
+}
+
+func TestPhysicalPhoneLeasesStayInTheirOrganization(t *testing.T) {
+	a, _ := physicalFixture(t,
+		"AAA1 device 11 AAA1 o_a", "BBB2 device 12 BBB2 o_b", "CCC3 unauthorized 13 CCC3 o_a")
+	if models, err := a.Models(t.Context()); err != nil || strings.Join(models, ",") != "Pixel 8" {
+		t.Fatalf("models with phones: %v %v", models, err)
+	}
+	if _, err := a.Create(t.Context(), "s0", Target{Device: "Pixel 8"}); err == nil || !strings.Contains(err.Error(), "no organization") {
+		t.Fatalf("a session without an organization: %v", err)
+	}
+	d1, err := a.Create(orgCtx(t, "o_a"), "s1", Target{Device: "Pixel 8"})
+	if err != nil || leasedSerial(t, a, d1) != "AAA1" || !a.owns(d1.ID) {
+		t.Fatalf("org A lease: %+v %v", d1, err)
+	}
+	// org A's other phone needs a person; org B's online phone is never offered
+	if _, err := a.Create(orgCtx(t, "o_a"), "s2", Target{Device: "Pixel 8"}); err == nil ||
+		!strings.Contains(err.Error(), "unauthorized") || !strings.Contains(err.Error(), "Allow USB debugging") {
+		t.Fatalf("org A with only an unauthorized phone left: %v", err)
+	}
+	d4, err := a.Create(orgCtx(t, "o_b"), "s4", Target{Device: "Pixel 8"})
+	if err != nil || leasedSerial(t, a, d4) != "BBB2" {
+		t.Fatalf("org B lease: %+v %v", d4, err)
+	}
+	if err := a.Boot(WithLeaseSession(t.Context(), "s4"), d4); err != nil {
+		t.Fatal(err)
+	}
+	if devices, err := a.Devices(t.Context()); err != nil || len(devices) != 2 ||
+		!slices.ContainsFunc(devices, func(d DeviceState) bool { return d.ID == d4.ID && d.Running && d.Model == "Pixel 8" }) {
+		t.Fatalf("devices: %+v %v", devices, err)
+	}
+	if err := a.Release(WithLeaseSession(t.Context(), "s1"), d1); err != nil {
+		t.Fatal(err)
+	}
+	// AAA1 is free again, and still org A's only
+	if _, err := a.Create(orgCtx(t, "o_b"), "s5", Target{Device: "Pixel 8"}); err == nil || !strings.Contains(err.Error(), "no free") {
+		t.Fatalf("org B took a phone that is not its own: %v", err)
+	}
+	if _, err := a.Create(orgCtx(t, "o_c"), "s8", Target{Device: "Pixel 8"}); err == nil || !strings.Contains(err.Error(), "your organization has no Pixel 8 phone") {
+		t.Fatalf("an organization without phones: %v", err)
+	}
+	if d, err := a.Create(orgCtx(t, "o_a"), "s6", Target{Device: "Pixel 8"}); err != nil || leasedSerial(t, a, d) != "AAA1" {
+		t.Fatalf("org A lease after release: %+v %v", d, err)
+	}
+	if _, err := a.Create(orgCtx(t, "o_a"), "s7", Target{Device: "Pixel 8", Runtime: "Android 15"}); err == nil {
+		t.Fatal("a runtime was accepted for a physical phone")
+	}
+}
+
+func TestPhysicalPhoneReleaseUninstallsOnlySessionApps(t *testing.T) {
+	a, root := physicalFixture(t, "AAA1 device 11 AAA1 o_a", "BBB2 device 12 BBB2 o_b")
+	pkgs := filepath.Join(root, "pkgs-11")
+	writeAndroidFile(t, pkgs, []byte("com.owner.app\n"), 0o600)
+	apk := filepath.Join(root, "app.apk")
+	prebuilt, err := os.ReadFile("../projects/testdata/android.apk")
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeAndroidFile(t, apk, prebuilt, 0o600)
+	// a live screen start that was cut short left its forward; the other phone's forward is not this session's
+	writeAndroidFile(t, filepath.Join(root, "forwards"),
+		[]byte("AAA1 tcp:40123 localabstract:scrcpy_1a2b3c4d\nBBB2 tcp:40124 localabstract:scrcpy_5e6f7a8b\n"), 0o600)
+	ctx := WithLeaseSession(orgCtx(t, "o_a"), "s1")
+	d, err := a.Create(ctx, "s1", Target{Device: "Pixel 8"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Boot(ctx, d); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Install(ctx, d, apk); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Install(ctx, d, apk); err != nil { // again: recorded once
+		t.Fatal(err)
+	}
+	if leases, _ := a.readPhoneLeases(); !slices.Equal(leases[d.ID].Apps, []string{testPackage}) {
+		t.Fatalf("recorded apps: %v", leases[d.ID].Apps)
+	}
+	if err := a.Release(ctx, d); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(pkgs); string(b) != "com.owner.app\n" {
+		t.Fatalf("apps left on the phone: %q", b)
+	}
+	if b, _ := os.ReadFile(filepath.Join(root, "forwards")); string(b) != "BBB2 tcp:40124 localabstract:scrcpy_5e6f7a8b\n" {
+		t.Fatalf("forwards after release: %q", b)
+	}
+	calls, _ := os.ReadFile(filepath.Join(root, "calls"))
+	for _, want := range []string{"adb -t 11 uninstall " + testPackage, "adb -t 11 forward --remove tcp:40123",
+		`adb -t 11 shell 'sh' '-c' 'rm -f -- "$1" "$1".*.jar' 'sh' '/data/local/tmp/graftdeck-scrcpy.jar'`} {
+		if !strings.Contains(string(calls), want+"\n") {
+			t.Fatalf("release did not run %q:\n%s", want, calls)
+		}
+	}
+	if strings.Contains(string(calls), "uninstall com.owner.app") || strings.Contains(string(calls), "forward --remove-all") {
+		t.Fatalf("release touched what is not the session's:\n%s", calls)
+	}
+	if leases, _ := a.readPhoneLeases(); len(leases) != 0 {
+		t.Fatalf("leases after release: %+v", leases)
+	}
+
+	// The owner installed the same app meanwhile: a session that installs it again replaces it, but leaves it
+	writeAndroidFile(t, pkgs, []byte("com.owner.app\n"+testPackage+"\n"), 0o600)
+	os.Remove(filepath.Join(root, "calls"))
+	ctx = WithLeaseSession(orgCtx(t, "o_a"), "s2")
+	d, err = a.Create(ctx, "s2", Target{Device: "Pixel 8"})
+	if err == nil {
+		err = a.Boot(ctx, d)
+	}
+	if err == nil {
+		err = a.Install(ctx, d, apk)
+	}
+	if err == nil {
+		err = a.Release(ctx, d)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(pkgs); string(b) != "com.owner.app\n"+testPackage+"\n" {
+		t.Fatalf("the owner's app was uninstalled: %q", b)
+	}
+}
+
+func TestPhysicalPhoneProblemsAreReported(t *testing.T) {
+	a, root := physicalFixture(t, "AAA1 device 11 AAA1 o_a", "BBB2 unauthorized 12 BBB2 o_a", "CCC3 offline 13 CCC3 o_b",
+		"DDD4 no-permissions 14 DDD4 o_b", "10.0.0.5:5555 device 15 EEE5 o_b")
+	os.Remove(filepath.Join(root, "phone-10.0.0.5:5555")) // a Wi-Fi phone adb has not connected
+	ti, err := a.Toolchain(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{"AAA1": "ok free · online", "BBB2": "check free · unauthorized", "CCC3": "check free · offline",
+		"DDD4": "check free · no permissions", "…5555": "check free · not connected"}
+	for _, c := range ti.Checks {
+		for serial, w := range want {
+			if strings.HasSuffix(c.Name, serial) {
+				if got := c.Status + " " + c.Detail; !strings.HasPrefix(got, w) || (c.Status != "ok" && c.Fix == "") {
+					t.Fatalf("check %s = %q (fix %q), want %q", c.Name, got, c.Fix, w)
+				}
+				if strings.Contains(c.Detail+c.Name, "o_a") || strings.Contains(c.Detail+c.Name, "o_b") {
+					t.Fatalf("check names an organization: %+v", c)
+				}
+				delete(want, serial)
+			}
+		}
+	}
+	if len(want) != 0 || slices.ContainsFunc(ti.Checks, func(c Check) bool { return c.Name == androidPoolCheck }) {
+		t.Fatalf("checks missing %v or a pool check for phones: %+v", want, ti.Checks)
+	}
+	if facts, err := a.Health(t.Context()); err != nil || facts["engine"] != "physical" {
+		t.Fatalf("a phone that needs a person makes the engine unhealthy: %v %v", facts, err)
+	}
+	// a phone has no image: fetching one fetches only the live screen's server, and never runs cvd
+	a.cfg.Scrcpy.Enabled = "off"
+	if a.ImageBuild() != "" || a.FetchImage(t.Context(), &strings.Builder{}) != nil {
+		t.Fatal("physical phones have an image to fetch")
+	}
+	if calls, _ := os.ReadFile(filepath.Join(root, "calls")); strings.Contains(string(calls), "cvd") {
+		t.Fatalf("cvd ran for phones:\n%s", calls)
+	}
+
+	ctx := WithLeaseSession(orgCtx(t, "o_a"), "s1")
+	d, err := a.Create(ctx, "s1", Target{Device: "Pixel 8"})
+	if err != nil || leasedSerial(t, a, d) != "AAA1" {
+		t.Fatalf("lease: %v", err)
+	}
+	// unauthorized after its lease: Boot fails at once instead of waiting out boot_timeout
+	setPhone(t, root, "AAA1", "unauthorized 11 AAA1")
+	start := time.Now()
+	if err := a.Boot(ctx, d); err == nil || !strings.Contains(err.Error(), "unauthorized") || time.Since(start) > time.Second {
+		t.Fatalf("boot of an unauthorized phone: %v after %s", err, time.Since(start))
+	}
+	// offline: waited for until boot_timeout, and said so
+	setPhone(t, root, "AAA1", "offline 11 AAA1")
+	if err := a.Boot(ctx, d); err == nil || !strings.Contains(err.Error(), "offline") || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("boot of an offline phone: %v", err)
+	}
+	// another phone answering on the configured serial (a moved Wi-Fi address) is refused
+	setPhone(t, root, "AAA1", "device 11 ZZZ9")
+	if err := a.Boot(ctx, d); err == nil || !strings.Contains(err.Error(), "not the configured phone") {
+		t.Fatalf("boot of a phone with another ro.serialno: %v", err)
+	}
+	// a Wi-Fi phone is connected by adb connect and checked by its own ro.serialno
+	writeAndroidFile(t, filepath.Join(root, "wifi-10.0.0.5:5555"), []byte("device 15 EEE5\n"), 0o600)
+	ctxB := WithLeaseSession(orgCtx(t, "o_b"), "s2")
+	dB, err := a.Create(ctxB, "s2", Target{Device: "Pixel 8"})
+	if err != nil || leasedSerial(t, a, dB) != "10.0.0.5:5555" {
+		t.Fatalf("Wi-Fi lease: %v", err)
+	}
+	if err := a.Boot(ctxB, dB); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPhysicalPhoneLeaseCheckAppliesAfterRelease(t *testing.T) {
+	a, root := physicalFixture(t, "AAA1 device 11 AAA1 o_a")
+	ctx1 := WithLeaseSession(orgCtx(t, "o_a"), "s1")
+	d1, err := a.Create(ctx1, "s1", Target{Device: "Pixel 8"})
+	if err == nil {
+		err = a.Boot(ctx1, d1)
+	}
+	if err == nil {
+		err = a.Launch(ctx1, d1, testPackage)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	// another session's context never reaches this session's phone
+	if err := a.Launch(WithLeaseSession(t.Context(), "s9"), d1, testPackage); !errors.Is(err, errAndroidLeaseEnded) {
+		t.Fatalf("another session drove the phone: %v", err)
+	}
+	// a release that cannot clean the phone (it went offline) keeps it out of use, and no session call reaches it
+	writeAndroidFile(t, filepath.Join(root, "pkgs-11"), nil, 0o600)
+	apk := filepath.Join(root, "app.apk")
+	prebuilt, _ := os.ReadFile("../projects/testdata/android.apk")
+	writeAndroidFile(t, apk, prebuilt, 0o600)
+	if err := a.Install(ctx1, d1, apk); err != nil {
+		t.Fatal(err)
+	}
+	setPhone(t, root, "AAA1", "offline 11 AAA1")
+	if err := a.Release(ctx1, d1); err == nil || !strings.Contains(err.Error(), "stays out of use") {
+		t.Fatalf("release of an offline phone: %v", err)
+	}
+	setPhone(t, root, "AAA1", "device 11 AAA1")
+	if err := a.Launch(ctx1, d1, testPackage); !errors.Is(err, errAndroidLeaseEnded) {
+		t.Fatalf("a call during the release reached the phone: %v", err)
+	}
+	if _, err := a.Create(orgCtx(t, "o_a"), "s2", Target{Device: "Pixel 8"}); err == nil {
+		t.Fatal("a phone whose release had not finished was leased")
+	}
+	if ti, _ := a.Toolchain(t.Context()); !slices.ContainsFunc(ti.Checks, func(c Check) bool {
+		return strings.HasPrefix(c.Detail, "releasing (1 app(s) left to uninstall)")
+	}) {
+		t.Fatalf("checks do not show the pending release: %+v", ti.Checks)
+	}
+	// the retried release finishes; the phone goes to the next session, and the old session still cannot reach it
+	if err := a.Release(ctx1, d1); err != nil {
+		t.Fatal(err)
+	}
+	ctx2 := WithLeaseSession(orgCtx(t, "o_a"), "s2")
+	d2, err := a.Create(ctx2, "s2", Target{Device: "Pixel 8"})
+	if err == nil {
+		err = a.Boot(ctx2, d2)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, call := range map[string]func() error{
+		"launch":          func() error { return a.Launch(ctx1, d1, testPackage) },
+		"install":         func() error { return a.Install(ctx1, d1, apk) },
+		"old id":          func() error { return a.Launch(t.Context(), d1, testPackage) },
+		"new id, old ctx": func() error { return a.Launch(ctx1, d2, testPackage) },
+		"screenshot":      func() error { return a.Screenshot(ctx1, d1, &strings.Builder{}) },
+	} {
+		if err := call(); !errors.Is(err, errAndroidLeaseEnded) {
+			t.Fatalf("%s after release: %v", name, err)
+		}
+	}
+	if err := a.Launch(ctx2, d2, testPackage); err != nil {
+		t.Fatalf("the new session's own call: %v", err)
+	}
+}

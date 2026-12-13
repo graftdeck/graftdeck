@@ -67,6 +67,9 @@ func (x *XNULinux) linuxHost(ctx context.Context, cmd string, w io.Writer) (stri
 }
 
 func (x *XNULinux) HostedStatus(ctx context.Context) (HostedStatus, error) {
+	if x.VMApple != nil {
+		return x.vmappleHostedStatus(ctx)
+	}
 	st := HostedStatus{LinuxHost: x.LinuxHost, Params: map[string]string{}, Config: map[string]string{}}
 	if st.LinuxHost == "" {
 		st.LinuxHost = x.Jump
@@ -142,6 +145,9 @@ func parseHostedStatus(out string, st *HostedStatus) {
 
 // HostedScreen draws the module's framebuffer dump with xnulinux's fb2png.py on the Linux host and streams the PNG.
 func (x *XNULinux) HostedScreen(ctx context.Context, w io.Writer) error {
+	if x.VMApple != nil {
+		return x.vmappleScreen(ctx, w)
+	}
 	if x.ToolsDir == "" {
 		return ErrUnsupported{Backend: "xnulinux", Op: "show the hosted screen", Why: "backend.xnulinux.tools_dir is not set"}
 	}
@@ -178,6 +184,9 @@ var _ Extras = (*XNULinux)(nil)
 func (x *XNULinux) HostedLog(ctx context.Context, lines int) (string, error) {
 	if lines <= 0 || lines > 2000 {
 		lines = 200
+	}
+	if x.VMApple != nil {
+		return x.vmappleLog(ctx, lines)
 	}
 	svc := ""
 	if x.Service != "" {

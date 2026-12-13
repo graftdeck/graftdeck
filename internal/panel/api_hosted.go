@@ -24,6 +24,7 @@ func (s *Server) hostedRoutes(h func(pattern string, perm identity.Perm, fn http
 	h("GET /api/backends/{name}/hosted", identity.PermInstance, s.hostedInfo)
 	h("GET /api/backends/{name}/hosted/frame", identity.PermInstance, s.hostedFrame)
 	h("POST /api/backends/{name}/hosted/input", identity.PermInstance, s.hostedInput)
+	h("POST /api/backends/{name}/hosted/stop", identity.PermInstance, s.hostedStop)
 }
 
 func (s *Server) hostedTimeout() time.Duration {

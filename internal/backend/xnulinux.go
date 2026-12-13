@@ -39,6 +39,7 @@ type XNULinux struct {
 	Service       string           // systemd unit that runs the hosted system ("" = none)
 	Ignore        []*regexp.Regexp // stderr lines left out of error messages (config: stderr_ignore)
 	Simslim       string           // simslim inside the hosted macOS: new simulators boot slim ("" = stock)
+	VMApple       *VMApple         // the hosted macOS is a vmapple-cli guest (nil: xnulinux's kernel module)
 	log           *slog.Logger
 }
 
@@ -123,6 +124,12 @@ func (x *XNULinux) must(ctx context.Context, remote string) (string, error) {
 
 func (x *XNULinux) Health(ctx context.Context) (map[string]string, error) {
 	out, err := x.must(ctx, "sw_vers -productVersion; xcodebuild -version | head -1; xcrun simctl list runtimes -j; vm_stat | head -2")
+	if err != nil && x.VMApple != nil {
+		// a stopped vmapple guest is not a fault: it boots with the next session
+		if st, stErr := x.vmappleState(ctx); stErr == nil && st.Boot == "" {
+			return map[string]string{"backend": "xnulinux", "host": x.Host, "guest": "stopped: it boots with the next session"}, nil
+		}
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -166,6 +173,12 @@ func (x *XNULinux) Health(ctx context.Context) (map[string]string, error) {
 var udidRe = regexp.MustCompile(`^[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}$`)
 
 func (x *XNULinux) Create(ctx context.Context, sessionID string, t Target) (Device, error) {
+	if x.VMApple != nil {
+		// the guest boots with the first session that needs it
+		if err := x.ensureGuest(ctx); err != nil {
+			return Device{}, err
+		}
+	}
 	name := "graftdeck-" + sessionID
 	rt := "" // empty: simctl picks the newest runtime for the device type
 	if t.Runtime != "" {

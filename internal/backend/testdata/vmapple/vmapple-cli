@@ -1,0 +1,52 @@
+#!/bin/sh
+# Fake vmapple-cli (github.com/Lakr233/vmapple-cli) for tests: its doctor, probe, boot, stop and screenshot, with the
+# output formats of Sources/vmapple-cli/VMAppleCLI.swift. Every call is appended to $FAKE_VMAPPLE_CALLS. Markers in
+# the VM's directory pick what goes wrong: doctor-missing, probe-fail, boot-fails (vmapple-cli refuses a VM whose
+# monitor still answers), guest-never (QEMU runs but macOS never answers over SSH), stop-fails.
+set -u
+cmd=$1
+shift
+printf 'vmapple-cli %s %s\n' "$cmd" "$*" >> "${FAKE_VMAPPLE_CALLS:?}"
+case "$cmd" in
+doctor)
+    if [ -e doctor-missing ]; then
+        printf 'ok      host      Linux aarch64 6.11.0-1016-nvidia\n'
+        printf 'missing kvm       no access to /dev/kvm: add this user to the kvm group\n'
+        printf 'ok      pac       paca pacg\n'
+        printf 'missing vulkan    no /usr/share/vulkan/icd.d/nvidia_icd.json\n'
+        printf 'missing disk      42 GB free\n'
+        exit 1
+    fi
+    printf 'ok      host      Linux aarch64 6.11.0-1016-nvidia\nok      kvm       /dev/kvm\nok      pac       paca pacg\n'
+    printf 'ok      vulkan    /usr/share/vulkan/icd.d/nvidia_icd.json\nok      disk      812 GB free\n';;
+probe)
+    printf 'Cortex-X925 (cpu 10, 10 cores)\n  ok   16K stage 1: TGran16=1\n  ok   VMApple hypercalls: forwarded and resumed\n'
+    printf '  ok   PSCI 1.1\n  ok   pointer authentication: EL0 and EL1 share keys: true\n  IPA 40 bits, PARange 2, counter 1000000000 Hz\n'
+    if [ -e "$FAKE_VMAPPLE_VM/probe-fail" ]; then
+        printf 'Cortex-A725 (cpu 0, 10 cores)\n  FAIL 16K stage 1: TGran16=0\n  failed: KVM_CREATE_VM: Permission denied\n'
+        exit 1
+    fi;;
+boot)
+    vm=$1
+    cd "$vm" || exit 1
+    if [ -e boot-fails ]; then echo "Error: $vm is already running; stop it first" >&2; exit 1; fi
+    # a boot ended by a signal takes its QEMU along: recorded, so a test sees that nothing signalled it
+    trap 'echo signalled > signalled; rm -f qmp.sock guest-up; exit 143' TERM INT HUP
+    : > qmp.sock
+    [ -e guest-never ] || : > guest-up
+    while [ ! -e stop-requested ]; do sleep 0.05; done
+    rm -f qmp.sock guest-up stop-requested
+    echo "the guest powered off";;
+stop)
+    vm=$1
+    cd "$vm" || exit 1
+    if [ -e stop-fails ]; then echo "Error: timed out waiting for the guest to shut down" >&2; exit 1; fi
+    [ -e qmp.sock ] || { echo "Error: connect $vm/qmp.sock: No such file or directory" >&2; exit 1; }
+    : > stop-requested
+    i=0
+    while [ -e qmp.sock ] && [ "$i" -lt 100 ]; do sleep 0.05; i=$((i + 1)); done;;
+screenshot)
+    [ -e "$1/qmp.sock" ] || exit 1
+    printf '\211PNG\r\n\032\nfake' > "$2";;
+*) exit 64;;
+esac

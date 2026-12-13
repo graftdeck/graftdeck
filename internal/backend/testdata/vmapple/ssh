@@ -1,0 +1,23 @@
+#!/bin/sh
+# Fake ssh for vmapple tests. The Linux host (a target without user@) runs the command here, with the fakes beside
+# this file first on PATH; every such command is appended to $FAKE_VMAPPLE_CALLS. The hosted macOS (user@host)
+# answers only while the fake boot has left $FAKE_VMAPPLE_VM/guest-up, and then only "true" and simctl create.
+for last; do :; done
+target=
+prev=
+for a; do
+    if [ "$a" = "$last" ]; then target=$prev; fi
+    prev=$a
+done
+case "$target" in
+*@*)
+    [ -e "${FAKE_VMAPPLE_VM:?}/guest-up" ] || { echo "ssh: connect to host ${target#*@} port 22: Connection refused" >&2; exit 255; }
+    case "$last" in
+    true) exit 0;;
+    "xcrun simctl create "*) echo 0A1B2C3D-0000-4000-8000-00000000ABCD;;
+    *) exit 0;;
+    esac;;
+*)
+    printf 'ssh %s: %s\n' "$target" "$last" >> "${FAKE_VMAPPLE_CALLS:?}"
+    PATH=$(dirname "$0"):$PATH exec sh -c "$last";;
+esac

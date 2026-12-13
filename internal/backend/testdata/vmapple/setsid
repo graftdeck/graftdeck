@@ -1,0 +1,3 @@
+#!/bin/sh
+# setsid(1) stand-in: the test needs the boot detached from nothing but its caller
+exec "$@"

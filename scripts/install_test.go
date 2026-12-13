@@ -1625,3 +1625,36 @@ func TestWindowsInstallerWritesATranscript(t *testing.T) {
 		t.Fatalf("the transcript lacks the run (%v):\n%s", err, b)
 	}
 }
+
+// `--backend xnulinux` also tells whether this host can run xnulinux's vmapple mode: arm64 Linux with pointer
+// authentication, read/write /dev/kvm and, from vmapple-cli probe, a 16 KiB granule.
+func TestInstallerChecksAVMAppleHost(t *testing.T) {
+	fake := t.TempDir()
+	write := func(name, body string, mode os.FileMode) string {
+		p := filepath.Join(fake, name)
+		must(t, os.WriteFile(p, []byte(body), mode))
+		return p
+	}
+	write("uname", "#!/bin/sh\ncase \"$1\" in -s) echo Linux;; -m) echo aarch64;; *) exec /usr/bin/uname \"$@\";; esac\n", 0o700)
+	probe := write("probe-exit", "0\n", 0o600)
+	write("vmapple-cli", "#!/bin/sh\n[ \"$1\" = probe ] && exit \"$(cat "+probe+")\"\nexit 64\n", 0o700)
+	must(t, os.MkdirAll(filepath.Join(fake, "proc"), 0o700))
+	cpuinfo := write("proc/cpuinfo", "Features\t: fp asimd evtstrm aes pmull sha1 sha2 crc32 atomics paca pacg\n", 0o600)
+	t.Setenv("PATH", fake+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("GRAFTDECK_PROC_ROOT", filepath.Join(fake, "proc"))
+	t.Setenv("GRAFTDECK_KVM", write("kvm", "", 0o600))
+	for _, tc := range []struct{ name, probe, cpu, want string }{
+		{"capable", "0", "paca pacg", "vmapple: this host can run it"},
+		{"probe fails", "1", "paca pacg", "vmapple: vmapple-cli probe failed on this host"},
+		{"no PAC", "0", "atomics", "vmapple: not on this host"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			must(t, os.WriteFile(probe, []byte(tc.probe+"\n"), 0o600))
+			must(t, os.WriteFile(cpuinfo, []byte("Features\t: fp asimd "+tc.cpu+"\n"), 0o600))
+			in := runInstall(t, "--backend", "xnulinux", "--dry-run")
+			if !strings.Contains(in.out, tc.want) {
+				t.Fatalf("want %q:\n%s", tc.want, in.out)
+			}
+		})
+	}
+}

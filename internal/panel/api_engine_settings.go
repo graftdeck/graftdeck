@@ -36,6 +36,7 @@ var engineKinds = []engineKind{
 	{ID: "x86sim", Label: "iOS · x86sim", Backend: "x86sim", Platform: "ios"},
 	{ID: config.AndroidCuttlefish, Label: "Android · Cuttlefish", Backend: "android", Platform: "android"},
 	{ID: config.AndroidEmulatorEngine, Label: "Android · Emulator", Backend: "android", Platform: "android"},
+	{ID: config.AndroidPhysicalEngine, Label: "Android · Physical phones", Backend: "android", Platform: "android"},
 	{ID: "xnulinux", Label: "macOS · xnulinux", Backend: "xnulinux", Platform: "ios"},
 }
 
@@ -188,7 +189,7 @@ func validSSHTarget(value string, allowPort bool) bool {
 func (req addEngineRequest) engine() (engineKind, error) {
 	i := slices.IndexFunc(engineKinds, func(k engineKind) bool { return k.ID == req.Kind })
 	if i == -1 {
-		return engineKind{}, errors.New("choose x86sim, cuttlefish, emulator or xnulinux")
+		return engineKind{}, errors.New("choose x86sim, cuttlefish, emulator, physical or xnulinux")
 	}
 	return engineKinds[i], nil
 }
@@ -256,7 +257,7 @@ func (req addEngineRequest) apply(file []byte) ([]byte, error) {
 	if kind.Backend == "android" {
 		changes = append(changes, setting{"backend.android.engine", kind.ID})
 	}
-	if req.Switch && kind.Backend == "android" && current.Backend.Android.Pool.Size == 0 && req.poolFits(current) {
+	if req.Switch && kind.Backend == "android" && kind.ID != config.AndroidPhysicalEngine && current.Backend.Android.Pool.Size == 0 && req.poolFits(current) {
 		// A switch needs the pool at 0 first and nothing turned it back on, so every session on the new engine booted
 		// its device (31-37 s on the Emulator on the test PC, 13 Dec 2026, against 0.19 s from a ready one). Keep one
 		// ready device when the installer's memory estimate leaves room for it.
@@ -325,7 +326,7 @@ func settingsProbe(ctx context.Context, c config.Config, kind string) []backend.
 		Toolchain(context.Context) (backend.ToolchainInfo, error)
 	}
 	switch kind {
-	case config.AndroidCuttlefish, config.AndroidEmulatorEngine:
+	case config.AndroidCuttlefish, config.AndroidEmulatorEngine, config.AndroidPhysicalEngine:
 		b = backend.NewAndroid(c.Backend.Android, filepath.Join(c.Paths.Home, "android"), c.Session.SyncGit, int64(c.Uploads.InspectBytes))
 	case "x86sim":
 		x := c.Backend.X86Sim
@@ -337,7 +338,9 @@ func settingsProbe(ctx context.Context, c config.Config, kind string) []backend.
 		host := backend.NewXNULinux(x.Host, x.User, x.KeyFile, x.Jump, x.Workspace)
 		host.SSHOpts = x.SSHOptions
 		host.LinuxHost, host.ConfFile, host.Service = x.LinuxHost, x.ConfFile, x.Service
-		if x.LinuxHost != "" || x.Jump != "" {
+		if x.HostMode == config.XNUHostVMApple {
+			host.VMApple = backend.NewVMApple(x.VMApple) // its Toolchain checks run vmapple-cli doctor and probe
+		} else if x.LinuxHost != "" || x.Jump != "" {
 			check := backend.Check{Name: "xnulinux kernel module", Status: "ok"}
 			if state, err := host.HostedStatus(ctx); err != nil {
 				check.Status, check.Detail = "missing", err.Error()
@@ -358,7 +361,7 @@ func settingsProbe(ctx context.Context, c config.Config, kind string) []backend.
 		checks = append(checks, check, backend.Check{Name: "Darling setup", Status: "check", Fix: "x86sim aot setup check\nx86sim aot setup install-darling"},
 			backend.Check{Name: "iOS SDK", Status: "check", Detail: "Use an Xcode archive you already downloaded. Replace the archive name with its path.", Fix: "x86sim dev setup sdk --xip Xcode.xip"})
 	}
-	if kind == "xnulinux" {
+	if kind == "xnulinux" && c.Backend.XNULinux.HostMode != config.XNUHostVMApple {
 		checks = append(checks, backend.Check{Name: "Linux host requirements", Status: "check",
 			Detail: "On the xnulinux Linux host, verify arm64, pointer authentication, 4 KiB pages and at least 16 GiB RAM. Set up the kernel module and macOS system disk before connecting.",
 			Fix:    "uname -m; grep -w paca /proc/cpuinfo; getconf PAGESIZE; free -h"})
