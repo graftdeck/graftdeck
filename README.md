@@ -22,14 +22,14 @@
 > do not rely on it for production work yet. It has been run end to end on a small number of hosts; bug reports and
 > feedback are very welcome.
 
-Graftdeck is a self-hosted layer over x86sim and Android Cuttlefish. Its browser panel and MCP server give teammates and agents a shared way to open devices, build and test apps, and control the same live screen.
+Graftdeck is a self-hosted layer over x86sim, Android Cuttlefish and Google's Android Emulator. Its browser panel and MCP server give teammates and agents a shared way to open devices, build and test apps, and control the same live screen.
 
 <img src="docs/screens/device-ios.png" alt="Graftdeck showing a live iPhone running the HelloWorld sample beside the session activity timeline" width="100%">
 
 ## Why Graftdeck
 
 - **Use the PC or Linux server you already have.** Run the engines on x86-64 Linux or Windows through WSL2.
-- **Work across iOS and Android.** Open an iPhone or Android device from the same panel and use the same MCP session tools.
+- **Work across Apple platforms and Android.** Open an iPhone, iPad, Apple TV or Android device from the same panel and use the same MCP session tools.
 - **Start in about a second from a ready pool.** Both platforms reached session readiness in under a second on the measured WSL2 host.
 - **Give agents a screen they can read.** Agents can inspect UI elements as text and tap them by reference. A teammate can watch and take over from the browser.
 - **Share access with your team.** Use organizations, roles, invite links, and a timeline that shows who acted in each session.
@@ -38,12 +38,12 @@ Graftdeck is a self-hosted layer over x86sim and Android Cuttlefish. Its browser
 
 | Area | What you can do |
 | --- | --- |
-| Devices | Keep booted devices in ready pools, use touch and keyboard input in the live viewer, and save and restore x86sim device states. A state is saved from a session that does not use the pool (`pool=false`). Android devices come in four screen sizes on one AOSP image, and **New device** names the image's release (for example Android 17 with its security patch date). |
-| Develop | Run a source project or install a prebuilt app. x86sim and Android source builds can reuse work across sessions, and **Run again** can skip an unchanged install. Run XCTest or Android instrumentation tests, export JUnit XML, and use the included [GitHub Action](.github/actions/graftdeck-test/action.yml) in CI. |
+| Devices | Keep booted devices in ready pools, use touch and keyboard input in the live viewer, and save and restore x86sim device states. A state is saved from a session that does not use the pool (`pool=false`). A session whose device stays lost closes itself after 10 minutes, so it no longer holds a session slot. Android devices come in four screen sizes on one AOSP image, and **New device** names the image's release (for example Android 17 with its security patch date). |
+| Develop | Run a source project or install a prebuilt app: Xcode projects (with the scheme's own build configuration), XcodeGen and Tuist projects, React Native and Expo (Metro starts for the device), Flutter, and Gradle projects with several modules. iPad and Apple TV simulators build for their own platform. x86sim and Android source builds can reuse work across sessions, and **Run again** can skip an unchanged install. Run XCTest or Android instrumentation tests, export JUnit XML, and use the included [GitHub Action](.github/actions/graftdeck-test/action.yml) in CI. |
 | Agents | Use MCP with about 100 device tools from x86sim, subject to role and device capabilities. Read the screen as text on iOS and Android, connect with browser OAuth or an expiring token, and let a teammate take over the live session. |
 | Teams | Manage organizations and roles, invite teammates by link, share watch-only device links, and review session activity and the organization audit log. |
-| Engines | **Engines › Add engine** shows each engine with what it needs and whether it fits this machine, checks the host before saving, switches the Android engine between Cuttlefish and the Emulator, and removes engines. Changes apply after a restart from the panel. |
-| Operations | Install with one command on Windows or Linux. Use `graftdeck update` with a configured release source, `graftdeck update --rollback` to restore the previous binary, and `graftdeck backup` to archive Graftdeck state. **Export** on a device's page downloads its activity, logs and test results as one zip with secrets masked. Read saved app logs under **History › Logs › App**. Admins export Graftdeck's log from **Settings › Logs**. |
+| Engines | **Engines › Add engine** shows each engine with what it needs and whether it fits this machine, checks the host before saving, switches the Android engine between Cuttlefish and the Emulator, changes the settings of the Android and xnulinux engines from their page (**Settings**), and removes engines. Changes apply after a restart from the panel. |
+| Operations | Install with one command on Windows or Linux. Use `graftdeck update` with a configured release source, `graftdeck update --rollback` to restore the previous binary, and `graftdeck backup` to archive Graftdeck state. **Export** on a device's page downloads its activity, logs and test results as one zip with secrets masked. Read saved app logs under **History › Logs › App**, on Android also for an app that has stopped. Admins export Graftdeck's log from **Settings › Logs**. |
 
 <table>
   <tr>
@@ -61,11 +61,11 @@ Graftdeck is a self-hosted layer over x86sim and Android Cuttlefish. Its browser
 Install a release candidate with its own installer (the [releases page](https://github.com/graftdeck/graftdeck/releases) has the newest):
 
 ```powershell
-irm https://github.com/graftdeck/graftdeck/releases/download/v0.9.0-rc.3/install.ps1 | iex
+irm https://github.com/graftdeck/graftdeck/releases/download/v0.9.0-rc.4/install.ps1 | iex
 ```
 
 ```bash
-curl -fsSLO https://github.com/graftdeck/graftdeck/releases/download/v0.9.0-rc.3/install.sh && bash install.sh
+curl -fsSLO https://github.com/graftdeck/graftdeck/releases/download/v0.9.0-rc.4/install.sh && bash install.sh
 ```
 
 Or install from a checkout. Clone the repository and build a `graftdeck-linux-amd64` binary with Go 1.27.5 or newer:
@@ -153,7 +153,7 @@ Android source builds also need an SDK configured on the engine host and permiss
 | --- | --- | --- | --- |
 | Operating system | Windows 11 with WSL2, or x86-64 Ubuntu 24.04 | Same | Windows 11, WSL2 kernel 6.18 |
 | CPU | x86-64 with 8 threads, virtualization on in the BIOS/UEFI | 12 cores or more | Ryzen 9 5900X, 12 cores / 24 threads |
-| Memory | 16 GB | 32 GB, of which WSL2 may use 24 GB | 32 GB (WSL2 had its default half, 15.9 GB) |
+| Memory | 16 GB | 32 GB, of which WSL2 may use 24 GB | 32 GB (WSL2 had its default half, 15.9 GB, for the timings below and 23 GB for [Tested apps](#tested-apps)) |
 | Free disk | 60 GB on an SSD | 100 GB or more on an NVMe SSD | NVMe SSD |
 | GPU | Not needed: simulators draw on the CPU | A Vulkan 1.3 GPU on native Linux | RTX 4070 (WSL2 offers it as Vulkan 1.2, so unused) |
 
@@ -181,6 +181,22 @@ The iOS screen rendered on the CPU at about 24 frames per second while paging. T
 An Android device boots in 55–56 s at any of its screen sizes, uses about 200 % CPU for the first minutes after boot
 and 11–14 % at rest after six minutes. Opening Settings then takes 1.2–1.7 s. The pools hide the boot: a ready device
 has already booted.
+
+### Tested apps
+
+Run on the test PC with Graftdeck 0.9.0-rc.4 and the development builds just before it (12–13 Dec 2026), with 23 GB
+available to WSL2.
+
+| App | Device | Result |
+| --- | --- | --- |
+| A large SwiftUI production app (Firebase, RevenueCat, test plans) | iPhone 17 Pro | Cold build 237 s; **Run again** 64 s with the install skipped; its unit tests 16/16 |
+| The same app | iPad Pro 11-inch (M5) | Build 163 s, app opens |
+| The same app | Apple TV 4K, tvOS 27.2 | Build 126 s, app opens. Its tvOS test plan passed 734 tests before the client that started it gave up at 40 minutes |
+| React Native 0.89 with Hermes | iPhone | Metro starts for the device and the app runs; its log (5,011 lines) stays with the session |
+| Flutter counter app | iPhone | Runs and answers taps |
+| Google's architecture-samples (two Gradle modules) | Cuttlefish, Android 17 | Builds and runs |
+| The same app | Google's Emulator, API 35 Google Play image | Builds and runs; 38/38 instrumented tests |
+| HelloWorld | xnulinux on an arm64 lab host | Builds, installs and opens; the hosted macOS (8 GB, no swap) then ended the simulator |
 
 ## Security model
 
@@ -211,6 +227,14 @@ Bring your own Xcode and review the terms that apply to your host. The operator 
   [changelog](CHANGELOG.md) says what changed. End-to-end Windows validation covered one Windows 11 WSL2 host. On that host, Codex CLI opened sessions, read the screen as text, and tapped elements by reference on both platforms.
 - **Android Emulator.** Verified on the WSL2 host with a real SDK and the API 35 Google Play image: an app with two
   Gradle modules built, ran and passed its 38 instrumented tests.
+- **Apple platforms.** iPhone, iPad and Apple TV sessions ran a real app on the WSL2 host. Apple Watch and Vision Pro
+  builds are covered by automated tests only; their runtimes were not installed on a test host.
+- **Test runs that end early.** A test run stopped from outside (its client gives up, for example) reports 0/0 and
+  keeps no partial results, even when tests had passed.
+- **Release candidates.** `graftdeck update` follows the newest stable release, which skips release candidates. To
+  move from one release candidate to the next, pass its download address with `--url`
+  ([Updates](docs/INSTALL.md#updates)). rc.4 was installed with `graftdeck update` over an existing installation; its
+  installers have not yet run on a clean host.
 - **Engine switch and removal.** The switch from Cuttlefish to the Emulator ran on the WSL2 host; removal is covered by
   automated tests only.
 - **Device isolation testing.** Real-host verification that an already-open iOS stream loses access before the next session is pending.
