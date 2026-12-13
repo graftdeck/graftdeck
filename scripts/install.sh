@@ -1047,6 +1047,16 @@ fi
 if [ -n "$XCODE" ]; then
   run install_devices xcode || warn "Check the Xcode toolchain in the panel under Platforms › iOS."
 fi
+# XcodeGen finds its default build settings (SettingPresets) next to its binary, where x86sim's Linux build of it leaves
+# none: an app from a project.yml without PRODUCT_NAME then builds with no name and fails (a Windows 11 test PC, 13 Dec
+# 2026). This line fetches them for the installed version, and does nothing when they are there or XcodeGen is not
+# installed: on every run, so a rerun repairs an earlier setup. Engines names the same line as the fix and install.ps1
+# runs it too (internal/backend/x86sim_serve.go, xcodegenPresetsFix).
+XCODEGEN_PRESETS='( IFS=; set -f; r=${XDG_DATA_HOME:-$HOME/.local/share}/omarchy-apple-dev/xcodegen; v=$(readlink $r/current); v=${v#xcodegen-}; d=$r/xcodegen-$v; case $(printf %s ${v:-x} | tr -d 0-9.) in ?*) exit 0;; esac; [ -x $d/xcodegen ] && [ ! -f $d/SettingPresets/base.yml ] && [ ! -f $d/XcodeGen_XcodeGenKit.bundle/SettingPresets/base.yml ] || exit 0; t=$(mktemp -d $d/.SettingPresets.XXXXXX) || exit 1; curl -q -fsSL --proto =https --max-time 300 -o $t/src.tar.gz https://codeload.github.com/yonaskolb/XcodeGen/tar.gz/refs/tags/$v && tar -xzf $t/src.tar.gz -C $t XcodeGen-$v/SettingPresets && [ -f $t/XcodeGen-$v/SettingPresets/base.yml ] && { [ ! -e $d/SettingPresets ] || mv $d/SettingPresets $t/old; } && mv $t/XcodeGen-$v/SettingPresets $d/SettingPresets && echo Added the default build settings of XcodeGen $v to $d/SettingPresets; s=$?; rm -rf $t; exit $s )'
+if [ "$OS/$ARCH" = linux/amd64 ] && [ "$X86SIM" != no ]; then
+  run sh -c "$XCODEGEN_PRESETS" ||
+    warn "XcodeGen has no default build settings, so an app from a project.yml without PRODUCT_NAME builds with no name and fails. To fetch them, run: $XCODEGEN_PRESETS"
+fi
 PREPARATION_PENDING=0
 if [ "$DRY" = 0 ] && [ "$CHECK" = 1 ] && [ "$SERVICE_STARTED" = 1 ] && [ "$ANDROID_LOCAL" = 1 ]; then
   if ! install_devices image; then

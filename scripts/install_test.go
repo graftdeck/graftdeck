@@ -5,6 +5,8 @@ package scripts_test
 // no running panel on this machine is asked.
 
 import (
+	"archive/tar"
+	"compress/gzip"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -25,10 +27,12 @@ import (
 
 const appImage = "#!/bin/sh\necho x86sim test build\n"
 
-// A direct install.sh run writes its log under XDG_STATE_HOME, else under HOME: every test that runs it sets HOME to
-// a temporary folder, so none writes into the real home of whoever runs the tests.
+// A direct install.sh run writes its log under XDG_STATE_HOME, else under HOME, and fetches XcodeGen's default build
+// settings into XDG_DATA_HOME, else into HOME: every test that runs it sets HOME to a temporary folder, so none writes
+// into the real home of whoever runs the tests.
 func TestMain(m *testing.M) {
 	os.Unsetenv("XDG_STATE_HOME")
+	os.Unsetenv("XDG_DATA_HOME")
 	os.Exit(m.Run())
 }
 
@@ -537,6 +541,131 @@ esac`)
 			}
 		})
 	}
+}
+
+// x86sim's Linux build of XcodeGen leaves out its default build settings, so an app from a project.yml without
+// PRODUCT_NAME builds with no name and fails. After the Xcode step the installer fetches them for the installed version
+// next to the binary, on every run until they are there (a rerun repairs an earlier setup); a failed fetch is a
+// warning that names the command, never a failed installation, and leaves nothing behind.
+func TestInstallerFetchesXcodeGenSettings(t *testing.T) {
+	dir, cfg := fakeDeviceConfig(t)
+	writeEffectiveConfig(t, cfg)
+	archive := filepath.Join(dir, "Xcode_27.2.xip")
+	must(t, os.WriteFile(archive, nil, 0o600))
+	// a space in the path: the line splits no path
+	tool := filepath.Join(dir, "data dir", "omarchy-apple-dev", "xcodegen")
+	version := filepath.Join(tool, "xcodegen-2.49.0")
+	t.Setenv("XDG_DATA_HOME", filepath.Join(dir, "data dir"))
+	fixture := filepath.Join(dir, "XcodeGen-2.49.0.tar.gz")
+	writeTarGz(t, fixture, []string{"XcodeGen-2.49.0/", "XcodeGen-2.49.0/README.md", "XcodeGen-2.49.0/SettingPresets/",
+		"XcodeGen-2.49.0/SettingPresets/base.yml", "XcodeGen-2.49.0/SettingPresets/Configs/", "XcodeGen-2.49.0/SettingPresets/Configs/debug.yml"})
+	calls := filepath.Join(dir, "curl-calls")
+	t.Setenv("XCODEGEN_TOOL", tool)
+	t.Setenv("XCODEGEN_FIXTURE", fixture)
+	t.Setenv("CURL_CALLS", calls)
+	t.Setenv("CURL_FAILS", "false")
+	t.Setenv("XCODE_STATUS_REPORT", xcodeDevStatus)
+	fakeCommand(t, dir, "timeout", `shift 2; exec "$@"`)
+	// x86sim dev setup xcodegen on Linux: the binary in its version's folder and a link to that folder, nothing else
+	fakeCommand(t, dir, "x86sim", `
+case "$*" in
+  'dev status') printf '%s' "$XCODE_STATUS_REPORT" ;;
+  'dev setup sdk --xip '*|'dev setup swiftbuild'|'test fetch-platform ios') ;;
+  'dev setup xcodegen')
+    mkdir -p "$XCODEGEN_TOOL/xcodegen-2.49.0" && printf '#!/bin/sh\n' > "$XCODEGEN_TOOL/xcodegen-2.49.0/xcodegen" &&
+      chmod +x "$XCODEGEN_TOOL/xcodegen-2.49.0/xcodegen" && ln -sfn xcodegen-2.49.0 "$XCODEGEN_TOOL/current" ;;
+  *) exit 1 ;;
+esac`)
+	fakeCommand(t, dir, "curl", `
+echo "$*" >> "$CURL_CALLS"
+while [ $# -gt 1 ]; do [ "$1" = -o ] && out=$2; shift; done
+if [ "$CURL_FAILS" = false ] && [ "$1" = https://codeload.github.com/yonaskolb/XcodeGen/tar.gz/refs/tags/2.49.0 ]; then exec cp "$XCODEGEN_FIXTURE" "$out"; fi
+echo 'curl: (6) Could not resolve host: codeload.github.com' >&2
+exit 6`)
+	b, err := os.ReadFile("install.sh")
+	must(t, err)
+	command := regexp.MustCompile(`(?m)^XCODEGEN_PRESETS='([^']+)'$`).FindStringSubmatch(string(b))
+	if command == nil {
+		t.Fatal("install.sh has no XCODEGEN_PRESETS line")
+	}
+	install := func(args ...string) string {
+		t.Helper()
+		base := []string{"install.sh", "--from", filepath.Join(dir, "graftdeck"), "--prefix", filepath.Join(dir, "bin"),
+			"--home", dir, "--no-service", "--no-check", "--pools", "off"}
+		cmd := exec.CommandContext(t.Context(), "bash", append(base, args...)...)
+		cmd.Env = append(os.Environ(), "HOME="+dir)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("installation: %v\n%s", err, out)
+		}
+		return string(out)
+	}
+	fetches := func() int { // the scrcpy step asks curl too
+		b, _ := os.ReadFile(calls)
+		return strings.Count(string(b), "https://codeload.github.com/yonaskolb/XcodeGen/")
+	}
+	leftovers := func() []string {
+		l, err := filepath.Glob(filepath.Join(version, ".SettingPresets.*"))
+		must(t, err)
+		return l
+	}
+	fetched := func(when, out string, want int) {
+		t.Helper()
+		base, _ := os.ReadFile(filepath.Join(version, "SettingPresets", "base.yml"))
+		_, debug := os.Stat(filepath.Join(version, "SettingPresets", "Configs", "debug.yml"))
+		_, readme := os.Stat(filepath.Join(version, "README.md"))
+		if string(base) != "XcodeGen-2.49.0/SettingPresets/base.yml" || debug != nil || !os.IsNotExist(readme) || len(leftovers()) != 0 ||
+			fetches() != want || strings.Contains(out, "XcodeGen has no default build settings") {
+			t.Fatalf("%s: settings %q, %v, README %v, leftovers %v, %d fetches (want %d)\n%s", when, base, debug, readme, leftovers(), fetches(), want, out)
+		}
+	}
+
+	out := install("--xcode", archive, "--rebuild-xcode")
+	fetched("Xcode set up", out, 1)
+	if !strings.Contains(out, "Added the default build settings of XcodeGen 2.49.0 to "+filepath.Join(version, "SettingPresets")) {
+		t.Fatalf("no word on the fetched settings:\n%s", out)
+	}
+	fetched("rerun with the settings in place", install("--xcode", archive), 1)
+	// a folder without base.yml (an earlier copy cut short) is replaced, also on a run without --xcode
+	must(t, os.Remove(filepath.Join(version, "SettingPresets", "base.yml")))
+	fetched("settings without base.yml", install(), 2)
+
+	must(t, os.RemoveAll(filepath.Join(version, "SettingPresets")))
+	t.Setenv("CURL_FAILS", "true")
+	out = install("--xcode", archive)
+	if _, err := os.Stat(filepath.Join(version, "SettingPresets")); !os.IsNotExist(err) || len(leftovers()) != 0 || fetches() != 3 ||
+		!strings.Contains(out, "PRODUCT_NAME builds with no name and fails. To fetch them, run: "+command[1]) {
+		t.Fatalf("failed fetch: settings %v, leftovers %v, %d fetches\n%s", err, leftovers(), fetches(), out)
+	}
+
+	// no XcodeGen, nothing to fetch and nothing to say
+	must(t, os.RemoveAll(tool))
+	if out := install("--xcode", archive); fetches() != 3 || strings.Contains(out, "XcodeGen has no default build settings") {
+		t.Fatalf("XcodeGen not installed: %d fetches\n%s", fetches(), out)
+	}
+}
+
+// writeTarGz writes a .tar.gz of these folders (ending in /) and files, each file holding its own name.
+func writeTarGz(t *testing.T, path string, names []string) {
+	t.Helper()
+	f, err := os.Create(path)
+	must(t, err)
+	defer f.Close()
+	zw := gzip.NewWriter(f)
+	tw := tar.NewWriter(zw)
+	for _, name := range names {
+		h := &tar.Header{Name: name, Mode: 0o644, Typeflag: tar.TypeReg, Size: int64(len(name))}
+		if strings.HasSuffix(name, "/") {
+			h.Mode, h.Typeflag, h.Size = 0o755, tar.TypeDir, 0
+		}
+		must(t, tw.WriteHeader(h))
+		if h.Typeflag == tar.TypeReg {
+			_, err := tw.Write([]byte(name))
+			must(t, err)
+		}
+	}
+	must(t, tw.Close())
+	must(t, zw.Close())
 }
 
 // The Windows installer runs its own Xcode steps and then asks install.sh for the XCTest step: --xctest-platform

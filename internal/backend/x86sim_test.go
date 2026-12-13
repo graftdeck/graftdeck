@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -901,7 +902,7 @@ func TestX86SimToolchainChecksBuildTools(t *testing.T) {
 	check := func() map[string]Check {
 		t.Helper()
 		// Only fake tools on PATH keep the probe independent of the host's tools.
-		x := NewX86Sim(nil, []string{"env", "PATH=" + tools, "HOME=" + home, "GRAFTDECK_CHECK_LIBDIR=" + lib, "X86SIM_XCTEST_PLATFORMS=", "/bin/sh", "-c"}, home, time.Minute)
+		x := NewX86Sim(nil, []string{"env", "PATH=" + tools, "HOME=" + home, "XDG_DATA_HOME=", "GRAFTDECK_CHECK_LIBDIR=" + lib, "X86SIM_XCTEST_PLATFORMS=", "/bin/sh", "-c"}, home, time.Minute)
 		got := map[string]Check{}
 		for _, c := range x.buildToolChecks(t.Context()) {
 			got[c.Name] = c
@@ -1010,7 +1011,7 @@ func TestX86SimToolchainChecksKSM(t *testing.T) {
 	ksm, home := t.TempDir(), t.TempDir()
 	check := func(single func() string) (Check, bool) {
 		t.Helper()
-		x := NewX86Sim(nil, []string{"env", "PATH=" + t.TempDir(), "HOME=" + home, "GRAFTDECK_CHECK_KSM=" + ksm, "/bin/sh", "-c"}, home, time.Minute)
+		x := NewX86Sim(nil, []string{"env", "PATH=" + t.TempDir(), "HOME=" + home, "XDG_DATA_HOME=", "GRAFTDECK_CHECK_KSM=" + ksm, "/bin/sh", "-c"}, home, time.Minute)
 		if single != nil {
 			x.ConfigurePool(config.Default())
 			x.SetPoolSingleOrganization(single)
@@ -1057,6 +1058,82 @@ func TestWindowsInstallerWritesEnginesKSMFile(t *testing.T) {
 	// Engines' way to turn it off writes run 0 into that file, which a second run of the installer leaves alone
 	if !strings.Contains(ksmOffFix, "run - - - - 0") || !strings.Contains(string(ps), "! grep -q ''run - - - - 1'' $c; then exit 0") {
 		t.Fatal("install.ps1 would turn KSM on again after Engines' command turned it off")
+	}
+}
+
+// Engines lists XcodeGen once: x86sim's own row, which turns into a warning with the command that fetches XcodeGen's
+// default build settings when they are not next to its binary (an app from a project.yml without PRODUCT_NAME then
+// builds with no name and fails).
+func TestX86SimToolchainChecksXcodeGenSettings(t *testing.T) {
+	data, home := t.TempDir(), t.TempDir()
+	const report = "ok      Swift Build  installed\nok      XcodeGen  xcodegen 2.49.0\n"
+	xcodegen := func() []Check {
+		t.Helper()
+		x := NewX86Sim([]string{"sh", "-c", "printf '%s' " + shellQuote(report)}, []string{"env", "PATH=" + t.TempDir(), "HOME=" + home,
+			"XDG_DATA_HOME=" + data, "GRAFTDECK_CHECK_KSM=" + t.TempDir(), "X86SIM_XCTEST_PLATFORMS=", "/bin/sh", "-c"}, home, time.Minute)
+		tc, err := x.Toolchain(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []Check
+		for _, c := range tc.Checks {
+			if c.Name == "XcodeGen" {
+				got = append(got, c)
+			}
+		}
+		return got
+	}
+	ok := func(when string) {
+		t.Helper()
+		if got := xcodegen(); len(got) != 1 || got[0].Status != "ok" || got[0].Detail != "xcodegen 2.49.0" || got[0].Fix != "" {
+			t.Fatalf("%s: %+v", when, got)
+		}
+	}
+	ok("XcodeGen not installed")
+	dir := filepath.Join(data, "omarchy-apple-dev", "xcodegen")
+	writeAndroidFile(t, filepath.Join(dir, "xcodegen-2.49.0", "xcodegen"), []byte("#!/bin/sh\n"), 0o755)
+	if err := os.Symlink("xcodegen-2.49.0", filepath.Join(dir, "current")); err != nil {
+		t.Fatal(err)
+	}
+	// x86sim's Linux build: the binary alone, and a SettingPresets folder that lacks base.yml is no better
+	for _, partial := range []bool{false, true} {
+		if partial {
+			writeAndroidFile(t, filepath.Join(dir, "xcodegen-2.49.0", "SettingPresets", "Configs", "debug.yml"), nil, 0o644)
+		}
+		got := xcodegen()
+		if len(got) != 1 || got[0].Status != "warn" || !strings.HasPrefix(got[0].Detail, "xcodegen 2.49.0. ") ||
+			!strings.Contains(got[0].Detail, "PRODUCT_NAME") || got[0].Fix != xcodegenPresetsFix {
+			t.Fatalf("settings missing (partial folder %v): %+v", partial, got)
+		}
+	}
+	writeAndroidFile(t, filepath.Join(dir, "xcodegen-2.49.0", "SettingPresets", "base.yml"), nil, 0o644)
+	ok("settings next to the binary")
+	if err := os.RemoveAll(filepath.Join(dir, "xcodegen-2.49.0", "SettingPresets")); err != nil {
+		t.Fatal(err)
+	}
+	// XcodeGen also reads them from its resource bundle, which a macOS-style build copies
+	writeAndroidFile(t, filepath.Join(dir, "xcodegen-2.49.0", "XcodeGen_XcodeGenKit.bundle", "SettingPresets", "base.yml"), nil, 0o644)
+	ok("settings in XcodeGen's resource bundle")
+}
+
+// install.sh and install.ps1 run the line Engines names as the fix, as it is: one line that wsl.exe can take (no double
+// quotes), that sits in single quotes in both scripts and that an interactive bash or zsh takes as pasted (no "!" that
+// starts a history expansion: zsh read [!0-9.] as event 0).
+func TestInstallersRunEnginesXcodeGenSettingsFix(t *testing.T) {
+	if strings.ContainsAny(xcodegenPresetsFix, "\"'`\r\n") || regexp.MustCompile(`![^ \t=(]`).MatchString(xcodegenPresetsFix) {
+		t.Fatalf("the fix has quotes, line breaks or a history expansion: %s", xcodegenPresetsFix)
+	}
+	for script, run := range map[string]string{
+		"install.sh":  "XCODEGEN_PRESETS='" + xcodegenPresetsFix + "'\nif [ \"$OS/$ARCH\" = linux/amd64 ] && [ \"$X86SIM\" != no ]; then\n  run sh -c \"$XCODEGEN_PRESETS\" ||",
+		"install.ps1": "$presets = '" + xcodegenPresetsFix + "'\n    $r = UserWsl @('sh', '-c', $presets) -Live\n",
+	} {
+		b, err := os.ReadFile("../../scripts/" + script)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(strings.ReplaceAll(string(b), "\r\n", "\n"), run) {
+			t.Errorf("%s does not run Engines' XcodeGen settings fix", script)
+		}
 	}
 }
 

@@ -659,7 +659,7 @@ func (x *X86Sim) Toolchain(ctx context.Context) (ToolchainInfo, error) {
 			ti.Checks = append(ti.Checks, Check{Status: "ok", Name: "Screen recording", Detail: "ffmpeg " + strings.TrimSpace(o)})
 		}
 	}
-	ti.Checks = append(ti.Checks, x.buildToolChecks(ctx)...)
+	ti.Checks = mergeChecks(ti.Checks, x.buildToolChecks(ctx))
 	if len(ti.Runtimes) == 0 {
 		// x86sim serve is down: read the installed runtimes' folders (ios-27.2-24B8117-arm64)
 		if o, _, err := x.sh(ctx, `ls -1 "$HOME/.local/share/x86sim/runtimes" 2>/dev/null`, nil, nil); err == nil {
@@ -726,6 +726,12 @@ if [ -r "$ksm/run" ] && read -r run < "$ksm/run"; then
   else echo "ksm off"; fi
 fi
 
+# XcodeGen reads its default build settings (SettingPresets) from next to its binary or from a resource bundle there;
+# x86sim's Linux build of it (XcodeGen 2.49.0) copies only bundles named .bundle, which SwiftPM on Linux does not make
+xcodegen=${XDG_DATA_HOME:-$HOME/.local/share}/omarchy-apple-dev/xcodegen/current
+if [ -x "$xcodegen/xcodegen" ] && [ ! -f "$xcodegen/SettingPresets/base.yml" ] &&
+  [ ! -f "$xcodegen/XcodeGen_XcodeGenKit.bundle/SettingPresets/base.yml" ]; then echo "xcodegen presets missing"; fi
+
 x=iPhoneSimulator.platform/Developer/Library/Frameworks/XCTest.framework
 for d in "${X86SIM_XCTEST_PLATFORMS:-}" "$HOME/.local/share/x86sim/sdks" "$HOME/.swiftpm/swift-sdks/darwin.artifactbundle/Developer/Platforms" "$HOME/.config/swiftpm/swift-sdks/darwin.artifactbundle/Developer/Platforms"; do
   [ -n "$d" ] && [ -d "$d/$x" ] && { echo "xctest ok"; exit 0; }
@@ -754,6 +760,8 @@ func (x *X86Sim) buildToolChecks(ctx context.Context) []Check {
 
 const (
 	ksmCheck = "Shared device memory (KSM)"
+	// the name of x86sim's own XcodeGen row in dev status
+	xcodegenCheck = "XcodeGen"
 	// install.ps1 writes the same file; install.sh names this command. 100 pages a scan, x86sim's idle rate: at 1000,
 	// cold launches in an Android Emulator on the same WSL took 1.7-3.7 s while KSM merged (1.4-2.2 s without it),
 	// since the Emulator's QEMU offers its guest memory to KSM too; at 100 they took 1.5-2.1 s while it merged (a
@@ -761,7 +769,36 @@ const (
 	ksmOnFix = `printf 'w /sys/kernel/mm/ksm/pages_to_scan - - - - 100\nw /sys/kernel/mm/ksm/run - - - - 1\n' | sudo tee /etc/tmpfiles.d/graftdeck-ksm.conf >/dev/null && sudo systemd-tmpfiles --create /etc/tmpfiles.d/graftdeck-ksm.conf`
 	// writing run 0 into the file, rather than removing it, keeps it off when the installer runs again
 	ksmOffFix = `printf 'w /sys/kernel/mm/ksm/run - - - - 0\n' | sudo tee /etc/tmpfiles.d/graftdeck-ksm.conf >/dev/null && echo 2 | sudo tee /sys/kernel/mm/ksm/run`
+	// Without its default build settings XcodeGen warns `No "base" settings found` and gives a project.yml target no
+	// PRODUCT_NAME: the build makes an unnamed .app and xcodebuild stops at "Multiple commands produce '.../.app'"
+	// (exit 65; a Windows 11 test PC, 13 Dec 2026, where these 31 files from XcodeGen's own 2.49.0 sources fixed it).
+	// This fetches them for the installed version (its folder is xcodegen-<version>) into a folder next to the binary,
+	// moves them into place only once they are complete (a SettingPresets without base.yml is set aside) and does
+	// nothing when they are there or XcodeGen is not installed. install.sh and install.ps1 run the same line, so it has
+	// no quotes (install.ps1 passes it to wsl.exe, which takes no double quotes) and splits no path (IFS= and set -f);
+	// it runs in a subshell, so pasted into a terminal it does not exit the shell.
+	xcodegenPresetsFix = `( IFS=; set -f; r=${XDG_DATA_HOME:-$HOME/.local/share}/omarchy-apple-dev/xcodegen; v=$(readlink $r/current); v=${v#xcodegen-}; d=$r/xcodegen-$v; case $(printf %s ${v:-x} | tr -d 0-9.) in ?*) exit 0;; esac; [ -x $d/xcodegen ] && [ ! -f $d/SettingPresets/base.yml ] && [ ! -f $d/XcodeGen_XcodeGenKit.bundle/SettingPresets/base.yml ] || exit 0; t=$(mktemp -d $d/.SettingPresets.XXXXXX) || exit 1; curl -q -fsSL --proto =https --max-time 300 -o $t/src.tar.gz https://codeload.github.com/yonaskolb/XcodeGen/tar.gz/refs/tags/$v && tar -xzf $t/src.tar.gz -C $t XcodeGen-$v/SettingPresets && [ -f $t/XcodeGen-$v/SettingPresets/base.yml ] && { [ ! -e $d/SettingPresets ] || mv $d/SettingPresets $t/old; } && mv $t/XcodeGen-$v/SettingPresets $d/SettingPresets && echo Added the default build settings of XcodeGen $v to $d/SettingPresets; s=$?; rm -rf $t; exit $s )`
 )
+
+// mergeChecks appends more to checks, except the XcodeGen check: it takes the place of x86sim's own XcodeGen row
+// from dev status, after that row's detail (the version there), so Engines lists XcodeGen once.
+func mergeChecks(checks, more []Check) []Check {
+	for _, c := range more {
+		i := -1
+		if c.Name == xcodegenCheck {
+			i = slices.IndexFunc(checks, func(d Check) bool { return d.Name == xcodegenCheck })
+		}
+		if i < 0 {
+			checks = append(checks, c)
+			continue
+		}
+		if checks[i].Detail != "" {
+			c.Detail = checks[i].Detail + ". " + c.Detail
+		}
+		checks[i] = c
+	}
+	return checks
+}
 
 func parseBuildTools(out string) []Check {
 	const llvmLinkFix = "Link any -18 LLVM tools to their unversioned names in ~/.local/bin (see docs/INSTALL.md)."
@@ -806,6 +843,9 @@ func parseBuildTools(out string) []Check {
 		case "flutter optional":
 			checks = append(checks, Check{Status: "optional", Name: "Flutter apps", Detail: "Source builds need the Flutter SDK, LLVM tools and rsync",
 				Fix: "Put flutter on PATH or set FLUTTER, then run sudo apt install llvm rsync. " + llvmLinkFix})
+		case "xcodegen presets missing":
+			checks = append(checks, Check{Status: "warn", Name: xcodegenCheck, Detail: "Its default build settings are missing: an app from a project.yml " +
+				"that does not set PRODUCT_NAME builds as an app with no name, and the build fails", Fix: xcodegenPresetsFix})
 		case "xctest ok":
 			checks = append(checks, Check{Status: "ok", Name: "XCTest", Detail: "XCTest's platform files"})
 		case "xctest missing":

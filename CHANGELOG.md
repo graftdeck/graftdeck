@@ -105,6 +105,11 @@ with guidance. Graftdeck is experimental: settings, the panel API and the MCP to
 - **MCP actions are checked before they act.** `session_record` and `device_power` accept only `start` and `stop`
   (a typo no longer stops a recording or a device), and `config_set` refuses a missing or empty text instead of
   emptying the configuration.
+- **Apps from a `project.yml` get their name on x86sim.** The XcodeGen that x86sim builds on Linux comes without
+  XcodeGen's default build settings, so an app whose `project.yml` sets no `PRODUCT_NAME` was built with no name and
+  the build failed ("Multiple commands produce '.../.app'"). The installers now fetch these settings for the installed
+  XcodeGen version (a rerun adds them to an earlier setup), and **Engines** warns when they are missing, with the
+  command that fetches them.
 
 ### Security
 
