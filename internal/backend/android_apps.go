@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/graftdeck/graftdeck/internal/logx"
 	"github.com/graftdeck/graftdeck/internal/projects"
 )
 
@@ -132,9 +133,17 @@ func (a *Android) Launch(ctx context.Context, d Device, pkg string) error {
 	if err == nil && !strings.Contains(out, "Status: ok") {
 		// am start -W stops waiting with "Status: timeout" while a slow first launch is still drawing: on a Windows 11
 		// test PC (13 Dec 2026) it gave up after 51 s and the app was on screen a moment later. A launch whose process
-		// runs has started.
+		// runs has started. Why that launch took so long is not known yet, so each one is logged with am's wait.
 		if strings.Contains(out, "Status: timeout") {
 			if pid, pidErr := a.output(ctx, "Android app PID", a.appPID(t, pkg)); pidErr == nil && strings.TrimSpace(pid) != "" {
+				wait := ""
+				for _, line := range strings.Split(out, "\n") {
+					if v, ok := strings.CutPrefix(strings.TrimSpace(line), "WaitTime:"); ok {
+						wait = strings.TrimSpace(v)
+					}
+				}
+				logx.For("android").Warn("app launch outlasted am start's wait; its process runs", "event", "android.launch",
+					"device", d.ID, "package", pkg, "am_wait_ms", wait)
 				return nil
 			}
 		}
