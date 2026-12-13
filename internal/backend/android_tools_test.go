@@ -9,10 +9,13 @@ import (
 	"image"
 	"image/color"
 	"image/png"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -613,8 +616,9 @@ func TestAndroidUIDumpForAnEndedLease(t *testing.T) {
 	}
 }
 
-// A UI dump that is not a hierarchy (cut short, empty) is taken once more before a tool fails.
-func TestAndroidUIDumpIsRetriedOnce(t *testing.T) {
+// A UI dump that is not a hierarchy (cut short, empty, never written) is taken again, at most androidRedumps times in
+// one call, before a tool fails.
+func TestAndroidUIDumpIsRetried(t *testing.T) {
 	a, root := androidUIFixture(t)
 	d := startFakeAndroid(t, a, "redump", "")
 	old := androidRedumpAfter
@@ -624,8 +628,36 @@ func TestAndroidUIDumpIsRetriedOnce(t *testing.T) {
 	if _, err := callAndroidTool(t, t.Context(), a, d, "snapshot", map[string]any{}); err != nil {
 		t.Fatalf("one cut-short dump failed the snapshot: %v", err)
 	}
-	queueAndroidScreens(t, root, "", "")
+	queueAndroidScreens(t, root, "", "", "")
+	if _, err := callAndroidTool(t, t.Context(), a, d, "snapshot", map[string]any{}); err != nil {
+		t.Fatalf("three bad dumps then a good one: %v", err)
+	}
+	queueAndroidScreens(t, root, "", "", "", "")
 	if _, err := callAndroidTool(t, t.Context(), a, d, "snapshot", map[string]any{}); err == nil || !strings.Contains(err.Error(), "hierarchy") {
-		t.Fatalf("two bad dumps in a row: %v", err)
+		t.Fatalf("%d bad dumps in a row: %v", androidRedumps, err)
+	}
+}
+
+// An agent's tap does not start scrcpy (that took 8 s right after an app launch on the test PC): with no live screen
+// running it, the input goes through adb at once.
+func TestAndroidToolInputDoesNotStartScrcpy(t *testing.T) {
+	a, root := androidUIFixture(t)
+	d := startFakeAndroid(t, a, "noscrcpy", "")
+	// starting scrcpy without its server file would fetch it: a fetch here means the tap tried to start scrcpy
+	var fetched atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fetched.Add(1)
+		http.Error(w, "no", http.StatusNotFound)
+	}))
+	defer srv.Close()
+	a.cfg.Scrcpy.Enabled = "on"
+	a.cfg.Scrcpy.URL = srv.URL + "/scrcpy-server-v{version}"
+	mustAndroidTool(t, a, d, "tap", map[string]any{"x": 30, "y": 40})
+	if got := androidInputs(t, root); got != "input tap 30 40\n" {
+		t.Fatalf("tap sent %q", got)
+	}
+	time.Sleep(200 * time.Millisecond) // the fetch would run in the background
+	if fetched.Load() != 0 {
+		t.Fatal("an agent's tap tried to start scrcpy")
 	}
 }

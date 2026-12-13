@@ -86,7 +86,30 @@ func androidPointArgs(args []string, coords ...*int) ([]string, error) {
 }
 
 func (a *Android) input(ctx context.Context, d Device, event androidInput) error {
+	// An agent's input goes through scrcpy only when a live screen already runs it: starting scrcpy for one tap took
+	// 8 s and ran out of time right after an app's first launch on the Windows test PC (14 Dec 2026,
+	// android.input_scrcpy ms=8042 ok=false), while adb's input answers in about a second.
+	if event.Transport == "" && event.Type != "pointer" && !a.scrcpyRunning(d) {
+		event.Transport = "screenrecord"
+	}
 	return a.dispatchAndroidInput(ctx, d, event, "", nil, a.startScrcpy)
+}
+
+// scrcpyRunning: a scrcpy session for the device is up (a live screen started it).
+func (a *Android) scrcpyRunning(d Device) bool {
+	m := &androidScrcpySessions
+	m.Lock()
+	s := m.devices[scrcpyDeviceKey{a.state, d.ID}]
+	m.Unlock()
+	if s == nil {
+		return false
+	}
+	select {
+	case <-s.ready:
+		return s.startErr == nil && s.ctx.Err() == nil
+	default:
+		return false
+	}
 }
 
 var _ DeviceTools = (*Android)(nil)

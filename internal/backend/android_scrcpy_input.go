@@ -80,7 +80,17 @@ func (a *Android) dispatchAndroidInput(ctx context.Context, d Device, e androidI
 	if e.Transport != "screenrecord" {
 		var s *androidScrcpySession
 		var release func()
+		began := time.Now()
 		s, release, startErr = a.acquireScrcpy(ctx, d, start)
+		// The first input of a session starts scrcpy; on the Windows test PC (14 Dec 2026) a session's first input took
+		// 10-13 s and later ones 0.1-3 s. Log a slow start so the time is known, not guessed.
+		if waited := time.Since(began); waited > time.Second {
+			attrs := []any{"event", "android.input_scrcpy", "device", d.ID, "ms", waited.Milliseconds(), "ok", startErr == nil}
+			if startErr != nil {
+				attrs = append(attrs, "err", startErr.Error())
+			}
+			logx.For("android").Info("scrcpy for input took a while", attrs...)
+		}
 		if startErr == nil {
 			defer release()
 			return s.input(ctx, e, owner, check)

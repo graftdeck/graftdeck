@@ -116,20 +116,26 @@ func (a *Android) androidSnapshot(ctx context.Context, d Device) (json.RawMessag
 // readUI dumps the screen's UI hierarchy and makes its refs the device's current ones (the old ones are forgotten
 // first, also when the dump fails).
 func (a *Android) readUI(ctx context.Context, d Device) (androidUIScreen, error) {
-	screen, err := a.readUIOnce(ctx, d)
-	if !errors.Is(err, errAndroidHierarchy) || ctx.Err() != nil {
-		return screen, err
+	// Right after an app's first launch `uiautomator dump` can end without writing its file (Windows test PC, 14 Dec
+	// 2026: the read then said "cat: ...xml: No such file or directory", twice in a row, 3.6 s apart). A dump that is
+	// not a hierarchy is taken again a few times while the call's time lasts; each one is logged.
+	var screen androidUIScreen
+	var err error
+	for try := 1; ; try++ {
+		screen, err = a.readUIOnce(ctx, d)
+		if !errors.Is(err, errAndroidHierarchy) || ctx.Err() != nil || try == androidRedumps {
+			return screen, err
+		}
+		select {
+		case <-ctx.Done():
+			return screen, err
+		case <-time.After(androidRedumpAfter):
+		}
 	}
-	// One dump that is not a hierarchy (seen once on the Windows test PC, 14 Dec 2026: a replayed scroll right after
-	// the app's first launch; what the file held was not recorded) is taken again after a moment; the first one is
-	// logged with its shape, never its text, so the next one shows whether dumps come back empty or cut short.
-	select {
-	case <-ctx.Done():
-		return screen, err
-	case <-time.After(androidRedumpAfter):
-	}
-	return a.readUIOnce(ctx, d)
 }
+
+// androidRedumps bounds the dumps one call takes.
+const androidRedumps = 4
 
 // androidRedumpAfter is the pause before a UI dump that was not a hierarchy is taken again.
 var androidRedumpAfter = 400 * time.Millisecond
@@ -141,7 +147,8 @@ func (a *Android) readUIOnce(ctx context.Context, d Device) (androidUIScreen, er
 		return androidUIScreen{}, androidUICommandError("connect to the device", err)
 	}
 	file := path.Join(a.cfg.SnapshotDir, "graftdeck-ui-"+rand.Text()+".xml")
-	dumpErr := a.runCommand(ctx, "dump UI hierarchy", a.uiDumpCommand(t, file), nil, io.Discard, androidCommandBytes)
+	var dumpSaid bytes.Buffer
+	dumpErr := a.runCommand(ctx, "dump UI hierarchy", a.uiDumpCommand(t, file), nil, &dumpSaid, androidCommandBytes)
 	var data []byte
 	var readErr error
 	if dumpErr == nil {
@@ -171,7 +178,7 @@ func (a *Android) readUIOnce(ctx context.Context, d Device) (androidUIScreen, er
 		logx.For("android").Warn("UI dump was not a hierarchy", "event", "android.ui_dump_invalid", "device", d.ID,
 			"bytes", len(data), "xml_header", bytes.HasPrefix(trimmed, []byte("<?xml")),
 			"has_root", bytes.Contains(data, []byte("<hierarchy")), "closed", bytes.HasSuffix(trimmed, []byte("</hierarchy>")),
-			"said", said)
+			"said", said, "dump_said", strings.ToValidUTF8(string(bytes.TrimSpace(dumpSaid.Bytes()[:min(dumpSaid.Len(), 200)])), "?"))
 		return androidUIScreen{}, err
 	}
 	a.rememberUIRefs(d.ID, screen.nodes)
