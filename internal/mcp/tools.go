@@ -431,7 +431,7 @@ func Register(s *Server, d Deps) {
 				"incremental": res.Incremental, "install_skipped": res.InstallSkipped, "log": res.Log})}, nil
 		}})
 
-	s.Add(Tool{Name: "session_test", Description: "Run the project's tests on this session's device. Returns counts, failures and saved artifacts; a run that gave no verdict has error and, in errors, the test log's first error lines (session_log reads the whole log). Blocks until the run finishes.",
+	s.Add(Tool{Name: "session_test", Description: "Run the project's tests on this session's device. Returns counts, failures and saved artifacts; a run that gave no verdict has error and, in errors, the test log's first error lines (session_log reads the whole log). A run that stopped early (this call was closed, the deadline passed, the engine died) keeps the tests that had finished, read from its log, with partial true. Blocks until the run finishes; closing the call stops the run.",
 		Schema: Object(map[string]any{
 			"session": sessionArg(), "scheme": P("string", "shared Xcode test scheme"),
 			"target":      P("string", "optional iOS test target or test identifier"),

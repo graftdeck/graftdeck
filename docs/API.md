@@ -221,7 +221,9 @@ error and may still include a partial report. A completed report looks like this
 ```
 
 `file`, `line` and screenshots appear when the engine provides them. `error` describes an
-interrupted or unsuccessful run and starts with the log's first error lines, which `errors` lists. `log_truncated`
+interrupted or unsuccessful run and starts with the log's first error lines, which `errors` lists. A run that stopped
+before its engine wrote a report (the call that started it was closed, the deadline passed, the engine died) has
+`partial: true`: its counts and failures are the tests that had finished, read from its log. `log_truncated`
 flags a capped log: it keeps its start, a line saying how many bytes were left out, and its end. A run job's result
 (`POST /api/sessions/{id}/run`) has `log` and, for a failed build, `errors` too. The latest saved summary and its
 artifacts remain readable after the session closes. Download the log from

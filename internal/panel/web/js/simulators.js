@@ -751,6 +751,7 @@ function paneTests(id, current, el) {
       display.innerHTML = `${running ? '<p role="status">Running tests…</p>' : ""}${error ? `<p class="bad">${esc(error)}</p>` : ""}
         ${result ? `<p><b>${esc(result.passed)} passed · ${esc(result.failed)} failed · ${esc(result.skipped)} skipped</b> · ${esc(dur(result.duration_ms))}</p>
         ${result.log_truncated ? '<p class="muted">The test log reached its size limit.</p>' : ""}
+        ${result.partial ? '<p class="muted">The run stopped early: these are the tests that had finished, read from its log.</p>' : ""}
         ${result.junit ? `<a class="btn sm" href="${file(result.junit)}" download>JUnit XML</a>` : ""}
         <div class="list">${result.failures.map(f => `<div class="field"><b>${esc([f.class, f.test].filter(Boolean).join("."))}</b>
           ${f.file ? `<div class="muted small">${esc(f.file)}${f.line ? ":" + esc(f.line) : ""}</div>` : ""}

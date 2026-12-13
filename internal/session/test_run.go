@@ -55,6 +55,9 @@ type TestResult struct {
 	Screenshots  []string      `json:"screenshots,omitempty"`
 	Log          string        `json:"log"`
 	LogTruncated bool          `json:"log_truncated,omitempty"`
+	// Partial: the run stopped before its engine wrote a report, so the counts and failures are the tests that had
+	// finished, read from the run's output.
+	Partial bool `json:"partial,omitempty"`
 }
 
 const testDir = "tests"
@@ -120,9 +123,10 @@ func (m *Manager) Test(ctx context.Context, actor store.Actor, id string, option
 	}
 	capped := newTestLog(logFile, out, max(limit/2, limit-int64(header.Len())-testLogFooterRoom))
 	errs := &logx.ErrorLines{} // reads all of the output, also what the cap leaves out
+	progress := &testProgress{}
 	m.touch(id, nil)
 	op.l.Info("tests started", "event", "test.start", "run", run, "log", result.Log)
-	engine, runErr := m.runTests(ctx, op, runner, req, io.MultiWriter(errs, capped))
+	engine, runErr := m.runTests(ctx, op, runner, req, io.MultiWriter(errs, progress, capped))
 	runErr = errors.Join(runErr, capped.finish())
 	if out != nil {
 		fmt.Fprintln(out) // show the engine's last line even when it had no newline
@@ -131,7 +135,7 @@ func (m *Manager) Test(ctx context.Context, actor store.Actor, id string, option
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		runErr = fmt.Errorf("test did not finish within its build deadline (session.timeouts.build): %w", context.DeadlineExceeded)
 	} else if ctx.Err() != nil {
-		runErr = ctx.Err()
+		runErr = fmt.Errorf("the call that started the test run was closed before the run finished (its client cancelled it or reached its own time limit): %w", ctx.Err())
 	}
 	result.DurationMS = time.Since(start).Milliseconds()
 
@@ -153,6 +157,14 @@ func (m *Manager) Test(ctx context.Context, actor store.Actor, id string, option
 				result.JUnit = testJUnit
 			}
 		}
+	} else if n := progress.finished(); n > 0 {
+		// The engine stopped before it wrote its report: keep what had finished instead of 0/0.
+		progress.fill(result)
+		if runErr == nil {
+			runErr = errors.New("the engine did not return a JUnit report")
+		}
+		runErr = fmt.Errorf("the run stopped after %d finished tests (%d passed, %d failed, %d skipped, read from its log): %w",
+			n, result.Passed, result.Failed, result.Skipped, runErr)
 	} else if runErr == nil {
 		runErr = errors.New("the engine did not return a JUnit report")
 	}
@@ -173,7 +185,7 @@ func (m *Manager) Test(ctx context.Context, actor store.Actor, id string, option
 	saveErr := saveTestResult(dir, runDir, result)
 	m.touch(id, nil)
 	level, attrs := slog.LevelInfo, []any{"event", "test.end", "run", run, "ok", runErr == nil && saveErr == nil && result.Failed == 0,
-		"passed", result.Passed, "failed", result.Failed, "skipped", result.Skipped, "duration_ms", result.DurationMS, "log", result.Log}
+		"passed", result.Passed, "failed", result.Failed, "skipped", result.Skipped, "partial", result.Partial, "duration_ms", result.DurationMS, "log", result.Log}
 	if err := errors.Join(runErr, saveErr); err != nil {
 		level, attrs = slog.LevelError, append(attrs, "err", err.Error())
 		if len(result.Errors) > 0 {
