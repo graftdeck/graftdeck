@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -403,6 +404,19 @@ func TestAndroidLiveRelayIsScopedAndRevocable(t *testing.T) {
 	}
 	if _, err := a.CallDeviceTool(ctx, other, "tap", map[string]any{"x": 1, "y": 2}); err != nil {
 		t.Fatal(fmt.Errorf("device tool: %w", err))
+	}
+	// an iOS-only device tool on an Android session says what Android has instead
+	if _, err := a.CallDeviceTool(ctx, other, "app_terminate", map[string]any{"bundle_id": testPackage}); err == nil ||
+		!strings.Contains(err.Error(), "device_app_terminate is not available on Android") || !strings.Contains(err.Error(), "session_app") {
+		t.Fatalf("iOS-only tool on Android: %v", err)
+	}
+	defs, _ := a.DeviceTools(ctx)
+	var names []string
+	for _, def := range defs {
+		names = append(names, def.Name)
+	}
+	if !slices.Equal(names, androidDeviceTools) {
+		t.Fatalf("Android device tools %v, accepted names %v", names, androidDeviceTools)
 	}
 }
 

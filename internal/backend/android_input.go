@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -90,6 +91,8 @@ func (a *Android) input(ctx context.Context, d Device, event androidInput) error
 	return a.dispatchAndroidInput(ctx, d, event, "", nil, a.startScrcpy)
 }
 
+var androidDeviceTools = []string{"snapshot", "tap", "swipe", "key", "type", "open_url"}
+
 func (*Android) DeviceTools(context.Context) ([]ToolDef, error) {
 	return []ToolDef{
 		{Name: "snapshot", Description: "Read the Android screen as text with element references. Take a snapshot, tap a ref, then take a new snapshot to see the result.", InputSchema: json.RawMessage(`{"type":"object","properties":{}}`)},
@@ -102,6 +105,11 @@ func (*Android) DeviceTools(context.Context) ([]ToolDef, error) {
 }
 
 func (a *Android) CallDeviceTool(ctx context.Context, d Device, name string, args map[string]any) (json.RawMessage, error) {
+	// The MCP tool list joins every engine's device tools, so an agent can call an iOS-only one on an Android session.
+	// That used to answer "unknown Android input type "app_terminate"" (Emulator, 13 Dec 2026), which names no way on.
+	if !slices.Contains(androidDeviceTools, name) {
+		return nil, fmt.Errorf("device_%s is not available on Android; Android sessions have device_snapshot, device_tap, device_swipe, device_key, device_type and device_open_url, and session_app, session_apps and session_app_log for apps", name)
+	}
 	var rawURL any
 	if name == "open_url" {
 		rawURL = androidURLArgument(args)
