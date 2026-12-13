@@ -298,7 +298,7 @@ func TestAndroidGradleRequiresAcceptedSDK(t *testing.T) {
 	apk, _ := filepath.Abs("../projects/testdata/android.apk")
 	wrapper := `#!/bin/sh
 set -eu
-test "$1 $2" = '--no-daemon assembleDebug'
+test "$*" = '--no-daemon --build-cache assembleDebug'
 test "$ANDROID_HOME" = "$ANDROID_SDK_ROOT"
 test -s "$ANDROID_HOME/licenses/android-sdk-license"
 mkdir -p app/build/outputs/apk/debug

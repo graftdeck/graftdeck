@@ -177,9 +177,9 @@ exec ` + original + ` "$@"
 	instrumentationAPK(t, filepath.Join(dir, "shared-test/build/outputs/apk/androidTest/debug/shared-test.apk"), "com.example.sharedtes")
 	gradle := `#!/bin/sh
 set -eu
-[ "$1" = --no-daemon ]
-printf '%s\n' "$2" >> "$CALLS"
-case "$2" in assembleDebug|:app:assembleAndroidTest) ;; *) exit 9;; esac
+[ "$1 $2" = '--no-daemon --build-cache' ] && [ $# = 3 ]
+printf '%s\n' "$3" >> "$CALLS"
+case "$3" in assembleDebug|:app:assembleAndroidTest) ;; *) exit 9;; esac
 `
 	writeAndroidFile(t, filepath.Join(dir, "gradlew"), []byte(gradle), 0700)
 	if _, err := a.Test(ctx, d, req, io.Discard); err != nil {

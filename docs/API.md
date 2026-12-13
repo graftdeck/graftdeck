@@ -257,7 +257,7 @@ links. A share link made with `?role=view` carries watch permission. The viewer 
 `/android-live/` on the panel by default. An optional `backend.android.live_screen_url` sets a public base
 URL for the viewer when a reverse proxy forwards requests to that route.
 
-Source builds use a trusted Gradle project's `./gradlew --no-daemon assembleDebug` and require a single
+Source builds use a trusted Gradle project's `./gradlew --no-daemon --build-cache assembleDebug` and require a single
 installable debug APK under `build/outputs/apk`. Install the Android SDK command-line tools, the project's
 platform and build-tools, accept the SDK licences yourself using `sdkmanager --licenses`, and set
 `backend.android.sdk_dir` to that SDK on the engine host. Setting this path enables user-supplied Gradle projects

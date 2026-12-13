@@ -51,6 +51,9 @@ with guidance. Graftdeck is experimental: settings, the panel API and the MCP to
   `Development`), instead of x86sim's fixed `Debug`, which apps with their own configuration names do not have. Tests
   use the same build folder, so a test after a run does not compile everything again. XcodeGen, Tuist, Carthage and the
   other project kinds still build with `x86sim dev build`.
+- **Android source builds use Gradle's build cache** (`--build-cache`): a project built before on the engine host
+  rebuilds from cached task outputs. A clean build of Google's architecture-samples took 13.8 s instead of 33.8 s
+  (Windows 11 test PC, WSL2).
 - **x86sim 0.13.2** is the default engine release (it also finds XCTest in the Darwin SDK it set up).
 
 ### Fixed
