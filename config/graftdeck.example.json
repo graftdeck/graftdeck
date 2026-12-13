@@ -155,6 +155,7 @@
       "crosvm_sandbox": "auto",
       "systemd_scope": "auto",
       "keep_awake": true,
+      "snapshot_reset": "off",
       "models": {"Phone": "", "Phone (Full HD)": "width=1080,height=2400,dpi=420",
         "Foldable (open)": "width=2208,height=1840,dpi=420", "Tablet": "width=1600,height=1000,dpi=240"},
       "default_model": "Phone",

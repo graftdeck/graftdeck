@@ -500,6 +500,19 @@ every `pool.check_every` (30s by default) and fills when the host can still keep
 default) after allocating the device. Released devices are destroyed, and the pool boots fresh ones. Before
 updating the image, set the pool size to zero, restart to drain free spares, and close Android sessions.
 
+**Snapshot reset (Cuttlefish).** With `backend.android.snapshot_reset` set to `"on"` and `pool.size` above 0, a pool
+device is not destroyed when its session ends. Each instance slot keeps one snapshot of its device at the home screen,
+taken after its first cold boot; Graftdeck stops a released device, restores it from that snapshot, sets its clock to
+the host's (adb root, `date -u @<host time>`, adb unroot: a userdebug image, as the default one is) and returns it to
+the pool. If the pool already has or is making its next device, the released one is only stopped (parked) and the pool
+restores it when it next needs one. On the Windows test PC (13 Dec 2026, Cuttlefish 1.57.15, Android 17) a restore
+gave a ready device in 12.6–16.0 s, against 39–41 s and about two busy cores for a cold boot; six sessions in a row
+needed no cold boot. A snapshot is about the device's memory on disk (4.1 GB for 4096 MB) and is taken again when the
+image, model or start settings change. Pool devices then start with `--snapshot_compatible --enable_virtiofs=false
+--enable_usb=false --gpu_mode=guest_swiftshader`. Any problem falls back to removing the device and booting a new one,
+logged as `android.snapshot.fallback` with its reason. To update the image, set `pool.size` to 0 and restart first;
+that also removes stopped pool devices.
+
 The Android image fetch also installs and verifies the Apache-2.0 [scrcpy device server](https://github.com/Genymobile/scrcpy/tree/v5.0.1), pinned to 5.0.1.
 The default file is `<paths.home>/android/scrcpy/scrcpy-server-v5.0.1`. In `backend.android.scrcpy`, `auto` uses a
 verified file when available, `off` selects screenrecord and adb, and `on` reports a failed server download as a fetch
