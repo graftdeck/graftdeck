@@ -183,7 +183,9 @@ The iOS screen rendered on the CPU at about 24 frames per second while paging. T
 
 An Android device boots in 55–56 s at any of its screen sizes, uses about 200 % CPU for the first minutes after boot
 and 11–14 % at rest after six minutes. Opening Settings then takes 1.2–1.7 s. The pools hide the boot: a ready device
-has already booted.
+has already booted. With [snapshot reset](docs/INSTALL.md#6b-android-cuttlefish) on, a released Cuttlefish device comes
+back from its snapshot in 12.6–16.0 s instead of booting again (13 Dec 2026, 23 GB for WSL2), also after a restart of
+WSL.
 
 ### Tested apps
 
@@ -238,8 +240,9 @@ Bring your own Xcode and review the terms that apply to your host. The operator 
   reaches its own time limit). Its result keeps the tests that had finished, marked `partial`; the rest did not run.
 - **Release candidates.** `graftdeck update` follows the newest stable release, which skips release candidates. To
   move from one release candidate to the next, pass its download address with `--url`
-  ([Updates](docs/INSTALL.md#updates)). rc.4 was installed with `graftdeck update` over an existing installation; its
-  installers have not yet run on a clean host.
+  ([Updates](docs/INSTALL.md#updates)). The release candidate's Windows installer ran on a clean WSL2 distro of the
+  test PC (13 Dec 2026, iOS only): 30 minutes to two ready iPhones, Xcode and the iOS runtime included; HelloWorld then
+  ran on a pool device ready in 2.0 s.
 - **Engine switch and removal.** The switch from Cuttlefish to the Emulator ran on the WSL2 host; removal is covered by
   automated tests only.
 - **Device isolation testing.** Real-host verification that an already-open iOS stream loses access before the next session is pending.
