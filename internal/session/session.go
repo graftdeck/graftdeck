@@ -1646,6 +1646,7 @@ func (m *Manager) CallDeviceTool(ctx context.Context, actor store.Actor, id, too
 	defer done()
 	start := time.Now()
 	r, err := dt.CallDeviceTool(backend.WithLeaseSession(ctx, id), backend.Device{ID: s.Endpoints["device"]}, tool, args)
+	err = hideReplayVars(ctx, err) // before the log below and the caller's
 	isErr := false
 	if err == nil {
 		var res struct {

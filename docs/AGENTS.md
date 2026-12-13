@@ -6,13 +6,15 @@ panel (and can take over: the live screen in the panel is the same device).
 
 ## Connect
 
-**One step.** On the agent's machine, `graftdeck init --all --skill --url http://<panel> --token-file <file>` writes the
+**One step.** On the agent's machine, `graftdeck init --all --skill --url https://<panel> --token-file <file>` writes the
 entries below into every client it finds (Claude Code `~/.claude.json`, Codex `~/.codex/config.toml`, Gemini CLI
 `~/.gemini/settings.json`, VS Code's user `mcp.json`, Cursor `~/.cursor/mcp.json`) and installs the Graftdeck skill for
 Claude Code (`~/.claude/skills/graftdeck`) and Codex (`~/.agents/skills/graftdeck`). `--dry-run` shows the changes;
 every changed file is backed up as `<file>.bak-<time>`; a different existing `graftdeck` entry is replaced only with
-`--force` (so a renewed token needs `--force`); the token is never printed. Run `graftdeck init` alone to see what it
-finds.
+`--force` (so a renewed token needs `--force`); the token is never printed. Settings files that hold the token are made readable by you only (mode
+0600, also when the entry was already there; a linked file is changed where it points). The address must be https, or
+http on this machine (`localhost`, `127.0.0.1`); `--insecure` accepts http to another machine on a network you trust:
+the token then crosses it unencrypted. Run `graftdeck init` alone to see what it finds.
 
 Make a token on the panel's **AI agents** page (or let the client sign in through the browser, below), then:
 
@@ -23,7 +25,7 @@ Make a token on the panel's **AI agents** page (or let the client sign in throug
 | Paperclip | A Claude Code agent (`claude_local`) given Graftdeck with `--mcp-config`: [Agents in Paperclip](#agents-in-paperclip) (tested 13 Dec 2026) |
 | Gemini CLI | `~/.gemini/settings.json`: `{"mcpServers": {"graftdeck": {"httpUrl": "http://<panel>/mcp", "headers": {"Authorization": "Bearer <token>"}}}}` (format from Gemini CLI's docs; not tested: no Gemini sign-in on the lab machine) |
 | VS Code | `.vscode/mcp.json`: `{"servers": {"graftdeck": {"type": "http", "url": "http://<panel>/mcp", "headers": {"Authorization": "Bearer <token>"}}}}` (format from VS Code's docs; not tested) |
-| Cursor | `~/.cursor/mcp.json`: `{"mcpServers": {"graftdeck": {"url": "http://<panel>/mcp", "headers": {"Authorization": "Bearer <token>"}}}}` (written by `graftdeck init`; format from add-mcp, not tested) |
+| Cursor | `~/.cursor/mcp.json`: `{"mcpServers": {"graftdeck": {"url": "https://<panel>/mcp", "headers": {"Authorization": "Bearer <token>"}}}}` (written by `graftdeck init`; format from add-mcp, not tested) |
 | agent-device | `agent-device plugins add <graftdeck-agent-device-provider tarball>`, then `GRAFTDECK_URL`, `GRAFTDECK_TOKEN` (an agent or personal token with the developer role: tokens from the MCP browser sign-in work only at /mcp, and the plugin opens sessions through /api/sessions) and `agent-device connect graftdeck --platform ios` ([integrations/agent-device](../integrations/agent-device/README.md); tested against a local stand-in of the panel, not a live one yet) |
 | Any MCP client (Cursor, Zed, …) | Streamable HTTP at `http://<panel>/mcp` with `Authorization: Bearer <token>` |
 | On the Graftdeck machine | `claude mcp add graftdeck -- graftdeck mcp` (stdio: an admin of the first organization, `GRAFTDECK_ORG` picks another; installation tools only with `GRAFTDECK_MCP_ADMIN=1`) |
@@ -389,6 +391,11 @@ step yet (`fill`, `batch`, `drag`, `set_value`, hardware settings) are listed in
 Text typed into a password field, text that is itself a credential and links with credentials are never recorded:
 the step holds `${NAME}` (for example `${PASSWORD}`) and the file lists the names in `vars`. Pass the values when the
 test runs: `session_replay {..., vars: {"PASSWORD": "..."}}` or `maestro test -e PASSWORD=... flow.yaml`.
+On Android, text typed where no snapshot showed the field (no target, after a tap on a point) is also a variable,
+`${TEXT}` or the field's name, because it may have been a password; take a snapshot before typing to keep plain text.
+A Maestro flow never holds an expression a session typed: `${` in typed text is typed as it is (two `inputText`
+commands), and a step whose link or app id holds `${` is left out with a note. A launch or terminate step takes no
+`vars`.
 
 `session_replay {session, script, vars, wait_s}` runs a replay script on a session you may drive, step by step
 through the same device tools (the session's lease, your role and the timeline apply to every step). It looks for a

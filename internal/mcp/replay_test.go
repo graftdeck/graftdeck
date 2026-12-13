@@ -29,11 +29,13 @@ type replayFake struct {
 	appear int // the button is there from this snapshot (Android) or tap (x86sim) on
 	// failExpect: expect fails and its answer repeats what was typed (x86sim's FAIL names what it found)
 	failExpect bool
-	mu         sync.Mutex
-	looks      int
-	taps       []string
-	typed      []string
-	calls      []string
+	// refuseKey: device_key fails with an error that quotes the key, as Android's does (android_input.go)
+	refuseKey bool
+	mu        sync.Mutex
+	looks     int
+	taps      []string
+	typed     []string
+	calls     []string
 }
 
 func (f *replayFake) DeviceTools(context.Context) ([]backend.ToolDef, error) {
@@ -41,6 +43,9 @@ func (f *replayFake) DeviceTools(context.Context) ([]backend.ToolDef, error) {
 	names := []string{"snapshot", "tap", "type", "expect"}
 	if f.native {
 		names = append(names, "wait_for")
+	}
+	if f.refuseKey {
+		names = append(names, "key")
 	}
 	var out []backend.ToolDef
 	for _, n := range names {
@@ -85,6 +90,10 @@ func (f *replayFake) CallDeviceTool(_ context.Context, _ backend.Device, name st
 	case "type":
 		f.typed = append(f.typed, args["text"].(string))
 		return answer(`typed 11 characters into @e5 securefield "Password"`, false)
+	case "key":
+		if f.refuseKey {
+			return nil, fmt.Errorf("unknown Android key %q; use a key name such as Enter or an Android keycode number", args["key"])
+		}
 	case "expect":
 		if f.failExpect && len(f.typed) > 0 {
 			return answer(`FAIL: no "Welcome"; nearest: textfield "Password" value="`+f.typed[len(f.typed)-1]+`"`, true)
@@ -270,5 +279,35 @@ func TestReplayErrorsNeverShowAVariablesValue(t *testing.T) {
 	}
 	if strings.Contains(text, "s3cret") || strings.Contains(logged.String(), "s3cret") || !strings.Contains(logged.String(), "device_expect") {
 		t.Fatalf("the value in the answer or the log:\n%s\n%s", text, logged.String())
+	}
+}
+
+// An engine's error (not an isError answer) that quotes a variable's value is masked before Graftdeck's log and the
+// session's timeline get it, Go-quoted as Android quotes it; a variable never fills an app's bundle id, which the
+// timeline names as it is.
+func TestReplayEngineErrorsNeverLogAVariablesValue(t *testing.T) {
+	f := &replayFake{fake: &fake{}, native: true, refuseKey: true}
+	s, m, id := newReplayServer(t, f)
+	var logged bytes.Buffer
+	s.log = slog.New(slog.NewJSONHandler(&logged, nil))
+	script := `{"schema": "graftdeck.replay/v1", "steps": [{"action": "key", "args": {"key": "${KEY}"}, "vars": ["KEY"]}]}`
+	out, text, isErr := runReplay(t, s, agentTok("dev", "Dev", identity.Developer), map[string]any{"session": id, "script": script,
+		"vars": map[string]any{"KEY": `x"q\zz-secret-77`}})
+	if isErr || out.Passed || out.Failed == nil || !strings.Contains(out.Failed.Error, `unknown Android key "${KEY}"`) {
+		t.Fatalf("failed key: %s", text)
+	}
+	events, _ := os.ReadFile(filepath.Join(m.Store.Dir(id), "events.jsonl"))
+	if strings.Contains(text, "secret-77") || strings.Contains(logged.String(), "secret-77") || strings.Contains(string(events), "secret-77") ||
+		!strings.Contains(logged.String(), "device_key") || !strings.Contains(string(events), "unknown Android key") {
+		t.Fatalf("the value in the answer, the log or the timeline:\n%s\n%s\n%s", text, logged.String(), events)
+	}
+
+	launch := `{"schema": "graftdeck.replay/v1", "steps": [{"action": "launch", "args": {"bundle_id": "${APP}"}, "vars": ["APP"]}]}`
+	out, text, _ = runReplay(t, s, agentTok("dev", "Dev", identity.Developer), map[string]any{"session": id, "script": launch,
+		"vars": map[string]any{"APP": "lab.secretapp"}})
+	events, _ = os.ReadFile(filepath.Join(m.Store.Dir(id), "events.jsonl"))
+	if out.Passed || out.Failed == nil || !strings.Contains(out.Failed.Error, "takes no variables") || strings.Contains(string(events), "secretapp") ||
+		strings.Contains(logged.String(), "secretapp") {
+		t.Fatalf("a variable in a launch: %s\n%s", text, events)
 	}
 }

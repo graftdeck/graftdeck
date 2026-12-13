@@ -8,6 +8,7 @@
 package replay
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -69,6 +70,9 @@ type Element struct {
 	Field     bool     `json:"field,omitempty"`     // it takes typed text
 	Focused   bool     `json:"focused,omitempty"`
 	Ref       string   `json:"-"` // the ref in the snapshot it came from (never stored: a new session has others)
+	// Seen: a screen showed it, so Secure and Field are what the engine said (an element made from a target's text
+	// alone is not seen: whether it is a password field is unknown)
+	Seen bool `json:"-"`
 }
 
 // Findable says whether a new session can find the element by something other than its position.
@@ -362,6 +366,28 @@ func SecretText(s string) bool {
 		return false
 	}
 	return (&redact.Masker{}).String(s) != s
+}
+
+// MaskValues writes each value of vars in s as its ${NAME}: as it is, and as a Go or JSON string spells it, since
+// an engine's error quotes what it was given (Android: unknown Android key %q, internal/backend/android_input.go).
+// Longer values go first, so one that holds another is masked whole.
+func MaskValues(s string, vars map[string]string) string {
+	names := make([]string, 0, len(vars))
+	for name, v := range vars {
+		if v != "" {
+			names = append(names, name)
+		}
+	}
+	slices.SortFunc(names, func(a, b string) int { return cmp.Or(len(vars[b])-len(vars[a]), strings.Compare(a, b)) })
+	for _, name := range names {
+		v := vars[name]
+		goQuoted := strconv.Quote(v)
+		jsonQuoted, _ := json.Marshal(v)
+		for _, form := range []string{goQuoted[1 : len(goQuoted)-1], string(jsonQuoted[1 : len(jsonQuoted)-1]), v} {
+			s = strings.ReplaceAll(s, form, Placeholder(name))
+		}
+	}
+	return s
 }
 
 // MaskURL masks the credentials in a URL with the export's rules; changed tells whether anything was masked.

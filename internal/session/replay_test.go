@@ -3,6 +3,7 @@ package session
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -22,6 +23,8 @@ type toolFake struct {
 	answers map[string]string
 	failing map[string]bool // answers isError
 	hideURL bool            // Android's open_url: the url argument becomes "[redacted]" (android_ui.go)
+	// refuse: the call fails with an error that quotes the key, as Android's does (android_input.go)
+	refuse map[string]bool
 }
 
 func (f *toolFake) DeviceTools(context.Context) ([]backend.ToolDef, error) { return nil, nil }
@@ -30,6 +33,9 @@ func (f *toolFake) CallDeviceTool(_ context.Context, _ backend.Device, name stri
 	defer f.mu.Unlock()
 	if f.hideURL && name == "open_url" {
 		args["url"] = "[redacted]"
+	}
+	if f.refuse[name] {
+		return nil, fmt.Errorf("unknown Android key %q; use a key name such as Enter or an Android keycode number", args["key"])
 	}
 	return json.Marshal(map[string]any{"content": []map[string]string{{"type": "text", "text": f.answers[name]}}, "isError": f.failing[name]})
 }
@@ -255,5 +261,95 @@ func TestSecretsNeverReachTheTimeline(t *testing.T) {
 	notes := strings.Join(sc.Notes, "\n")
 	if !strings.Contains(notes, "device_fill cannot be replayed yet") || !strings.Contains(notes, "device_batch cannot be replayed yet") {
 		t.Fatalf("notes: %s", notes)
+	}
+}
+
+// A replay's variable filled into an argument the engine refuses never reaches the timeline through the engine's error,
+// which quotes it (Android: unknown Android key %q): the error is masked before it is logged and before it is returned.
+func TestEngineErrorsNeverRepeatAReplayVariable(t *testing.T) {
+	m, f, id := newToolManager(t)
+	f.refuse = map[string]bool{"key": true}
+	const value = `x"q\zz-secret-77`
+	_, err := m.CallDeviceTool(WithReplayVars(t.Context(), map[string]string{"KEY": value}), agent, id, "key", map[string]any{"key": value})
+	if err == nil || strings.Contains(err.Error(), "secret-77") || !strings.Contains(err.Error(), `unknown Android key "${KEY}"`) {
+		t.Fatalf("the error: %v", err)
+	}
+	events := eventsText(t, m, id)
+	if strings.Contains(events, "secret-77") || !strings.Contains(events, "unknown Android key") {
+		t.Fatalf("the value in the timeline:\n%s", events)
+	}
+	// without a replay the engine's error is as it was
+	if _, err := m.CallDeviceTool(t.Context(), agent, id, "key", map[string]any{"key": "Bogus"}); err == nil || !strings.Contains(err.Error(), `"Bogus"`) {
+		t.Fatalf("an agent's own error: %v", err)
+	}
+}
+
+// Android before any snapshot: a password typed into a field named by a generic resource id stays out, because the
+// engine's answer says the field was a password field; text typed where no screen showed the field (after a tap on a
+// point, Android answers "Input sent") stays out too, as it may have been a password; text Android found a plain text
+// field for stays as it was. Typed text that only looks like a variable is no variable name.
+func TestAndroidTypingIntoAnUnseenFieldStaysOutOfTheRecording(t *testing.T) {
+	m, f, id := newToolManager(t)
+	ctx := t.Context()
+	f.answers["tap"] = "Input sent"
+	f.answers["type"] = "Input sent into a password field"
+	callTool(t, ctx, m, id, "type", map[string]any{"target": "id:field1", "text": "hunter2pass"})
+	callTool(t, ctx, m, id, "type", map[string]any{"target": "id:field1", "text": "${7*7}"})
+	f.answers["type"] = "Input sent into a text field"
+	callTool(t, ctx, m, id, "type", map[string]any{"target": "id:field2", "text": "plain words"})
+	f.answers["type"] = "Input sent"
+	callTool(t, ctx, m, id, "tap", map[string]any{"x": 50.0, "y": 60.0})
+	callTool(t, ctx, m, id, "type", map[string]any{"text": "tapsecret5"})
+
+	// a field tapped on a snapshot stands for where text goes only until something can move the focus: after Tab the
+	// next field is unknown; after text typed into a password field, more text goes there too
+	f.answers["snapshot"] = "e1233 EditText content-desc=\"User\" editable bounds=[0,70][100,90]\n" +
+		"e1235 EditText resource-id=\"app:id/pin\" editable password bounds=[0,30][100,60]"
+	callTool(t, ctx, m, id, "snapshot", map[string]any{})
+	callTool(t, ctx, m, id, "tap", map[string]any{"ref": "e1233"})
+	callTool(t, ctx, m, id, "type", map[string]any{"text": "bob"})
+	callTool(t, ctx, m, id, "key", map[string]any{"key": "Tab"})
+	callTool(t, ctx, m, id, "type", map[string]any{"text": "tabsecret8"})
+	callTool(t, ctx, m, id, "tap", map[string]any{"ref": "e1235"})
+	callTool(t, ctx, m, id, "type", map[string]any{"text": "pin1"})
+	callTool(t, ctx, m, id, "type", map[string]any{"text": "pin2more"})
+	callTool(t, ctx, m, id, "tap", map[string]any{"ref": "e1233"})
+	callTool(t, ctx, m, id, "type", map[string]any{"target": "@e1235", "text": "pinA"})
+	callTool(t, ctx, m, id, "type", map[string]any{"text": "pinBmore"})
+
+	sc, err := m.TestScript(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sc.Steps) != 15 {
+		t.Fatalf("steps: %+v", sc.Steps)
+	}
+	if st := sc.Steps[6]; st.Args["text"] != "bob" || len(st.Vars) != 0 {
+		t.Fatalf("text typed into the tapped user field: %+v", st)
+	}
+	for _, i := range []int{8, 10, 11, 13, 14} {
+		if st := sc.Steps[i]; len(st.Vars) != 1 || !strings.HasPrefix(fmt.Sprint(st.Args["text"]), "${") {
+			t.Fatalf("step %d kept its text: %+v", i+1, st)
+		}
+	}
+	for i, want := range []string{"FIELD1", "FIELD1_2"} {
+		if st := sc.Steps[i]; st.Args["text"] != "${"+want+"}" || !slices.Equal(st.Vars, []string{want}) {
+			t.Fatalf("text typed into a password field: %+v", st)
+		}
+	}
+	if st := sc.Steps[2]; st.Args["text"] != "plain words" || len(st.Vars) != 0 {
+		t.Fatalf("text typed into a text field: %+v", st)
+	}
+	if st := sc.Steps[4]; st.Args["text"] != "${TEXT}" || !slices.Equal(st.Vars, []string{"TEXT"}) || !strings.Contains(st.Note, "may have been a password") {
+		t.Fatalf("text typed into a field no screen showed: %+v", st)
+	}
+	if err := sc.Validate(); err != nil {
+		t.Fatalf("the script: %v", err)
+	}
+	events := eventsText(t, m, id)
+	for _, secret := range []string{"hunter2pass", "7*7", "tapsecret5", "tabsecret8", "pin1", "pin2more", "pinA", "pinBmore"} {
+		if strings.Contains(events, secret) {
+			t.Errorf("%s reached the timeline:\n%s", secret, events)
+		}
 	}
 }

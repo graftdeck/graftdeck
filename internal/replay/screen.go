@@ -38,6 +38,7 @@ func ParseScreen(text string) (els []Element, removed []string) {
 		line = strings.TrimRight(line, "\r")
 		if m := androidLine.FindStringSubmatch(line); m != nil {
 			if e, ok := parseAndroid(m); ok {
+				e.Seen = true
 				els = append(els, e)
 			}
 			continue
@@ -52,7 +53,7 @@ func ParseScreen(text string) (els []Element, removed []string) {
 			continue
 		}
 		e := parseIOS(line[loc[5]:])
-		e.Ref, e.Role = ref, line[loc[4]:loc[5]]
+		e.Ref, e.Role, e.Seen = ref, line[loc[4]:loc[5]], true
 		e.Secure = e.Role == "securefield"
 		e.Field = fieldRoles[e.Role]
 		els = append(els, e)
@@ -260,10 +261,21 @@ func filter(l []Element, keep func(Element) bool) []Element {
 	return out
 }
 
-// TypedIntoSecure is true when x86sim's answer to type says the text went into a secure field: it then counts the
-// characters instead of repeating them, and quotes the text for any other field (x86sim
-// tools/launcher/core/src/axact.rs, shown() and type_into: "typed 8 characters into @e5 securefield "Password"", or
-// with no target the focused field as describe_focus names it, "typed 8 characters into UISecureTextField "Password"").
-func TypedIntoSecure(answer string) bool { return typedSecure.MatchString(answer) }
+// TypedField reads what an engine's answer to type says of the field the text went into: secure (a password field)
+// and known (the answer says which kind of field it was). x86sim counts the characters typed into a secure field
+// instead of repeating them, and quotes the text for any other field (x86sim tools/launcher/core/src/axact.rs, shown()
+// and type_into: "typed 8 characters into @e5 securefield "Password"", or with no target the focused field as
+// describe_focus names it, "typed 8 characters into UISecureTextField "Password""; typed "hi" into @e9 textfield ...).
+// Android names the field a target found (internal/backend/android_tools_ui.go, prepareType: "Input sent into a
+// password field", "Input sent into a text field") and answers "Input sent" alone when it did not look.
+func TypedField(answer string) (secure, known bool) {
+	switch {
+	case typedSecure.MatchString(answer), strings.HasPrefix(answer, "Input sent into a password field"):
+		return true, true
+	case strings.HasPrefix(answer, `typed "`), strings.HasPrefix(answer, "Input sent into a text field"):
+		return false, true
+	}
+	return false, false
+}
 
 var typedSecure = regexp.MustCompile(`^typed \d+ characters into `)

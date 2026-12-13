@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net"
 	"net/url"
 	"os"
 	"os/exec"
@@ -168,6 +169,7 @@ func runInit(e initEnv, cfg config.Config, args []string) error {
 	tokenFile := fset.String("token-file", "", "a file holding the token (default: $GRAFTDECK_TOKEN); make one under Agents › Connect an agent")
 	force := fset.Bool("force", false, "replace a different graftdeck entry or skill (after a backup)")
 	skill := fset.Bool("skill", false, "also install the Graftdeck agent skill for Claude Code and Codex")
+	insecure := fset.Bool("insecure", false, "accept an http:// address of another machine: the token then crosses the network unencrypted")
 	if err := fset.Parse(args); err != nil {
 		return err
 	}
@@ -234,7 +236,7 @@ func runInit(e initEnv, cfg config.Config, args []string) error {
 			needToken = needToken || c.key != ""
 		}
 		if len(sel) > 0 {
-			u, err := initMCPURL(*rawURL)
+			u, err := initMCPURL(*rawURL, *insecure)
 			if err != nil {
 				return err
 			}
@@ -300,9 +302,10 @@ func runInit(e initEnv, cfg config.Config, args []string) error {
 }
 
 // initMCPURL is the panel's MCP endpoint: the address as a person gives it (with or without /mcp). It is never
-// repeated in an error: a URL can carry a password.
-func initMCPURL(raw string) (string, error) {
-	bad := errors.New("--url must be the panel's address over http or https, without a user, query or fragment, e.g. https://graftdeck.example or http://192.168.1.20:7390")
+// repeated in an error: a URL can carry a password. Every client sends the token in each request's Authorization
+// header, so plain http is for this machine only unless insecure says the network is trusted.
+func initMCPURL(raw string, insecure bool) (string, error) {
+	bad := errors.New("--url must be the panel's address over https (http only for this machine), without a user, query or fragment, e.g. https://graftdeck.example or http://localhost:7390")
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		return "", errors.New("--url is required: the panel's address, e.g. https://graftdeck.example (the panel shows it on Agents)")
@@ -312,8 +315,29 @@ func initMCPURL(raw string) (string, error) {
 		u.Fragment != "" || u.Opaque != "" || strings.ContainsAny(raw, "\"\\ \t\r\n") {
 		return "", bad
 	}
-	path := strings.TrimSuffix(strings.TrimRight(u.Path, "/"), "/mcp")
-	return u.Scheme + "://" + u.Host + path + "/mcp", nil
+	if u.Scheme == "http" && !insecure && !loopbackHost(u.Hostname()) {
+		return "", errors.New("--url is http:// on another machine: every client would send the token unencrypted. Use the panel's https address, or pass --insecure on a network you trust")
+	}
+	// the path as it was given, escapes kept: u.Path is decoded, and a %22 or %0A in it would become a quote or a line
+	// break in the settings files (EscapedPath re-escapes what is not valid in a path)
+	path := strings.TrimSuffix(strings.TrimRight(u.EscapedPath(), "/"), "/mcp")
+	out := u.Scheme + "://" + u.Host + path + "/mcp"
+	// u.Host is decoded as well, and an IPv6 zone may decode to a quote (url.Parse takes "[fe80::1%25%22]")
+	if strings.ContainsFunc(out, func(r rune) bool { return r <= ' ' || r == 0x7f || r == '"' || r == '\\' }) {
+		return "", bad
+	}
+	return out, nil
+}
+
+// loopbackHost: the name or address is this machine, without asking DNS (localhost and *.localhost are loopback by
+// RFC 6761 section 6.3).
+func loopbackHost(h string) bool {
+	h = strings.ToLower(strings.TrimSuffix(h, "."))
+	if h == "localhost" || strings.HasSuffix(h, ".localhost") {
+		return true
+	}
+	ip := net.ParseIP(h)
+	return ip != nil && ip.IsLoopback()
 }
 
 var tokenText = regexp.MustCompile(`^[\x21-\x7e]+$`)
@@ -451,18 +475,30 @@ func initJSONClient(e initEnv, c initClient, mcpURL, token string, dry, force bo
 		return "", fmt.Errorf("%s: %s is not a JSON object; nothing changed", path, c.key)
 	}
 	want := marshalPlain(c.entry(mcpURL, token))
+	private := "" // what privateSettings did (or, dry, would do)
 	if cur, ok := servers.get("graftdeck"); ok {
+		// the entry already there holds a token too: its file is made private whether or not init replaces it
+		if private, err = privateSettings(e, path, dry); err != nil {
+			return "", err
+		}
 		if sameJSON(cur, want) {
-			return path + ": graftdeck is already set; nothing changed", nil
+			if private == "" {
+				return path + ": graftdeck is already set; nothing changed", nil
+			}
+			return path + ": graftdeck is already set" + private, nil
 		}
 		if !force {
-			return "", fmt.Errorf("%s already has a different graftdeck entry; nothing changed (--force replaces it after a backup)", path)
+			return "", fmt.Errorf("%s already has a different graftdeck entry; nothing changed (--force replaces it after a backup)%s", path, private)
+		}
+	} else if dry && exists {
+		if private, err = privateSettings(e, path, true); err != nil {
+			return "", err
 		}
 	}
 	if dry {
 		note := ""
 		if exists {
-			note = " (after a backup)"
+			note = " (after a backup)" + private
 		}
 		return fmt.Sprintf("would set %s.graftdeck in %s%s:\n  %s", c.key, path, note, marshalPlain(c.entry(mcpURL, "<token>"))), nil
 	}
@@ -473,17 +509,46 @@ func initJSONClient(e initEnv, c initClient, mcpURL, token string, dry, force bo
 		return "", err
 	}
 	out.WriteByte('\n')
-	saved, err := replaceFile(e, path, old, exists, out.Bytes(), 0o600)
+	saved, err := replaceFile(e, path, old, exists, out.Bytes(), 0o600, true)
 	if err != nil {
 		return "", err
 	}
-	return fmt.Sprintf("set graftdeck in %s%s; %s", path, saved, c.after), nil
+	return fmt.Sprintf("set graftdeck in %s%s%s; %s", path, saved, private, c.after), nil
 }
 
 // codexBlock is the panel's Codex settings (agents.js), the token left in GRAFTDECK_TOKEN.
 func codexBlock(mcpURL string) string {
-	return "[mcp_servers.graftdeck]\nurl = \"" + mcpURL + "\"\nbearer_token_env_var = \"GRAFTDECK_TOKEN\"\n" +
+	return "[mcp_servers.graftdeck]\nurl = " + tomlString(mcpURL) + "\nbearer_token_env_var = \"GRAFTDECK_TOKEN\"\n" +
 		"# builds and test runs can take longer than Codex's 300 s default\ntool_timeout_sec = 3600\n"
+}
+
+// tomlString is s as a TOML basic string: TOML v1.0.0 ("Basic strings") lets any character stand as it is except the
+// quotation mark, the backslash and the control characters, which are escaped.
+func tomlString(s string) string {
+	var b strings.Builder
+	b.WriteByte('"')
+	for _, r := range s {
+		switch r {
+		case '"':
+			b.WriteString(`\"`)
+		case '\\':
+			b.WriteString(`\\`)
+		case '\n':
+			b.WriteString(`\n`)
+		case '\r':
+			b.WriteString(`\r`)
+		case '\t':
+			b.WriteString(`\t`)
+		default:
+			if r < 0x20 || r == 0x7f {
+				fmt.Fprintf(&b, `\u%04X`, r)
+			} else {
+				b.WriteRune(r)
+			}
+		}
+	}
+	b.WriteByte('"')
+	return b.String()
 }
 
 var tomlHeader = regexp.MustCompile(`^\s*\[\[?([^\[\]]*)\]\]?\s*(#.*)?$`)
@@ -555,7 +620,8 @@ func codexTable(lines []string) (start, end int, other bool) {
 	return start, end, other
 }
 
-// codexSame: the table holds exactly the panel's three settings.
+// codexSame: the table holds exactly the panel's three settings. initMCPURL's address keeps its escapes, so it has no
+// character tomlString escapes and the text between the quotes is the address itself.
 func codexSame(lines []string, mcpURL string) bool {
 	got := map[string]string{}
 	for _, l := range lines[1:] {
@@ -615,7 +681,7 @@ func initCodex(e initEnv, c initClient, mcpURL, tokenFile string, dry, force boo
 		}
 		return fmt.Sprintf("would write [mcp_servers.graftdeck] in %s%s:\n  %s", path, note, strings.ReplaceAll(strings.TrimSpace(block), "\n", "\n  ")), nil
 	}
-	saved, err := replaceFile(e, path, old, exists, []byte(text), 0o600)
+	saved, err := replaceFile(e, path, old, exists, []byte(text), 0o600, false)
 	if err != nil {
 		return "", err
 	}
@@ -643,7 +709,7 @@ func initSkill(e initEnv, dir string, dry, force bool) (string, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return "", err
 	}
-	saved, err := replaceFile(e, path, old, exists, skills.Graftdeck, 0o644)
+	saved, err := replaceFile(e, path, old, exists, skills.Graftdeck, 0o644, false)
 	if err != nil {
 		return "", err
 	}
@@ -651,22 +717,32 @@ func initSkill(e initEnv, dir string, dry, force bool) (string, error) {
 }
 
 // replaceFile writes data over path through a temporary file and a rename, so a reader never sees half a file. An
-// existing file is first copied to <path>.bak-<time> (mode 0600: it may hold a token) and keeps its mode; a symbolic
-// link (a dotfiles folder) keeps pointing at the file it names. It returns the backup note for the message.
-func replaceFile(e initEnv, path string, old []byte, exists bool, data []byte, mode fs.FileMode) (string, error) {
+// existing file is first copied to <path>.bak-<time> (mode 0600: it may hold a token) and keeps its mode, unless the
+// data holds a token (private): that file gets mode, and the note says when it was open to others before. A symbolic
+// link (a dotfiles folder) keeps pointing at the file it names, which the note names when the token goes there. It
+// returns the note for the message.
+func replaceFile(e initEnv, path string, old []byte, exists bool, data []byte, mode fs.FileMode, private bool) (string, error) {
 	note := ""
 	if exists {
+		link := path
 		if real, err := filepath.EvalSymlinks(path); err == nil {
 			path = real
 		}
 		if st, err := os.Stat(path); err == nil {
-			mode = st.Mode().Perm()
+			if !private {
+				mode = st.Mode().Perm()
+			} else if was := st.Mode().Perm(); was&0o077 != 0 && e.goos != "windows" {
+				note = fmt.Sprintf("; it holds the token, so it is now private (mode %04o, was %04o)", mode, was)
+			}
+		}
+		if lst, err := os.Lstat(link); err == nil && lst.Mode()&fs.ModeSymlink != 0 && private {
+			note += "; the token is in " + path + ", the file " + link + " links to"
 		}
 		b, err := backupFile(e, path, old)
 		if err != nil {
 			return "", fmt.Errorf("backup of %s: %w; nothing changed", path, err)
 		}
-		note = " (backup: " + b + ")"
+		note = " (backup: " + b + ")" + note
 	} else if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return "", err
 	}
@@ -689,6 +765,34 @@ func replaceFile(e initEnv, path string, old []byte, exists bool, data []byte, m
 		return "", err
 	}
 	return note, nil
+}
+
+// privateSettings makes a settings file that holds a token (the file a link names) readable and writable by its owner
+// only, and says so when it was not (dry: what init would do). On Windows a file's access is its ACL, which Go's mode
+// bits do not show, so it is left as it is there.
+func privateSettings(e initEnv, path string, dry bool) (string, error) {
+	if e.goos == "windows" {
+		return "", nil
+	}
+	real, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return "", err
+	}
+	st, err := os.Stat(real)
+	if err != nil {
+		return "", err
+	}
+	was := st.Mode().Perm()
+	if was&0o077 == 0 {
+		return "", nil
+	}
+	if dry {
+		return fmt.Sprintf("; %s holds the token: init would make it private (mode 0600, now %04o)", real, was), nil
+	}
+	if err := os.Chmod(real, 0o600); err != nil {
+		return "", fmt.Errorf("%s holds the token and is open to others (mode %04o), but could not be made private: %w", real, was, err)
+	}
+	return fmt.Sprintf("; %s holds the token, so it is now private (mode 0600, was %04o)", real, was), nil
 }
 
 func backupFile(e initEnv, path string, data []byte) (string, error) {

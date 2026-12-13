@@ -182,6 +182,11 @@ func (r *replayRun) step(ctx context.Context, st replay.Step) map[string]any {
 	}
 	tool := replay.Tool(st.Action)
 	if st.Action == "launch" || st.Action == "terminate" {
+		// session_app is no device tool: its bundle id reaches the timeline as it is, so no variable fills it
+		if len(st.Vars) > 0 {
+			res["error"] = "an app's launch or terminate takes no variables (vars " + strings.Join(st.Vars, ", ") + "): the timeline names the app"
+			return res
+		}
 		args["action"] = st.Action
 	}
 	t, ok := r.tools[tool]
@@ -285,7 +290,8 @@ func (r *replayRun) answer(ctx context.Context, t Tool, args map[string]any) (st
 		var raw json.RawMessage
 		raw, err = t.Raw(ctx, r.c, a)
 		// as Server.call: an answer the engine marks isError is not Graftdeck's failure, and its text stays out of
-		// Graftdeck's log (it can repeat what was typed)
+		// Graftdeck's log (it can repeat what was typed); an error the call returns is logged, so without the values
+		err = maskErr(err, r.vars)
 		r.s.logCall(r.c, t.Name, start, err)
 		if err == nil {
 			var res struct {
@@ -310,6 +316,7 @@ func (r *replayRun) answer(ctx context.Context, t Tool, args map[string]any) (st
 	} else {
 		var content []Content
 		content, err = t.Run(ctx, r.c, a)
+		err = maskErr(err, r.vars)
 		r.s.logCall(r.c, t.Name, start, err)
 		for _, c := range content {
 			text += c.Text
@@ -318,13 +325,17 @@ func (r *replayRun) answer(ctx context.Context, t Tool, args map[string]any) (st
 	return text, err
 }
 
-func mask(s string, vars map[string]string) string {
-	for name, v := range vars {
-		if v != "" {
-			s = strings.ReplaceAll(s, v, replay.Placeholder(name))
-		}
+func mask(s string, vars map[string]string) string { return replay.MaskValues(s, vars) }
+
+// maskErr is err with the variables' values masked, as text only: its chain could repeat them.
+func maskErr(err error, vars map[string]string) error {
+	if err == nil {
+		return nil
 	}
-	return s
+	if msg := mask(err.Error(), vars); msg != err.Error() {
+		return errors.New(msg)
+	}
+	return err
 }
 
 func sleep(ctx context.Context, d time.Duration) error {

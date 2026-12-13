@@ -146,10 +146,11 @@ func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		var admission session.AdmissionError
 		var limit store.LimitError
+		var stopping store.HostedStoppingError
 		switch {
 		case errors.Is(err, backend.ErrSavedStateNotFound):
 			fail(w, err)
-		case errors.As(err, &limit):
+		case errors.As(err, &limit), errors.As(err, &stopping):
 			writeError(w, http.StatusConflict, err.Error())
 		case errors.As(err, &admission):
 			s.log.Error("session admission failed", "event", "session.admission", "err", err.Error())

@@ -182,14 +182,34 @@ func TestSecretsAreRecognised(t *testing.T) {
 	if !LooksSecret(&Element{Label: "Password"}) || !LooksSecret(&Element{ID: "app:id/pin"}) || !LooksSecret(&Element{Secure: true}) || LooksSecret(&Element{Label: "Email"}) || LooksSecret(nil) {
 		t.Error("secret fields")
 	}
-	if !TypedIntoSecure(`typed 8 characters into @e5 securefield "Code"`+"\nscreen") || !TypedIntoSecure(`typed 8 characters into UISecureTextField "Password"`) ||
-		TypedIntoSecure(`typed "hi" into @e9 textfield "Name" (now "hi")`) || TypedIntoSecure(`typed "8 characters into" into UITextField "Name"`) {
-		t.Error("x86sim's answer to type")
+	for answer, want := range map[string][2]bool{ // secure, known
+		`typed 8 characters into @e5 securefield "Code"` + "\nscreen": {true, true},
+		`typed 8 characters into UISecureTextField "Password"`:        {true, true},
+		`typed "hi" into @e9 textfield "Name" (now "hi")`:             {false, true},
+		`typed "8 characters into" into UITextField "Name"`:           {false, true},
+		"Input sent into a password field":                            {true, true},
+		"Input sent into a text field":                                {false, true},
+		"Input sent":                                                  {false, false},
+		"screen\ntyped 8 characters into @e5 securefield \"Code\"":    {false, false},
+	} {
+		if secure, known := TypedField(answer); secure != want[0] || known != want[1] {
+			t.Errorf("TypedField(%q) = %v, %v; want %v", answer, secure, known, want)
+		}
 	}
 	if m, changed := MaskURL("https://example.test/login?token=abcdef123456"); !changed || strings.Contains(m, "abcdef123456") {
 		t.Errorf("masked link %q", m)
 	}
 	if _, changed := MaskURL("myapp://item/42"); changed {
 		t.Error("a plain deep link was masked")
+	}
+}
+
+// MaskValues masks a value as it is and as Go's %q and JSON spell it; a value that holds another is masked whole.
+func TestMaskValues(t *testing.T) {
+	vars := map[string]string{"A": `p"w\1`, "B": "p", "LONG": "secret-long", "SHORT": "secret", "EMPTY": ""}
+	in := `raw p"w\1, go "p\"w\\1", json {"k":"p\"w\\1"}, secret-long, secret`
+	want := `raw ${A}, go "${A}", json {"k":"${A}"}, ${LONG}, ${SHORT}`
+	if got := MaskValues(in, vars); got != want {
+		t.Fatalf("MaskValues:\n%s\nwant\n%s", got, want)
 	}
 }

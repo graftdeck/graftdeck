@@ -3,6 +3,7 @@ package session
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -161,6 +162,21 @@ func WithReplayVars(ctx context.Context, vars map[string]string) context.Context
 	return context.WithValue(ctx, replayVarsKey{}, vars)
 }
 
+// hideReplayVars writes an engine's error again with each value of the context's replay variables as its ${NAME}: an
+// engine's error can repeat an argument (Android: unknown Android key %q, internal/backend/android_input.go), and a
+// replay fills a script's variables into the arguments. The error that comes back is text only: its chain could repeat
+// the value again.
+func hideReplayVars(ctx context.Context, err error) error {
+	vars, _ := ctx.Value(replayVarsKey{}).(map[string]string)
+	if err == nil || len(vars) == 0 {
+		return err
+	}
+	if msg := replay.MaskValues(err.Error(), vars); msg != err.Error() {
+		return errors.New(msg)
+	}
+	return err
+}
+
 // record returns the replay step of a device tool call (nil: not an action, or it failed) and the arguments the
 // timeline shows, with typed secrets masked. It runs after the call: what the answer says decides (x86sim counts the
 // characters typed into a secure field instead of repeating them).
@@ -173,25 +189,39 @@ func (m *Manager) record(ctx context.Context, id, tool string, args map[string]a
 	shown := maskVars(args, vars).(map[string]any)
 
 	var step *replay.Step
+	var typedInto *replay.Element // the field type's text went into, as far as the memory knows it
 	act := replay.ActionOf(tool)
 	switch tool {
 	case "type":
 		field := x.field(args["target"], answer)
+		typedInto = field
 		text, _ := args["text"].(string)
+		secure, known := replay.TypedField(answer)
+		secret := secure || replay.LooksSecret(field) || replay.SecretText(text)
+		// the field a screen showed carries the engine's own password flag; one named only by a target's text, or none
+		// (Android's type without a target answers "Input sent"), may have been a password field
+		known = known || field != nil && field.Seen && field.Field
 		switch {
 		case failed:
 			// where the text went is unknown, so whether it was a secret is too
 			hideText(shown, "text")
-		case replay.LooksSecret(field) || replay.SecretText(text) || replay.TypedIntoSecure(answer):
-			name := "SECRET"
+		case secret || !known:
+			fallback, note := "SECRET", ""
+			if !secret {
+				fallback, note = "TEXT", "no screen Graftdeck saw showed the field this text went into, so it may have been a password: pass the text in vars"
+			}
+			name := fallback
 			if field != nil {
-				name = replay.VarName(field.Label, replay.VarName(field.ID, "SECRET"))
+				name = replay.VarName(field.Label, replay.VarName(field.ID, fallback))
 			}
 			if v, ok := strings.CutPrefix(fmt.Sprint(shown["text"]), "${"); ok && strings.HasSuffix(v, "}") {
-				name = strings.TrimSuffix(v, "}") // a replay typing a script's variable keeps its name
+				// a replay typing a script's variable keeps its name; typed text that only looks like one is the secret
+				if _, ours := vars[strings.TrimSuffix(v, "}")]; ours {
+					name = strings.TrimSuffix(v, "}")
+				}
 			}
 			shown["text"] = replay.Placeholder(name)
-			step = &replay.Step{Action: act, Args: replay.KeepArgs(act, shown), Vars: []string{name}}
+			step = &replay.Step{Action: act, Args: replay.KeepArgs(act, shown), Vars: []string{name}, Note: note}
 		}
 	case "fill":
 		maskFields(shown["fields"])
@@ -234,6 +264,20 @@ func (m *Manager) record(ctx context.Context, id, tool string, args map[string]a
 			x.focused = ""
 		}
 		x.learn(answer)
+		// the element last tapped stands for the focused field only while nothing can have moved the focus: text
+		// typed without Return stays in its field; a key (Tab), a button, a gesture, a link or an app can move it
+		switch {
+		case act == "type":
+			x.lastTap = nil
+			submit, _ := args["submit"].(bool)
+			if text, _ := args["text"].(string); !submit && !strings.HasSuffix(text, "\n") && typedInto != nil {
+				e := *typedInto
+				x.lastTap = &e
+			}
+		case act == "wait" || act == "wait_for" || act == "expect":
+		case act != "" || notReplayed[tool]:
+			x.lastTap = nil
+		}
 		if step != nil && (act == "tap" || act == "long_press") {
 			x.lastTap = nil
 			if step.Element != nil {
@@ -318,12 +362,7 @@ func maskVars(v any, vars map[string]string) any {
 		}
 		return c
 	case string:
-		for name, val := range vars {
-			if val != "" {
-				x = strings.ReplaceAll(x, val, replay.Placeholder(name))
-			}
-		}
-		return x
+		return replay.MaskValues(x, vars)
 	}
 	return v
 }

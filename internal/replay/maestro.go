@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -24,15 +25,33 @@ import (
 // is where more content should come from ("down = content below comes up", its MCP tool description), so scroll down
 // is Maestro's scroll and scroll up a swipe DOWN. Points are what the engine recorded: points on iOS (x86sim), pixels
 // on Android.
+//
+// Maestro runs "${...}" in a flow's strings as JavaScript when the flow runs (its inline expressions; 042_extended_wait
+// passes ${VAR} that way), and its JavaScript can reach the network (http) and the files of the host that runs it.
+// What a session recorded is data, so the only "${" a flow keeps are a step's own variables: ${NAME} with a name
+// Validate allows, listed in the step's Vars. Typed text keeps any other "${" by typing it in two inputText commands,
+// the "$" ending one and the "{" starting the next, so no string Maestro reads holds the two together; selectors
+// already break it, as regexp.QuoteMeta writes "\$\{". A step with any other "${" (a link, an app id) is left out.
+// The check reads the YAML a step became: q's escapes add only backslashes, letters and digits, so a "${" is in the
+// YAML exactly where it is in the value.
 func Maestro(s Script) ([]byte, error) {
 	if s.AppID == "" {
 		return nil, errors.New("the session never launched an app, and a Maestro flow needs its appId: launch the app (session_run or session_app) in the session, then export")
 	}
+	if expression(s.AppID, nil) >= 0 {
+		return nil, errors.New("the session's app id holds \"${\", which Maestro would run as JavaScript: no flow was written")
+	}
 	var body strings.Builder
 	var notes []string
-	w := &flow{b: &body}
 	for i, st := range s.Steps {
-		note, written := w.step(s.AppID, st)
+		var b strings.Builder
+		note, written := (&flow{b: &b}).step(s.AppID, st)
+		if written && expression(b.String(), st.Vars) >= 0 {
+			note, written = `it holds "${", which Maestro would run as JavaScript`, false
+		}
+		if written {
+			body.WriteString(b.String())
+		}
 		if note == "" {
 			continue
 		}
@@ -114,7 +133,9 @@ func (w *flow) step(app string, st Step) (note string, written bool) {
 		if t, ok := strings.CutSuffix(text, "\n"); ok { // x86sim: a newline in text presses Return
 			text, submit = t, true
 		}
-		w.line("- inputText: %s", q(text))
+		for _, part := range literal(text, st.Vars) {
+			w.line("- inputText: %s", q(part))
+		}
 		if submit {
 			w.line("- pressKey: %s", q("Enter"))
 		}
@@ -129,7 +150,19 @@ func (w *flow) step(app string, st Step) (note string, written bool) {
 			w.line("- pressKey: %s", q(k))
 		}
 	case "press":
-		k, ok := map[string]string{"home": "Home", "lock": "Lock", "side": "Lock", "volup": "Volume Up", "voldown": "Volume Down"}[strings.ToLower(st.str("button"))]
+		// ms of 500 or more holds the button (Android: adb input keyevent --longpress); pressKey only presses it
+		if num(a, "ms") >= 500 {
+			return fmt.Sprintf("Maestro has no long press of the %q button", st.str("button")), false
+		}
+		// Android's back button is Maestro's own back command, as its Back key is (maestroKey); the other names are
+		// KeyCode descriptions maestroKey uses too
+		button := strings.ToLower(st.str("button"))
+		if button == "back" {
+			w.line("- back")
+			break
+		}
+		k, ok := map[string]string{"home": "Home", "lock": "Lock", "side": "Lock", "power": "Power", "enter": "Enter",
+			"volup": "Volume Up", "voldown": "Volume Down"}[button]
 		if !ok {
 			return fmt.Sprintf("Maestro has no button %q", st.str("button")), false
 		}
@@ -180,12 +213,17 @@ func (w *flow) step(app string, st Step) (note string, written bool) {
 		if why != "" {
 			return why, false
 		}
+		// the direction is written unquoted (Maestro's ScrollDirection enum), so only one of its four names
+		d := strings.ToLower(cmpOr(st.str("direction"), "down"))
+		if d != "up" && d != "down" && d != "left" && d != "right" {
+			return fmt.Sprintf("unknown scroll direction %q", st.str("direction")), false
+		}
 		w.line("- scrollUntilVisible:")
 		w.line("    element:")
 		for _, kv := range sel {
 			w.line("      %s: %s", kv[0], kv[1])
 		}
-		w.line("    direction: %s", strings.ToUpper(cmpOr(st.str("direction"), "down")))
+		w.line("    direction: %s", strings.ToUpper(d))
 	case "wait_for", "expect":
 		sel, why := target(st)
 		if why != "" {
@@ -230,6 +268,34 @@ func (w *flow) step(app string, st Step) (note string, written bool) {
 		return "no Maestro command", false
 	}
 	return "", true
+}
+
+// expression is where s holds a "${" that is not one of vars as ${NAME} (-1: none).
+func expression(s string, vars []string) int {
+	for i := 0; ; {
+		j := strings.Index(s[i:], "${")
+		if j < 0 {
+			return -1
+		}
+		j += i
+		if m := placeholder.FindStringSubmatchIndex(s[j:]); m != nil && m[0] == 0 && slices.Contains(vars, s[j+m[2]:j+m[3]]) {
+			i = j + m[1]
+			continue
+		}
+		return j
+	}
+}
+
+// literal cuts typed text between the "$" and the "{" of each "${" that is not one of the step's variables.
+func literal(s string, vars []string) []string {
+	var parts []string
+	for {
+		i := expression(s, vars)
+		if i < 0 {
+			return append(parts, s)
+		}
+		parts, s = append(parts, s[:i+1]), s[i+1:]
+	}
 }
 
 func hasTarget(st Step) bool {

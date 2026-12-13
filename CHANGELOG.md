@@ -183,6 +183,13 @@ with guidance. Graftdeck is experimental: settings, the panel API and the MCP to
 
 ### Fixed
 
+- `graftdeck init`: a percent-escaped address keeps its escapes. Codex's `url` is written as a proper TOML string, so
+  `%22` or `%0A` in the path can no longer break config.toml.
+- The hosted stop (`POST /api/backends/{name}/hosted/stop`) and new sessions of that engine now exclude each other
+  until the guest has stopped, across Graftdeck processes on Linux and macOS. A session asked for meanwhile, or a
+  second stop, gets 409.
+- Maestro export: `device_press` back is `- back`, and power and enter are `pressKey`. A long press (`ms` 500 or
+  more) is left out with a note instead of being exported as a short press.
 - On stdio, `notifications/cancelled` for a numeric id above 2^53 stops that request. Before, such ids could collide
   and the cancellation stopped another call.
 - Physical Android phones: an app install (session_install, an instrumentation run, a Maestro flow's app) under way
@@ -261,6 +268,23 @@ with guidance. Graftdeck is experimental: settings, the panel API and the MCP to
 
 ### Security
 
+- Maestro export: text a session recorded is no longer written where Maestro runs it as JavaScript.
+  - A `${` in typed text is typed literally (split over two `inputText` commands).
+  - A link, app id or other value holding `${` is left out with a note.
+  - Only the export's own `${NAME}` variables remain.
+  - A recorded `scroll_to` direction can no longer add flow commands.
+- Replay recording on Android: `device_type` now says whether its target is a password field ("Input sent into a
+  password field" / "... a text field"). Text typed where no screen showed the field is recorded as a variable
+  (`${TEXT}` or the field's name), never as plain text, because it may have been a password. The same applies after
+  a key, button or gesture may have moved the focus away from the field last tapped.
+- Replay recording: typed text shaped like `${...}` no longer becomes a variable's name, which kept the secret in the
+  script. Only a replay's own variables keep their names.
+- `session_replay`: an engine's error that repeats a variable's value is masked before Graftdeck's log and the
+  session's timeline get it, quoted forms (`%q`, JSON) included. A launch or terminate step takes no variables.
+- `graftdeck init`:
+  - Settings files holding the bearer token are made private (0600) when init writes the entry, and also when it
+    finds it already there, and it says so. A linked file's target is named.
+  - `http://` to another machine needs `--insecure`.
 - **Secrets go only into password fields.** `device_type_secret` reads the screen first and types only
   into a field the engine reports as a password field (iOS `securefield`, Android `password`): the focused
   one, or `target`. It types by that snapshot's ref, so the engine's own label matching cannot pick

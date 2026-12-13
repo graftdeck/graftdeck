@@ -6,10 +6,13 @@ import (
 	"net/http"
 
 	"github.com/graftdeck/graftdeck/internal/backend"
+	"github.com/graftdeck/graftdeck/internal/store"
 )
 
 // hostedStop shuts the system an engine hosts down cleanly (xnulinux's vmapple guest: vmapple-cli stop). Its
-// simulators go with it, so it waits until the engine has no open session; the next session starts it again.
+// simulators go with it, so it runs only while the engine has no open session, and no session of the engine is
+// admitted from that count until the stop has ended (Store.BeginHostedStop): one admitted in between would create its
+// simulator in a guest about to shut down. The next session starts the system again.
 func (s *Server) hostedStop(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
 	b, err := s.Manager.Backend(name)
@@ -22,21 +25,26 @@ func (s *Server) hostedStop(w http.ResponseWriter, r *http.Request) {
 		fail(w, backend.ErrUnsupported{Backend: b.Name(), Op: "stop a hosted system", Why: "it hosts none"})
 		return
 	}
-	live, err := s.Manager.Store.List(true)
-	if err != nil {
+	open := 0
+	release, err := s.Manager.Store.BeginHostedStop(b.Name(), func(live []*store.Session) error {
+		if open = len(live); open > 0 {
+			return errHostedOpen
+		}
+		return nil
+	})
+	var stopping store.HostedStoppingError
+	switch {
+	case errors.Is(err, errHostedOpen):
+		badRequest(w, fmt.Sprintf("close the %d open %s session(s) first: their simulators run in the hosted system", open, name))
+		return
+	case errors.As(err, &stopping):
+		writeError(w, http.StatusConflict, err.Error())
+		return
+	case err != nil:
 		fail(w, err)
 		return
 	}
-	open := 0
-	for _, x := range live {
-		if x.Backend == name {
-			open++
-		}
-	}
-	if open > 0 {
-		badRequest(w, fmt.Sprintf("close the %d open %s session(s) first: their simulators run in the hosted system", open, name))
-		return
-	}
+	defer release()
 	if err := h.StopGuest(r.Context()); err != nil {
 		var un backend.ErrUnsupported
 		if !errors.As(err, &un) {
@@ -48,3 +56,5 @@ func (s *Server) hostedStop(w http.ResponseWriter, r *http.Request) {
 	s.audit(r, principalOf(r), "", "hosted.stop", name, nil)
 	writeJSON(w, map[string]bool{"stopped": true})
 }
+
+var errHostedOpen = errors.New("the engine has open sessions")

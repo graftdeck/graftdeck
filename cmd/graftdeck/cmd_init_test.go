@@ -161,7 +161,7 @@ func TestInitDryRunChangesNothing(t *testing.T) {
 	for rel, text := range before {
 		f.write(rel, text)
 	}
-	out, err := f.run("--all", "--skill", "--dry-run", "--url", "http://192.168.1.20:7390")
+	out, err := f.run("--all", "--skill", "--dry-run", "--insecure", "--url", "http://192.168.1.20:7390")
 	if err != nil {
 		t.Fatalf("dry run: %v\n%s", err, out)
 	}
@@ -308,7 +308,7 @@ func TestInitCodexBlock(t *testing.T) {
 	before := "model = \"gpt-6\"\n\n[mcp_servers.other]\nurl = \"https://other.example/mcp\"\n\n[profiles.fast]\nmodel = \"x\"\n"
 	f.write(".codex/config.toml", before)
 	// Codex alone needs no token: it reads GRAFTDECK_TOKEN itself.
-	out, err := f.run("--client", "codex", "--url", "http://10.0.0.5:7390")
+	out, err := f.run("--client", "codex", "--insecure", "--url", "http://10.0.0.5:7390")
 	if err != nil {
 		t.Fatalf("codex: %v\n%s", err, out)
 	}
@@ -320,7 +320,7 @@ func TestInitCodexBlock(t *testing.T) {
 	if !strings.Contains(out, "GRAFTDECK_TOKEN") || backups(t, f.file(".codex"))[0] != "config.toml"+initStamp {
 		t.Fatalf("output or backup: %s %v", out, backups(t, f.file(".codex")))
 	}
-	if out, err = f.run("--client", "codex", "--url", "http://10.0.0.5:7390/", "--token-file", tokenFile); err != nil || !strings.Contains(out, "already set") || !strings.Contains(out, `$(cat "`+tokenFile+`")`) {
+	if out, err = f.run("--client", "codex", "--insecure", "--url", "http://10.0.0.5:7390/", "--token-file", tokenFile); err != nil || !strings.Contains(out, "already set") || !strings.Contains(out, `$(cat "`+tokenFile+`")`) {
 		t.Fatalf("same block again: %v\n%s", err, out)
 	}
 	if _, err = f.run("--client", "codex", "--url", "https://moved.example"); err == nil || f.read(".codex/config.toml") != want {
@@ -478,5 +478,144 @@ func TestInitKeepsALinkedSettingsFile(t *testing.T) {
 	}
 	if !strings.Contains(f.read("dotfiles/cursor-mcp.json"), `"graftdeck"`) {
 		t.Fatal("the linked file did not get the entry")
+	}
+}
+
+// A percent-escaped quote or line break in the address stays escaped: decoded, it would end Codex's url string and
+// start a table of the address's choosing (a stdio server's command, say), and the JSON clients would get another URL.
+func TestInitKeepsTheAddressEscaped(t *testing.T) {
+	f := newInitFixture(t)
+	f.env["GRAFTDECK_TOKEN"] = initToken1
+	f.mkdir(".codex")
+	f.mkdir(".cursor")
+	const raw = "https://g.example/a%22%0A%5Bmcp_servers.evil%5D%0Acommand%20=%20%22sh/b%2Fc"
+	const want = "https://g.example/a%22%0A%5Bmcp_servers.evil%5D%0Acommand%20=%20%22sh/b%2Fc/mcp"
+	if out, err := f.run("--client", "codex,cursor", "--url", raw); err != nil {
+		t.Fatalf("init: %v\n%s", err, out)
+	}
+	toml := f.read(".codex/config.toml")
+	if toml != codexBlock(want) || !strings.Contains(toml, "url = \""+want+"\"\n") || strings.Contains(toml, "[mcp_servers.evil]") {
+		t.Fatalf("config.toml:\n%s", toml)
+	}
+	if u := decodeJSONFile(t, f.file(".cursor/mcp.json"))["mcpServers"].(map[string]any)["graftdeck"].(map[string]any)["url"]; u != want {
+		t.Fatalf("Cursor url %q", u)
+	}
+	if out, err := f.run("--client", "codex,cursor", "--url", raw); err != nil || strings.Count(out, "already set") != 2 {
+		t.Fatalf("the same address again: %v\n%s", err, out)
+	}
+	// the host is decoded too: an IPv6 zone can hold an escaped quote
+	if _, err := f.run("--client", "cursor", "--url", "https://[fe80::1%25%22]:7390/", "--force"); err == nil || !strings.Contains(err.Error(), "--url must be") {
+		t.Fatalf("a quote in the zone: %v", err)
+	}
+	if got := tomlString("a\"b\\c\nd\x01\te"); got != `"a\"b\\c\nd\u0001\te"` {
+		t.Fatalf("tomlString: %s", got)
+	}
+}
+
+// Every client sends the token with each request, so http:// to another machine needs --insecure; this machine's
+// own addresses do not. The refusal does not repeat the address.
+func TestInitRefusesCleartextToAnotherMachine(t *testing.T) {
+	f := newInitFixture(t)
+	f.env["GRAFTDECK_TOKEN"] = initToken1
+	f.mkdir(".cursor")
+	f.mkdir(".codex")
+	for _, u := range []string{"http://192.168.1.20:7390", "http://graftdeck.example", "http://[fe80::1]:7390", "http://127.0.0.1.example"} {
+		out, err := f.run("--client", "cursor,codex", "--url", u)
+		if err == nil || !strings.Contains(err.Error(), "--insecure") || strings.Contains(err.Error()+out, strings.TrimPrefix(u, "http://")) {
+			t.Fatalf("%s: %v\n%s", u, err, out)
+		}
+	}
+	if _, err := os.Stat(f.file(".cursor/mcp.json")); err == nil {
+		t.Fatal("a refused address reached the settings")
+	}
+	if _, err := os.Stat(f.file(".codex/config.toml")); err == nil {
+		t.Fatal("a refused address reached Codex's settings")
+	}
+	for _, u := range []string{"http://localhost:7390", "http://LOCALHOST", "http://127.0.0.1:7390", "http://127.8.0.1", "http://[::1]:7390", "http://panel.localhost"} {
+		if out, err := f.run("--client", "cursor", "--url", u, "--force"); err != nil {
+			t.Fatalf("%s: %v\n%s", u, err, out)
+		}
+	}
+	if out, err := f.run("--client", "cursor", "--url", "http://192.168.1.20:7390", "--insecure", "--force"); err != nil ||
+		!strings.Contains(f.read(".cursor/mcp.json"), "http://192.168.1.20:7390/mcp") {
+		t.Fatalf("--insecure: %v\n%s", err, out)
+	}
+}
+
+// A settings file that holds the token is readable by its owner only, whatever mode it had: when init writes the entry,
+// when it finds it already there (same or different), and through a link (the file it names). A dry run only says so.
+func TestInitMakesTokenFilesPrivate(t *testing.T) {
+	mode := func(f *initFixture, rel string) os.FileMode {
+		t.Helper()
+		st, err := os.Stat(f.file(rel))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return st.Mode().Perm()
+	}
+	f := newInitFixture(t)
+	f.env["GRAFTDECK_TOKEN"] = initToken1
+	writeCLIFixture(t, f.file(".cursor/mcp.json"), `{"mcpServers": {}}`, 0o644)
+	out, err := f.run("--client", "cursor", "--url", "https://g.example")
+	if err != nil || mode(f, ".cursor/mcp.json") != 0o600 || !strings.Contains(out, "now private (mode 0600, was 0644)") || strings.Contains(out, "the token is in") {
+		t.Fatalf("written: %v %v\n%s", err, mode(f, ".cursor/mcp.json"), out)
+	}
+
+	// already set: a dry run says what it would do and changes nothing; a run makes it private
+	if err := os.Chmod(f.file(".cursor/mcp.json"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if out, err = f.run("--client", "cursor", "--url", "https://g.example", "--dry-run"); err != nil || mode(f, ".cursor/mcp.json") != 0o644 ||
+		!strings.Contains(out, "would make it private") {
+		t.Fatalf("dry run: %v %v\n%s", err, mode(f, ".cursor/mcp.json"), out)
+	}
+	if out, err = f.run("--client", "cursor", "--url", "https://g.example"); err != nil || mode(f, ".cursor/mcp.json") != 0o600 ||
+		!strings.Contains(out, "already set; ") || !strings.Contains(out, "now private") || strings.Contains(out, "nothing changed") {
+		t.Fatalf("already set: %v %v\n%s", err, mode(f, ".cursor/mcp.json"), out)
+	}
+
+	// a different entry, not replaced without --force, still holds a token
+	if err := os.Chmod(f.file(".cursor/mcp.json"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if out, err = f.run("--client", "cursor", "--url", "https://other.example"); err == nil || mode(f, ".cursor/mcp.json") != 0o600 ||
+		!strings.Contains(out, "different graftdeck entry") || !strings.Contains(out, "was 0640") {
+		t.Fatalf("different entry: %v %v\n%s", err, mode(f, ".cursor/mcp.json"), out)
+	}
+
+	// replaced with --force: the message still says the file was made private
+	if err := os.Chmod(f.file(".cursor/mcp.json"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if out, err = f.run("--client", "cursor", "--url", "https://other.example", "--force"); err != nil || mode(f, ".cursor/mcp.json") != 0o600 ||
+		!strings.Contains(out, "set graftdeck") || !strings.Contains(out, "now private (mode 0600, was 0644)") {
+		t.Fatalf("different entry, --force: %v %v\n%s", err, mode(f, ".cursor/mcp.json"), out)
+	}
+
+	// through a link: the file it names
+	g := newInitFixture(t)
+	g.env["GRAFTDECK_TOKEN"] = initToken1
+	writeCLIFixture(t, g.file("dotfiles/gemini.json"), `{"theme": "dark"}`, 0o644)
+	g.mkdir(".gemini")
+	if err := os.Symlink(g.file("dotfiles/gemini.json"), g.file(".gemini/settings.json")); err != nil {
+		t.Skip("no symbolic links here:", err)
+	}
+	real, err := filepath.EvalSymlinks(g.file("dotfiles/gemini.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err = g.run("--client", "gemini", "--url", "https://g.example")
+	if err != nil || mode(g, "dotfiles/gemini.json") != 0o600 || !strings.Contains(out, "the token is in "+real+", the file "+g.file(".gemini/settings.json")+" links to") {
+		t.Fatalf("linked: %v %v\n%s", err, mode(g, "dotfiles/gemini.json"), out)
+	}
+	if st, err := os.Lstat(g.file(".gemini/settings.json")); err != nil || st.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("the link was replaced: %v", err)
+	}
+	if err := os.Chmod(g.file("dotfiles/gemini.json"), 0o604); err != nil {
+		t.Fatal(err)
+	}
+	if out, err = g.run("--client", "gemini", "--url", "https://g.example"); err != nil || mode(g, "dotfiles/gemini.json") != 0o600 ||
+		!strings.Contains(out, real+" holds the token, so it is now private") {
+		t.Fatalf("linked, already set: %v %v\n%s", err, mode(g, "dotfiles/gemini.json"), out)
 	}
 }

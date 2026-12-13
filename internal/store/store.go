@@ -185,6 +185,9 @@ func (s *Store) Reserve(x *Session, max int, admit func(Actor) error) error {
 			return err
 		}
 	}
+	if err := s.hostedStopping(x.Backend); err != nil {
+		return err
+	}
 	return s.Create(x)
 }
 

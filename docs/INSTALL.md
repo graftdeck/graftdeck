@@ -949,7 +949,8 @@ Graftdeck key in the user's `authorized_keys`, Xcode and a simulator runtime ins
 
 Graftdeck boots the guest with the first session that needs it (`vmapple-cli boot`, detached, its output in
 `<vm_dir>/graftdeck-boot.log`) and waits up to `boot_timeout` for macOS to answer over SSH. An admin stops it with
-`POST /api/backends/xnulinux/hosted/stop` once no session is open (`vmapple-cli stop`). Graftdeck never kills QEMU
+`POST /api/backends/xnulinux/hosted/stop` once no session is open (`vmapple-cli stop`). From that check until the guest has
+stopped, Graftdeck opens no session on xnulinux (409: try again when it has stopped), and a second stop gets 409 too. Graftdeck never kills QEMU
 or the boot: vmapple-cli counts that as a failed boot, and after a few the guest starts in recovery. A guest that
 does not answer in time is left running and reported.
 

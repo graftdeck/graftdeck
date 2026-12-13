@@ -63,6 +63,19 @@ func inputSent() (json.RawMessage, error) {
 	return json.RawMessage(`{"content":[{"type":"text","text":"Input sent"}]}`), nil
 }
 
+// typedInto is type's answer for text sent into the element its target found: it says whether that is a password
+// field (uiautomator's password attribute), which a session's replay recording reads (internal/replay, TypedField) to
+// keep the text out of the timeline. An element that takes no text says nothing: the text went to whatever has focus.
+func typedInto(n androidUINode) (json.RawMessage, error) {
+	switch {
+	case n.password:
+		return androidResult(false, "Input sent into a password field")
+	case n.editable:
+		return androidResult(false, "Input sent into a text field")
+	}
+	return inputSent()
+}
+
 // sendInput forgets the device's refs (the screen is about to change) and sends one input event.
 func (a *Android) sendInput(ctx context.Context, d Device, e androidInput) error {
 	if _, err := e.args(); err != nil {
@@ -152,6 +165,7 @@ func prepareType(_ *Android, args map[string]any) (androidStep, error) {
 		}
 	}
 	return androidStep{run: func(ctx context.Context, a *Android, d Device) (json.RawMessage, error) {
+		var field *androidUINode
 		if hasTarget {
 			n, err := a.locate(ctx, d, t)
 			if err != nil {
@@ -161,6 +175,7 @@ func prepareType(_ *Android, args map[string]any) (androidStep, error) {
 			if err := a.sendInput(ctx, d, androidInput{Type: "tap", X: &x, Y: &y}); err != nil {
 				return nil, err
 			}
+			field = &n
 		}
 		if err := a.sendInput(ctx, d, e); err != nil {
 			return nil, err
@@ -169,6 +184,9 @@ func prepareType(_ *Android, args map[string]any) (androidStep, error) {
 			if err := a.sendInput(ctx, d, androidInput{Type: "key", Key: "Enter"}); err != nil {
 				return nil, err
 			}
+		}
+		if field != nil {
+			return typedInto(*field)
 		}
 		return inputSent()
 	}}, nil
