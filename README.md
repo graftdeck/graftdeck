@@ -61,11 +61,11 @@ Graftdeck is a self-hosted layer over x86sim, Android Cuttlefish and Google's An
 Install a release candidate with its own installer (the [releases page](https://github.com/graftdeck/graftdeck/releases) has the newest):
 
 ```powershell
-irm https://github.com/graftdeck/graftdeck/releases/download/v0.9.0-rc.5/install.ps1 | iex
+irm https://github.com/graftdeck/graftdeck/releases/download/v0.9.0-rc.6/install.ps1 | iex
 ```
 
 ```bash
-curl -fsSLO https://github.com/graftdeck/graftdeck/releases/download/v0.9.0-rc.5/install.sh && bash install.sh
+curl -fsSLO https://github.com/graftdeck/graftdeck/releases/download/v0.9.0-rc.6/install.sh && bash install.sh
 ```
 
 Or install from a checkout. Clone the repository and build a `graftdeck-linux-amd64` binary with Go 1.27.5 or newer:
@@ -160,8 +160,9 @@ Android source builds also need an SDK configured on the engine host and permiss
 On Windows, WSL2 gives Linux half of the PC's memory by default. With 24 GB or more, the installer raises that limit
 to all but 8 GB (`-WslMemoryGB` changes it). Each ready or running device needs memory of its own: about 3.5 GB per
 iPhone and 3.5 GB per Android device (Google's Emulator used 3.1–3.5 GB), plus about 6 GB for the host. The installer sizes the ready-device pools from what
-is left. A source build next to a running iPhone simulator can take up to 14 GB. The Windows installer also turns on KSM, so
-idle pool iPhones share their identical memory pages: three of them used 25 % less memory with it
+is left. A source build next to a running iPhone simulator can take up to 14 GB. The Windows installer also turns on KSM
+unless you choose otherwise (`-Ksm off`), so idle pool iPhones share their identical memory pages: three of them used
+25 % less memory with it. Leave it off when organizations that do not trust each other share the host
 ([Shared device memory](docs/INSTALL.md#shared-device-memory-ksm)).
 
 ### Performance on WSL2
@@ -237,7 +238,9 @@ Bring your own Xcode and review the terms that apply to your host. The operator 
   Gradle modules built, ran and passed its 38 instrumented tests. With a ready-device pool a session was ready in
   0.19 s.
 - **Android Cuttlefish.** Snapshot reset verified on the WSL2 host: restores after a session, after a restart of WSL
-  and for a session that found no ready device, the clock set each time, the live screen and touch working. On the
+  and for a session that found no ready device, the clock set each time, the live screen and touch working. After a
+  session closed, an app it had installed, its files and a setting it changed were gone from the restored device, and
+  its live-screen link answered 404. On the
   Android 17 image, instrumented tests built with an older Espresso fail with `NoSuchMethodException:
   android.hardware.input.InputManager.getInstance`; the same tests passed on the Emulator's API 35 image.
 - **iOS tests run on one simulator.** xcodebuild's parallel testing did not start a single test in 14 minutes on
