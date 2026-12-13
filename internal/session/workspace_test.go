@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"runtime/pprof"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -21,6 +22,7 @@ type workspaceBackend struct {
 	root    string
 	entered chan struct{}
 	resume  chan struct{}
+	held    atomic.Bool
 }
 
 func (b *workspaceBackend) SyncProject(_ context.Context, id, key, _ string) (string, bool, error) {
@@ -40,15 +42,20 @@ func (b *workspaceBackend) RemoveProjectWorkspace(_ context.Context, key string)
 }
 
 func (b *workspaceBackend) Build(ctx context.Context, id string, d backend.Device, dir, scheme string, w io.Writer) (backend.BuildResult, error) {
-	if b.entered != nil {
+	// The first build waits until the test takes its signal, then until the test resumes it; later builds go through.
+	// The signal used to be sent without waiting: a build that got there before the test's receive went straight
+	// through, and the test then waited 30 s for a signal that never came (Security run of 6ebb2ce, 13 Dec 2026: only
+	// the test's goroutines were left; reproduced by delaying the receive 200 ms).
+	if b.entered != nil && b.held.CompareAndSwap(false, true) {
 		select {
 		case b.entered <- struct{}{}:
-			select {
-			case <-b.resume:
-			case <-ctx.Done():
-				return backend.BuildResult{}, ctx.Err()
-			}
-		default:
+		case <-ctx.Done():
+			return backend.BuildResult{}, ctx.Err()
+		}
+		select {
+		case <-b.resume:
+		case <-ctx.Done():
+			return backend.BuildResult{}, ctx.Err()
 		}
 	}
 	return b.fakeBackend.Build(ctx, id, d, dir, scheme, w)
@@ -154,6 +161,8 @@ func TestProjectWorkspaceFallbackWhileBuildingAndPruning(t *testing.T) {
 	}()
 	select {
 	case <-b.entered:
+	case err := <-build:
+		t.Fatalf("the build ended before it was held: %v", err)
 	case <-ctx.Done():
 		var stacks strings.Builder
 		_ = pprof.Lookup("goroutine").WriteTo(&stacks, 1)
