@@ -50,6 +50,9 @@ start)
         case "$arg" in
         --snapshot_path=*)
             snap=${arg#*=}
+            # spares-at-restore-from names the spare records file to copy as the restore starts; slow-restore holds it
+            if [ -f "$root/spares-at-restore-from" ]; then cp "$(cat "$root/spares-at-restore-from")" "$root/spares-at-restore"; fi
+            if [ -f "$root/slow-restore" ]; then sleep "$(cat "$root/slow-restore")"; fi
             if [ -f "$root/fail-restore" ]; then echo "restore failed" >&2; exit 1; fi
             [ -s "$snap/assembly/cuttlefish_config.json" ]
             read -r taken < "$snap/num"

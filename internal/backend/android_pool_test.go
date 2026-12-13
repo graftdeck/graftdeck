@@ -400,3 +400,47 @@ exec sh -c "$line"
 		t.Fatalf("unexpected fleet after serving the waiting session: %v", ids)
 	}
 }
+
+// A running spare that was not ready yet when Graftdeck stopped is adopted after a restart only with adbd under its
+// own user, as a cold boot leaves it: one that stopped inside a snapshot take can have adbd still root.
+func TestAndroidPoolAdoptsAnUnreadySpareOnlyWithoutRoot(t *testing.T) {
+	for _, rooted := range []bool{false, true} {
+		t.Run(fmt.Sprintf("root %v", rooted), func(t *testing.T) {
+			a, root := androidPoolFixture(t)
+			checkAndroidPool(t, a)
+			ids := androidFleetIDs(t, a)
+			if len(ids) != 1 {
+				t.Fatalf("fleet %v", ids)
+			}
+			g := ids[0]
+			spares, err := a.readSpareRecords()
+			if err != nil {
+				t.Fatal(err)
+			}
+			s := spares[g]
+			s.Ready = false
+			spares[g] = s
+			if err := a.writeSpareRecords(spares); err != nil {
+				t.Fatal(err)
+			}
+			line, err := os.ReadFile(filepath.Join(root, "group-"+g))
+			if err != nil {
+				t.Fatal(err)
+			}
+			fields := strings.Fields(string(line))
+			if rooted {
+				writeAndroidFile(t, filepath.Join(root, "rooted-"+fields[len(fields)-1]), nil, 0o600)
+			}
+			a.addresses.Delete(g) // a new process
+			checkAndroidPool(t, a)
+			ids = androidFleetIDs(t, a)
+			spares, err = a.readSpareRecords()
+			if err != nil || len(ids) != 1 || !spares[ids[0]].Ready {
+				t.Fatalf("fleet %v, records %v, %v", ids, spares, err)
+			}
+			if adopted := ids[0] == g; adopted == rooted {
+				t.Fatalf("root adbd %v: adopted %v", rooted, adopted)
+			}
+		})
+	}
+}

@@ -109,7 +109,8 @@ has the CPU cost). It writes `/etc/tmpfiles.d/graftdeck-ksm.conf` for systemd to
 `wsl --shutdown` on the test PC, the restarted distro had KSM on at its setting (`run` 1, `pages_to_scan` 100) within
 a minute. KSM is a setting of WSL's kernel, so it applies to every
 distro of this Windows account. Use `-NoKsm` to leave it off, for example for organizations that do not trust each
-other. Once that file says KSM is off, a later run of the installer leaves it so.
+other; on a later run, `-NoKsm` turns off the KSM an earlier run turned on and unmerges the pages it shares. Once that
+file says KSM is off, a later run of the installer leaves it so.
 
 **Bootstrap settings.** Flags take precedence when running from a file. For `irm | iex`, set the corresponding PowerShell environment variable, for example `$env:GRAFTDECK_IOS = 'none'`. Use `1` or `0` for switches.
 
@@ -497,7 +498,8 @@ share one network, so two would compete for the same ADB ports.
 **Android ready devices.** Set `backend.android.pool.size` to `1` or more and restart Graftdeck to keep booted
 spares of `pool.model` (the default model when empty). Each spare uses a `max_instances` slot. Graftdeck checks
 every `pool.check_every` (30s by default) and fills when the host can still keep `pool.reserve_mb` (3072 MiB by
-default) after allocating the device. Released devices are destroyed, and the pool boots fresh ones. Before
+default) after allocating the device. Released devices are destroyed and the pool boots fresh ones, or with snapshot
+reset (below) they come back from a snapshot. Before
 updating the image, set the pool size to zero, restart to drain free spares, and close Android sessions.
 
 **Snapshot reset (Cuttlefish).** With `pool.size` above 0, a pool device is not destroyed when its session ends
@@ -511,7 +513,10 @@ needed no cold boot. A snapshot is about the device's memory on disk (4.1 GB for
 image, model or start settings change. Pool devices then start with `--snapshot_compatible --enable_virtiofs=false
 --enable_usb=false --gpu_mode=guest_swiftshader`. Any problem falls back to removing the device and booting a new one,
 logged as `android.snapshot.fallback` with its reason. A session that finds no ready device gets a parked one back
-from its snapshot. The live screen and touch worked on a restored device. To update the image, set `pool.size` to 0 and restart first;
+from its snapshot. The live screen and touch worked on a restored device. Nothing of the session is left: on the test PC
+an app the session had built and installed, files it left in shared storage and in `/data/local/tmp`, and a global
+setting it changed were gone after the restore, adbd ran as its own user and the clock was within 1 s of the host's. Once a release
+begins, the session's calls and live links no longer reach the device, which keeps its ID for the next session. To update the image, set `pool.size` to 0 and restart first;
 that also removes stopped pool devices.
 
 The Android image fetch also installs and verifies the Apache-2.0 [scrcpy device server](https://github.com/Genymobile/scrcpy/tree/v5.0.1), pinned to 5.0.1.

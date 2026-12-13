@@ -124,6 +124,10 @@ func (a *Android) CallDeviceTool(ctx context.Context, d Device, name string, arg
 		return nil, err
 	}
 	defer unlock()
+	// before anything of the device changes (a tap forgets its UI references)
+	if err := a.checkLease(ctx, d.ID); err != nil {
+		return nil, err
+	}
 	if name == "snapshot" {
 		return a.androidSnapshot(ctx, d)
 	}

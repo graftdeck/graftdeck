@@ -18,10 +18,51 @@ import (
 	"github.com/graftdeck/graftdeck/internal/projects"
 )
 
+// errAndroidLeaseEnded: with snapshot_reset a pool device outlives its session and goes back to the pool, and on to
+// the next session, under the same ID.
+var errAndroidLeaseEnded = errors.New("this Android device no longer belongs to the session: the session was closed")
+
+// checkLease refuses a call made for a session (WithLeaseSession) on a pool device that is no longer leased to that
+// session: a call that waited for the device lock while its session closed and the device was restored for the pool
+// (or for another organization's session) must not reach it. Calls without a session are the pool's own work, and a
+// device outside the pool goes away with its session.
+func (a *Android) checkLease(ctx context.Context, id string) error {
+	session := leaseSession(ctx)
+	if session == "" {
+		return nil
+	}
+	spares, err := a.readSpareRecords()
+	if err != nil {
+		return err
+	}
+	if s, ok := spares[id]; ok && (s.Session != a.group(session) || s.Ending) {
+		return errAndroidLeaseEnded
+	}
+	return nil
+}
+
+// transport is the way every session call reaches its device over ADB, so it checks the session's lease, before and
+// again after it picks the ADB transport: a release ends the lease before it stops the device, and a transport the
+// device had before it stopped does not reach it again, so a transport picked while the lease held never reaches the
+// next session.
 func (a *Android) transport(ctx context.Context, d Device) (string, error) {
 	if !a.owns(d.ID) {
 		return "", errors.New("invalid Android session device ID")
 	}
+	if err := a.checkLease(ctx, d.ID); err != nil {
+		return "", err
+	}
+	t, err := a.pickTransport(ctx, d)
+	if err == nil {
+		err = a.checkLease(ctx, d.ID)
+	}
+	if err != nil {
+		return "", err
+	}
+	return t, nil
+}
+
+func (a *Android) pickTransport(ctx context.Context, d Device) (string, error) {
 	addr, ok := a.addresses.Load(d.ID)
 	if !ok {
 		groups, err := a.fleet(ctx)

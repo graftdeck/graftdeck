@@ -136,8 +136,14 @@ func (a *Android) Create(ctx context.Context, sessionID string, t Target) (Devic
 	if d, err := a.takeSpare(ctx, groups, spares, id, t.Device); d.ID != "" || err != nil {
 		return d, err
 	}
-	if d, err := a.restoreParkedForSession(ctx, groups, spares, id, t.Device); d.ID != "" || err != nil {
+	d, retired, err := a.restoreParkedForSession(ctx, groups, spares, id, t.Device)
+	if d.ID != "" || err != nil {
 		return d, err
+	}
+	if retired { // its slot is free now
+		if groups, err = a.fleet(ctx); err != nil {
+			return Device{}, err
+		}
 	}
 	if err := a.vm().image(ctx); err != nil {
 		return Device{}, err
@@ -203,6 +209,10 @@ func (a *Android) boot(ctx context.Context, d Device, extra string) error {
 		return err
 	}
 	defer unlock()
+	// a late boot for a session whose device went back to the pool must not start it (a parked device stays stopped)
+	if err := a.checkLease(ctx, d.ID); err != nil {
+		return err
+	}
 	groups, err := a.fleet(ctx)
 	if err != nil {
 		return err
@@ -292,6 +302,29 @@ func (a *Android) Release(ctx context.Context, d Device) error {
 	if !a.owns(d.ID) {
 		return errors.New("invalid Android session device ID")
 	}
+	// A session's device is its own group or a pool device leased to it. A retried or late release of a pool device
+	// that went back to the pool, or on to another session, touches neither its live screen nor the device; nor does
+	// one whose records are gone or cannot be read.
+	session := leaseSession(ctx)
+	onDemand := session != "" && d.ID == a.group(session)
+	if session != "" && !onDemand {
+		// one release of a pool device at a time, from this check to the reset or removal: a retry that overtook the
+		// first could stop the next session's live screen or put back a device the first is removing
+		unlockRelease, err := a.lock(ctx, "release-"+d.ID, true)
+		if err != nil {
+			return err
+		}
+		defer unlockRelease()
+		spares, err := a.readSpareRecords()
+		if err != nil {
+			return err
+		}
+		if s, ok := spares[d.ID]; !ok || s.Session != a.group(session) {
+			logx.For("android").Info("Android device is no longer this session's", "event", "android.release", "device", d.ID,
+				"reason", "not leased to this session")
+			return nil
+		}
+	}
 	// The live screen's scrcpy server holds an adb forward and sockets into this device: end it before the device
 	// goes, also when Release is called without the panel revoking the screen's grants first (the reaper, the CLI).
 	stopCtx, stopDone := context.WithTimeout(ctx, config.Dur(a.cfg.Scrcpy.StartTimeout))
@@ -299,8 +332,11 @@ func (a *Android) Release(ctx context.Context, d Device) error {
 		logx.For("android").Warn("could not stop the live screen before release", "event", "android.scrcpy.cleanup", "device", d.ID, "err", err.Error())
 	}
 	stopDone()
-	if returned, err := a.releaseSnapshotDevice(ctx, d); returned {
-		return err
+	// the session's own group never came from the pool: it is removed, also while the pool's records cannot be read
+	if !onDemand {
+		if returned, err := a.releaseSnapshotDevice(ctx, d); returned {
+			return err
+		}
 	}
 	if err := a.releaseGroup(ctx, d); err != nil {
 		return err
@@ -380,15 +416,36 @@ func (a *Android) Devices(ctx context.Context) ([]DeviceState, error) {
 }
 
 func (a *Android) Sync(ctx context.Context, sessionID, localDir string) (string, error) {
-	group, err := a.projectGroup(sessionID)
+	group, unlock, err := a.leasedProjectGroup(ctx, sessionID)
 	if err != nil {
 		return "", err
 	}
+	defer unlock()
 	dir, err := a.copyProject(ctx, localDir, a.syncCommand(group))
 	if err == nil && !path.IsAbs(dir) {
 		err = errors.New("Android workspace did not resolve to an absolute path")
 	}
 	return path.Join(dir, filepath.Base(localDir)), err
+}
+
+// leasedProjectGroup is projectGroup for a copy into the session's workspace. A pool device's workspace is the next
+// session's once the device goes back to the pool, so the copy holds the device lock and finds the lease still held:
+// a release (which removes the workspace under the same lock) then waits for it, and a copy that waited for a release
+// does not write into the next session's workspace.
+func (a *Android) leasedProjectGroup(ctx context.Context, sessionID string) (string, func(), error) {
+	group, err := a.projectGroup(sessionID)
+	if err != nil || group == a.group(sessionID) {
+		return group, func() {}, err
+	}
+	unlock, err := a.lock(ctx, group, true)
+	if err != nil {
+		return "", nil, err
+	}
+	if err := a.checkLease(WithLeaseSession(ctx, sessionID), group); err != nil {
+		unlock()
+		return "", nil, err
+	}
+	return group, unlock, nil
 }
 
 func (a *Android) projectGroup(sessionID string) (string, error) {
@@ -410,10 +467,11 @@ func (a *Android) SyncProject(ctx context.Context, sessionID, key, localDir stri
 	}
 	var slot string
 	if key == "" {
-		group, err := a.projectGroup(sessionID)
+		group, unlock, err := a.leasedProjectGroup(ctx, sessionID)
 		if err != nil {
 			return "", false, err
 		}
+		defer unlock()
 		slot = group
 	} else {
 		if !projectWorkspaceKey.MatchString(key) {

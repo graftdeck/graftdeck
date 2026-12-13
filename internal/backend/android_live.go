@@ -37,6 +37,20 @@ type androidLiveGrant struct {
 	Label   string
 	Expires time.Time
 	Control bool
+	// Session is the session the link was made for: the relay's device calls carry it, so they stop at the device's
+	// lease (checkLease) once the session has ended, even before its grant files are gone.
+	Session string `json:",omitempty"`
+}
+
+// androidGrantWithoutSession stands for the session of a grant made before grants named theirs: it matches no lease,
+// so such a link keeps working on a device outside the pool only.
+const androidGrantWithoutSession = "grant-without-session"
+
+func (g androidLiveGrant) leaseSession() string {
+	if g.Session == "" {
+		return androidGrantWithoutSession
+	}
+	return g.Session
 }
 
 var androidLiveToken = regexp.MustCompile(`^[A-Z2-7]{26,64}$`)
@@ -68,6 +82,14 @@ func (a *Android) LiveLink(ctx context.Context, d Device, label string, ttl time
 		return LiveLink{}, err
 	}
 	defer unlock()
+	if leaseSession(ctx) == "" {
+		// a link for a pool device names the session it is for; one without would outlive the lease's checks
+		if spares, err := a.readSpareRecords(); err != nil {
+			return LiveLink{}, err
+		} else if _, pooled := spares[d.ID]; pooled {
+			return LiveLink{}, errors.New("a live link for an Android pool device needs its session")
+		}
+	}
 	if _, err := a.transport(ctx, d); err != nil {
 		return LiveLink{}, err
 	}
@@ -83,7 +105,7 @@ func (a *Android) LiveLink(ctx context.Context, d Device, label string, ttl time
 		return LiveLink{}, errors.New("too many active live links on this Android device")
 	}
 	expires := time.Now().Add(ttl).UTC()
-	b, err := json.Marshal(androidLiveGrant{Label: label, Expires: expires, Control: control})
+	b, err := json.Marshal(androidLiveGrant{Label: label, Expires: expires, Control: control, Session: leaseSession(ctx)})
 	if err != nil {
 		return LiveLink{}, err
 	}
@@ -499,7 +521,7 @@ func (a *Android) withLiveGrantFor(control bool, limit time.Duration, next func(
 				}
 			}()
 		}
-		next(w, r.WithContext(ctx), d, g)
+		next(w, r.WithContext(WithLeaseSession(ctx, g.leaseSession())), d, g)
 	}
 }
 

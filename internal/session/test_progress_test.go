@@ -2,6 +2,7 @@ package session
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"strings"
@@ -106,6 +107,43 @@ func TestTestProgressCapsFailuresAndLongLines(t *testing.T) {
 	}
 }
 
+// The uploaded project writes these lines, so every kept field is bounded: 200 failures with names near the line
+// window (16 KiB each for the class, the test and the file) made a summary of tens of MB on disk.
+func TestTestProgressCutsLongNames(t *testing.T) {
+	long := strings.Repeat("N", progressLineWindow/4)
+	var b strings.Builder
+	for range progressMaxFailures {
+		b.WriteString("/src/" + long + ".swift:7: error: -[" + long + " test" + long + "] : " + long + "\n")
+		b.WriteString("Test Case '-[" + long + " test" + long + "]' failed (0.1 seconds).\n")
+		b.WriteString("INSTRUMENTATION_STATUS: class=" + long + "\nINSTRUMENTATION_STATUS: test=" + long + "\n")
+		b.WriteString("INSTRUMENTATION_STATUS: stack=" + long + "\nINSTRUMENTATION_STATUS_CODE: -2\n")
+	}
+	var p testProgress
+	writeInPieces(t, &p, b.String())
+	var r TestResult
+	p.fill(&r)
+	if r.Failed != 2*progressMaxFailures || len(r.Failures) != progressMaxFailures+1 {
+		t.Fatalf("failed %d, %d listed", r.Failed, len(r.Failures))
+	}
+	xctest, android := r.Failures[0], r.Failures[1]
+	if xctest.File == "" || xctest.Line != 7 || android.Class == "" {
+		t.Fatalf("the failures were not read: %+v / %+v", xctest, android)
+	}
+	for _, f := range r.Failures[:progressMaxFailures] {
+		for _, field := range []string{f.Class, f.Test, f.File} {
+			if len(field) > progressName+len("…") {
+				t.Fatalf("a field of %d bytes was kept: %.80s…", len(field), field)
+			}
+		}
+		if len(f.Message) > progressMessage+len("…") {
+			t.Fatalf("a message of %d bytes was kept", len(f.Message))
+		}
+	}
+	if data, _ := json.Marshal(r); len(data) > 300<<10 {
+		t.Fatalf("the summary is %d bytes", len(data))
+	}
+}
+
 func TestStoppedTestRunKeepsTheTestsThatFinished(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -163,5 +201,19 @@ func TestStoppedTestRunWithAnEngineReportIsPartial(t *testing.T) {
 	if !errors.Is(err, context.Canceled) || result == nil || !result.Partial || result.Passed != 2 || result.JUnit != "junit.xml" ||
 		!strings.Contains(result.Error, "stopped after 2 finished tests") {
 		t.Fatalf("stopped run with a report not marked partial: %+v, %v", result, err)
+	}
+}
+
+// An assertion goes with the failed test of the same full name: two tests whose names share the kept prefix do not
+// swap their assertions.
+func TestTestProgressMatchesAssertionsOnFullNames(t *testing.T) {
+	prefix := strings.Repeat("p", progressName+10)
+	var p testProgress
+	writeInPieces(t, &p, "/src/A.swift:3: error: -[M.C "+prefix+"One] : the first\n"+
+		"Test Case '-[M.C "+prefix+"Two]' failed (0.1 seconds).\n")
+	var r TestResult
+	p.fill(&r)
+	if len(r.Failures) != 1 || r.Failures[0].Message == "the first" || r.Failures[0].File != "" {
+		t.Fatalf("another test's assertion was attached: %+v", r.Failures)
 	}
 }

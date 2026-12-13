@@ -27,6 +27,7 @@ type androidSpare struct {
 	Discard bool   `json:"discard,omitempty"`
 	Slot    int    `json:"snapshot_slot,omitempty"` // snapshot_reset: the instance whose snapshot the device comes back from
 	Parked  bool   `json:"parked,omitempty"`        // stopped until the pool restores it from its snapshot
+	Ending  bool   `json:"ending,omitempty"`        // its session is releasing it: the lease no longer lets calls through
 }
 
 type androidSpares map[string]androidSpare
@@ -71,7 +72,7 @@ func (a *Android) readSpareRecords() (androidSpares, error) {
 	sessions := make(map[string]bool)
 	for id, spare := range spares {
 		if !a.owns(id) || spare.Model == "" || spare.Runtime == "" || spare.Slot < 0 ||
-			(spare.Parked && (spare.Session != "" || spare.Ready || spare.Slot == 0)) {
+			(spare.Parked && (spare.Session != "" || spare.Ready || spare.Slot == 0)) || (spare.Ending && spare.Session == "") {
 			return nil, errors.New("invalid Android spare record")
 		}
 		if spare.Session != "" {
@@ -450,6 +451,34 @@ func (a *Android) prepareSpare(ctx context.Context) (d Device, restore bool, not
 	return d, false, "", nil
 }
 
+// adoptable: a running spare that was not ready yet when a Graftdeck process stopped (the fill lock keeps a running
+// fill from being reconciled) may have stopped inside a snapshot restore or take, with adbd still root or the clock
+// at the snapshot's time. An interrupted restore (the spare has a slot) is not adopted, and any other spare only with
+// adbd under its own user, as a cold boot leaves it, and (with snapshot_reset) its clock within 2 s of the host's.
+func (a *Android) adoptable(ctx context.Context, s androidSpare, t string) error {
+	if a.cfg.IsEmulator() {
+		return nil
+	}
+	if s.Slot > 0 {
+		return errors.New("its snapshot restore was interrupted")
+	}
+	probe, cancel := context.WithTimeout(ctx, a.probeTimeout())
+	defer cancel()
+	uid, err := a.output(probe, "adbd user", a.guest(t, "id", "-u"))
+	if err == nil && uid == "0" {
+		err = errors.New("adbd runs as root")
+	}
+	if err != nil || !a.snapshotReset() {
+		return err
+	}
+	// a first snapshot take that stopped before its clock was set back leaves the clock at the take's time
+	offset, err := a.clockOffset(probe, t)
+	if err == nil && (offset < -2 || offset > 2) {
+		err = fmt.Errorf("its clock is %d s off", offset)
+	}
+	return err
+}
+
 func (a *Android) spareSessionPriority(ctx context.Context) (string, error) {
 	unlock, busy, err := a.tryLock(ctx, "session-create")
 	if err != nil {
@@ -474,6 +503,9 @@ func (a *Android) reconcileSpares(ctx context.Context, groups []androidVMGroup, 
 			// A fresh process repeats the boot check before adopting a recorded group.
 			if _, known := a.addresses.Load(id); !s.Ready || !known {
 				t, err := a.bootedTransport(ctx, id, serial)
+				if err == nil && !s.Ready {
+					err = a.adoptable(ctx, s, t)
+				}
 				if err == nil {
 					if a.cfg.KeepAwake && !s.Ready {
 						a.keepAwake(ctx, Device{ID: id}, t)
@@ -487,6 +519,8 @@ func (a *Android) reconcileSpares(ctx context.Context, groups []androidVMGroup, 
 						}
 					}
 				} else {
+					logx.For("android").Info("not adopting the Android spare", "event", "pool.adopt", "device", id,
+						"ready", s.Ready, "slot", s.Slot, "err", err.Error())
 					serial = ""
 				}
 			}

@@ -1061,6 +1061,43 @@ func TestWindowsInstallerWritesEnginesKSMFile(t *testing.T) {
 	}
 }
 
+// install.ps1 -NoKsm on a later run turns off the KSM an earlier run turned on (run 0 in its file, and 2 to unmerge
+// what is shared now) and leaves alone a KSM its file did not turn on. The line runs here as WSL runs it, with the
+// kernel's and systemd's folders moved to temporary ones.
+func TestWindowsInstallerNoKsmTurnsOffAnEarlierKSM(t *testing.T) {
+	ps, err := os.ReadFile("../../scripts/install.ps1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := regexp.MustCompile(`(?m)^    \$ksmOff = '(.+)'\r?$`).FindSubmatch(ps)
+	if m == nil || !strings.Contains(string(ps), "if ($NoKsm) {") {
+		t.Fatal("install.ps1 has no -NoKsm line that turns KSM off")
+	}
+	for _, tc := range []struct{ name, conf, run, wantConf, wantRun string }{
+		{"turned on by an earlier run", "w /sys/kernel/mm/ksm/run - - - - 1\n", "1\n", "w /sys/kernel/mm/ksm/run - - - - 0\n", "2\n"},
+		{"already off", "w /sys/kernel/mm/ksm/run - - - - 0\n", "0\n", "w /sys/kernel/mm/ksm/run - - - - 0\n", "0\n"},
+		{"not Graftdeck's", "", "1\n", "", "1\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sys, etc := t.TempDir(), t.TempDir()
+			line := strings.NewReplacer("''", "'", "/sys/kernel/mm/ksm", sys, "/etc/tmpfiles.d", etc).Replace(string(m[1]))
+			conf := filepath.Join(etc, "graftdeck-ksm.conf")
+			if tc.conf != "" {
+				writeAndroidFile(t, conf, []byte(tc.conf), 0o644)
+			}
+			writeAndroidFile(t, filepath.Join(sys, "run"), []byte(tc.run), 0o644)
+			if out, err := exec.CommandContext(t.Context(), "sh", "-c", line).CombinedOutput(); err != nil {
+				t.Fatalf("%v: %s", err, out)
+			}
+			got, _ := os.ReadFile(conf)
+			run, _ := os.ReadFile(filepath.Join(sys, "run"))
+			if strings.ReplaceAll(string(got), sys, "/sys/kernel/mm/ksm") != tc.wantConf || string(run) != tc.wantRun {
+				t.Fatalf("file %q, run %q; want %q, %q", got, run, tc.wantConf, tc.wantRun)
+			}
+		})
+	}
+}
+
 // Engines lists XcodeGen once: x86sim's own row, which turns into a warning with the command that fetches XcodeGen's
 // default build settings when they are not next to its binary (an app from a project.yml without PRODUCT_NAME then
 // builds with no name and fails).

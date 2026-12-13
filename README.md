@@ -208,7 +208,7 @@ available to WSL2.
 ## Security model
 
 - **Organization and session access.** The panel and MCP scope sessions, app uploads, and saved states to the current organization. Viewers can watch. Developers drive their own sessions, and organization admins can drive their team’s sessions.
-- **Device resets.** Cuttlefish destroys released devices and starts fresh ones. The default x86sim pool reset removes session apps on a confirmed single-organization installation and can leave other device data in place. Graftdeck uses an erase for multi-organization or unconfirmed use.
+- **Device resets.** Cuttlefish restores a released pool device from the snapshot of its first boot (or destroys it and starts a fresh one when `snapshot_reset` is off): on the test host the session's app, its files and a setting it changed were gone afterwards, adbd ran as its own user and the clock was the host's. A session's calls stop at the device once its release begins. The default x86sim pool reset removes session apps on a confirmed single-organization installation and can leave other device data in place. Graftdeck uses an erase for multi-organization or unconfirmed use.
 - **Agent credentials and permissions.** Personal and agent tokens expire and can be revoked. Agents can build, test, and drive devices when their role permits it. Graftdeck limits forwarded tools to the session’s device and blocks x86sim device deletion by default. Backend shell execution is off by default and requires an installation admin when enabled.
 - **Build host permissions.** Source builds run with the engine host account’s permissions. See the [deployment guidance for teams](docs/INSTALL.md#security).
 

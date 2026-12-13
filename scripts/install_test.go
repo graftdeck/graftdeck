@@ -11,6 +11,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -18,6 +19,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -560,6 +562,9 @@ func TestInstallerFetchesXcodeGenSettings(t *testing.T) {
 	writeTarGz(t, fixture, []string{"XcodeGen-2.49.0/", "XcodeGen-2.49.0/README.md", "XcodeGen-2.49.0/SettingPresets/",
 		"XcodeGen-2.49.0/SettingPresets/base.yml", "XcodeGen-2.49.0/SettingPresets/Configs/", "XcodeGen-2.49.0/SettingPresets/Configs/debug.yml"})
 	calls := filepath.Join(dir, "curl-calls")
+	// the fixture's files are not XcodeGen's: the checksum the line checks is the fixture's until the mismatch below
+	t.Setenv("GRAFTDECK_XCODEGEN_PRESETS_SHA256", presetsTreeSHA256(map[string]string{
+		"base.yml": "XcodeGen-2.49.0/SettingPresets/base.yml", "Configs/debug.yml": "XcodeGen-2.49.0/SettingPresets/Configs/debug.yml"}))
 	t.Setenv("XCODEGEN_TOOL", tool)
 	t.Setenv("XCODEGEN_FIXTURE", fixture)
 	t.Setenv("CURL_CALLS", calls)
@@ -638,14 +643,49 @@ exit 6`)
 		t.Fatalf("failed fetch: settings %v, leftovers %v, %d fetches\n%s", err, leftovers(), fetches(), out)
 	}
 
+	// an entry that is not a file is refused even when the files match: a link XcodeGen would read is not in the checksum
+	t.Setenv("CURL_FAILS", "false")
+	linked := filepath.Join(dir, "XcodeGen-2.49.0-link.tar.gz")
+	writeTarGz(t, linked, []string{"XcodeGen-2.49.0/", "XcodeGen-2.49.0/SettingPresets/", "XcodeGen-2.49.0/SettingPresets/base.yml",
+		"XcodeGen-2.49.0/SettingPresets/Configs/", "XcodeGen-2.49.0/SettingPresets/Configs/debug.yml",
+		"XcodeGen-2.49.0/SettingPresets/Platforms/ -> /etc"})
+	t.Setenv("XCODEGEN_FIXTURE", linked)
+	out = install("--xcode", archive)
+	if _, err := os.Stat(filepath.Join(version, "SettingPresets")); !os.IsNotExist(err) || len(leftovers()) != 0 || fetches() != 4 ||
+		!strings.Contains(out, "do not match their checksum") {
+		t.Fatalf("settings with a link: %v, leftovers %v, %d fetches\n%s", err, leftovers(), fetches(), out)
+	}
+	t.Setenv("XCODEGEN_FIXTURE", fixture)
+
+	// files that do not match the checksum Graftdeck knows for that version (XcodeGen's own, here) are not installed
+	t.Setenv("GRAFTDECK_XCODEGEN_PRESETS_SHA256", "")
+	out = install("--xcode", archive)
+	if _, err := os.Stat(filepath.Join(version, "SettingPresets")); !os.IsNotExist(err) || len(leftovers()) != 0 || fetches() != 5 ||
+		!strings.Contains(out, "The default build settings of XcodeGen 2.49.0 do not match their checksum") ||
+		!strings.Contains(out, "PRODUCT_NAME builds with no name and fails") {
+		t.Fatalf("settings that do not match: %v, leftovers %v, %d fetches\n%s", err, leftovers(), fetches(), out)
+	}
+
 	// no XcodeGen, nothing to fetch and nothing to say
 	must(t, os.RemoveAll(tool))
-	if out := install("--xcode", archive); fetches() != 3 || strings.Contains(out, "XcodeGen has no default build settings") {
+	if out := install("--xcode", archive); fetches() != 5 || strings.Contains(out, "XcodeGen has no default build settings") {
 		t.Fatalf("XcodeGen not installed: %d fetches\n%s", fetches(), out)
 	}
 }
 
-// writeTarGz writes a .tar.gz of these folders (ending in /) and files, each file holding its own name.
+// presetsTreeSHA256 is the checksum the XcodeGen settings line takes of a SettingPresets folder: sha256sum of each file
+// (./path), the lines in byte order of their paths, and sha256sum of those lines.
+func presetsTreeSHA256(files map[string]string) string {
+	paths := slices.Sorted(maps.Keys(files))
+	var lines strings.Builder
+	for _, p := range paths {
+		fmt.Fprintf(&lines, "%x  ./%s\n", sha256.Sum256([]byte(files[p])), p)
+	}
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(lines.String())))
+}
+
+// writeTarGz writes a .tar.gz of these folders (ending in /), links ("name -> target") and files, each file holding its
+// own name.
 func writeTarGz(t *testing.T, path string, names []string) {
 	t.Helper()
 	f, err := os.Create(path)
@@ -655,7 +695,9 @@ func writeTarGz(t *testing.T, path string, names []string) {
 	tw := tar.NewWriter(zw)
 	for _, name := range names {
 		h := &tar.Header{Name: name, Mode: 0o644, Typeflag: tar.TypeReg, Size: int64(len(name))}
-		if strings.HasSuffix(name, "/") {
+		if link, target, ok := strings.Cut(name, " -> "); ok {
+			h.Name, h.Linkname, h.Typeflag, h.Size = strings.TrimSuffix(link, "/"), target, tar.TypeSymlink, 0
+		} else if strings.HasSuffix(name, "/") {
 			h.Mode, h.Typeflag, h.Size = 0o755, tar.TypeDir, 0
 		}
 		must(t, tw.WriteHeader(h))

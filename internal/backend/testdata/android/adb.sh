@@ -8,13 +8,21 @@ case "$1" in
 version) echo 'Android Debug Bridge version 1.0.41'; exit;;
 connect)
     test "$#" = 2
+    rm -f "$root/disconnected-$2"
     echo "connected to $2"; exit;;
+disconnect)
+    # a disconnected endpoint is not listed until it is connected again, as with a real adb server
+    test "$#" = 2
+    # disconnect-ignored: an adb that keeps listing the endpoint
+    if [ ! -e "$root/disconnect-ignored" ]; then touch "$root/disconnected-$2"; fi
+    echo "disconnected $2"; exit;;
 devices)
     test "$2" = -l
     echo 'List of devices attached'
     for f in "$root"/group-*; do
         [ -f "$f" ] || continue
         read -r id name state num < "$f"
+        if [ -e "$root/disconnected-localhost:$((6519+num))" ]; then continue; fi
         if [ "$state" = Running ]; then
             printf 'localhost:%s device product:fake transport_id:%s\n' "$((6519+num))" "$num"
         fi

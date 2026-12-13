@@ -32,6 +32,7 @@ type scrcpyViewer struct {
 type androidScrcpySession struct {
 	ctx              context.Context
 	cancel           context.CancelFunc
+	lease            string // the session its viewers watch for (WithLeaseSession), carried into its own context
 	ready, done      chan struct{}
 	startErr, endErr error // published by ready and done respectively
 
@@ -66,12 +67,30 @@ func (a *Android) acquireScrcpy(ctx context.Context, d Device, start scrcpyStart
 
 	key := scrcpyDeviceKey{a.state, d.ID}
 	m := &androidScrcpySessions
+	// a viewer whose session no longer leases the device starts and joins nothing
+	if err := a.checkLease(ctx, d.ID); err != nil {
+		return nil, nil, err
+	}
+	lease := leaseSession(ctx)
 	m.Lock()
 	s := m.devices[key]
+	if s != nil && s.lease != lease {
+		// a screen started for another session (or for a link that names none) is not shared: the device's lease
+		// decides who sees it, and the server's own calls carry the session that started it. One whose session no
+		// longer leases the device is ended, so the current session's next try starts its own.
+		m.Unlock()
+		if s.lease != "" && a.checkLease(WithLeaseSession(context.WithoutCancel(ctx), s.lease), d.ID) != nil {
+			s.cancel()
+		}
+		return nil, nil, errAndroidLeaseEnded
+	}
 	if s == nil {
 		life, cancel := context.WithCancel(context.Background())
+		if lease != "" {
+			life = WithLeaseSession(life, lease)
+		}
 		s = &androidScrcpySession{
-			ctx: life, cancel: cancel, cfg: cfg, ready: make(chan struct{}), done: make(chan struct{}),
+			ctx: life, cancel: cancel, lease: lease, cfg: cfg, ready: make(chan struct{}), done: make(chan struct{}),
 			viewers: make(map[chan []byte]scrcpyViewer), gate: make(chan struct{}, 1),
 			pointers: make(map[scrcpyPointerKey]scrcpyPointer),
 		}
@@ -185,7 +204,8 @@ func (s *androidScrcpySession) run(key scrcpyDeviceKey, d Device, maxFrame int, 
 		logx.For("android").Warn("scrcpy video stopped", "event", "android.scrcpy.video_budget", "device", d.ID, "reason", err.Error())
 	}
 	keepFailure := s.ctx.Err() == nil && s.startErr != nil &&
-		!errors.Is(s.startErr, errScrcpyMissing) && !errors.Is(s.startErr, errScrcpyVideoBudget)
+		!errors.Is(s.startErr, errScrcpyMissing) && !errors.Is(s.startErr, errScrcpyVideoBudget) &&
+		!errors.Is(s.startErr, errAndroidLeaseEnded) // a start for an ended lease says nothing of the device
 	s.cancel()
 	s.endErr = err
 	// Readers and writers are woken by cancellation. Wait for cleanup before

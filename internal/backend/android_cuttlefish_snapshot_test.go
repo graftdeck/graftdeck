@@ -1,10 +1,14 @@
 package backend
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -159,7 +163,10 @@ func TestAndroidSnapshotReleaseRestoresTheDevice(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := a.LiveLink(ctx, d, "session-share", time.Hour, false); err != nil {
+	if _, err := a.LiveLink(ctx, d, "session-share", time.Hour, false); err == nil {
+		t.Fatal("a live link for a pool device without its session")
+	}
+	if _, err := a.LiveLink(WithLeaseSession(ctx, "first"), d, "session-share", time.Hour, false); err != nil {
 		t.Fatal(err)
 	}
 	before := len(androidCallLines(t, root))
@@ -648,5 +655,439 @@ func TestAndroidSnapshotSessionGetsAParkedDeviceBack(t *testing.T) {
 	}
 	if s, _ := androidSpareRecord(t, a, g); s.Session == "" || s.Parked || !s.Ready {
 		t.Fatalf("record after the session's restore: %+v", s)
+	}
+}
+
+// parkAndroidDevice leases the pool's device to the session "first" and releases it while the pool is making its next
+// device, so it is parked; that next device then never comes. It returns the parked device's ID.
+func parkAndroidDevice(t *testing.T, a *Android) string {
+	t.Helper()
+	ctx := t.Context()
+	checkAndroidPool(t, a)
+	g := onlyAndroidGroup(t, a)
+	first := WithLeaseSession(ctx, "first")
+	d, err := a.Create(first, "first", Target{})
+	if err != nil || d.ID != g {
+		t.Fatalf("lease = %+v, %v", d, err)
+	}
+	spares, err := a.readSpareRecords()
+	if err != nil {
+		t.Fatal(err)
+	}
+	booting := a.groupPrefix + "0000000000000000000b"
+	spares[booting] = androidSpare{Model: a.cfg.PoolModel(), Runtime: a.runtime()}
+	if err := a.writeSpareRecords(spares); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Release(first, d); err != nil {
+		t.Fatal(err)
+	}
+	spares, _ = a.readSpareRecords()
+	delete(spares, booting)
+	if err := a.writeSpareRecords(spares); err != nil {
+		t.Fatal(err)
+	}
+	if s, _ := androidSpareRecord(t, a, g); !s.Parked {
+		t.Fatalf("not parked: %+v", s)
+	}
+	return g
+}
+
+// With snapshot_reset a released device goes back to the pool, and on to the next session, under the same ID. A call
+// made for the session that released it (one that waited for the device lock while the release ran) reaches neither
+// the pool's device nor the next session's, and makes no live link for it; a link made before links named their
+// session no longer reaches a pool device either. The session that leases the device now is not affected.
+func TestAndroidSnapshotEndedLeaseReachesNoDevice(t *testing.T) {
+	a, root := androidSnapshotFixture(t)
+	ctx := t.Context()
+	checkAndroidPool(t, a)
+	g := onlyAndroidGroup(t, a)
+	first := WithLeaseSession(ctx, "first")
+	d, err := a.Create(first, "first", Target{})
+	if err != nil || d.ID != g {
+		t.Fatalf("lease = %+v, %v", d, err)
+	}
+	var shot bytes.Buffer
+	if err := a.Screenshot(first, d, &shot); err != nil {
+		t.Fatalf("the session's own screenshot: %v", err)
+	}
+	if err := a.Release(first, d); err != nil {
+		t.Fatal(err)
+	}
+	refused := func(when string) {
+		t.Helper()
+		before := len(androidCallLines(t, root))
+		if _, err := a.LiveLink(first, d, "late-link", time.Hour, true); !errors.Is(err, errAndroidLeaseEnded) {
+			t.Fatalf("%s: live link for the ended session: %v", when, err)
+		}
+		if err := a.Screenshot(first, d, &shot); !errors.Is(err, errAndroidLeaseEnded) {
+			t.Fatalf("%s: screenshot for the ended session: %v", when, err)
+		}
+		if _, err := a.CallDeviceTool(first, d, "tap", map[string]any{"x": 1, "y": 1}); !errors.Is(err, errAndroidLeaseEnded) {
+			t.Fatalf("%s: tap for the ended session: %v", when, err)
+		}
+		androidNoCall(t, androidCallLines(t, root)[before:], "screencap", "input")
+		entries, _ := os.ReadDir(a.linksDir(g))
+		for _, e := range entries {
+			if g, err := readAndroidGrant(filepath.Join(a.linksDir(d.ID), e.Name())); err == nil && g.Label == "late-link" {
+				t.Fatalf("%s: a grant was written for the ended session", when)
+			}
+		}
+	}
+	refused("back in the pool")
+	second := WithLeaseSession(ctx, "second")
+	next, err := a.Create(second, "second", Target{})
+	if err != nil || next.ID != g {
+		t.Fatalf("second lease = %+v, %v", next, err)
+	}
+	refused("leased to the next session")
+
+	link, err := a.LiveLink(second, next, "second-share", time.Hour, true)
+	if err != nil {
+		t.Fatalf("the leasing session's link: %v", err)
+	}
+	u, err := url.Parse(link.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if grant, err := readAndroidGrant(filepath.Join(a.linksDir(g), u.Query().Get("t"))); err != nil || grant.Session != "second" {
+		t.Fatalf("grant %+v, %v: want the session it was made for", grant, err)
+	}
+	relay := a.LiveRelay(nil)
+	screen := func(token string) int {
+		t.Helper()
+		q := url.Values{"d": {g}, "t": {token}}
+		w := httptest.NewRecorder()
+		relay.ServeHTTP(w, httptest.NewRequestWithContext(ctx, http.MethodGet, androidRelayPath+"screen?"+q.Encode(), nil))
+		return w.Code
+	}
+	if code := screen(u.Query().Get("t")); code != http.StatusOK {
+		t.Fatalf("the leasing session's live screen: %d", code)
+	}
+	old, err := json.Marshal(androidLiveGrant{Label: "older-link", Expires: time.Now().Add(time.Hour), Control: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	token := strings.Repeat("A", 26)
+	writeAndroidFile(t, filepath.Join(a.linksDir(g), token), old, 0o600)
+	before := len(androidCallLines(t, root))
+	if code := screen(token); code == http.StatusOK {
+		t.Fatal("a link without its session reached a pool device")
+	}
+	androidNoCall(t, androidCallLines(t, root)[before:], "screencap")
+}
+
+// While a session gets a parked device back, the device is reserved as the pool reserves one it restores (no lease, not
+// ready), so the record file stays one readSpareRecords accepts (a lease not marked ready made the whole file
+// unreadable, for every session and for the pool, while it ran) and a crash leaves no lease no session knows of; the
+// lease is written once the device is ready.
+func TestAndroidSnapshotSessionRestoreKeepsRecordsReadable(t *testing.T) {
+	a, root := androidSnapshotFixture(t)
+	g := parkAndroidDevice(t, a)
+	writeAndroidFile(t, filepath.Join(root, "spares-at-restore-from"), []byte(a.spareRecordsPath()), 0o600)
+	next, err := a.Create(WithLeaseSession(t.Context(), "second"), "second", Target{})
+	if err != nil || next.ID != g {
+		t.Fatalf("second session = %+v, %v", next, err)
+	}
+	during, err := os.ReadFile(filepath.Join(root, "spares-at-restore"))
+	if err != nil {
+		t.Fatalf("the restore did not run: %v", err)
+	}
+	now, err := os.ReadFile(a.spareRecordsPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeAndroidFile(t, a.spareRecordsPath(), during, 0o600)
+	spares, readErr := a.readSpareRecords()
+	writeAndroidFile(t, a.spareRecordsPath(), now, 0o600)
+	if s := spares[g]; readErr != nil || s.Session != "" || s.Ready || s.Parked || s.Slot != 1 {
+		t.Fatalf("records while the restore ran: %+v, %v\n%s", s, readErr, during)
+	}
+	if s, _ := androidSpareRecord(t, a, g); s.Session != a.group("second") || !s.Ready {
+		t.Fatalf("record after the restore: %+v", s)
+	}
+}
+
+// A restore for a session that fails, or runs past the session's deadline, removes the parked device with a deadline
+// of its own and leaves records every later session and the pool can read; a failed restore then boots a new device.
+func TestAndroidSnapshotFailedSessionRestoreLeavesReadableRecords(t *testing.T) {
+	t.Run("restore fails", func(t *testing.T) {
+		a, root := androidSnapshotFixture(t)
+		g := parkAndroidDevice(t, a)
+		writeAndroidFile(t, filepath.Join(root, "fail-restore"), nil, 0o600)
+		next, err := a.Create(WithLeaseSession(t.Context(), "second"), "second", Target{})
+		if err != nil || next.ID == g || next.ID == "" {
+			t.Fatalf("second session = %+v, %v: want a new device", next, err)
+		}
+		if spares, err := a.readSpareRecords(); err != nil || spares[g] != (androidSpare{}) {
+			t.Fatalf("records after the failed restore: %v, %v", spares, err)
+		}
+		if slices.Contains(androidFleetIDs(t, a), g) {
+			t.Fatal("the device whose restore failed was kept")
+		}
+	})
+	t.Run("restore fails with every slot taken", func(t *testing.T) {
+		// the removed device's slot is free for the new one: the fleet read before the removal still counted it
+		a, root := androidSnapshotFixture(t)
+		a.cfg.MaxInstances = 1
+		g := parkAndroidDevice(t, a)
+		writeAndroidFile(t, filepath.Join(root, "fail-restore"), nil, 0o600)
+		next, err := a.Create(WithLeaseSession(t.Context(), "second"), "second", Target{})
+		if err != nil || next.ID == g || next.ID == "" {
+			t.Fatalf("second session = %+v, %v: want a new device in the freed slot", next, err)
+		}
+	})
+	t.Run("deadline passes", func(t *testing.T) {
+		a, root := androidSnapshotFixture(t)
+		g := parkAndroidDevice(t, a)
+		writeAndroidFile(t, filepath.Join(root, "slow-restore"), []byte("3"), 0o600)
+		ctx, cancel := context.WithTimeout(WithLeaseSession(t.Context(), "second"), time.Second)
+		defer cancel()
+		if _, err := a.Create(ctx, "second", Target{}); err == nil {
+			t.Fatal("a session past its deadline got a device")
+		}
+		if spares, err := a.readSpareRecords(); err != nil || spares[g] != (androidSpare{}) {
+			t.Fatalf("records after the restore ran past the deadline: %v, %v", spares, err)
+		}
+		if slices.Contains(androidFleetIDs(t, a), g) {
+			t.Fatal("the device whose restore ran past the deadline was kept")
+		}
+	})
+}
+
+// Release cannot tell whose device it holds when the spare records cannot be read: it fails and keeps the device,
+// where it used to remove it (and the device could be another session's by then).
+func TestAndroidSnapshotReleaseWithUnreadableRecordsKeepsTheDevice(t *testing.T) {
+	a, root := androidSnapshotFixture(t)
+	ctx := t.Context()
+	checkAndroidPool(t, a)
+	g := onlyAndroidGroup(t, a)
+	first := WithLeaseSession(ctx, "first")
+	d, err := a.Create(first, "first", Target{})
+	if err != nil || d.ID != g {
+		t.Fatalf("lease = %+v, %v", d, err)
+	}
+	good, err := os.ReadFile(a.spareRecordsPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeAndroidFile(t, a.spareRecordsPath(), []byte(`{"`+g+`":{"model":"Phone"}}`), 0o600)
+	before := len(androidCallLines(t, root))
+	if err := a.Release(first, d); err == nil {
+		t.Fatal("release with unreadable records succeeded")
+	}
+	androidNoCall(t, androidCallLines(t, root)[before:], "cvd --group_name="+g)
+	writeAndroidFile(t, a.spareRecordsPath(), good, 0o600)
+	if !slices.Contains(androidFleetIDs(t, a), g) {
+		t.Fatal("the device was removed")
+	}
+}
+
+// A running spare that was not ready when Graftdeck stopped may have stopped inside a snapshot restore (adbd still
+// root, the clock at the snapshot's time): the pool does not adopt it but removes it and makes a new one.
+func TestAndroidSnapshotInterruptedRestoreIsNotAdopted(t *testing.T) {
+	events := androidSnapshotLogs(t)
+	a, root := androidSnapshotFixture(t)
+	checkAndroidPool(t, a)
+	g := onlyAndroidGroup(t, a)
+	spares, err := a.readSpareRecords()
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := spares[g]
+	s.Ready = false
+	spares[g] = s
+	if err := a.writeSpareRecords(spares); err != nil {
+		t.Fatal(err)
+	}
+	writeAndroidFile(t, filepath.Join(root, fmt.Sprintf("rooted-%d", s.Slot)), nil, 0o600)
+	a.addresses.Delete(g) // a new process
+	checkAndroidPool(t, a)
+	adopt := events("pool.adopt")
+	if len(adopt) != 1 || adopt[0]["device"] != g || !strings.Contains(fmt.Sprint(adopt[0]["err"]), "interrupted") {
+		t.Fatalf("adopt log %v", adopt)
+	}
+	ids := androidFleetIDs(t, a)
+	if slices.Contains(ids, g) || len(ids) != 1 {
+		t.Fatalf("fleet %v: want the interrupted device replaced", ids)
+	}
+	if status := androidPoolStatus(t, a); status.Ready != 1 {
+		t.Fatalf("pool status %+v", status)
+	}
+}
+
+// A release ends the lease before it stops the device: from then on a call for the releasing session finds no lease
+// (the ADB transport it would pick could already be the restored device's), and a copy into the session's workspace,
+// which is the next session's once the device is back in the pool, is refused too.
+func TestAndroidSnapshotEndingLeaseRefusesCalls(t *testing.T) {
+	a, root := androidSnapshotFixture(t)
+	ctx := t.Context()
+	checkAndroidPool(t, a)
+	g := onlyAndroidGroup(t, a)
+	first := WithLeaseSession(ctx, "first")
+	d, err := a.Create(first, "first", Target{})
+	if err != nil || d.ID != g {
+		t.Fatalf("lease = %+v, %v", d, err)
+	}
+	src := filepath.Join(root, "a project")
+	writeAndroidFile(t, filepath.Join(src, "app.txt"), []byte("first's code"), 0o600)
+	if _, _, err := a.SyncProject(first, "first", "", src); err != nil {
+		t.Fatalf("the leasing session's copy: %v", err)
+	}
+	if err := a.updateSpare(ctx, g, func(s *androidSpare) { s.Ending = true }); err != nil {
+		t.Fatal(err)
+	}
+	var shot bytes.Buffer
+	if err := a.Screenshot(first, d, &shot); !errors.Is(err, errAndroidLeaseEnded) {
+		t.Fatalf("screenshot while the lease ends: %v", err)
+	}
+	if _, _, err := a.SyncProject(first, "first", "", src); !errors.Is(err, errAndroidLeaseEnded) {
+		t.Fatalf("copy while the lease ends: %v", err)
+	}
+	if err := a.Boot(first, d); !errors.Is(err, errAndroidLeaseEnded) {
+		t.Fatalf("boot while the lease ends: %v", err)
+	}
+}
+
+// A live screen started for one session is not shared with a viewer of another (or with a link that names no session):
+// the device's lease decides who sees it.
+func TestAndroidScrcpyScreenIsNotSharedAcrossSessions(t *testing.T) {
+	a, _ := androidFixture(t)
+	a.cfg.Scrcpy.Enabled = "on"
+	d := Device{ID: a.group("first")}
+	key := scrcpyDeviceKey{a.state, d.ID}
+	life, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	m := &androidScrcpySessions
+	m.Lock()
+	m.devices[key] = &androidScrcpySession{ctx: life, cancel: cancel, lease: "first", ready: make(chan struct{}), done: make(chan struct{})}
+	m.Unlock()
+	t.Cleanup(func() { m.Lock(); delete(m.devices, key); m.Unlock() })
+	for _, lease := range []string{"second", androidGrantWithoutSession} {
+		// a viewer that joined would wait for the screen: the deadline ends that wait
+		ctx, stop := context.WithTimeout(WithLeaseSession(t.Context(), lease), 2*time.Second)
+		_, _, err := a.acquireScrcpy(ctx, d, nil)
+		stop()
+		if !errors.Is(err, errAndroidLeaseEnded) {
+			t.Fatalf("a viewer for %q joined another session's screen: %v", lease, err)
+		}
+	}
+}
+
+// With snapshot_reset, a spare that was not ready when Graftdeck stopped is adopted only with its clock set: a first
+// snapshot take that stopped before the clock was set back left it at the take's time.
+func TestAndroidSnapshotUnreadySpareWithAWrongClockIsNotAdopted(t *testing.T) {
+	for _, skewed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("clock off %v", skewed), func(t *testing.T) {
+			a, root := androidSnapshotFixture(t)
+			checkAndroidPool(t, a)
+			g := onlyAndroidGroup(t, a)
+			spares, err := a.readSpareRecords()
+			if err != nil {
+				t.Fatal(err)
+			}
+			s := spares[g]
+			num := s.Slot
+			s.Ready, s.Slot = false, 0 // the take had not recorded its slot yet
+			spares[g] = s
+			if err := a.writeSpareRecords(spares); err != nil {
+				t.Fatal(err)
+			}
+			if skewed {
+				writeAndroidFile(t, filepath.Join(root, fmt.Sprintf("clock-%d", num)), []byte("8\n"), 0o600)
+			}
+			a.addresses.Delete(g) // a new process
+			checkAndroidPool(t, a)
+			if adopted := slices.Contains(androidFleetIDs(t, a), g); adopted == skewed {
+				t.Fatalf("clock off %v: adopted %v", skewed, adopted)
+			}
+		})
+	}
+}
+
+// A reset drops the device's ADB transport before it stops the device (ADB can keep a TCP endpoint's transport ID
+// across a reconnect); a transport ADB still lists afterwards fails the reset, and the device is removed instead.
+func TestAndroidSnapshotResetDropsTheADBTransportFirst(t *testing.T) {
+	a, root := androidSnapshotFixture(t)
+	ctx := t.Context()
+	checkAndroidPool(t, a)
+	g := onlyAndroidGroup(t, a)
+	first := WithLeaseSession(ctx, "first")
+	d, err := a.Create(first, "first", Target{})
+	if err != nil || d.ID != g {
+		t.Fatalf("lease = %+v, %v", d, err)
+	}
+	before := len(androidCallLines(t, root))
+	if err := a.Release(first, d); err != nil {
+		t.Fatal(err)
+	}
+	androidCallsInOrder(t, androidCallLines(t, root)[before:], "adb disconnect localhost:6520", "adb devices -l",
+		"cvd --group_name="+g+" stop", "adb connect localhost:6520")
+
+	// an adb that keeps listing the endpoint fails the reset: the device is removed rather than put back
+	events := androidSnapshotLogs(t)
+	second := WithLeaseSession(ctx, "second")
+	if d, err = a.Create(second, "second", Target{}); err != nil || d.ID != g {
+		t.Fatalf("second lease = %+v, %v", d, err)
+	}
+	writeAndroidFile(t, filepath.Join(root, "disconnect-ignored"), nil, 0o600)
+	if err := a.Release(second, d); err != nil {
+		t.Fatal(err)
+	}
+	if slices.Contains(androidFleetIDs(t, a), g) {
+		t.Fatal("a device whose ADB transport stayed was put back")
+	}
+	if fb := events("android.snapshot.fallback"); len(fb) != 1 || !strings.Contains(fmt.Sprint(fb[0]["err"]), "still lists") {
+		t.Fatalf("fallback log %v", fb)
+	}
+}
+
+// The session's own group (made when no pool device was free) is removed on release also while the pool's records
+// cannot be read: it never came from the pool.
+func TestAndroidOnDemandDeviceIsReleasedWithUnreadableRecords(t *testing.T) {
+	a, _ := androidSnapshotFixture(t)
+	a.cfg.Pool.Size = 0
+	ctx := WithLeaseSession(t.Context(), "solo")
+	d, err := a.Create(ctx, "solo", Target{})
+	if err != nil || d.ID != a.group("solo") {
+		t.Fatalf("on-demand device = %+v, %v", d, err)
+	}
+	writeAndroidFile(t, a.spareRecordsPath(), []byte("not json"), 0o600)
+	_ = a.Release(ctx, d) // the records' error may be reported; the device must go
+	if slices.Contains(androidFleetIDs(t, a), d.ID) {
+		t.Fatal("the session's own device was kept")
+	}
+}
+
+// A screen left over from a session whose lease has ended is ended when the device's current session asks for one,
+// and a viewer whose own lease has ended starts nothing.
+func TestAndroidScrcpyEndsTheScreenOfAnEndedLease(t *testing.T) {
+	a, _ := androidSnapshotFixture(t)
+	a.cfg.Scrcpy.Enabled = "on"
+	checkAndroidPool(t, a)
+	g := onlyAndroidGroup(t, a)
+	d, err := a.Create(WithLeaseSession(t.Context(), "second"), "second", Target{})
+	if err != nil || d.ID != g {
+		t.Fatalf("lease = %+v, %v", d, err)
+	}
+	key := scrcpyDeviceKey{a.state, g}
+	life, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	m := &androidScrcpySessions
+	m.Lock()
+	m.devices[key] = &androidScrcpySession{ctx: life, cancel: cancel, lease: "first", ready: make(chan struct{}), done: make(chan struct{})}
+	m.Unlock()
+	t.Cleanup(func() { m.Lock(); delete(m.devices, key); m.Unlock() })
+	ask := func(lease string) error {
+		ctx, stop := context.WithTimeout(WithLeaseSession(t.Context(), lease), 2*time.Second)
+		defer stop()
+		_, _, err := a.acquireScrcpy(ctx, d, nil)
+		return err
+	}
+	if err := ask("first"); !errors.Is(err, errAndroidLeaseEnded) || life.Err() != nil {
+		t.Fatalf("a viewer of the ended lease: %v (screen ended %v)", err, life.Err())
+	}
+	if err := ask("second"); !errors.Is(err, errAndroidLeaseEnded) || life.Err() == nil {
+		t.Fatalf("the current session's viewer: %v; the ended lease's screen was not ended", err)
 	}
 }

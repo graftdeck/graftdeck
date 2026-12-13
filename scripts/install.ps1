@@ -549,9 +549,15 @@ try {
   }
   # x86sim's pool devices share their identical memory pages through KSM, which the kernel keeps off until root turns
   # it on: three idle iPhones used 3,229 MB without it and 2,407 MB with it (a Windows 11 test PC, 13 Dec 2026). A
-  # tmpfiles.d entry turns it on whenever WSL starts. -NoKsm leaves it off; Engines warns when more than one
-  # organization shares the devices.
-  if ($X86Sim -ne 'no' -and -not $NoKsm) {
+  # tmpfiles.d entry turns it on whenever WSL starts. -NoKsm leaves it off, or turns it off again; Engines warns when
+  # more than one organization shares the devices.
+  if ($NoKsm) {
+    # -NoKsm on a later run turns off what an earlier run turned on: 2 unmerges the pages KSM already shares, and then
+    # run 0 in the file keeps it off when WSL starts (written after the unmerge, so a failed one is tried again on the
+    # next run). A KSM that this file did not turn on is left as it is.
+    $ksmOff = '[ -w /sys/kernel/mm/ksm/run ] || exit 0; c=/etc/tmpfiles.d/graftdeck-ksm.conf; grep -q ''run - - - - 1'' $c 2>/dev/null || exit 0; echo 2 > /sys/kernel/mm/ksm/run && printf ''w /sys/kernel/mm/ksm/run - - - - 0\n'' > $c'
+    Require (Wsl @('sh', '-c', $ksmOff) -Root) 'Turning off shared memory for pool devices (KSM)' | Out-Null
+  } elseif ($X86Sim -ne 'no') {
     # an operator who turned it off (run 0 in that file, as Engines says) keeps it off
     $ksm = '[ -w /sys/kernel/mm/ksm/run ] || exit 0; c=/etc/tmpfiles.d/graftdeck-ksm.conf; if [ -e $c ] && ! grep -q ''run - - - - 1'' $c; then exit 0; fi; printf ''w /sys/kernel/mm/ksm/pages_to_scan - - - - 100\nw /sys/kernel/mm/ksm/run - - - - 1\n'' > /etc/tmpfiles.d/graftdeck-ksm.conf && systemd-tmpfiles --create /etc/tmpfiles.d/graftdeck-ksm.conf'
     Require (Wsl @('sh', '-c', $ksm) -Root) 'Turning on shared memory for pool devices (KSM)' | Out-Null
@@ -837,9 +843,10 @@ try {
     # XcodeGen finds its default build settings (SettingPresets) next to its binary, where x86sim's Linux build of it
     # leaves none: an app from a project.yml without PRODUCT_NAME then builds with no name and fails (a Windows 11 test
     # PC, 13 Dec 2026). install.sh runs the same line and Engines names it as the fix: it fetches them for the installed
-    # XcodeGen and does nothing when they are there or XcodeGen is not installed, so a rerun repairs an earlier setup.
-    # (no double quotes: Native refuses them in arguments for wsl.exe)
-    $presets = '( IFS=; set -f; r=${XDG_DATA_HOME:-$HOME/.local/share}/omarchy-apple-dev/xcodegen; v=$(readlink $r/current); v=${v#xcodegen-}; d=$r/xcodegen-$v; case $(printf %s ${v:-x} | tr -d 0-9.) in ?*) exit 0;; esac; [ -x $d/xcodegen ] && [ ! -f $d/SettingPresets/base.yml ] && [ ! -f $d/XcodeGen_XcodeGenKit.bundle/SettingPresets/base.yml ] || exit 0; t=$(mktemp -d $d/.SettingPresets.XXXXXX) || exit 1; curl -q -fsSL --proto =https --max-time 300 -o $t/src.tar.gz https://codeload.github.com/yonaskolb/XcodeGen/tar.gz/refs/tags/$v && tar -xzf $t/src.tar.gz -C $t XcodeGen-$v/SettingPresets && [ -f $t/XcodeGen-$v/SettingPresets/base.yml ] && { [ ! -e $d/SettingPresets ] || mv $d/SettingPresets $t/old; } && mv $t/XcodeGen-$v/SettingPresets $d/SettingPresets && echo Added the default build settings of XcodeGen $v to $d/SettingPresets; s=$?; rm -rf $t; exit $s )'
+    # XcodeGen, checked against the checksum Graftdeck knows for that version, and does nothing when they are there or
+    # XcodeGen is not installed, so a rerun repairs an earlier setup. (no double quotes: Native refuses them in
+    # arguments for wsl.exe)
+    $presets = '( IFS=; set -f; r=${XDG_DATA_HOME:-$HOME/.local/share}/omarchy-apple-dev/xcodegen; v=$(readlink $r/current); v=${v#xcodegen-}; d=$r/xcodegen-$v; case $(printf %s ${v:-x} | tr -d 0-9.) in ?*) exit 0;; esac; [ -x $d/xcodegen ] && [ ! -f $d/SettingPresets/base.yml ] && [ ! -f $d/XcodeGen_XcodeGenKit.bundle/SettingPresets/base.yml ] || exit 0; case $v in 2.49.0) h=bba12aa09bb01d0a2e47741124071b7ec166a55a936c2aa56398f85f5fb7012d;; *) h=;; esac; h=${GRAFTDECK_XCODEGEN_PRESETS_SHA256:-$h}; case $h in ?*) ;; *) echo Graftdeck has no checksum for the default build settings of XcodeGen $v: update Graftdeck >&2; exit 1;; esac; t=$(mktemp -d $d/.SettingPresets.XXXXXX) || exit 1; curl -q -fsSL --proto =https --max-time 300 -o $t/src.tar.gz https://codeload.github.com/yonaskolb/XcodeGen/tar.gz/refs/tags/$v && tar -xzf $t/src.tar.gz -C $t XcodeGen-$v/SettingPresets && [ -f $t/XcodeGen-$v/SettingPresets/base.yml ] && { c=$(cd $t/XcodeGen-$v/SettingPresets && find . ! -type f ! -type d | grep -q . && echo links; find . -type f -exec sha256sum {} + | LC_ALL=C sort -k2 | sha256sum); [ ${c%% *} = $h ] || { echo The default build settings of XcodeGen $v do not match their checksum >&2; false; }; } && { [ ! -e $d/SettingPresets ] || mv $d/SettingPresets $t/old; } && mv $t/XcodeGen-$v/SettingPresets $d/SettingPresets && echo Added the default build settings of XcodeGen $v to $d/SettingPresets; s=$?; rm -rf $t; exit $s )'
     $r = UserWsl @('sh', '-c', $presets) -Live
     if ($r.Code -ne 0) {
       Write-Warning "XcodeGen has no default build settings, so an app from a project.yml without PRODUCT_NAME builds with no name and fails. To fetch them, run in $Distro (wsl -d $Distro): $presets"

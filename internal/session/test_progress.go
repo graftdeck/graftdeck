@@ -21,8 +21,9 @@ type testProgress struct {
 	moreFailures            int
 
 	// XCTest prints a failed assertion ("File.swift:12: error: -[Module.Class test] : message") before the test's
-	// "failed" line; it waits here for that line.
-	assertion *TestFailure
+	// "failed" line; it waits here for that line, matched by the full names (assertionOf), not the cut ones it keeps.
+	assertion   *TestFailure
+	assertionOf string
 
 	// the Android status block being read
 	class, test, stack string
@@ -32,6 +33,9 @@ const (
 	progressLineWindow  = 16 << 10 // the start of a line that is kept; verdict lines are short
 	progressMaxFailures = 200
 	progressMessage     = 400
+	// a class, test or file name: the uploaded project writes these lines, so each kept field is bounded, or 200
+	// failures of 16 KiB names made a summary of tens of MB
+	progressName = 256
 )
 
 var (
@@ -70,7 +74,8 @@ func (p *testProgress) readLine(line string) {
 	}
 	if m := xctestAssertion.FindStringSubmatch(line); m != nil {
 		n, _ := strconv.Atoi(m[2])
-		p.assertion = &TestFailure{Class: m[3], Test: m[4], Message: cut(m[5]), File: m[1], Line: n}
+		p.assertion = &TestFailure{Class: cutName(m[3]), Test: cutName(m[4]), Message: cut(m[5]), File: cutName(m[1]), Line: n}
+		p.assertionOf = strings.Clone(m[3] + " " + m[4])
 		return
 	}
 	m := xctestCase.FindStringSubmatch(line)
@@ -78,6 +83,8 @@ func (p *testProgress) readLine(line string) {
 		return
 	}
 	class, test := splitTestName(m[1])
+	of := class + " " + test
+	class, test = cutName(class), cutName(test)
 	switch m[2] {
 	case "started":
 		p.assertion = nil
@@ -87,7 +94,7 @@ func (p *testProgress) readLine(line string) {
 		p.skipped++
 	case "failed":
 		f := TestFailure{Class: class, Test: test, Message: "failed (read from the test log)"}
-		if a := p.assertion; a != nil && a.Class == class && a.Test == test {
+		if a := p.assertion; a != nil && p.assertionOf == of {
 			f = *a
 		}
 		p.fail(f)
@@ -120,9 +127,9 @@ func (p *testProgress) readInstrumentation(line string) {
 	key, value, _ := strings.Cut(strings.TrimPrefix(line, "INSTRUMENTATION_STATUS: "), "=")
 	switch key {
 	case "class":
-		p.class = value
+		p.class = cutName(value)
 	case "test":
-		p.test = value
+		p.test = cutName(value)
 	case "stack":
 		p.stack = value // the first line names the exception and its message
 	}
@@ -166,9 +173,14 @@ func splitTestName(name string) (class, test string) {
 	return "", name
 }
 
-func cut(s string) string {
-	if len(s) <= progressMessage {
-		return s
+func cut(s string) string { return cutTo(s, progressMessage) }
+
+func cutName(s string) string { return cutTo(s, progressName) }
+
+// cutTo keeps at most n bytes of s, as a copy: a kept field must not hold the line it was read from.
+func cutTo(s string, n int) string {
+	if len(s) <= n {
+		return strings.Clone(s)
 	}
-	return strings.ToValidUTF8(s[:progressMessage], "") + "…"
+	return strings.ToValidUTF8(s[:n], "") + "…"
 }

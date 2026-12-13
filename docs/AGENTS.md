@@ -19,7 +19,7 @@ Make a token on the panel's **AI agents** page (or let the client sign in throug
 | On the Graftdeck machine | `claude mcp add graftdeck -- graftdeck mcp` (stdio: an admin of the first organization, `GRAFTDECK_ORG` picks another; installation tools only with `GRAFTDECK_MCP_ADMIN=1`) |
 
 **Long calls.** Builds, runs and test runs can take minutes. A client that sends a progress token with its call (Claude
-Code does) gets a progress notification every 15 s while the call runs, over Streamable HTTP as an event stream and on
+Code does; a string or a number of up to 256 bytes) gets a progress notification every 15 s while the call runs, over Streamable HTTP as an event stream and on
 stdio as extra lines; a call that ends sooner answers as plain JSON. Claude Code 2.1 ends a call that sends nothing for
 60 s ("The operation timed out"); with these notifications a 400 s call finished (13 Dec 2026, against a test server).
 Codex 0.177 ends a tool call after 300 s whether or not progress arrives ("timed out awaiting tools/call after 300s";

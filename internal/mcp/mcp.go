@@ -13,6 +13,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -395,9 +396,15 @@ func (s *Server) HTTP(who func(*http.Request) Caller) http.Handler {
 			http.Error(w, "POST JSON-RPC messages here (MCP Streamable HTTP)", http.StatusMethodNotAllowed)
 			return
 		}
-		body, err := io.ReadAll(io.LimitReader(r.Body, 32<<20))
+		// The whole body is read before the call runs: a larger one is refused rather than cut, so no unread rest is
+		// left for the server to drain while it writes the answer or its progress.
+		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 32<<20))
 		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
+			status := http.StatusBadRequest
+			if errors.As(err, new(*http.MaxBytesError)) {
+				status = http.StatusRequestEntityTooLarge
+			}
+			http.Error(w, err.Error(), status)
 			return
 		}
 		id := who(r)
@@ -434,6 +441,7 @@ func (s *Server) HTTP(who func(*http.Request) Caller) http.Handler {
 		)
 		ctx := r.Context()
 		flusher, canFlush := w.(http.Flusher)
+		rc := http.NewResponseController(w)
 		if canFlush && strings.Contains(r.Header.Get("Accept"), "text/event-stream") {
 			ctx = withProgressSink(ctx, func(msg []byte) error {
 				wmu.Lock()
@@ -444,11 +452,19 @@ func (s *Server) HTTP(who func(*http.Request) Caller) http.Handler {
 					w.WriteHeader(http.StatusOK)
 					streaming = true
 				}
-				if _, err := fmt.Fprintf(w, "event: message\ndata: %s\n\n", msg); err != nil {
+				// A client that stops reading must not block this write for good; the deadline is the connection's, so
+				// it is cleared again for the rest of the answer.
+				if err := rc.SetWriteDeadline(time.Now().Add(progressWriteLimit)); err != nil && !errors.Is(err, http.ErrNotSupported) {
 					return err
 				}
-				flusher.Flush()
-				return nil
+				_, err := fmt.Fprintf(w, "event: message\ndata: %s\n\n", msg)
+				if err == nil {
+					err = rc.Flush()
+				}
+				if clearErr := rc.SetWriteDeadline(time.Time{}); err == nil && !errors.Is(clearErr, http.ErrNotSupported) {
+					err = clearErr
+				}
+				return err
 			})
 		}
 		resp := s.Handle(ctx, &caller, body)
@@ -464,6 +480,8 @@ func (s *Server) HTTP(who func(*http.Request) Caller) http.Handler {
 		wmu.Lock()
 		defer wmu.Unlock()
 		if streaming {
+			// a client that read the progress and then stopped reading does not hold the answer's write for good
+			_ = rc.SetWriteDeadline(time.Now().Add(answerWriteLimit))
 			msg, _ := json.Marshal(resp)
 			_, _ = fmt.Fprintf(w, "event: message\ndata: %s\n\n", msg)
 			flusher.Flush()

@@ -13,6 +13,34 @@ import (
 // for 60 s with "The operation timed out" (a stub server, 13 Dec 2026); builds and test runs take minutes.
 const DefaultProgressEvery = 15 * time.Second
 
+// progressWriteLimit bounds the write of one progress notification: a client that stops reading its event stream
+// must not hold the call's goroutines (stop waits for the writer) and its connection. A variable for tests.
+var progressWriteLimit = 30 * time.Second
+
+// answerWriteLimit bounds the write of a streamed call's answer, which can be large (a screenshot).
+const answerWriteLimit = 2 * time.Minute
+
+// maxProgressToken: every notification repeats the client's token, so one of up to a request's 32 MiB was encoded
+// again every 15 s for as long as the call ran.
+const maxProgressToken = 256
+
+// progressToken is the call's progress token when it is what MCP allows, a string or a number, and short; any other
+// gets no progress.
+func progressToken(raw json.RawMessage) json.RawMessage {
+	if len(raw) == 0 || len(raw) > maxProgressToken {
+		return nil
+	}
+	var v any
+	if json.Unmarshal(raw, &v) != nil {
+		return nil
+	}
+	switch v.(type) {
+	case string, float64:
+		return raw
+	}
+	return nil
+}
+
 // progressSink sends one notifications/progress message to the client of the request being answered.
 type progressSink func(msg []byte) error
 
@@ -34,8 +62,12 @@ func (s *Server) progressEvery() time.Duration {
 // written, so none follows the answer.
 func (s *Server) startProgress(ctx context.Context, token json.RawMessage, tool string) (stop func()) {
 	sink, _ := ctx.Value(progressKey{}).(progressSink)
-	if sink == nil || len(token) == 0 || string(token) == "null" {
+	token = progressToken(token)
+	if sink == nil || token == nil {
 		return func() {}
+	}
+	if len(tool) > 64 { // a known tool's name; an unknown one has ended before the first notification
+		tool = "the call"
 	}
 	done := make(chan struct{})
 	var wg sync.WaitGroup

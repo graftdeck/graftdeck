@@ -38,6 +38,11 @@ func (a *Android) meminfoCommand() string {
 	return "exec " + androidWords("cat", a.cfg.Pool.MeminfoPath)
 }
 
+// disconnectCommand drops the endpoint's ADB transport and lists what is left; "no such device" is not an error.
+func (a *Android) disconnectCommand(serial string) string {
+	return a.adbArgs("disconnect", serial) + " >/dev/null 2>&1; exec " + a.adbArgs("devices", "-l")
+}
+
 func (a *Android) guest(transport, verb string, args ...string) string {
 	return "exec " + a.adbArgs("-t", transport, "shell", androidWords(append([]string{verb}, args...)...))
 }

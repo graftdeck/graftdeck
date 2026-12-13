@@ -286,6 +286,9 @@ func (a *Android) startScrcpy(life, start context.Context, d Device) (scrcpySock
 	}
 	fail := func(err error) (scrcpySockets, error) { return sockets, err }
 	transport, err = a.transport(start, d)
+	if errors.Is(err, errAndroidLeaseEnded) {
+		return fail(err)
+	}
 	if err != nil {
 		return fail(errors.New("ADB transport unavailable for scrcpy"))
 	}

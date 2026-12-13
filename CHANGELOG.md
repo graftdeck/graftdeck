@@ -141,6 +141,25 @@ with guidance. Graftdeck is experimental: settings, the panel API and the MCP to
 
 ### Security
 
+- **A closed session's calls stop at its Android device.** With `snapshot_reset`, a released device goes back to the
+  pool, and on to the next session, under the same ID. Once its release begins, a device call, a live link, a live
+  screen, a boot or a copy into the device's workspace made for that session is refused (one that waited while the
+  release ran included); live links and live screens carry the session they were made for, and a reset drops the
+  device's ADB connection before it stops the device, so a command that picked it earlier cannot reach the device
+  afterwards. Releases of a pool device run one at a time; a retried or late one leaves a device that is no longer the
+  session's alone, and fails instead of removing one when the pool's records cannot be read. After a restart the pool does not take over a device it finds in the middle of a restore, with adbd
+  running as root or with its clock off. A session that gets a parked device back no longer leaves records that stop
+  every Android session when its restore fails, and its device is leased only once it is ready. On the test PC an app
+  a session had installed, its files and a setting it changed were gone after the restore.
+- **MCP over HTTP** takes only string or number progress tokens of up to 256 bytes (each notification repeats the
+  token), refuses a request body above 32 MiB with 413 instead of cutting it, and a client that stops reading its
+  event stream no longer holds the call. A test run that stops early keeps at most 256 bytes of each class, test and
+  file name.
+- **XcodeGen's default build settings** are installed only when their files match the checksum Graftdeck knows for
+  that XcodeGen version (2.49.0) and hold nothing but files and folders; the installers and Engines' fix fetched them
+  from a tag that can be moved.
+- **`-NoKsm` turns off a KSM an earlier run turned on.** A later run of the Windows installer with `-NoKsm` writes
+  `run 0` into its file and unmerges the shared pages; before, it left the earlier setting on.
 - **OAuth loopback callbacks** match a registered one only when they differ in the port.
 - **Client metadata** is fetched from public addresses only; NAT64, 6to4, Teredo and other non-public IPv6 ranges are
   refused as well.

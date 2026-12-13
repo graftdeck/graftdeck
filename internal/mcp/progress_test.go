@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -106,6 +107,9 @@ func TestShortOrUnrequestedCallsAnswerAsJSON(t *testing.T) {
 		{"short call", callBody(0, 7), "application/json, text/event-stream"},
 		{"no progress token", callBody(100, nil), "application/json, text/event-stream"},
 		{"client takes no event stream", callBody(100, "tok"), "application/json"},
+		// MCP's tokens are strings or numbers; each notification repeats the token, so a long one is not taken
+		{"object progress token", callBody(100, map[string]any{"a": "b"}), "application/json, text/event-stream"},
+		{"progress token too long", callBody(100, strings.Repeat("x", 300)), "application/json, text/event-stream"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w := post(t, h, tc.body, tc.accept)
@@ -133,5 +137,44 @@ func TestStdioSendsProgressBeforeTheAnswer(t *testing.T) {
 		if !strings.Contains(l, `"method":"notifications/progress"`) || !strings.Contains(l, `"progressToken":"p1"`) {
 			t.Fatalf("stdio line before the answer is not progress: %s", l)
 		}
+	}
+}
+
+// A progress write has a deadline of its own (a client that stops reading must not hold the call), and it is cleared
+// again: the deadline belongs to the connection, and the call's answer can come later than it. (net/http clears it
+// itself before the connection's next request.) Here the deadline is shorter than the time between the last
+// notification and the answer.
+func TestProgressWriteDeadlineIsClearedForTheAnswer(t *testing.T) {
+	limit := progressWriteLimit
+	progressWriteLimit = 10 * time.Millisecond
+	t.Cleanup(func() { progressWriteLimit = limit })
+	s := progressServer(t)
+	s.ProgressEvery = 50 * time.Millisecond
+	srv := httptest.NewServer(s.HTTP(func(*http.Request) Caller { return *agentTok("t_a", "a", identity.Viewer) }))
+	defer srv.Close()
+	r, err := http.NewRequestWithContext(t.Context(), http.MethodPost, srv.URL+"/mcp", strings.NewReader(callBody(90, 7)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Header.Set("Content-Type", "application/json")
+	r.Header.Set("Accept", "application/json, text/event-stream")
+	resp, err := srv.Client().Do(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	b, err := io.ReadAll(resp.Body)
+	if body := string(b); err != nil || !strings.Contains(body, "notifications/progress") || !strings.Contains(body, `"done"`) {
+		t.Fatalf("answer after a progress notification: %v\n%s", err, body)
+	}
+}
+
+// A body above the limit is refused as a whole, rather than cut and answered while its rest is still unread.
+func TestOversizedHTTPBodyIsRefused(t *testing.T) {
+	s := progressServer(t)
+	h := s.HTTP(func(*http.Request) Caller { return *agentTok("t_a", "a", identity.Viewer) })
+	w := post(t, h, callBody(0, strings.Repeat("x", 33<<20)), "application/json, text/event-stream")
+	if w.Code != http.StatusRequestEntityTooLarge || strings.Contains(w.Body.String(), `"done"`) {
+		t.Fatalf("a body above 32 MiB: %d %.200s", w.Code, w.Body.String())
 	}
 }

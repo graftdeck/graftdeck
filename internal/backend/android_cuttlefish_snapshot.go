@@ -354,6 +354,24 @@ func (a *Android) takeSpareSnapshot(ctx context.Context, d Device) (int, error) 
 	})
 }
 
+// retireTransport drops the device's ADB transport before the device is stopped for a reset or parked. ADB can keep a
+// TCP endpoint's transport, and its ID, across a reconnect, so a command that picked the ID while the session's lease
+// held could otherwise reach the device after the reset, when it may be the next session's; the next boot check
+// connects again under a new ID. A transport that ADB still lists fails the reset (the device is then removed).
+func (a *Android) retireTransport(ctx context.Context, id, serial string) error {
+	a.addresses.Delete(id)
+	out, err := a.output(ctx, "adb disconnect", a.disconnectCommand(serial))
+	if err != nil {
+		return err
+	}
+	for line := range strings.SplitSeq(out, "\n") {
+		if fields := strings.Fields(line); len(fields) > 0 && fields[0] == serial {
+			return fmt.Errorf("ADB still lists %s after disconnecting it", serial)
+		}
+	}
+	return nil
+}
+
 // restoreDevice brings a device back to its slot's snapshot. The caller holds its device lock and a spare record that
 // keeps the pool away from it: a lease, or a fill's reservation.
 func (a *Android) restoreDevice(ctx context.Context, id, from string) (int, error) {
@@ -371,6 +389,9 @@ func (a *Android) restoreDevice(ctx context.Context, id, from string) (int, erro
 	}
 	if state != "ok" {
 		return num, fmt.Errorf("the slot's snapshot is %s", state)
+	}
+	if err := a.retireTransport(ctx, id, serial); err != nil {
+		return num, err
 	}
 	if err := (cuttlefishVM{a}).stop(ctx, id, inst); err != nil {
 		return num, err
@@ -424,7 +445,10 @@ func (a *Android) releaseSnapshotDevice(ctx context.Context, d Device) (bool, er
 	if a.cfg.IsEmulator() {
 		return false, nil
 	}
-	if spares, err := a.readSpareRecords(); err != nil || spares[d.ID].Slot == 0 {
+	// Records that cannot be read say nothing of whose device this is: removing it could take another session's device.
+	if spares, err := a.readSpareRecords(); err != nil {
+		return true, err
+	} else if spares[d.ID].Slot == 0 {
 		return false, nil
 	}
 	unlock, err := a.lock(ctx, d.ID, true)
@@ -455,6 +479,13 @@ func (a *Android) releaseSnapshotDevice(ctx context.Context, d Device) (bool, er
 		log.Info("Android device is already back in the pool", "event", "android.snapshot.release", "device", d.ID,
 			"reason", "not leased to this session")
 		return true, nil
+	}
+	// The lease ends before anything of the device changes: a call for the session that picks the device's ADB transport
+	// from here on finds it ending (checkLease), and one that picked it before reaches only the device that is stopped
+	// below. The record keeps its session, so the pool leaves the device alone, and a release retried after a crash
+	// finds it.
+	if err := a.updateSpare(ctx, d.ID, func(s *androidSpare) { s.Ending = true }); err != nil {
+		return true, err
 	}
 	// Nothing of the session reaches the next one: its project copy, UI references, live links and ADB address.
 	a.forgetUIRefs(d.ID)
@@ -493,14 +524,17 @@ func (a *Android) releaseSnapshotDevice(ctx context.Context, d Device) (bool, er
 	if filling || a.poolFull(spares) {
 		// The pool refilled while the device was leased. Stopped, it holds no memory, and the pool restores it from its
 		// snapshot when it next needs a device, instead of booting a new one.
-		inst, _, _, err := a.snapshotDevice(ctx, d.ID)
+		inst, _, serial, err := a.snapshotDevice(ctx, d.ID)
+		if err == nil {
+			err = a.retireTransport(ctx, d.ID, serial)
+		}
 		if err == nil {
 			err = cuttlefishVM{a}.stop(ctx, d.ID, inst)
 		}
 		if err != nil {
 			return fallback("could not stop the device to park it", err)
 		}
-		if err := a.updateSpare(ctx, d.ID, func(s *androidSpare) { s.Session, s.Ready, s.Parked = "", false, true }); err != nil {
+		if err := a.updateSpare(ctx, d.ID, func(s *androidSpare) { s.Session, s.Ready, s.Parked, s.Ending = "", false, true, false }); err != nil {
 			return true, err
 		}
 		log.Info("parked the released Android device until the pool needs it", "event", "android.snapshot.park", "device", d.ID,
@@ -511,7 +545,7 @@ func (a *Android) releaseSnapshotDevice(ctx context.Context, d Device) (bool, er
 	if err != nil {
 		return fallback("restore failed", err)
 	}
-	if err := a.updateSpare(ctx, d.ID, func(s *androidSpare) { s.Session, s.Ready, s.Slot = "", true, num }); err != nil {
+	if err := a.updateSpare(ctx, d.ID, func(s *androidSpare) { s.Session, s.Ready, s.Slot, s.Ending = "", true, num, false }); err != nil {
 		return true, err
 	}
 	log.Info("returned the released Android device to the pool", "event", "android.snapshot.release", "device", d.ID,
@@ -564,11 +598,11 @@ func (a *Android) keepParked(g *androidVMGroup, s androidSpare) bool {
 
 // restoreParkedForSession gives a session with no ready spare a parked device back from its snapshot (13-16 s) instead
 // of evicting that device for a cold-booted one (about 45 s): on the test PC (13 Dec 2026) two sessions in ten waited
-// 43-45 s while a parked device with its snapshot was removed to make room. A failed restore removes the device and
-// the caller goes on as before.
-func (a *Android) restoreParkedForSession(ctx context.Context, groups []androidVMGroup, spares androidSpares, session, model string) (Device, error) {
+// 43-45 s while a parked device with its snapshot was removed to make room. A failed restore removes the device
+// (retired) and the caller goes on as before. The caller holds the engine lock.
+func (a *Android) restoreParkedForSession(ctx context.Context, groups []androidVMGroup, spares androidSpares, session, model string) (d Device, retired bool, err error) {
 	if !a.snapshotReset() || model != a.cfg.PoolModel() {
-		return Device{}, nil
+		return Device{}, false, nil
 	}
 	id := ""
 	for _, k := range slices.Sorted(maps.Keys(spares)) {
@@ -578,31 +612,38 @@ func (a *Android) restoreParkedForSession(ctx context.Context, groups []androidV
 		}
 	}
 	if id == "" {
-		return Device{}, nil
+		return Device{}, false, nil
 	}
 	log := logx.For("android")
+	// While it is restored the device is reserved as the pool reserves one it restores (not parked, not ready, no
+	// lease), so every record written is one readSpareRecords accepts, and a crash leaves one the pool removes (an
+	// interrupted restore) rather than a lease no session knows of. The lease is written once the device is ready.
 	s := spares[id]
-	s.Parked, s.Ready, s.Session = false, false, session
+	s.Parked, s.Ready, s.Session = false, false, ""
 	spares[id] = s
 	if err := a.writeSpareRecords(spares); err != nil {
-		return Device{}, err
+		return Device{}, false, err
 	}
 	unlock, err := a.lock(ctx, id, true)
-	if err != nil {
-		return Device{}, err
+	if err == nil {
+		_, err = a.restoreDevice(ctx, id, "session")
+		unlock()
 	}
-	_, err = a.restoreDevice(ctx, id, "session")
-	unlock()
+	if err == nil {
+		s.Ready, s.Session = true, session
+		spares[id] = s
+		err = a.writeSpareRecords(spares)
+	}
 	if err != nil {
 		log.Warn("could not restore the parked Android device for a session; removing it", "event", "android.snapshot.fallback",
 			"device", id, "from", "session", "reason", "restore failed", "err", err.Error())
-		return Device{}, a.retireSpare(ctx, spares, id)
-	}
-	s.Ready = true
-	spares[id] = s
-	if err := a.writeSpareRecords(spares); err != nil {
-		return Device{}, err
+		// Create's deadline may be what ended the restore: the removal gets its own.
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
+		defer cancel()
+		s.Ready, s.Session = false, ""
+		spares[id] = s
+		return Device{}, true, a.retireSpare(cleanup, spares, id)
 	}
 	log.Info("leased ready Android device", "event", "pool.take", "device", id, "model", model, "reason", "restored parked spare")
-	return Device{ID: id, Name: model, Runtime: s.Runtime, State: "running"}, nil
+	return Device{ID: id, Name: model, Runtime: s.Runtime, State: "running"}, false, nil
 }
