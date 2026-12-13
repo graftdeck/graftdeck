@@ -186,18 +186,20 @@ has already booted.
 
 ### Tested apps
 
-Run on the test PC with Graftdeck 0.9.0-rc.4 and the development builds just before it (12–13 Dec 2026), with 23 GB
+Run on the test PC with Graftdeck 0.9.0-rc.4 and the development builds around it (12–13 Dec 2026), with 23 GB
 available to WSL2.
 
 | App | Device | Result |
 | --- | --- | --- |
 | A large SwiftUI production app (Firebase, RevenueCat, test plans) | iPhone 17 Pro | Cold build 237 s; **Run again** 64 s with the install skipped; its unit tests 16/16 |
 | The same app | iPad Pro 11-inch (M5) | Build 163 s, app opens |
-| The same app | Apple TV 4K, tvOS 27.2 | Build 126 s, app opens. Its tvOS test plan had passed 734 tests when our test script's own 40-minute time limit closed the call, which also stopped the run ([Test runs that end early](#status-and-known-limitations)) |
+| The same app | Apple TV 4K, tvOS 27.2 | Build 126 s, app opens. Its tvOS test plan had passed 734 tests when our test script's own 40-minute time limit closed the call and stopped the run; that run reported 0/0, which led to the fix below |
+| The same app, its full iPhone test plan | iPhone 17 Pro | A run whose call was closed after 8 minutes kept the tests that had finished: 1,219 passed, 1 failed, 2 skipped, marked partial |
 | React Native 0.89 with Hermes | iPhone | Metro starts for the device and the app runs; its log (5,011 lines) stays with the session |
 | Flutter counter app | iPhone | Runs and answers taps |
 | Google's architecture-samples (two Gradle modules) | Cuttlefish, Android 17 | Builds and runs |
-| The same app | Google's Emulator, API 35 Google Play image | Builds and runs; 38/38 instrumented tests |
+| The same app | Google's Emulator, API 35 Google Play image | Builds and runs; 38/38 instrumented tests in 2 min 19 s, then 1 min 13 s. With Gradle's build cache the app builds in 33–40 s after its build output is deleted and 6.6–8.3 s incrementally; install 1.3–1.7 s, launch 4.9–5.1 s |
+| Graftdeck's HelloWorld example, driven by a Paperclip agent (Claude Code) | iPhone 17 Pro | The agent uploaded it, got a pool device ready in 3–7 s by its own count, built it in 4.7 s, saw "Hello, World!" in a screenshot and closed the session |
 | HelloWorld | xnulinux on an arm64 lab host | Builds, installs and opens; the hosted macOS (8 GB, no swap) then ended the simulator |
 
 ## Security model
@@ -226,13 +228,13 @@ Bring your own Xcode and review the terms that apply to your host. The operator 
 ## Status and known limitations
 
 - **Experimental, before 1.0.** Settings, the panel API and the MCP tools may change between releases; the
-  [changelog](CHANGELOG.md) says what changed. End-to-end Windows validation covered one Windows 11 WSL2 host. On that host, Codex CLI opened sessions, read the screen as text, and tapped elements by reference on both platforms.
+  [changelog](CHANGELOG.md) says what changed. End-to-end Windows validation covered one Windows 11 WSL2 host. On that host, Codex CLI opened sessions, read the screen as text, and tapped elements by reference on both platforms, and a Claude Code agent in [Paperclip](https://github.com/paperclipai/paperclip) uploaded, built and ran an app on an iPhone.
 - **Android Emulator.** Verified on the WSL2 host with a real SDK and the API 35 Google Play image: an app with two
   Gradle modules built, ran and passed its 38 instrumented tests.
 - **Apple platforms.** iPhone, iPad and Apple TV sessions ran a real app on the WSL2 host. Apple Watch and Vision Pro
   builds are covered by automated tests only; their runtimes were not installed on a test host.
-- **Test runs that end early.** A test run stopped from outside (its client gives up, for example) reports 0/0 and
-  keeps no partial results, even when tests had passed.
+- **Test runs that end early.** A test run stops when the call that started it is closed (its client cancels it or
+  reaches its own time limit). Its result keeps the tests that had finished, marked `partial`; the rest did not run.
 - **Release candidates.** `graftdeck update` follows the newest stable release, which skips release candidates. To
   move from one release candidate to the next, pass its download address with `--url`
   ([Updates](docs/INSTALL.md#updates)). rc.4 was installed with `graftdeck update` over an existing installation; its
