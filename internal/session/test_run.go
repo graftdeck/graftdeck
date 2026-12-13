@@ -13,6 +13,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -34,6 +35,10 @@ type TestOptions struct {
 	// RetryFailed runs each test that failed up to this many times more (at most maxTestRetries), alone; one that
 	// passes on a retry counts as passed and is listed in Flaky.
 	RetryFailed int `json:"retry_failed"`
+	// Flow runs a Maestro flow file or folder of the upload or project instead (Android), with Env as its variables
+	// (${NAME}); their values never reach the test log.
+	Flow string            `json:"flow"`
+	Env  map[string]string `json:"env"`
 }
 
 // maxTestRetries bounds RetryFailed, and maxRetriedTests the failed tests retried in one run: each retry is a run of
@@ -237,7 +242,10 @@ func (m *Manager) testRequest(op *op, options TestOptions, limit int64) (backend
 		return backend.TestRequest{}, fmt.Errorf("retry_failed must be 0 to %d", maxTestRetries)
 	}
 	req := backend.TestRequest{Session: op.s.ID, Scheme: options.Scheme, Target: options.Target,
-		Bundle: options.TestBundle, Component: options.Component, MaxBytes: limit}
+		Bundle: options.TestBundle, Component: options.Component, Flow: options.Flow, Env: options.Env, MaxBytes: limit}
+	if err := m.checkFlow(op, options); err != nil {
+		return req, err
+	}
 	prebuilt, _ := op.s.Stats[StatPrebuiltApp].(string)
 	if prebuilt == "" {
 		if options.App != "" || options.TestBundle != "" {
@@ -479,9 +487,45 @@ func testScreenshotName(name string) bool {
 const testLogFooterRoom = 512
 
 // testDetail names what a test run runs, for its log's header.
+// checkFlow refuses a Maestro flow where it cannot run, before anything is synced or installed.
+func (m *Manager) checkFlow(op *op, options TestOptions) error {
+	if options.Flow == "" {
+		if len(options.Env) > 0 {
+			return errors.New("env holds a Maestro flow's variables: set flow too")
+		}
+		return nil
+	}
+	if op.b.Name() != "android" {
+		return errors.New("Maestro flows run on Android sessions")
+	}
+	if options.RetryFailed > 0 {
+		return errors.New("retry_failed retries test methods, not Maestro flows")
+	}
+	if options.TestBundle != "" || options.Scheme != "" || options.Target != "" || options.Component != "" {
+		return errors.New("a Maestro flow takes flow, env and app; leave scheme, target, test_bundle and component empty")
+	}
+	if err := backend.MaestroVars(options.Env); err != nil {
+		return err
+	}
+	flow := path.Clean(options.Flow)
+	if flow == "." || !fs.ValidPath(flow) || strings.ContainsAny(flow, "\\\x00\r\n") {
+		return errors.New("flow must be a Maestro flow file or folder inside the upload or project")
+	}
+	root, err := os.OpenRoot(op.s.Project)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	info, err := root.Stat(flow)
+	if err != nil || !info.IsDir() && !info.Mode().IsRegular() {
+		return fmt.Errorf("no Maestro flow %q in the upload or project", flow)
+	}
+	return nil
+}
+
 func testDetail(req backend.TestRequest) string {
 	var parts []string
-	for _, p := range [][2]string{{"scheme", req.Scheme}, {"target", req.Target}, {"app", req.App}, {"test bundle", req.Bundle}, {"runner", req.Component}} {
+	for _, p := range [][2]string{{"scheme", req.Scheme}, {"target", req.Target}, {"app", req.App}, {"test bundle", req.Bundle}, {"runner", req.Component}, {"Maestro flow", req.Flow}} {
 		if p[1] != "" {
 			parts = append(parts, p[0]+" "+p[1])
 		}

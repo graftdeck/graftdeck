@@ -275,6 +275,15 @@ the log and result. The JUnit report is available at
   `com.example.LoginTest`, one method such as `com.example.LoginTest#signsIn`, or a package such as
   `com.example.` or `com.example.*`. Omit `target` to run the whole suite.
 
+**Maestro flows (Android).** `session_test {session, flow: "flows/login.yaml", env: {"PASSWORD": "..."}}` runs a
+[Maestro](https://maestro.dev) flow file or folder of the upload or project with `maestro test` against the session's
+device, instead of instrumentation tests; `app` installs that APK of a prebuilt upload first (otherwise run the app
+with `session_run`). Each flow is one test case, a failed one has Maestro's message and its screenshot, and a flow's
+`takeScreenshot` pictures come back too. `env` holds the flow's `${NAME}` variables: their values never reach the test
+log. It needs `backend.android.maestro` (the operator installs Maestro on the engine host) and, because a flow's
+`runScript` and `http` steps run there, the same permission as Gradle source builds (`backend.android.source_builds`).
+`session_export_test {format: "maestro"}` makes such a flow from a session.
+
 Set `retry_failed` (1–3) to run each failed test again, alone, up to that many times; at most 20 failed tests are
 retried. A test that passes on a retry counts as passed, and the result lists it under `retries` and counts it in
 `flaky`, so a flaky test is reported instead of failing the run or being hidden. A run that gave no verdict, or a

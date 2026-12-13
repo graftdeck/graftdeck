@@ -446,6 +446,8 @@ func Register(s *Server, d Deps) {
 			"test_bundle":  P("string", "test APK, XCUITest runner app, or logic XCTest bundle path inside a prebuilt upload"),
 			"component":    P("string", "Android test package/runner, if the test APK has multiple runners"),
 			"retry_failed": P("integer", "run each failed test again, alone, up to this many times (0-3); one that passes on a retry counts as passed and is listed under flaky"),
+			"flow":         P("string", "Android: a Maestro flow file or folder inside the upload or project, run with maestro test instead of instrumentation tests (needs backend.android.maestro); app installs that APK first"),
+			"env":          map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string"}, "description": "a Maestro flow's variables (${NAME}), such as a password; their values never reach the test log"},
 		}, "session"),
 		Raw: func(ctx context.Context, c Caller, a map[string]any) (json.RawMessage, error) {
 			id, err := own(c, a, true)
@@ -455,6 +457,7 @@ func Register(s *Server, d Deps) {
 			result, err := m.Test(ctx, who(c), id, session.TestOptions{
 				Scheme: Str(a, "scheme"), Target: Str(a, "target"), App: Str(a, "app"),
 				TestBundle: Str(a, "test_bundle"), Component: Str(a, "component"), RetryFailed: Int(a, "retry_failed", 0),
+				Flow: Str(a, "flow"), Env: flowEnv(a),
 			}, nil)
 			if result == nil {
 				return nil, err
@@ -1128,4 +1131,22 @@ func knownModel(ctx context.Context, m *session.Manager, engine, device string) 
 		msg += "; models with that name: " + strings.Join(near, ", ")
 	}
 	return errors.New(msg + "; devices_models lists every model")
+}
+
+// flowEnv reads session_test's env object; a value that is not a string is kept as its text so the session's checks
+// name it instead of silently dropping it.
+func flowEnv(a map[string]any) map[string]string {
+	raw, ok := a["env"].(map[string]any)
+	if !ok || len(raw) == 0 {
+		return nil
+	}
+	env := make(map[string]string, len(raw))
+	for k, v := range raw {
+		if s, ok := v.(string); ok {
+			env[k] = s
+		} else {
+			env[k] = fmt.Sprint(v)
+		}
+	}
+	return env
 }

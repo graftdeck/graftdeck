@@ -13,8 +13,10 @@ import (
 type TestRequest struct {
 	Session, Run, Workspace string
 	Scheme, Target          string
-	App, Bundle             string // paths relative to the synced workspace
-	Component               string // Android package/runner, when discovery is ambiguous
+	App, Bundle             string            // paths relative to the synced workspace
+	Component               string            // Android package/runner, when discovery is ambiguous
+	Flow                    string            // a Maestro flow file or folder relative to the workspace (Android)
+	Env                     map[string]string // the flow's variables (maestro test -e); secrets are masked in its log
 	MaxBytes                int64
 }
 

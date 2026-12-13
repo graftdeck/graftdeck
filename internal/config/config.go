@@ -179,10 +179,16 @@ type AndroidSettings struct {
 	LiveGrantRecheck    string `json:"live_grant_recheck"`
 	MaxPasteSteps       int    `json:"max_paste_steps"`
 	MaxCodecConfigBytes int    `json:"max_codec_config_bytes"`
+	// Maestro is the maestro command on the engine host for session_test flows ("" = off). A flow's runScript and
+	// http commands run there, so source_builds must permit it as for Gradle.
+	Maestro string `json:"maestro"`
 }
 
 func (a AndroidSettings) validate() []string {
 	errs := a.Android.validate()
+	if strings.ContainsAny(a.Maestro, "\x00\r\n") {
+		errs = append(errs, "backend.android.maestro must be one command path")
+	}
 	switch a.SourceBuilds {
 	case "single-team", "on", "off":
 	default:

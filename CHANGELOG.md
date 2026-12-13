@@ -130,6 +130,12 @@ with guidance. Graftdeck is experimental: settings, the panel API and the MCP to
   (`PUT /api/org/secrets/{name}`); agents type them into a device with `device_type_secret {session, name, target?}`
   and list their names with `secrets_list`. Agents never see a value: the answer and the timeline say
   "typed secret NAME".
+- **Maestro flows on Android.** `session_test {flow, env, app}` runs a Maestro flow file or folder of the upload or
+  project with `maestro test` against the session's device, with the flow's variables kept out of the test log, and
+  reads its JUnit report and screenshots. It needs `backend.android.maestro` and the source-build permission (a flow's
+  scripts run on the engine host). On the Windows test PC (Maestro 2.13.0, Cuttlefish) a passing flow that typed a
+  variable and a failing flow with its message and screenshot came back as test results, and the variable was not in
+  the log.
 - **Your own adb on a session's Android device.** `graftdeck adb SESSION` opens a local port that tunnels through the
   panel (`POST /api/sessions/{id}/adb`) to the device, for Android Studio, `adb reverse`, Appium or Maestro. Only a
   token that may drive the session gets a tunnel, and it ends when the session closes. On the Windows test PC

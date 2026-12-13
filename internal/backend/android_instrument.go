@@ -19,6 +19,9 @@ import (
 )
 
 func (a *Android) Test(ctx context.Context, d Device, req TestRequest, log io.Writer) (TestOutput, error) {
+	if req.Flow != "" {
+		return a.maestroTest(ctx, d, req, log)
+	}
 	if req.Scheme != "" {
 		return TestOutput{}, errors.New("Android tests use the debug variant. Leave scheme empty")
 	}

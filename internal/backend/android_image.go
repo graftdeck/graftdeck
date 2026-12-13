@@ -19,8 +19,7 @@ const androidKVMProbe = `[ -c /dev/kvm ] && ( : <> /dev/kvm ) && printf 'read/wr
 const androidSDKInstructions = "install the Android SDK command-line tools and the project's SDK platform and build-tools, accept the SDK licences yourself with sdkmanager --licenses, then set backend.android.sdk_dir (on the Android host)"
 
 func (a *Android) CheckBuildSource(ctx context.Context) error {
-	allowed := a.cfg.SourceBuilds == "on" || (a.cfg.SourceBuilds == "single-team" && a.singleOrganization != nil && a.singleOrganization() != "")
-	if !allowed {
+	if !a.sourceBuildsAllowed() {
 		return ErrUnsupported{"android", "build from source", "backend.android.source_builds does not permit running Gradle here. Upload a prebuilt APK."}
 	}
 	if a.cfg.SDKDir == "" {

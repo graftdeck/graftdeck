@@ -635,6 +635,23 @@ and close its Android sessions. Select `emulator` or `cuttlefish` and restart ag
 `pool.size` back to one when the memory estimate (`panel.pool_memory`) has room for a ready device; edit it if you want
 another size. When switching to Cuttlefish, follow the Cuttlefish setup above if its image is missing.
 
+### Maestro flows (optional)
+
+`session_test {flow}` runs [Maestro](https://maestro.dev) flows on Android sessions. Install Maestro on the engine host
+(it needs Java 17, which Android source builds use too) from its release, checking the checksum GitHub lists for it:
+
+```bash
+curl -fsSLO https://github.com/mobile-dev-inc/maestro/releases/download/cli-2.13.0/maestro.zip
+sha256sum maestro.zip   # ccc536679ed35e3a84b7e9e5c364f2371204c291fb331fec8c00e3e496dda5ff for 2.13.0
+mkdir -p ~/.local/share/maestro-2.13.0 && unzip -q maestro.zip -d ~/.local/share/maestro-2.13.0
+```
+
+Then set `backend.android.maestro` to `~/.local/share/maestro-2.13.0/maestro/bin/maestro` and restart. A flow's
+`runScript`, `evalScript` and `http` steps run JavaScript in Maestro on the engine host, and `runFlow` and `addMedia`
+read files there, so flows run only where `backend.android.source_builds` permits Gradle. Graftdeck turns off Maestro's
+analytics and update check for every run (`MAESTRO_CLI_NO_ANALYTICS`, `MAESTRO_DISABLE_UPDATE_CHECK`). Tried with
+Maestro 2.13.0 on Cuttlefish (Android SDK 37) on the Windows test PC, 14 Dec 2026.
+
 ### Physical Android phones (experimental)
 
 Graftdeck can lease real Android phones attached to the engine host: over USB, or paired over Wi-Fi with

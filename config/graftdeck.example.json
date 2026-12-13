@@ -170,7 +170,9 @@
       "snapshot_max_bytes": 4194304,
       "snapshot_max_refs": 2048,
       "snapshot_timeout": "20s",
-      "phones": []
+      "phones": [],
+      // the maestro command on the engine host for session_test flows ("" = off)
+      "maestro": ""
     },
     "xnulinux": {
       "host": "192.168.77.37",
