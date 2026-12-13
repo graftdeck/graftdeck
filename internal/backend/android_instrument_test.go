@@ -117,6 +117,7 @@ if [ "$1" = -t ]; then
     test "$2" = 1
     case "$3" in
     install) test "$4 $5" = '-r -t'; test -f "$6"; printf '%s\n' "${6##*/}" >> "$CALLS"; echo Success; exit;;
+    get-state) echo offline; exit;;
     shell) case "$4" in
         ` + shellQuote(androidWords("pm", "list", "instrumentation", testPackage)) + `)
             echo "instrumentation:unrelated/Runner (target=` + testPackage + `)"
@@ -124,6 +125,7 @@ if [ "$1" = -t ]; then
             exit;;
         ` + shellQuote(instrument) + `*)
             printf '%s\n' "$4" >> "$CALLS"
+            [ -z "${SILENT:-}" ] || exit 255
             cat "$RAW"
             exit;;
         esac;;
@@ -155,6 +157,13 @@ exec ` + original + ` "$@"
 	if data, _ := os.ReadFile(calls); string(data) != unfiltered {
 		t.Fatalf("unexpected install/run order: %q", data)
 	}
+	// am instrument that ends at once without a word (exit 255 on the test PC): the error says what ADB reports then
+	t.Setenv("SILENT", "1")
+	if _, err := a.Test(ctx, d, req, io.Discard); err == nil || !strings.Contains(err.Error(), "without any output; ADB then reported the device as offline") {
+		t.Fatalf("silent instrumentation: %v", err)
+	}
+	t.Setenv("SILENT", "")
+	writeAndroidFile(t, calls, []byte(unfiltered), 0600)
 	req.Component = testPkg + "/Runner;echo"
 	if _, err := a.Test(ctx, d, req, io.Discard); err == nil || !strings.Contains(err.Error(), "component") {
 		t.Fatalf("accepted an unsafe component: %v", err)

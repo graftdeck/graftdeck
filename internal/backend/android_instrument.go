@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/graftdeck/graftdeck/internal/logx"
 	"github.com/graftdeck/graftdeck/internal/projects"
 )
 
@@ -128,6 +129,12 @@ func (a *Android) Test(ctx context.Context, d Device, req TestRequest, log io.Wr
 	err = a.runCommand(ctx, "run instrumentation", command, nil, io.MultiWriter(log, &raw), req.MaxBytes)
 	suite, parseErr := parseInstrumentation(raw.String(), time.Since(start))
 	if suite.Tests == 0 {
+		if err != nil && strings.TrimSpace(raw.String()) == "" {
+			// am instrument printed nothing and exited (255 once on the Windows test PC, 13 Dec 2026, while another
+			// Emulator was being started and stopped on the same host; not seen again). Record what ADB says about the
+			// device then, so the next one shows whether its connection had gone.
+			err = errors.Join(err, a.instrumentationLost(ctx, transport, time.Since(start)))
+		}
 		return TestOutput{}, errors.Join(err, parseErr)
 	}
 	junit, xmlErr := xml.Marshal(suite)
@@ -135,6 +142,21 @@ func (a *Android) Test(ctx context.Context, d Device, req TestRequest, log io.Wr
 		junit = append([]byte(xml.Header), junit...)
 	}
 	return TestOutput{JUnit: junit}, errors.Join(err, parseErr, xmlErr)
+}
+
+// instrumentationLost describes the device's ADB state after am instrument ended without a word, and logs it.
+func (a *Android) instrumentationLost(ctx context.Context, transport string, ran time.Duration) error {
+	probe, cancel := context.WithTimeout(context.WithoutCancel(ctx), a.probeTimeout())
+	defer cancel()
+	state, stateErr := a.output(probe, "ADB device state", "exec "+a.adbArgs("-t", transport, "get-state"))
+	devices, _ := a.output(probe, "ADB devices", "exec "+a.adbArgs("devices"))
+	state = strings.TrimSpace(state)
+	if stateErr != nil {
+		state = "unknown (" + stateErr.Error() + ")"
+	}
+	logx.For("android").Warn("instrumentation ended without output", "event", "android.test.silent", "transport", transport,
+		"ran_ms", ran.Milliseconds(), "adb_state", state, "adb_devices", strings.Join(strings.Fields(devices), " "))
+	return fmt.Errorf("am instrument ended after %s without any output; ADB then reported the device as %s", ran.Round(time.Millisecond), state)
 }
 
 // Java identifiers can include Unicode letters, currency symbols, and connector punctuation.

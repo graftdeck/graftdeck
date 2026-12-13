@@ -6,6 +6,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime/pprof"
+	"strings"
 	"testing"
 	"time"
 
@@ -140,7 +142,10 @@ func TestProjectWorkspaceFallbackWhileBuildingAndPruning(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	// A hang guard, not a timing check: under the race detector a CI runner once took more than the 5 s this had
+	// (Security run of 73eb1d8, 13 Dec 2026; 25 local -race runs took about 0.1 s each). If it ever expires, the
+	// goroutines show where the build was held.
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	build := make(chan error, 1)
 	go func() {
@@ -150,7 +155,9 @@ func TestProjectWorkspaceFallbackWhileBuildingAndPruning(t *testing.T) {
 	select {
 	case <-b.entered:
 	case <-ctx.Done():
-		t.Fatal("build did not enter", ctx.Err())
+		var stacks strings.Builder
+		_ = pprof.Lookup("goroutine").WriteTo(&stacks, 1)
+		t.Fatalf("build did not enter: %v\n%s", ctx.Err(), stacks.String())
 	}
 	// A separate manager models the CLI and panel using the same on-disk locks.
 	peer := &Manager{Store: m.Store, Backends: m.Backends, Default: m.Default, ProjectKeep: m.ProjectKeep}
