@@ -84,6 +84,13 @@ with guidance. Graftdeck is experimental: settings, the panel API and the MCP to
 - Claude Code plugin and marketplace (`/plugin marketplace add graftdeck/graftdeck`, `/plugin install graftdeck@graftdeck`):
   the skill and the MCP server from `GRAFTDECK_URL` and `GRAFTDECK_TOKEN`. Codex plugin and marketplace with the skill
   (`codex plugin marketplace add graftdeck/graftdeck`).
+- **agent-device provider.** `integrations/agent-device` is a provider plugin for
+  [agent-device](https://github.com/callstack/agent-device): `agent-device connect graftdeck --platform ios|android`
+  leases a Graftdeck session per agent-device lease (opened with `POST /api/sessions`, closed on release) and drives it
+  through the MCP device tools: snapshot, press, long press, type, fill (iOS), scroll, back, home, screenshot, app
+  launch and terminate, deep links and app install by upload. It needs an agent or personal token with the developer
+  role; without one it stays dormant. Not on npm yet: `integrations/agent-device/scripts/build.sh` builds the package
+  inside an agent-device checkout.
 - **Your own adb on a session's Android device.** `graftdeck adb SESSION` opens a local port that tunnels through the
   panel (`POST /api/sessions/{id}/adb`) to the device, for Android Studio, `adb reverse`, Appium or Maestro. Only a
   token that may drive the session gets a tunnel, and it ends when the session closes. On the Windows test PC

@@ -91,6 +91,7 @@ jobs:
           --test-reporter=spec --test-reporter-destination=stdout
           --test-reporter=tap --test-reporter-destination=node.tap
           internal/panel/web_test.cjs internal/panel/web_ui.test.js
+          integrations/agent-device/test/*.test.ts
 
       - name: shellcheck
         id: shellcheck

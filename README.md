@@ -109,6 +109,7 @@ For Claude Code or Codex, open **Agents → Connect an agent** in the panel. The
 | Claude Code | Run the generated `claude mcp add` command with HTTP transport. Builds and test runs that take minutes stay connected: Graftdeck sends progress every 15 s, and Claude Code ends a call that sends nothing for 60 s. |
 | Codex | Add the generated `[mcp_servers.graftdeck]` entry to `~/.codex/config.toml` and set `GRAFTDECK_TOKEN` in the shell that starts Codex. The entry sets `tool_timeout_sec = 3600`: Codex ends a tool call after 300 s otherwise, and a test run can take longer. |
 | Paperclip | Give the agent's Claude Code (`claude_local`) Graftdeck with `--mcp-config` and the token in a Paperclip secret ([Agents in Paperclip](docs/AGENTS.md#agents-in-paperclip)). Tested on 13 Dec 2026: an agent uploaded, built and ran an app on an iPhone and reported on its issue. Not Paperclip's own **Apps** MCP connections: they stop a call after 30–60 s, shorter than a build. |
+| agent-device | The [agent-device provider](integrations/agent-device/README.md): `agent-device connect graftdeck` opens a Graftdeck session per lease and drives it with agent-device's own commands (`snapshot`, `press`, `fill`, `install`). Set `GRAFTDECK_URL` and an agent token in `GRAFTDECK_TOKEN`. Not tested against a live panel yet. |
 | Any Streamable HTTP MCP client | Use the panel’s `/mcp` endpoint with `Authorization: Bearer <token>`, or use browser sign-in if the client supports MCP OAuth. |
 
 ### Connect your agent in one step
@@ -262,6 +263,7 @@ Bring your own Xcode and review the terms that apply to your host. The operator 
 | [Example configuration](config/graftdeck.example.json) | Settings for the panel, engines, pools, and sessions |
 | [Releasing](docs/RELEASING.md) | Versions, the changelog, and how a release is made |
 | [Changelog](CHANGELOG.md) | Notable changes in each release |
+| [agent-device provider](integrations/agent-device/README.md) | Using Graftdeck devices from agent-device: configuration, what maps to what, known gaps |
 
 ## Status and known limitations
 

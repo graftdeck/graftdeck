@@ -24,6 +24,7 @@ Make a token on the panel's **AI agents** page (or let the client sign in throug
 | Gemini CLI | `~/.gemini/settings.json`: `{"mcpServers": {"graftdeck": {"httpUrl": "http://<panel>/mcp", "headers": {"Authorization": "Bearer <token>"}}}}` (format from Gemini CLI's docs; not tested: no Gemini sign-in on the lab machine) |
 | VS Code | `.vscode/mcp.json`: `{"servers": {"graftdeck": {"type": "http", "url": "http://<panel>/mcp", "headers": {"Authorization": "Bearer <token>"}}}}` (format from VS Code's docs; not tested) |
 | Cursor | `~/.cursor/mcp.json`: `{"mcpServers": {"graftdeck": {"url": "http://<panel>/mcp", "headers": {"Authorization": "Bearer <token>"}}}}` (written by `graftdeck init`; format from add-mcp, not tested) |
+| agent-device | `agent-device plugins add <graftdeck-agent-device-provider tarball>`, then `GRAFTDECK_URL`, `GRAFTDECK_TOKEN` (an agent or personal token with the developer role: tokens from the MCP browser sign-in work only at /mcp, and the plugin opens sessions through /api/sessions) and `agent-device connect graftdeck --platform ios` ([integrations/agent-device](../integrations/agent-device/README.md); tested against a local stand-in of the panel, not a live one yet) |
 | Any MCP client (Cursor, Zed, …) | Streamable HTTP at `http://<panel>/mcp` with `Authorization: Bearer <token>` |
 | On the Graftdeck machine | `claude mcp add graftdeck -- graftdeck mcp` (stdio: an admin of the first organization, `GRAFTDECK_ORG` picks another; installation tools only with `GRAFTDECK_MCP_ADMIN=1`) |
 

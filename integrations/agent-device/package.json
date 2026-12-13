@@ -1,0 +1,68 @@
+{
+  "name": "@graftdeck/agent-device-provider",
+  "version": "0.1.0",
+  "private": false,
+  "description": "Self-hosted Graftdeck iOS simulators and Android devices as an agent-device provider plugin.",
+  "keywords": [
+    "agent-device",
+    "graftdeck",
+    "ios-simulator",
+    "android",
+    "ai-agents",
+    "mcp"
+  ],
+  "type": "module",
+  "engines": {
+    "node": ">=22.12"
+  },
+  "agent-device": {
+    "apiVersion": 3,
+    "provider": "graftdeck"
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "scripts": {
+    "test": "node --test test/*.test.ts",
+    "build": "tsdown --config tsdown.config.ts",
+    "prepack": "pnpm build"
+  },
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./src/index.ts"
+    },
+    "./agent-device": {
+      "types": "./src/index.ts",
+      "default": "./src/index.ts"
+    },
+    "./package.json": "./package.json"
+  },
+  "devDependencies": {
+    "@agent-device/build-config": "workspace:*",
+    "@agent-device/capture-kit": "workspace:*",
+    "@agent-device/contracts": "workspace:*",
+    "@agent-device/kernel": "workspace:*",
+    "@agent-device/provider-webdriver": "workspace:*",
+    "agent-device": "workspace:*"
+  },
+  "publishConfig": {
+    "exports": {
+      ".": {
+        "import": "./dist/agent-device.mjs"
+      },
+      "./agent-device": {
+        "import": "./dist/agent-device.mjs"
+      }
+    },
+    "access": "public"
+  },
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/graftdeck/graftdeck.git",
+    "directory": "integrations/agent-device"
+  },
+  "homepage": "https://github.com/graftdeck/graftdeck/tree/main/integrations/agent-device#readme"
+}
