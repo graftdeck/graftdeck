@@ -42,7 +42,9 @@ func updateURLOK(base string) error {
 	return fmt.Errorf("update address %q: updates are fetched over https only (or from this machine)", base)
 }
 
-var releaseVersion = regexp.MustCompile(`^v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$`)
+// Semantic Versioning's build metadata (+…) is accepted and, as the specification says, left out of the order: a build
+// stamped 0.9.0-rc.4-dev+4f36185 could not update at all, not even with --force (Windows test PC, 13 Dec 2026).
+var releaseVersion = regexp.MustCompile(`^v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$`)
 
 func numericVersionPart(s string) bool { return strings.Trim(s, "0123456789") == "" }
 
@@ -157,9 +159,12 @@ func cmdUpdate(cfg config.Config, args []string) error {
 		return err
 	}
 	v := strings.TrimSpace(string(newest))
-	order, err := compareReleaseVersions(v, version)
-	if err != nil {
+	if _, _, err := parseReleaseVersion(v); err != nil {
 		return err
+	}
+	order, err := compareReleaseVersions(v, version)
+	if err != nil && !*force {
+		return fmt.Errorf("%w; --force installs the release anyway", err)
 	}
 	if order <= 0 && (!*force || *check) {
 		fmt.Printf("no newer release (installed: %s, available: %s)\n", version, v)

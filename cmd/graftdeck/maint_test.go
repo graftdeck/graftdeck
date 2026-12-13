@@ -164,6 +164,12 @@ func TestUpdateOnlyDownloadsNewerReleasesUnlessForced(t *testing.T) {
 		{local: "v1.2.3", remote: "v1.2.3", flag: "--force", download: true},
 		{local: "v1.2.3", remote: "v2.0.0", flag: "--check"},
 		{local: "v1.2.3", remote: "latest", invalid: true},
+		{local: "0.9.0-rc.4-dev+4f36185", remote: "0.9.0-rc.4"},
+		{local: "0.9.0-rc.3+4f36185", remote: "0.9.0-rc.4", download: true},
+		{local: "v1.2.3+build.1", remote: "v1.2.3+build.2"},
+		{local: "a local build", remote: "v1.2.3", invalid: true},
+		{local: "a local build", remote: "v1.2.3", flag: "--force", download: true},
+		{local: "v1.2.3", remote: "v1.2.4+", invalid: true},
 		{local: "v1.2.3", remote: "v1.2.3-rc.01", invalid: true},
 	} {
 		t.Run(tc.local+" to "+tc.remote+" "+tc.flag, func(t *testing.T) {
