@@ -1149,3 +1149,12 @@ func TestAndroidADBEndpointFollowsTheLease(t *testing.T) {
 		t.Fatalf("after release: %v", err)
 	}
 }
+
+// With an engine reached over ssh the adb address is that machine's loopback, not the panel's: no tunnel.
+func TestAndroidADBEndpointRefusesARemoteEngine(t *testing.T) {
+	a, _ := androidSnapshotFixture(t)
+	a.cfg.Shell = []string{"/usr/bin/ssh", "engine-host", "sh", "-c"}
+	if _, err := a.ADBEndpoint(t.Context(), Device{ID: "any"}); err == nil || !strings.Contains(err.Error(), "another machine") {
+		t.Fatalf("remote engine: %v", err)
+	}
+}

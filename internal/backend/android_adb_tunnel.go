@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"path"
 	"strconv"
 	"strings"
 )
@@ -18,6 +19,11 @@ type ADBTunneler interface {
 // ADBEndpoint is the device's adbd address as the engine host reaches it. It goes through transport, so the session's
 // lease is checked (the call carries the session, WithLeaseSession) and the device must answer.
 func (a *Android) ADBEndpoint(ctx context.Context, d Device) (string, error) {
+	// The address is dialed by the panel on its own machine; with an engine reached over SSH it would be that host's
+	// loopback, which here is whatever else listens on the port.
+	if a.remoteShell() {
+		return "", ErrUnsupported{"android", "adb tunnels", "the Android engine runs on another machine (backend.android.shell uses ssh); run graftdeck adb against a panel on the engine's machine"}
+	}
 	if _, err := a.transport(ctx, d); err != nil {
 		return "", err
 	}
@@ -50,4 +56,14 @@ func adbTCPAddress(serial string) (string, error) {
 		host = "127.0.0.1"
 	}
 	return net.JoinHostPort(host, port), nil
+}
+
+// remoteShell: the engine's commands run on another machine (backend.android.shell goes through ssh).
+func (a *Android) remoteShell() bool {
+	for _, word := range a.cfg.Shell {
+		if base := path.Base(word); base == "ssh" || base == "sshpass" {
+			return true
+		}
+	}
+	return false
 }

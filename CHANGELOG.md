@@ -138,7 +138,9 @@ with guidance. Graftdeck is experimental: settings, the panel API and the MCP to
   the log.
 - **Your own adb on a session's Android device.** `graftdeck adb SESSION` opens a local port that tunnels through the
   panel (`POST /api/sessions/{id}/adb`) to the device, for Android Studio, `adb reverse`, Appium or Maestro. Only a
-  token that may drive the session gets a tunnel, and it ends when the session closes. On the Windows test PC
+  token that may drive the session gets a tunnel. The panel checks the lease again once it has connected, checks the
+  caller's token or sign-in and role every second (a revoked or expired one ends the tunnel), and closes the session's
+  tunnels before its device is released. An engine reached over ssh gets no tunnel (its loopback is not the panel's). On the Windows test PC
   (Cuttlefish, 14 Dec 2026) a separate adb connected through it and ran `shell`, `screencap` and `adb reverse` while
   Graftdeck's own tools kept working, and the device went offline when the session closed. Not yet tried with Google's
   Emulator engine.

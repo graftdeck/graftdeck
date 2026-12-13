@@ -52,6 +52,7 @@ type Manager struct {
 	LinkTTL time.Duration
 	// IdleTimeout closes a ready session nobody used for this long, and MaxLifetime one open longer than this (0: never).
 	IdleTimeout, MaxLifetime time.Duration
+	tunnels                  adbTunnels
 	// LaunchCheck: how long after a launch Run asks the backend whether the app still runs (session.launch_check).
 	// An app that closed by then is reported as a crash with its reason, not as running. 0: no check.
 	LaunchCheck     time.Duration
@@ -1121,6 +1122,9 @@ func (m *Manager) releasePendingAs(ctx context.Context, actor store.Actor, id st
 	if err != nil || x.State != store.Releasing {
 		return err
 	}
+	if n := m.closeADBTunnels(id); n > 0 {
+		logx.For("session").Info("adb tunnels closed before the release", "event", "adb.tunnel_closed", "session_id", id, "count", n)
+	}
 	if x.PendingDevice != "" {
 		b, err := m.Backend(x.Backend)
 		if err != nil {
@@ -1222,6 +1226,11 @@ func (m *Manager) Reap(ctx context.Context, maxAge time.Duration) (int, error) {
 	return n, errors.Join(append(failures, m.pruneProjectWorkspaces(ctx))...)
 }
 
+var errStillInUse = errors.New("the session was used again")
+
+// idleListed runs after closeIdle read the session list (tests use it to act between the list and the close).
+var idleListed = func() {}
+
 // closeIdle closes ready sessions nobody used for IdleTimeout (no tool call, run, test, app action or live screen
 // opened or renewed) and sessions open longer than MaxLifetime, so the device of an agent that went away (its process
 // ended without session_close) goes back to the pool. A session with an operation running, such as a build or a test
@@ -1234,6 +1243,7 @@ func (m *Manager) closeIdle(ctx context.Context) (int, []error) {
 	if err != nil {
 		return 0, []error{err}
 	}
+	idleListed()
 	n, now := 0, time.Now()
 	var failures []error
 	for _, s := range live {
@@ -1249,12 +1259,27 @@ func (m *Manager) closeIdle(ctx context.Context) (int, []error) {
 		default:
 			continue
 		}
+		// Hold the operation lock while the session turns releasing, and decide again under the record's lock: a run
+		// or a tool call that came after the list was read keeps the session, and no run can start once it is releasing.
 		unlock, err := m.Store.Begin(s.ID, "idle check")
 		if err != nil {
 			continue // an operation still runs (or the session just went): the next round looks again
 		}
+		x, err := m.Store.Update(s.ID, func(x *store.Session) error {
+			if x.State != store.Ready || !x.LastActive.Equal(s.LastActive) {
+				return errStillInUse
+			}
+			queueClose(x, why)
+			return nil
+		})
 		unlock()
-		if err := m.Down(ctx, store.Actor{Kind: "system", Name: "reaper"}, s.ID, why); err != nil {
+		if errors.Is(err, errStillInUse) {
+			continue
+		}
+		if err == nil {
+			err = m.completeClose(ctx, store.Actor{Kind: "system", Name: "reaper"}, x)
+		}
+		if err != nil {
 			failures = append(failures, fmt.Errorf("close idle %s: %w", s.ID, err))
 			continue
 		}

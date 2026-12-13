@@ -74,6 +74,10 @@ func TestADBTunnel(t *testing.T) {
 		return raw, "token:" + tok.ID
 	}
 	owner, subject := token(org.ID, identity.Developer)
+	second, secondTok, err := ids.CreateToken(identity.Agent, org.ID, user.ID, "second", identity.Admin, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
 	viewer, _ := token(org.ID, identity.Viewer)
 	foreign, _ := token(other.ID, identity.Developer)
 	m := &session.Manager{Store: st, Default: "fake", Backends: map[string]backend.Backend{"fake": &adbTestBackend{addr: adbd.Addr().String()}}}
@@ -133,6 +137,28 @@ func TestADBTunnel(t *testing.T) {
 	if err != nil || line != "CNXN host::\n" {
 		t.Fatalf("through the tunnel: %q, %v", line, err)
 	}
+	// a token revoked while its tunnel is open ends the tunnel
+	c2, r2, code := open(second, true)
+	defer c2.Close()
+	if code != http.StatusSwitchingProtocols {
+		t.Fatalf("second token: %d", code)
+	}
+	if err := ids.RevokeToken(secondTok.ID); err != nil {
+		t.Fatal(err)
+	}
+	c2.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if _, err := r2.ReadByte(); err == nil || strings.Contains(err.Error(), "timeout") {
+		t.Fatalf("the tunnel stayed open after its token was revoked: %v", err)
+	}
+	// the owner's own tunnel is not affected by another token's revocation
+	c.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if _, err := io.WriteString(c, "still\n"); err != nil {
+		t.Fatal(err)
+	}
+	if line, err := r.ReadString('\n'); err != nil || line != "still\n" {
+		t.Fatalf("the other tunnel ended too: %q, %v", line, err)
+	}
+
 	if _, err := m.Store.Update(x.ID, func(s *store.Session) error { s.State = store.Releasing; return nil }); err != nil {
 		t.Fatal(err)
 	}

@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/graftdeck/graftdeck/internal/backend"
 	"github.com/graftdeck/graftdeck/internal/store"
 )
 
@@ -86,5 +87,82 @@ func TestLiveLinkCountsAsUse(t *testing.T) {
 	m.IdleTimeout = 2 * time.Hour
 	if n, err := m.Reap(context.Background(), time.Hour); n != 0 || err != nil {
 		t.Fatalf("a session with a live screen just opened was closed: %d, %v", n, err)
+	}
+}
+
+type closeRecorder struct{ closed int }
+
+func (c *closeRecorder) Close() error { c.closed++; return nil }
+
+// A session's open adb tunnels are closed before its device is released, and no tunnel is registered for a session
+// that is no longer ready.
+func TestReleaseClosesADBTunnels(t *testing.T) {
+	fb := &fakeBackend{}
+	m := newTestManager(t, fb)
+	s := up(t, m)
+	tunnel := &closeRecorder{}
+	if _, err := m.TrackADBTunnel(s.ID, tunnel); err != nil {
+		t.Fatal(err)
+	}
+	gone := &closeRecorder{}
+	untrack, err := m.TrackADBTunnel(s.ID, gone)
+	if err != nil {
+		t.Fatal(err)
+	}
+	untrack() // a tunnel that ended on its own is not closed again
+	if err := m.Down(context.Background(), agent, s.ID, "done"); err != nil {
+		t.Fatal(err)
+	}
+	if tunnel.closed != 1 || gone.closed != 0 {
+		t.Fatalf("closed %d and %d times", tunnel.closed, gone.closed)
+	}
+	if _, err := m.TrackADBTunnel(s.ID, &closeRecorder{}); err == nil {
+		t.Fatal("a tunnel was registered for a closed session")
+	}
+}
+
+// A session used after the idle check listed it (a tool call between the list and the close) stays open.
+func TestIdleCloseDecidesAgainUnderTheLock(t *testing.T) {
+	fb := &fakeBackend{}
+	m := newTestManager(t, fb)
+	s := up(t, m)
+	if _, err := m.Store.Update(s.ID, func(x *store.Session) error { x.LastActive = time.Now().Add(-3 * time.Hour).UTC(); return nil }); err != nil {
+		t.Fatal(err)
+	}
+	m.IdleTimeout = 2 * time.Hour
+	idleListed = func() { m.touch(s.ID, nil) }
+	t.Cleanup(func() { idleListed = func() {} })
+	if n, err := m.Reap(context.Background(), time.Hour); n != 0 || err != nil {
+		t.Fatalf("a session used after the list was closed: %d, %v", n, err)
+	}
+	if x, _ := m.Store.Get(s.ID); x.State != store.Ready {
+		t.Fatalf("state %s", x.State)
+	}
+}
+
+type movingADB struct {
+	fakeBackend
+	addrs []string
+}
+
+func (b *movingADB) ADBEndpoint(context.Context, backend.Device) (string, error) {
+	addr := b.addrs[0]
+	if len(b.addrs) > 1 {
+		b.addrs = b.addrs[1:]
+	}
+	return addr, nil
+}
+
+// The lease is asked again once the panel connected: a device that moved meanwhile is not reached.
+func TestConfirmADBEndpointNoticesAMove(t *testing.T) {
+	b := &movingADB{addrs: []string{"127.0.0.1:6520", "127.0.0.1:6520", "127.0.0.1:6521"}}
+	m := newTestManager(t, b)
+	s := up(t, m)
+	addr, err := m.ADBEndpoint(context.Background(), agent, s.ID)
+	if err != nil || m.ConfirmADBEndpoint(context.Background(), s.ID, addr) != nil {
+		t.Fatalf("same device: %q, %v", addr, err)
+	}
+	if err := m.ConfirmADBEndpoint(context.Background(), s.ID, addr); err == nil || !strings.Contains(err.Error(), "moved") {
+		t.Fatalf("moved device: %v", err)
 	}
 }

@@ -8,6 +8,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/graftdeck/graftdeck/internal/identity"
 )
 
 // adbUpgrade is the protocol a tunnel asks for (`Upgrade: graftdeck-adb`); after 101 the connection carries adb's own
@@ -19,7 +21,9 @@ const adbUpgrade = "graftdeck-adb"
 var adbTunnelCheck = time.Second
 
 // adbTunnel relays one adb connection to the session's device (`graftdeck adb SESSION` opens one per connection of the
-// developer's adb). It needs the right to drive the session, like device input.
+// developer's adb). It needs the right to drive the session, like device input, and keeps needing it: the tunnel ends
+// when the caller's token or sign-in is revoked or expires, when its role may no longer drive the session, and before
+// the session's device is released.
 func (s *Server) adbTunnel(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if !strings.EqualFold(r.Header.Get("Upgrade"), adbUpgrade) {
@@ -36,40 +40,75 @@ func (s *Server) adbTunnel(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadGateway, "the device's adb does not answer")
 		return
 	}
+	// the lease is checked again now that the connection is made: the device may have been released meanwhile
+	if err := s.Manager.ConfirmADBEndpoint(r.Context(), id, addr); err != nil {
+		device.Close()
+		fail(w, err)
+		return
+	}
 	client, rw, err := http.NewResponseController(w).Hijack()
 	if err != nil {
 		device.Close()
 		writeError(w, http.StatusInternalServerError, "this connection cannot carry a tunnel (HTTP/1.1 is needed)")
 		return
 	}
-	if _, err := io.WriteString(client, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: "+adbUpgrade+"\r\nConnection: Upgrade\r\n\r\n"); err != nil {
-		client.Close()
-		device.Close()
+	t := &adbConn{client: client, device: device}
+	untrack, err := s.Manager.TrackADBTunnel(id, t)
+	if err != nil {
+		_, _ = io.WriteString(client, "HTTP/1.1 409 Conflict\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\n"+err.Error()+"\n")
+		t.Close()
 		return
 	}
-	relayADB(client, rw.Reader, device, func() bool { return s.Manager.ADBTunnelOpen(id) })
+	defer untrack()
+	if _, err := io.WriteString(client, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: "+adbUpgrade+"\r\nConnection: Upgrade\r\n\r\n"); err != nil {
+		t.Close()
+		return
+	}
+	relayADB(t, rw.Reader, func() bool { return s.Manager.ADBTunnelOpen(id) && s.mayStillDrive(r, id) })
 }
 
-// relayADB copies both ways until either side ends or open says the session no longer is; buffered holds what the
+// mayStillDrive authenticates the tunnel's request again: a revoked or expired token or sign-in, a role that lost
+// the right to use devices, or a session it may no longer drive ends the tunnel.
+func (s *Server) mayStillDrive(r *http.Request, id string) bool {
+	p, _, err := s.resolve(r)
+	if err != nil || p.Kind == "" || !p.Can(identity.PermUse) {
+		return false
+	}
+	x, err := s.Manager.Store.Get(id)
+	return err == nil && p.CanSession(s.sessionOrg(x.Org), x.Owner, true)
+}
+
+// adbConn is one tunnel: closing it ends both sides once.
+type adbConn struct {
+	client, device net.Conn
+	once           sync.Once
+}
+
+func (t *adbConn) Close() error {
+	t.once.Do(func() {
+		t.client.Close()
+		t.device.Close()
+	})
+	return nil
+}
+
+// relayADB copies both ways until either side ends or open says the tunnel may no longer stay; buffered holds what the
 // client sent after its request.
-func relayADB(client net.Conn, buffered *bufio.Reader, device net.Conn, open func() bool) {
-	var once sync.Once
+func relayADB(t *adbConn, buffered *bufio.Reader, open func() bool) {
 	stop := make(chan struct{})
+	var once sync.Once
 	end := func() {
-		once.Do(func() {
-			close(stop)
-			client.Close()
-			device.Close()
-		})
+		once.Do(func() { close(stop) })
+		t.Close()
 	}
 	go func() {
-		t := time.NewTicker(adbTunnelCheck)
-		defer t.Stop()
+		tick := time.NewTicker(adbTunnelCheck)
+		defer tick.Stop()
 		for {
 			select {
 			case <-stop:
 				return
-			case <-t.C:
+			case <-tick.C:
 				if !open() {
 					end()
 					return
@@ -78,9 +117,9 @@ func relayADB(client net.Conn, buffered *bufio.Reader, device net.Conn, open fun
 		}
 	}()
 	go func() {
-		_, _ = io.Copy(device, buffered)
+		_, _ = io.Copy(t.device, buffered)
 		end()
 	}()
-	_, _ = io.Copy(client, device)
+	_, _ = io.Copy(t.client, t.device)
 	end()
 }
