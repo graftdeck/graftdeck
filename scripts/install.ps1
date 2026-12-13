@@ -552,7 +552,8 @@ try {
   # tmpfiles.d entry turns it on whenever WSL starts. -NoKsm leaves it off; Engines warns when more than one
   # organization shares the devices.
   if ($X86Sim -ne 'no' -and -not $NoKsm) {
-    $ksm = '[ -w /sys/kernel/mm/ksm/run ] || exit 0; printf ''w /sys/kernel/mm/ksm/pages_to_scan - - - - 100\nw /sys/kernel/mm/ksm/run - - - - 1\n'' > /etc/tmpfiles.d/graftdeck-ksm.conf && systemd-tmpfiles --create /etc/tmpfiles.d/graftdeck-ksm.conf'
+    # an operator who turned it off (run 0 in that file, as Engines says) keeps it off
+    $ksm = '[ -w /sys/kernel/mm/ksm/run ] || exit 0; c=/etc/tmpfiles.d/graftdeck-ksm.conf; if [ -e $c ] && ! grep -q ''run - - - - 1'' $c; then exit 0; fi; printf ''w /sys/kernel/mm/ksm/pages_to_scan - - - - 100\nw /sys/kernel/mm/ksm/run - - - - 1\n'' > /etc/tmpfiles.d/graftdeck-ksm.conf && systemd-tmpfiles --create /etc/tmpfiles.d/graftdeck-ksm.conf'
     Require (Wsl @('sh', '-c', $ksm) -Root) 'Turning on shared memory for pool devices (KSM)' | Out-Null
   }
 

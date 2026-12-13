@@ -104,10 +104,11 @@ powershell -ExecutionPolicy Bypass -File '.\scripts\install.ps1' -From '.\bin\gr
 Use `-NoPackages` if you manage the Linux dependencies yourself. `-Packages` replaces the apt package list. The default includes Swift's build prerequisites, narrow `libncurses6` and `libssl-dev`, and the converters x86sim's asset compiler runs: `librsvg2-bin` (`rsvg-convert`, SVG assets) and `libheif-examples` with `libheif-plugin-libde265` (`heif-convert` and its HEVC decoder, HEIC assets). When needed, the installer builds libimobiledevice 1.4 in the distro using the release helper.
 
 The installer also turns on KSM, which lets x86sim's pool devices share their identical memory pages. On the Windows
-test PC, three idle iPhones used 3,229 MB without it and 2,407 MB with it, at no CPU cost the host could measure. It
-writes `/etc/tmpfiles.d/graftdeck-ksm.conf`, so KSM is on whenever WSL starts. KSM is a setting of WSL's kernel, so it
-applies to every distro of this Windows account. Use `-NoKsm` to leave it off, for example for organizations that do
-not trust each other ([Shared device memory](#shared-device-memory-ksm)).
+test PC, three idle iPhones used 3,229 MB without it and 2,407 MB with it ([Shared device memory](#shared-device-memory-ksm)
+has the CPU cost). It writes `/etc/tmpfiles.d/graftdeck-ksm.conf` for systemd to apply when WSL starts; that it does
+so after a restart of WSL was not yet seen on the test PC. KSM is a setting of WSL's kernel, so it applies to every
+distro of this Windows account. Use `-NoKsm` to leave it off, for example for organizations that do not trust each
+other. Once that file says KSM is off, a later run of the installer leaves it so.
 
 **Bootstrap settings.** Flags take precedence when running from a file. For `irm | iex`, set the corresponding PowerShell environment variable, for example `$env:GRAFTDECK_IOS = 'none'`. Use `1` or `0` for switches.
 
@@ -425,17 +426,30 @@ Measured on the Windows test PC with three idle iPhone 17 Pro, 13 Dec 2026, with
 
 Graftdeck scans 100 pages at a time (x86sim's own rate once its devices are up). Google's Android Emulator offers its
 guest memory to KSM too, and while KSM merged at 1,000 pages, cold launches of an app in an Emulator device on the same
-host took 1.7–3.7 s instead of 1.4–2.2 s. At 100 pages they took 1.6–2.0 s throughout. KSM then merges more slowly:
+host took 1.7–3.7 s instead of 1.4–2.2 s. At 100 pages they took 1.4–2.3 s, also while KSM merged (1.5–2.1 s in minutes 7 to 14, as the shared memory grew
+from 51 to 740 MB). KSM then merges more slowly:
 with two idle iPhones and one Emulator device it shared nothing for the first 7 minutes, then 255 MB after 8, 405 MB
 after 10 and 616 MB after 11 minutes. A pool's devices wait much longer than that between sessions.
 
-**Engines › x86sim › Check host** shows whether KSM is on and how much memory the devices share. Merged pages are
+iPhone sessions from the pool, timed in their own timeline (three each; Settings and Safari opened in each session):
+
+| | Ready | Settings opens | Safari opens |
+| --- | ---: | ---: | ---: |
+| KSM off | 583–664 ms | 697–717 ms | 733–867 ms |
+| KSM on, merging done (577 MB shared) | 588–595 ms | 694–740 ms | 756–916 ms |
+| KSM on, still merging (1.1–1.3 GB left to scan) | 592–684 ms | 719–949 ms | 1,007–1,721 ms |
+
+So KSM leaves the time to a ready iPhone alone; an app's first launch can take longer while KSM is still merging.
+
+**Engines › x86sim › Check host** shows whether KSM is on and how much memory the kernel shares (the devices' and the
+Android Emulator's: its QEMU offers its guest memory too). Merged pages are
 shared between the devices of every organization, and a write to a shared page takes longer than a write to a page of
 one's own. Code in one organization's device can therefore time what another organization's device holds in memory.
-With more than one organization, or none confirmed, Engines shows a warning and the command that turns KSM off:
+With more than one organization, or none confirmed, Engines shows a warning and the command that turns KSM off and
+keeps it off, also when the installer runs again:
 
 ```bash
-sudo rm -f /etc/tmpfiles.d/graftdeck-ksm.conf && echo 2 | sudo tee /sys/kernel/mm/ksm/run
+printf 'w /sys/kernel/mm/ksm/run - - - - 0\n' | sudo tee /etc/tmpfiles.d/graftdeck-ksm.conf >/dev/null && echo 2 | sudo tee /sys/kernel/mm/ksm/run
 ```
 
 ## 6b. Android (Cuttlefish)

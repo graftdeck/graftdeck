@@ -756,10 +756,11 @@ const (
 	ksmCheck = "Shared device memory (KSM)"
 	// install.ps1 writes the same file; install.sh names this command. 100 pages a scan, x86sim's idle rate: at 1000,
 	// cold launches in an Android Emulator on the same WSL took 1.7-3.7 s while KSM merged (1.4-2.2 s without it),
-	// since the Emulator's QEMU offers its guest memory to KSM too; at 100 they took 1.6-2.0 s throughout (a Windows
-	// 11 test PC, 13 Dec 2026). Merging then starts later.
-	ksmOnFix  = `printf 'w /sys/kernel/mm/ksm/pages_to_scan - - - - 100\nw /sys/kernel/mm/ksm/run - - - - 1\n' | sudo tee /etc/tmpfiles.d/graftdeck-ksm.conf >/dev/null && sudo systemd-tmpfiles --create /etc/tmpfiles.d/graftdeck-ksm.conf`
-	ksmOffFix = `sudo rm -f /etc/tmpfiles.d/graftdeck-ksm.conf && echo 2 | sudo tee /sys/kernel/mm/ksm/run`
+	// since the Emulator's QEMU offers its guest memory to KSM too; at 100 they took 1.5-2.1 s while it merged (a
+	// Windows 11 test PC, 13 Dec 2026). Merging then starts later.
+	ksmOnFix = `printf 'w /sys/kernel/mm/ksm/pages_to_scan - - - - 100\nw /sys/kernel/mm/ksm/run - - - - 1\n' | sudo tee /etc/tmpfiles.d/graftdeck-ksm.conf >/dev/null && sudo systemd-tmpfiles --create /etc/tmpfiles.d/graftdeck-ksm.conf`
+	// writing run 0 into the file, rather than removing it, keeps it off when the installer runs again
+	ksmOffFix = `printf 'w /sys/kernel/mm/ksm/run - - - - 0\n' | sudo tee /etc/tmpfiles.d/graftdeck-ksm.conf >/dev/null && echo 2 | sudo tee /sys/kernel/mm/ksm/run`
 )
 
 func parseBuildTools(out string) []Check {
@@ -768,7 +769,8 @@ func parseBuildTools(out string) []Check {
 	for _, line := range strings.Split(out, "\n") {
 		line = strings.TrimSpace(line)
 		if mb, ok := strings.CutPrefix(line, "ksm on "); ok {
-			checks = append(checks, Check{Status: "ok", Name: ksmCheck, Detail: "On: pool devices share " + mb + " MB of identical memory pages"})
+			checks = append(checks, Check{Status: "ok", Name: ksmCheck, Detail: "On: the kernel shares " + mb + " MB of identical memory pages " +
+				"between the programs that offer theirs (x86sim's pool devices; Google's Android Emulator does too)"})
 			continue
 		}
 		switch line {

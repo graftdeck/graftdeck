@@ -1054,6 +1054,10 @@ func TestWindowsInstallerWritesEnginesKSMFile(t *testing.T) {
 	if !strings.Contains(string(ps), "printf ''"+conf+"'' > /etc/tmpfiles.d/graftdeck-ksm.conf") {
 		t.Fatalf("install.ps1 does not write %q to /etc/tmpfiles.d/graftdeck-ksm.conf", conf)
 	}
+	// Engines' way to turn it off writes run 0 into that file, which a second run of the installer leaves alone
+	if !strings.Contains(ksmOffFix, "run - - - - 0") || !strings.Contains(string(ps), "! grep -q ''run - - - - 1'' $c; then exit 0") {
+		t.Fatal("install.ps1 would turn KSM on again after Engines' command turned it off")
+	}
 }
 
 // An Apple TV, Watch or Vision Pro session builds for its own simulator platform; every other model is iOS.

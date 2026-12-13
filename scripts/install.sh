@@ -832,9 +832,10 @@ x86sim_checks() { # what x86sim's own Setup checks first; warnings only, its Set
     warn "no FUSE here: AppImages mount themselves with it. Install fuse3 (e.g. sudo apt install fuse3), or run x86sim with APPIMAGE_EXTRACT_AND_RUN=1"
   fi  # x86sim's pool devices share their identical memory pages through KSM once root turns it on: three idle iPhones
   # used 3,229 MB without it and 2,407 MB with it (a Windows 11 test PC, 13 Dec 2026, where install.ps1 turns it on)
-  local ksm=${GRAFTDECK_KSM_DIR:-/sys/kernel/mm/ksm} run=""
+  # (an operator's own graftdeck-ksm.conf, run 0 as Engines says to turn it off, is a choice made: no tip then)
+  local ksm=${GRAFTDECK_KSM_DIR:-/sys/kernel/mm/ksm} conf=${GRAFTDECK_KSM_CONF:-/etc/tmpfiles.d/graftdeck-ksm.conf} run=""
   [ -r "$ksm/run" ] && read -r run < "$ksm/run"
-  if [ -n "$run" ] && [ "$run" != 1 ]; then
+  if [ -n "$run" ] && [ "$run" != 1 ] && [ ! -e "$conf" ]; then
     say "pool iPhones can share their identical memory pages (KSM: three idle iPhones used 25 % less memory with it). Leave it off for organizations that do not trust each other; to turn it on at every boot: printf 'w /sys/kernel/mm/ksm/pages_to_scan - - - - 100\\nw /sys/kernel/mm/ksm/run - - - - 1\\n' | sudo tee /etc/tmpfiles.d/graftdeck-ksm.conf >/dev/null && sudo systemd-tmpfiles --create /etc/tmpfiles.d/graftdeck-ksm.conf"
   fi
 }

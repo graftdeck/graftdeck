@@ -1109,12 +1109,20 @@ func TestInstallerNamesTheKSMCommand(t *testing.T) {
 	ksm := t.TempDir()
 	t.Setenv("GRAFTDECK_KSM_DIR", ksm)
 	const command = `printf 'w /sys/kernel/mm/ksm/pages_to_scan - - - - 100\nw /sys/kernel/mm/ksm/run - - - - 1\n' | sudo tee /etc/tmpfiles.d/graftdeck-ksm.conf >/dev/null && sudo systemd-tmpfiles --create /etc/tmpfiles.d/graftdeck-ksm.conf`
+	conf := filepath.Join(t.TempDir(), "graftdeck-ksm.conf")
+	t.Setenv("GRAFTDECK_KSM_CONF", conf)
 	for _, run := range []string{"0", "1"} {
 		must(t, os.WriteFile(filepath.Join(ksm, "run"), []byte(run+"\n"), 0o644))
 		in := runInstall(t, "--backend", "x86sim", "--x86sim", "yes", "--x86sim-url", srv.URL)
 		if in.err != nil || strings.Contains(in.out, command) != (run == "0") {
 			t.Errorf("KSM run=%s: %v\n%s", run, in.err, in.out)
 		}
+	}
+	// an operator who turned KSM off with Engines' command keeps it off: no tip
+	must(t, os.WriteFile(filepath.Join(ksm, "run"), []byte("0\n"), 0o644))
+	must(t, os.WriteFile(conf, []byte("w /sys/kernel/mm/ksm/run - - - - 0\n"), 0o644))
+	if in := runInstall(t, "--backend", "x86sim", "--x86sim", "yes", "--x86sim-url", srv.URL); in.err != nil || strings.Contains(in.out, command) {
+		t.Errorf("KSM turned off by the operator: %v\n%s", in.err, in.out)
 	}
 }
 
