@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/graftdeck/graftdeck/internal/config"
+	"github.com/graftdeck/graftdeck/internal/logx"
 )
 
 type emulatorVM struct{ a *Android }
@@ -381,10 +382,46 @@ func (v emulatorVM) scopeGone(ctx context.Context, control string, r emulatorRes
 	if err != nil {
 		return fmt.Errorf("cannot confirm Android Emulator scope %s is gone: %w", scope, err)
 	}
+	if out != "" && v.moveNetsim(probe, scope) {
+		// systemd stops a scope once it is empty
+		select {
+		case <-probe.Done():
+		case <-time.After(v.a.bootPoll()):
+		}
+		if out, err = v.a.output(probe, "check Android Emulator scope", "exec "+androidWords("systemctl", "--user", "list-units", "--all", "--no-legend", "--plain", "--no-pager", "--full", scope)); err != nil {
+			return fmt.Errorf("cannot confirm Android Emulator scope %s is gone: %w", scope, err)
+		}
+	}
 	if out != "" {
 		return fmt.Errorf("Android Emulator scope %s still present; keeping reservation", scope)
 	}
 	return nil
+}
+
+// moveNetsim moves the Emulator's netsimd out of a stopped device's scope into a scope of its own. The first Emulator
+// that runs starts netsimd, which every later Emulator on the host shares; it lives in that first device's scope and
+// keeps the scope from being collected after the device stops, while a newer device (a refilled pool spare) still
+// uses it (seen on the Windows test PC, 13 Dec 2026: "scope disappearance unconfirmed", the reservation kept). It moves
+// only when netsimd is all that is left in the scope, and reports whether it moved anything.
+func (v emulatorVM) moveNetsim(ctx context.Context, scope string) bool {
+	script := `cg=$(systemctl --user show -p ControlGroup --value ` + shellQuote(scope) + `) && [ -n "$cg" ] || exit 0
+pids=$(cat "${GRAFTDECK_CGROUP_ROOT:-/sys/fs/cgroup}$cg/cgroup.procs" 2>/dev/null) && [ -n "$pids" ] || exit 0
+for p in $pids; do [ "$(cat "${GRAFTDECK_PROC_ROOT:-/proc}/$p/comm" 2>/dev/null)" = netsimd ] || exit 0; done
+for p in $pids; do
+  busctl --user call org.freedesktop.systemd1 /org/freedesktop/systemd1 org.freedesktop.systemd1.Manager StartTransientUnit 'ssa(sv)a(sa(sv))' "graftdeck-android-netsimd-$p.scope" fail 1 PIDs au 1 "$p" 0 >/dev/null || exit 1
+  echo "$p"
+done`
+	out, err := v.a.output(ctx, "move netsimd out of a stopped Android Emulator scope", script)
+	moved := strings.TrimSpace(out)
+	if err != nil || moved == "" {
+		if err != nil {
+			logx.For("android").Warn("could not move netsimd out of a stopped device's scope", "event", "android.netsimd.move", "scope", scope, "err", err.Error())
+		}
+		return false
+	}
+	logx.For("android").Info("moved the Emulator's shared netsimd out of a stopped device's scope", "event", "android.netsimd.move",
+		"scope", scope, "pids", strings.Fields(moved))
+	return true
 }
 
 func (v emulatorVM) list(ctx context.Context) ([]androidVMGroup, error) {

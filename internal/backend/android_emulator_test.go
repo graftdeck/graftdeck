@@ -657,3 +657,49 @@ func TestAndroidEmulatorUsesTheBuildSDKWithoutItsOwn(t *testing.T) {
 		t.Fatalf("without sdk_root: %q, want sdk_dir %q", got, a.cfg.SDKDir)
 	}
 }
+
+// The first Emulator starts netsimd, which later Emulators share; when that first device stops while a newer one still
+// runs, netsimd keeps the old scope alive. It is moved into a scope of its own so the old scope is collected; any
+// other process left in a scope keeps the reservation.
+func TestAndroidEmulatorScopeMovesSharedNetsimdOut(t *testing.T) {
+	for _, tc := range []struct {
+		name, comm string
+		gone       bool
+	}{
+		{"only netsimd left", "netsimd", true},
+		{"another process left", "qemu-system-x86_64", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, root := androidEmulatorFixture(t)
+			path := filepath.Join(root, "bin")
+			t.Setenv("PATH", path+":"+os.Getenv("PATH"))
+			t.Setenv("GRAFTDECK_CGROUP_ROOT", filepath.Join(root, "cg"))
+			t.Setenv("GRAFTDECK_PROC_ROOT", filepath.Join(root, "proc"))
+			writeAndroidFile(t, filepath.Join(root, "cg", "app.slice", "dev.scope", "cgroup.procs"), []byte("4242\n"), 0o600)
+			writeAndroidFile(t, filepath.Join(root, "proc", "4242", "comm"), []byte(tc.comm+"\n"), 0o600)
+			writeAndroidFile(t, filepath.Join(root, "scope-present"), nil, 0o600)
+			writeAndroidFile(t, filepath.Join(path, "systemctl"), []byte(`#!/bin/sh
+printf '%s\n' "systemctl $*" >> "$FAKE_ANDROID_ROOT/calls"
+case "$2" in
+    list-units) if test -f "$FAKE_ANDROID_ROOT/scope-present"; then echo "$9 loaded active running"; fi;;
+    show) echo /app.slice/dev.scope;;
+    *) exit 33;;
+esac
+`), 0o700)
+			writeAndroidFile(t, filepath.Join(path, "busctl"), []byte(`#!/bin/sh
+printf '%s\n' "busctl $*" >> "$FAKE_ANDROID_ROOT/calls"
+rm -f "$FAKE_ANDROID_ROOT/scope-present"
+`), 0o700)
+			control := filepath.Join(root, "control", "gddevice")
+			err := emulatorVM{a}.scopeGone(t.Context(), control, emulatorReservation{Scope: emulatorScope("gddevice")})
+			calls := emulatorTestRead(t, filepath.Join(root, "calls"))
+			moved := strings.Contains(calls, "StartTransientUnit ssa(sv)a(sa(sv)) graftdeck-android-netsimd-4242.scope fail 1 PIDs au 1 4242 0")
+			if tc.gone && (err != nil || !moved) {
+				t.Fatalf("netsimd was not moved out or the scope not confirmed gone: %v\n%s", err, calls)
+			}
+			if !tc.gone && (err == nil || !strings.Contains(err.Error(), "keeping reservation") || moved) {
+				t.Fatalf("a scope with another process was treated as gone: %v\n%s", err, calls)
+			}
+		})
+	}
+}
