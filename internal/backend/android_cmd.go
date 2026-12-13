@@ -87,9 +87,9 @@ func (a *Android) appLogCommand(transport, pid string, lines int, follow bool) s
 	return "exec " + a.adbArgs(args...)
 }
 
-// appUIDLogCommand prints the newest lines of one app user ID's processes, including ones that ended.
-func (a *Android) appUIDLogCommand(transport, uid string, lines int) string {
-	return "exec " + a.adbArgs("-t", transport, "logcat", "-v", "threadtime", "--uid="+uid, "-t", strconv.Itoa(lines))
+// appUIDLogCommand dumps the app buffers with each line's user ID, including lines of processes that ended.
+func (a *Android) appUIDLogCommand(transport string) string {
+	return "exec " + a.adbArgs("-t", transport, "logcat", "-d", "-b", "main", "-b", "crash", "-v", "threadtime", "-v", "uid")
 }
 
 func (a *Android) screenCommand(transport string) string {

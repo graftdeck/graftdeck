@@ -85,7 +85,13 @@ exec-out)
         cat "$root/frame.png";;
     esac;;
 logcat)
-    if [ "$2 $3 $4 $5" = '-v threadtime --uid=10123 -t' ]; then echo 'Earlier app log line'; exit 0; fi
+    if [ "$*" = 'logcat -d -b main -b crash -v threadtime -v uid' ]; then
+        printf '12-13 03:55:41.000  1000   547   599 I AppsFilter: com.example.graftdeck/10123 BLOCKED\n'
+        printf '12-13 03:55:42.000 10123  3422  3422 I App: Earlier app log line\n'
+        printf '12-13 03:55:43.000 10124  3500  3500 I Test: the test package\n'
+        printf '12-13 03:55:44.000 10123  3422  3427 E App: Last app log line\n'
+        exit 0
+    fi
     [ "$2 $3 $4" = '-v threadtime --pid=321' ]
     [ "$5" = -t ] || [ "$5" = -T ]
     echo 'App log line';;

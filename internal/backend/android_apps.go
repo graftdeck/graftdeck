@@ -212,11 +212,60 @@ func (a *Android) AppLog(ctx context.Context, d Device, pkg string, lines int, f
 	// An app that is not running has no PID; its earlier lines are still in logcat under its user ID. Without this the
 	// app log saved when a session closed was empty after an instrumented test run, which leaves the app stopped
 	// (Emulator on the Windows test PC, 13 Dec 2026: "could not find a running PID", no app log in the export).
+	// logcat's own --uid filter answers nothing to adb's shell user (API 35 Emulator, same day), so the dump carries
+	// each line's UID and only the app's lines are kept here.
 	uid, uerr := a.appUID(ctx, t, pkg)
 	if uerr != nil {
 		return fmt.Errorf("Android package %s is not running, and its earlier log could not be found: %w", pkg, uerr)
 	}
-	return a.stream(ctx, "Android logcat", a.appUIDLogCommand(t, uid, lines), w)
+	keep := &uidLines{uid: uid, keep: lines}
+	if err := a.stream(ctx, "Android logcat", a.appUIDLogCommand(t), keep); err != nil {
+		return err
+	}
+	for _, line := range keep.last() {
+		if _, err := io.WriteString(w, line+"\n"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// uidLines keeps the newest lines of one user ID from `logcat -v threadtime -v uid`, whose third field is the UID.
+type uidLines struct {
+	uid   string
+	keep  int
+	part  []byte
+	lines []string
+}
+
+func (u *uidLines) Write(p []byte) (int, error) {
+	u.part = append(u.part, p...)
+	for {
+		i := bytes.IndexByte(u.part, '\n')
+		if i < 0 {
+			break
+		}
+		u.add(string(u.part[:i]))
+		u.part = u.part[i+1:]
+	}
+	return len(p), nil
+}
+
+func (u *uidLines) add(line string) {
+	if f := strings.Fields(line); len(f) > 3 && f[2] == u.uid {
+		u.lines = append(u.lines, strings.TrimRight(line, "\r"))
+		if len(u.lines) > 2*u.keep {
+			u.lines = append([]string(nil), u.lines[len(u.lines)-u.keep:]...)
+		}
+	}
+}
+
+func (u *uidLines) last() []string {
+	if len(u.part) > 0 {
+		u.add(string(u.part))
+		u.part = nil
+	}
+	return u.lines[max(0, len(u.lines)-u.keep):]
 }
 
 // appUID is the package's Linux user ID from `cmd package list packages -U`, which also lists packages that only
