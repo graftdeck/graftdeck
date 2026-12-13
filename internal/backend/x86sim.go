@@ -401,11 +401,19 @@ func (x *X86Sim) homeIcons(ctx context.Context, phone string) (bool, error) {
 		return false, errors.New("x86sim returned an invalid accessibility snapshot")
 	}
 	for _, e := range snap.Elements {
-		if !snap.Locked && e.App == snap.Front[0] && e.Layer == "home" && e.Role == "icon" && !e.Covered && !e.Offscreen && strings.TrimSpace(e.Label) != "" {
+		if !snap.Locked && e.App == snap.Front[0] && e.Layer == "home" && homeAppRole(snap.Front[0], e.Role) && !e.Covered && !e.Offscreen && strings.TrimSpace(e.Label) != "" {
 			return true, nil
 		}
 	}
 	return false, nil
+}
+
+// homeAppRole says whether a home-screen element is an app the user can open. iOS's SpringBoard shows its apps as
+// icons (its page indicator is not one); tvOS's HeadBoard lists them as elements: on the Windows test PC (13 Dec 2026)
+// an Apple TV 4K (3rd generation) on tvOS 27.2 24K150 reached home with only {HeadBoard, home, element, "Settings"},
+// so every Apple TV session failed after 60 s of "waiting for labelled home-screen app icons".
+func homeAppRole(front, role string) bool {
+	return role == "icon" || (role == "element" && front != "com.apple.springboard")
 }
 
 // RunsDeviceBuilds: x86sim converts an app built for a real iPhone at install (its `install` says "a device build:

@@ -176,6 +176,33 @@ esac
 	}
 }
 
+// An Apple TV's home screen (tvOS's HeadBoard) lists its apps as elements, not icons; SpringBoard's elements other
+// than icons, such as its page indicator, still do not count.
+func TestX86SimHomeIconsOnAppleTV(t *testing.T) {
+	for _, tc := range []struct {
+		name, snapshot string
+		ready          bool
+	}{
+		{"tvOS home", `{"schema":1,"phone":"tv1","front":["com.apple.HeadBoard"],"elements":[{"app":"com.apple.TVSystemUIService","layer":"status","role":"button","label":"Network"},{"app":"com.apple.HeadBoard","layer":"home","role":"element","label":"Settings"}]}`, true},
+		{"tvOS home without a label", `{"schema":1,"phone":"tv1","front":["com.apple.HeadBoard"],"elements":[{"app":"com.apple.HeadBoard","layer":"home","role":"element","label":" "}]}`, false},
+		{"tvOS status bar only", `{"schema":1,"phone":"tv1","front":["com.apple.HeadBoard"],"elements":[{"app":"com.apple.TVSystemUIService","layer":"status","role":"button","label":"Network"}]}`, false},
+		{"SpringBoard element", `{"schema":1,"phone":"tv1","front":["com.apple.springboard"],"elements":[{"app":"com.apple.springboard","layer":"home","role":"element","label":"Page 1 of 2"}]}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			bin := filepath.Join(dir, "x86sim")
+			if err := os.WriteFile(bin, []byte("#!/bin/sh\necho "+shellQuote(tc.snapshot)+"\n"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			x := NewX86Sim([]string{bin}, []string{"sh", "-c"}, filepath.Join(dir, "ws"), time.Minute)
+			ready, err := x.homeIcons(t.Context(), "tv1")
+			if err != nil || ready != tc.ready {
+				t.Fatalf("homeIcons = %v, %v; want %v", ready, err, tc.ready)
+			}
+		})
+	}
+}
+
 func TestX86SimColdBootReadinessTimeout(t *testing.T) {
 	for _, tc := range []struct{ name, probe, diagnostic string }{
 		{"page-control-only", `echo '{"schema":1,"phone":"s1","front":["com.apple.springboard"],"elements":[{"layer":"home","role":"pageindicator","label":"Page 1 of 2"}]}'`, "home-screen app icons"},
