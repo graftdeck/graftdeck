@@ -11,7 +11,8 @@ Make a token on the panel's **AI agents** page (or let the client sign in throug
 | Client | How (tested on 11 Dec 2026 where marked) |
 |---|---|
 | Claude Code | `claude mcp add --transport http graftdeck http://<panel>/mcp --header "Authorization: Bearer <token>"`, then start a **new** Claude Code session: a running session loads MCP servers only when it starts (seen 12 Dec 2026). `-s user` adds Graftdeck for every folder. (Tested 12 Dec: a new `claude -p` in that folder called `status`.) |
-| Codex | `~/.codex/config.toml`: `[mcp_servers.graftdeck]` `url = "http://<panel>/mcp"` `bearer_token_env_var = "GRAFTDECK_TOKEN"` (tested with `-c` overrides: `status` answered) |
+| Codex | `~/.codex/config.toml`: `[mcp_servers.graftdeck]` `url = "http://<panel>/mcp"` `bearer_token_env_var = "GRAFTDECK_TOKEN"` `tool_timeout_sec = 3600` (tested with `-c` overrides: `status` answered; the timeout carried a 400 s call, 13 Dec 2026) |
+| Paperclip | A Claude Code agent (`claude_local`) given Graftdeck with `--mcp-config`: [Agents in Paperclip](#agents-in-paperclip) (tested 13 Dec 2026) |
 | Gemini CLI | `~/.gemini/settings.json`: `{"mcpServers": {"graftdeck": {"httpUrl": "http://<panel>/mcp", "headers": {"Authorization": "Bearer <token>"}}}}` (format from Gemini CLI's docs; not tested: no Gemini sign-in on the lab machine) |
 | VS Code | `.vscode/mcp.json`: `{"servers": {"graftdeck": {"type": "http", "url": "http://<panel>/mcp", "headers": {"Authorization": "Bearer <token>"}}}}` (format from VS Code's docs; not tested) |
 | Any MCP client (Cursor, Zed, …) | Streamable HTTP at `http://<panel>/mcp` with `Authorization: Bearer <token>` |
@@ -21,8 +22,10 @@ Make a token on the panel's **AI agents** page (or let the client sign in throug
 Code does) gets a progress notification every 15 s while the call runs, over Streamable HTTP as an event stream and on
 stdio as extra lines; a call that ends sooner answers as plain JSON. Claude Code 2.1 ends a call that sends nothing for
 60 s ("The operation timed out"); with these notifications a 400 s call finished (13 Dec 2026, against a test server).
-Codex stops a tool call after `tool_timeout_sec` (60 s by default): set it higher, for example
-`-c mcp_servers.graftdeck.tool_timeout_sec=3000`. Closing a call stops its run (a test run keeps the tests that finished).
+Codex 0.177 ends a tool call after 300 s whether or not progress arrives ("timed out awaiting tools/call after 300s";
+with `tool_timeout_sec = 3600` a 400 s call finished), so the Codex settings that **Agents → Connect an agent** makes
+set `tool_timeout_sec = 3600`; add it to an older entry. Closing a call stops its run (a test run keeps the tests that
+finished).
 
 Graftdeck negotiates MCP protocol revisions `2025-06-18`, `2025-03-26`, and `2024-11-05`. It echoes a supported
 revision requested by the client and otherwise offers `2025-06-18`.
@@ -95,7 +98,7 @@ stops a tool call after 30 s (60 s at most), and builds and test runs take longe
 
 For a `codex_local` agent (not tested), pass `-c mcp_servers.graftdeck.url="http://<panel>/mcp"`,
 `-c mcp_servers.graftdeck.bearer_token_env_var="GRAFTDECK_TOKEN"` and `-c mcp_servers.graftdeck.tool_timeout_sec=3000`
-in `extraArgs` (Codex stops a tool call after 60 s by default), with the same secret in `env`.
+in `extraArgs` (Codex ends a tool call after 300 s otherwise), with the same secret in `env`.
 
 Other ways to join the two, none tested yet: a Paperclip skill that drives the `graftdeck` command line (no MCP time
 limits), Paperclip's `process` or `http` adapters, a Paperclip routine webhook that Graftdeck calls, or Graftdeck

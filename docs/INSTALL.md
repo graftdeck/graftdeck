@@ -616,8 +616,9 @@ printf '%s  %s\n' '764eb6f79811d5211fe9df341120882ba9994c7a61b897d7bf3fb662e53bc
 ```
 
 Before switching engines, set `pool.size` to zero, restart to drain the old engine's spares,
-and close its Android sessions. Select `emulator` or `cuttlefish` and restart again. When
-switching to Cuttlefish, follow the Cuttlefish setup above if its image is missing.
+and close its Android sessions. Select `emulator` or `cuttlefish` and restart again. The switch in **Engines** sets
+`pool.size` back to one when the memory estimate (`panel.pool_memory`) has room for a ready device; edit it if you want
+another size. When switching to Cuttlefish, follow the Cuttlefish setup above if its image is missing.
 
 ## 7. Run a first app
 

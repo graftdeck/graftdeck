@@ -106,9 +106,9 @@ For Claude Code or Codex, open **Agents → Connect an agent** in the panel. The
 
 | Client | Setup |
 | --- | --- |
-| Claude Code | Run the generated `claude mcp add` command with HTTP transport. |
-| Codex | Add the generated `[mcp_servers.graftdeck]` entry to `~/.codex/config.toml` and set `GRAFTDECK_TOKEN` in the shell that starts Codex. |
-| Paperclip | In **Apps → Connect an app → Connect your own MCP server**, enter the panel’s HTTPS `/mcp` URL. Untested with Graftdeck. |
+| Claude Code | Run the generated `claude mcp add` command with HTTP transport. Builds and test runs that take minutes stay connected: Graftdeck sends progress every 15 s, and Claude Code ends a call that sends nothing for 60 s. |
+| Codex | Add the generated `[mcp_servers.graftdeck]` entry to `~/.codex/config.toml` and set `GRAFTDECK_TOKEN` in the shell that starts Codex. The entry sets `tool_timeout_sec = 3600`: Codex ends a tool call after 300 s otherwise, and a test run can take longer. |
+| Paperclip | Give the agent's Claude Code (`claude_local`) Graftdeck with `--mcp-config` and the token in a Paperclip secret ([Agents in Paperclip](docs/AGENTS.md#agents-in-paperclip)). Tested on 13 Dec 2026: an agent uploaded, built and ran an app on an iPhone and reported on its issue. Not Paperclip's own **Apps** MCP connections: they stop a call after 30–60 s, shorter than a build. |
 | Any Streamable HTTP MCP client | Use the panel’s `/mcp` endpoint with `Authorization: Bearer <token>`, or use browser sign-in if the client supports MCP OAuth. |
 
 For example, open a session with a test project attached and set `run: true`. Wait for `session_wait` to report `ready` and for the app to open. Read the screen with `device_snapshot` and pass an element reference to `device_tap`. Then rerun the app, run the tests, and release the device.
@@ -233,7 +233,14 @@ Bring your own Xcode and review the terms that apply to your host. The operator 
 - **Experimental, before 1.0.** Settings, the panel API and the MCP tools may change between releases; the
   [changelog](CHANGELOG.md) says what changed. End-to-end Windows validation covered one Windows 11 WSL2 host. On that host, Codex CLI opened sessions, read the screen as text, and tapped elements by reference on both platforms, and a Claude Code agent in [Paperclip](https://github.com/paperclipai/paperclip) uploaded, built and ran an app on an iPhone.
 - **Android Emulator.** Verified on the WSL2 host with a real SDK and the API 35 Google Play image: an app with two
-  Gradle modules built, ran and passed its 38 instrumented tests.
+  Gradle modules built, ran and passed its 38 instrumented tests. With a ready-device pool a session was ready in
+  0.19 s.
+- **Android Cuttlefish.** Snapshot reset verified on the WSL2 host: restores after a session, after a restart of WSL
+  and for a session that found no ready device, the clock set each time, the live screen and touch working. On the
+  Android 17 image, instrumented tests built with an older Espresso fail with `NoSuchMethodException:
+  android.hardware.input.InputManager.getInstance`; the same tests passed on the Emulator's API 35 image.
+- **iOS tests run on one simulator.** xcodebuild's parallel testing did not start a single test in 14 minutes on
+  x86sim, so Graftdeck keeps it off.
 - **Apple platforms.** iPhone, iPad and Apple TV sessions ran a real app on the WSL2 host. Apple Watch and Vision Pro
   builds are covered by automated tests only; their runtimes were not installed on a test host.
 - **Test runs that end early.** A test run stops when the call that started it is closed (its client cancels it or
@@ -243,12 +250,13 @@ Bring your own Xcode and review the terms that apply to your host. The operator 
   ([Updates](docs/INSTALL.md#updates)). The release candidate's Windows installer ran on a clean WSL2 distro of the
   test PC (13 Dec 2026, iOS only): 30 minutes to two ready iPhones, Xcode and the iOS runtime included; HelloWorld then
   ran on a pool device ready in 2.0 s.
-- **Engine switch and removal.** The switch from Cuttlefish to the Emulator ran on the WSL2 host; removal is covered by
-  automated tests only.
+- **Engine switch and removal.** The switch from Cuttlefish to the Emulator ran on the WSL2 host (12 Dec 2026); turning
+  the ready-device pool back on after a switch, and removal, are covered by automated tests only.
 - **Device isolation testing.** Real-host verification that an already-open iOS stream loses access before the next session is pending.
 - **Saved device states.** Verified on the WSL2 host (save 109 s with a 1.5 GB copy; a session from the state 146 s with the app installed). Opening from a state is a cold boot; one earlier save failed for a reason the logs did not yet capture.
 - **Experimental hosts.** xnulinux and x86sim on arm64 through FEX are experimental. A hosted macOS with 8 GB and no
-  swap ended its simulator during and after builds; give it more memory.
+  swap ended its stock simulator during builds; with `backend.xnulinux.simslim` the simulator stayed up and used
+  632–716 MB ([xnulinux](docs/INSTALL.md#xnulinux-experimental)).
 - **Ubuntu 26.04.** The installation guide records a toolchain blocker for x86sim source builds. [Build prerequisites](docs/INSTALL.md#building-from-source-on-ubuntu-2404)
 
 ## Contributing

@@ -363,6 +363,8 @@ test("Codex setup uses the issued token in Bash and PowerShell", () => {
   const setup = run('CLIENTS.find(c => c[0] === "codex")[2]("http://panel.test/mcp", "issued-token")');
   assert.match(setup, /^export GRAFTDECK_TOKEN=issued-token$/m);
   assert.match(setup, /^\$env:GRAFTDECK_TOKEN = "issued-token"$/m);
+  // Codex 0.177 ends a tool call at 300 s, progress or not (13 Dec 2026); test runs take longer
+  assert.match(setup, /^tool_timeout_sec = 3600$/m);
 });
 
 test("session Logs opens saved app logs when live streaming is unavailable", async () => {

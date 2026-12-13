@@ -5,7 +5,7 @@
 // how each client is told about Graftdeck; T stands for the token
 const CLIENTS = [
   ["claude", "Claude Code", (u, t) => `claude mcp add --transport http graftdeck ${u} --header "Authorization: Bearer ${t}"`, "Run this in a terminal, then start a new Claude Code session: a running one loads MCP servers only when it starts. Add -s user to use Graftdeck in every folder."],
-  ["codex", "Codex", (u, t) => `# add to ~/.codex/config.toml\n[mcp_servers.graftdeck]\nurl = "${u}"\nbearer_token_env_var = "GRAFTDECK_TOKEN"\n\n# Bash (in the shell that starts Codex)\nexport GRAFTDECK_TOKEN=${t}\n\n# PowerShell (in the shell that starts Codex)\n$env:GRAFTDECK_TOKEN = "${t}"`, "Add the block to Codex's settings and set the variable for your shell."],
+  ["codex", "Codex", (u, t) => `# add to ~/.codex/config.toml\n[mcp_servers.graftdeck]\nurl = "${u}"\nbearer_token_env_var = "GRAFTDECK_TOKEN"\n# builds and test runs can take longer than Codex's 300 s default\ntool_timeout_sec = 3600\n\n# Bash (in the shell that starts Codex)\nexport GRAFTDECK_TOKEN=${t}\n\n# PowerShell (in the shell that starts Codex)\n$env:GRAFTDECK_TOKEN = "${t}"`, "Add the block to Codex's settings and set the variable for your shell."],
   ["gemini", "Gemini CLI", (u, t) => `{"mcpServers": {"graftdeck": {"httpUrl": "${u}",\n  "headers": {"Authorization": "Bearer ${t}"}}}}`, "Merge this into ~/.gemini/settings.json."],
   ["vscode", "VS Code", (u, t) => `{"servers": {"graftdeck": {"type": "http", "url": "${u}",\n  "headers": {"Authorization": "Bearer ${t}"}}}}`, "Save this as .vscode/mcp.json in your project."],
   ["other", "Another client", (u, t) => `Transport: Streamable HTTP\nURL:       ${u}\nHeader:    Authorization: Bearer ${t}`, "Any MCP client that speaks Streamable HTTP."]];
