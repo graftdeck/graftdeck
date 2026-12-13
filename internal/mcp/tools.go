@@ -245,6 +245,11 @@ func Register(s *Server, d Deps) {
 			resolve := func(reserve func() error) (string, *projects.Unpacked, error) {
 				return d.Uploads.ResolveForSession(ctx, d.CheckoutsDir, c.sessionOrg(c.P.Org), src, serverPath, reserve)
 			}
+			if id == "" && target.Device != "" {
+				if err := knownModel(ctx, m, engine, target.Device); err != nil {
+					return nil, err
+				}
+			}
 			var sess *store.Session
 			var built *projects.Unpacked
 			var err error
@@ -1054,3 +1059,41 @@ func uploadExample(name, addr string, size, chunk int64) string {
 }
 
 func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
+
+// knownModel refuses a device model the backend does not list, before a session is made for it: an unknown name
+// ("iPad") failed only when the engine created the device, and the error that listed the models was cut before it
+// reached the agent (a Windows 11 test PC, 13 Dec 2026). A backend that cannot list its models (or not in time) is not
+// checked; names are compared without case.
+func knownModel(ctx context.Context, m *session.Manager, engine, device string) error {
+	b, err := m.Backend(engine)
+	if err != nil {
+		return nil // PrepareSource names the backend's problem
+	}
+	cat, ok := b.(backend.Catalog)
+	if !ok {
+		return nil
+	}
+	lctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	models, err := cat.Models(lctx)
+	if err != nil || len(models) == 0 {
+		return nil
+	}
+	var near []string
+	for _, model := range models {
+		if strings.EqualFold(model, device) {
+			return nil
+		}
+		if strings.Contains(strings.ToLower(model), strings.ToLower(device)) {
+			near = append(near, model)
+		}
+	}
+	msg := fmt.Sprintf("unknown device model %q", device)
+	if len(near) > 12 {
+		near = append(near[:12], "…")
+	}
+	if len(near) > 0 {
+		msg += "; models with that name: " + strings.Join(near, ", ")
+	}
+	return errors.New(msg + "; devices_models lists every model")
+}

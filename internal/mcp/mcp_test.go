@@ -423,3 +423,38 @@ func TestUnavailableGitLeavesNoSession(t *testing.T) {
 		t.Fatal(failed, all, err)
 	}
 }
+
+type catalogFake struct {
+	*fake
+	models []string
+}
+
+func (c *catalogFake) Models(context.Context) ([]string, error) { return c.models, nil }
+
+// session_open refuses a model the backend does not list, at once and with the models of that name, instead of a
+// session that fails when the engine creates the device; a listed model (in any case) opens as before.
+func TestSessionOpenRefusesAnUnknownModel(t *testing.T) {
+	st, _ := store.New(t.TempDir())
+	fb := &catalogFake{fake: &fake{}, models: []string{"iPhone 17 Pro", "iPad Air 11-inch (M3)", "iPad (A16)"}}
+	m := &session.Manager{Store: st, Backends: map[string]backend.Backend{"fake": fb}, Default: "fake"}
+	s := New("graftdeck", "test", Instructions)
+	Register(s, Deps{Manager: m, DefaultDevice: "iPhone 17 Pro"})
+	alice := agentTok("t_a", "a", identity.Developer)
+	open := func(device string) (string, bool) {
+		return toolText(t, call(t, s, alice, "tools/call", map[string]any{"name": "session_open", "arguments": map[string]any{"device": device}}))
+	}
+	txt, isErr := open("iPad")
+	if !isErr || !strings.Contains(txt, `unknown device model "iPad"`) || !strings.Contains(txt, "iPad Air 11-inch (M3), iPad (A16)") ||
+		!strings.Contains(txt, "devices_models") {
+		t.Fatalf("unknown model: %v %s", isErr, txt)
+	}
+	if list, _ := m.Store.List(false); len(list) != 0 {
+		t.Fatalf("a session was made for an unknown model: %d", len(list))
+	}
+	txt, isErr = open("ipad air 11-inch (m3)")
+	var opened map[string]any
+	if isErr || json.Unmarshal([]byte(txt), &opened) != nil || opened["session"] == nil {
+		t.Fatalf("listed model: %v %s", isErr, txt)
+	}
+	waitReady(t, m, opened["session"].(string))
+}
