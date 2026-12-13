@@ -171,6 +171,7 @@ Measured on 12 Dec 2026 on the test PC above, with 15.9 GB available to WSL2.
 | Operation | Measured time | Comparison |
 | --- | ---: | --- |
 | Android session open to ready | 0.27 s from the pool | 39–46 s cold |
+| Android session on Google's Emulator open to ready (13 Dec, 23 GB) | 0.19 s from the pool (2.4 s at the MCP client over an SSH tunnel) | 31–37 s with no pool |
 | iPhone session open to ready | 0.54–0.9 s from the pool | 110–220 s cold |
 | Next iPhone session immediately after the first | 18 s | Waited for the roughly 3 s device reset and avoided a cold boot |
 | HelloWorld build | 1.0–1.8 s incremental | 5.1 s cold |
