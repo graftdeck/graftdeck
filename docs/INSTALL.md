@@ -105,8 +105,9 @@ Use `-NoPackages` if you manage the Linux dependencies yourself. `-Packages` rep
 
 The installer also turns on KSM, which lets x86sim's pool devices share their identical memory pages. On the Windows
 test PC, three idle iPhones used 3,229 MB without it and 2,407 MB with it ([Shared device memory](#shared-device-memory-ksm)
-has the CPU cost). It writes `/etc/tmpfiles.d/graftdeck-ksm.conf` for systemd to apply when WSL starts; that it does
-so after a restart of WSL was not yet seen on the test PC. KSM is a setting of WSL's kernel, so it applies to every
+has the CPU cost). It writes `/etc/tmpfiles.d/graftdeck-ksm.conf` for systemd to apply when WSL starts; after
+`wsl --shutdown` on the test PC, the restarted distro had KSM on at its setting (`run` 1, `pages_to_scan` 100) within
+a minute. KSM is a setting of WSL's kernel, so it applies to every
 distro of this Windows account. Use `-NoKsm` to leave it off, for example for organizations that do not trust each
 other. Once that file says KSM is off, a later run of the installer leaves it so.
 
