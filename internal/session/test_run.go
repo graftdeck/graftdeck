@@ -14,6 +14,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -30,6 +31,25 @@ type TestOptions struct {
 	App        string `json:"app"`
 	TestBundle string `json:"test_bundle"`
 	Component  string `json:"component"`
+	// RetryFailed runs each test that failed up to this many times more (at most maxTestRetries), alone; one that
+	// passes on a retry counts as passed and is listed in Flaky.
+	RetryFailed int `json:"retry_failed"`
+}
+
+// maxTestRetries bounds RetryFailed, and maxRetriedTests the failed tests retried in one run: each retry is a run of
+// its own (an incremental build first on iOS), inside the test run's deadline.
+const (
+	maxTestRetries  = 3
+	maxRetriedTests = 20
+)
+
+// TestRetry is what retrying one failed test gave.
+type TestRetry struct {
+	Class    string `json:"class"`
+	Test     string `json:"test"`
+	Attempts int    `json:"attempts"`
+	Passed   bool   `json:"passed"`            // it passed on a retry: flaky
+	Skipped  string `json:"skipped,omitempty"` // why it was not retried
 }
 
 type TestFailure struct {
@@ -59,6 +79,10 @@ type TestResult struct {
 	// counts and failures are the tests that had finished: from the engine's report when it gave one when stopped
 	// (Android), else read from the run's output.
 	Partial bool `json:"partial,omitempty"`
+	// Retries are the failed tests retried (retry_failed), and Flaky the ones among them that passed on a retry. The
+	// JUnit report is the first run's.
+	Retries []TestRetry `json:"retries,omitempty"`
+	Flaky   int         `json:"flaky,omitempty"`
 }
 
 const testDir = "tests"
@@ -170,6 +194,12 @@ func (m *Manager) Test(ctx context.Context, actor store.Actor, id string, option
 	} else if runErr == nil {
 		runErr = errors.New("the engine did not return a JUnit report")
 	}
+	if options.RetryFailed > 0 && result.Failed > 0 && !result.Partial && ctx.Err() == nil && (runErr == nil || errors.As(runErr, &verdict)) {
+		m.retryFailedTests(ctx, op, runner, req, options, result, io.MultiWriter(errs, capped), limit)
+		if result.Failed == 0 {
+			runErr = nil
+		}
+	}
 	if result.Partial {
 		runErr = fmt.Errorf("the run stopped after %d finished tests (%d passed, %d failed, %d skipped): %w",
 			result.Passed+result.Failed+result.Skipped, result.Passed, result.Failed, result.Skipped, runErr)
@@ -203,6 +233,9 @@ func (m *Manager) Test(ctx context.Context, actor store.Actor, id string, option
 }
 
 func (m *Manager) testRequest(op *op, options TestOptions, limit int64) (backend.TestRequest, error) {
+	if options.RetryFailed < 0 || options.RetryFailed > maxTestRetries {
+		return backend.TestRequest{}, fmt.Errorf("retry_failed must be 0 to %d", maxTestRetries)
+	}
 	req := backend.TestRequest{Session: op.s.ID, Scheme: options.Scheme, Target: options.Target,
 		Bundle: options.TestBundle, Component: options.Component, MaxBytes: limit}
 	prebuilt, _ := op.s.Stats[StatPrebuiltApp].(string)
@@ -454,4 +487,85 @@ func testDetail(req backend.TestRequest) string {
 		}
 	}
 	return strings.Join(parts, " · ")
+}
+
+// retryFailedTests runs each failed test of result again, alone, up to options.RetryFailed times, and moves one that
+// passes from Failed to Passed, listing it in Flaky. A test the engine's report does not name precisely enough to run
+// alone is left failed, with why.
+func (m *Manager) retryFailedTests(ctx context.Context, op *op, runner backend.TestRunner, req backend.TestRequest, options TestOptions,
+	result *TestResult, log io.Writer, limit int64) {
+	passed := map[string]bool{}
+	seen := map[string]bool{}
+	for _, f := range result.Failures {
+		key := f.Class + "\x00" + f.Test
+		if f.Test == "" || seen[key] {
+			continue
+		}
+		seen[key] = true
+		retry := TestRetry{Class: f.Class, Test: f.Test}
+		target, why := retryTarget(op.b.Name(), options.Target, f)
+		switch {
+		case why != "":
+			retry.Skipped = why
+		case len(result.Retries) >= maxRetriedTests:
+			retry.Skipped = fmt.Sprintf("only the first %d failed tests are retried", maxRetriedTests)
+		}
+		for retry.Skipped == "" && retry.Attempts < options.RetryFailed && !retry.Passed && ctx.Err() == nil {
+			retry.Attempts++
+			fmt.Fprintf(log, "\n== retry %d of %s\n", retry.Attempts, target)
+			one := req
+			one.Target = target
+			engine, err := m.runTests(ctx, op, runner, one, log)
+			var verdict backend.TestVerdictExit
+			if err != nil && !errors.As(err, &verdict) || len(engine.JUnit) == 0 || int64(len(engine.JUnit)) > limit {
+				continue
+			}
+			var again TestResult
+			if again.readJUnit(engine.JUnit) == nil && again.Failed == 0 && again.Passed > 0 {
+				retry.Passed = true
+			}
+		}
+		result.Retries = append(result.Retries, retry)
+		if retry.Passed {
+			passed[key] = true
+			result.Flaky++
+			result.Failed--
+			result.Passed++
+		}
+	}
+	// a test with several failure entries keeps them all unless it passed on a retry
+	failures := []TestFailure{}
+	for _, f := range result.Failures {
+		if !passed[f.Class+"\x00"+f.Test] {
+			failures = append(failures, f)
+		}
+	}
+	result.Failures = failures
+	op.l.Info("failed tests retried", "event", "test.retry", "retried", len(result.Retries), "flaky", result.Flaky, "still_failed", result.Failed)
+}
+
+// retryTestName is what a retried test's target may hold: the engines pass it on as one argument, never to a shell.
+var retryTestName = regexp.MustCompile(`^[A-Za-z_$][A-Za-z0-9_$.]*$`)
+
+// retryTarget names one failed test the way the engine's target runs it alone: Android's `class#method`, and on
+// iOS xcodebuild's `-only-testing` form `TestTarget/Class/method`. XCTest reports name the class with its module
+// (`AppTests.LoginTests`) or not; without one the test target comes from the run's own target (`AppTests/...`).
+func retryTarget(engine, runTarget string, f TestFailure) (string, string) {
+	method := strings.TrimSuffix(f.Test, "()")
+	if !retryTestName.MatchString(method) || !retryTestName.MatchString(f.Class) {
+		return "", "its class or test name cannot be run alone"
+	}
+	if engine == "android" {
+		if !strings.Contains(f.Class, ".") {
+			return "", "the report does not give the test's full class name"
+		}
+		return f.Class + "#" + method, ""
+	}
+	if module, class, ok := strings.Cut(f.Class, "."); ok && !strings.Contains(class, ".") {
+		return module + "/" + class + "/" + f.Test, ""
+	}
+	if target, _, ok := strings.Cut(runTarget, "/"); ok && retryTestName.MatchString(target) {
+		return target + "/" + f.Class + "/" + f.Test, ""
+	}
+	return "", "the report names no test target for it (give target as TestTarget/... to retry)"
 }

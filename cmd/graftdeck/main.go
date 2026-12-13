@@ -45,6 +45,7 @@ func commands() []command {
 		{"app", "launch, terminate or uninstall an app: app SESSION launch|terminate|uninstall BUNDLEID", cmdApp},
 		{"logs", "an app's log: logs SESSION BUNDLEID [-follow] [-lines N]", cmdLogs},
 		{"live", "print an expiring link to the session's live screen (touch, keys): live SESSION", cmdLive},
+		{"adb", "tunnel your own adb to a session's Android device: adb SESSION [-url PANEL] [-token-file F]", cmdADB},
 		{"record", "record the screen: record SESSION start [-max S] | stop", cmdRecord},
 		{"timeline", "the session's steps and its agents' MCP calls: timeline SESSION [-json]", cmdTimeline},
 		{"down", "close a session and archive it: down SESSION", cmdDown},

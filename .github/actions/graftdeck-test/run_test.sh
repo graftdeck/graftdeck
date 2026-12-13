@@ -57,9 +57,9 @@ case $endpoint in
     ;;
   /api/sessions/session-1/test)
     if [[ -n $GD_BUNDLE ]]; then
-      jq -e '.test_bundle == "test.apk" and .app == "app.apk"' >/dev/null <<<"$body"
+      jq -e '.test_bundle == "test.apk" and .app == "app.apk" and .retry_failed == 0' >/dev/null <<<"$body"
     else
-      jq -e '.scheme == "CI Tests" and .target == "UnitTests"' >/dev/null <<<"$body"
+      jq -e '.scheme == "CI Tests" and .target == "UnitTests" and .retry_failed == 2' >/dev/null <<<"$body"
     fi
     printf '%s\n' '{"id":"j1-2","state":"running"}'
     ;;
@@ -104,6 +104,7 @@ fi
 
 export GD_BACKEND=x86sim GD_BUNDLE='' GD_APP='' GD_TEST_BUNDLE=''
 export GD_GIT=https://github.com/example/project.git GD_GIT_REF=main GD_SCHEME='CI Tests' GD_TARGET=UnitTests
+export GD_RETRY_FAILED=2
 export SCENARIO=pass
 : >"$GITHUB_OUTPUT"
 : >"$tmp/requests"

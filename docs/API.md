@@ -63,7 +63,8 @@ Secrets travel in bodies, never in paths (the access log records paths).
 | POST | `/api/sessions/{id}/live` | watch | `{url, expires, control}`: the live frame. Use `?role=view` for a separate watch-only share link |
 | GET | `/api/sessions/{id}/thumb` | watch | `image/jpeg`: a small picture of the device's screen for lists (kept 3 s); 404 when the engine has none or the session is not ready |
 | POST | `/api/sessions/{id}/run` · `/screenshot` · `/record/{start\|stop}` · `/apps/{bundle}/{action}` · `/down` | drive | |
-| POST | `/api/sessions/{id}/test` | drive | `{scheme, target, app, test_bundle, component}` → 202 test job |
+| POST | `/api/sessions/{id}/test` | drive | `{scheme, target, app, test_bundle, component, retry_failed}` → 202 test job; `retry_failed` (0–3) runs each failed test again, alone |
+| POST | `/api/sessions/{id}/adb` | drive | Android only: with `Connection: Upgrade` and `Upgrade: graftdeck-adb`, 101 and the connection becomes a raw TCP tunnel to the device's adbd (what `graftdeck adb` uses); 426 without the upgrade. It closes when the session stops being ready |
 | GET | `/api/sessions/{id}/test` | watch | `{result, job}` with the latest saved summary and the panel job log |
 | GET | `/api/sessions/{id}/test/{run}/{file}` | watch | `junit.xml`, `summary.json` or an image named in the summary |
 | POST | `/api/sessions/{id}/exec` | drive + instance | `{cmd}` (only with `panel.allow_exec`) |

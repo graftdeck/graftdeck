@@ -167,6 +167,14 @@ For an Android source project, supply the Gradle wrapper. Source builds are enab
 installs Android SDK components on the engine host, accepts the SDK licences themselves and sets
 `backend.android.sdk_dir`. Use a prebuilt APK when SDK builds are disabled.
 
+### Your own adb on a session's device
+
+`graftdeck adb SESSION` on your computer opens a local port that tunnels to the session's Android device through the
+panel, so Android Studio, `adb reverse`, an Appium or Maestro suite or any other adb tool uses it like a device
+plugged in. Set `GRAFTDECK_URL` (or `-url`) to the panel's address and `GRAFTDECK_TOKEN` (or `-token-file`) to a token from
+the **AI agents** page whose role may drive the session, run the `adb connect` line it prints, and stop it with Ctrl-C. The
+tunnel ends when the session closes, and the device is reset or replaced before anyone else gets it, as after any session.
+
 ## Reuse a prepared device
 
 On x86sim, prepare a ready device once, then call `state_save {session, title}`. The call clears the device
@@ -200,6 +208,11 @@ the log and result. The JUnit report is available at
   Leave `scheme` empty on Android. For either workflow, use `target` to run a test class such as
   `com.example.LoginTest`, one method such as `com.example.LoginTest#signsIn`, or a package such as
   `com.example.` or `com.example.*`. Omit `target` to run the whole suite.
+
+Set `retry_failed` (1–3) to run each failed test again, alone, up to that many times; at most 20 failed tests are
+retried. A test that passes on a retry counts as passed, and the result lists it under `retries` and counts it in
+`flaky`, so a flaky test is reported instead of failing the run or being hidden. A run that gave no verdict, or a
+stopped one, is not retried.
 
 ### GitHub Actions
 

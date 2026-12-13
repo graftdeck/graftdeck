@@ -1115,3 +1115,37 @@ func TestAndroidLaunchCutByTheReleaseSaysSo(t *testing.T) {
 		t.Fatalf("a launch cut by the release: %v", err)
 	}
 }
+
+func TestADBTCPAddress(t *testing.T) {
+	for serial, want := range map[string]string{
+		"0.0.0.0:6520": "127.0.0.1:6520", "localhost:6521": "127.0.0.1:6521", "10.0.0.5:6520": "10.0.0.5:6520",
+		"emulator-5554": "127.0.0.1:5555", "emulator-x": "", "nonsense": "", "host:0": "",
+	} {
+		got, err := adbTCPAddress(serial)
+		if got != want || (want == "") != (err != nil) {
+			t.Errorf("%q: %q, %v", serial, got, err)
+		}
+	}
+}
+
+// The adb endpoint goes through the session's lease: once the device went back to the pool, the closed session gets
+// no tunnel to it.
+func TestAndroidADBEndpointFollowsTheLease(t *testing.T) {
+	a, _ := androidSnapshotFixture(t)
+	ctx := t.Context()
+	checkAndroidPool(t, a)
+	first := WithLeaseSession(ctx, "first")
+	d, err := a.Create(first, "first", Target{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if addr, err := a.ADBEndpoint(first, d); err != nil || addr != "127.0.0.1:6520" {
+		t.Fatalf("leased: %q, %v", addr, err)
+	}
+	if err := a.Release(first, d); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.ADBEndpoint(first, d); !errors.Is(err, errAndroidLeaseEnded) {
+		t.Fatalf("after release: %v", err)
+	}
+}

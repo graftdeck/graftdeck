@@ -61,6 +61,16 @@ with guidance. Graftdeck is experimental: settings, the panel API and the MCP to
   simulator lost processes to jetsam and its CoreSimulator died during an install; slim, HelloWorld built in 15–19 s,
   installed and launched with no jetsam event, using 632–716 MB.
 
+- **Your own adb on a session's Android device.** `graftdeck adb SESSION` opens a local port that tunnels through the
+  panel (`POST /api/sessions/{id}/adb`) to the device, for Android Studio, `adb reverse`, Appium or Maestro. Only a
+  token that may drive the session gets a tunnel, and it ends when the session closes. On the Windows test PC
+  (Cuttlefish, 14 Dec 2026) a separate adb connected through it and ran `shell`, `screencap` and `adb reverse` while
+  Graftdeck's own tools kept working, and the device went offline when the session closed. Not yet tried with Google's
+  Emulator engine.
+- **Flaky tests are retried and reported.** `session_test` and `POST /api/sessions/{id}/test` take `retry_failed`
+  (0–3), and the GitHub Action `retry-failed`: each failed test runs again alone, and one that passes on a retry
+  counts as passed and is listed under `retries` and `flaky`.
+
 ### Changed
 
 - **Android devices count 3.5 GiB in the pool estimate** (was 3 GiB): Google's Emulator used 3.1–3.5 GB on the test
@@ -74,7 +84,13 @@ with guidance. Graftdeck is experimental: settings, the panel API and the MCP to
 - **Android source builds use Gradle's build cache** (`--build-cache`): a project built before on the engine host
   rebuilds from cached task outputs. A clean build of Google's architecture-samples took 13.8 s instead of 33.8 s
   (Windows 11 test PC, WSL2).
-- **x86sim 0.13.2** is the default engine release (it also finds XCTest in the Darwin SDK it set up).
+- **x86sim 0.13.3** is the default engine release. It takes upstream fixes for screenshots, simulated touches and
+  `/var/mobile`. On the Windows test PC (14 Dec 2026) HelloWorld built, ran and was tapped on it, and a real app's 16
+  unit tests passed.
+- **Android live screens use the scrcpy 5.1 server** (its server protocol is the same as 5.0.1's). A missing pinned
+  server file is now fetched in the background when the Android pool starts and when a live screen has to fall back
+  to `screenrecord`, so a version change no longer leaves live screens on `screenrecord` until someone fetches it
+  under Platforms. On the Windows test PC the first live screen after the update used scrcpy.
 
 ### Fixed
 

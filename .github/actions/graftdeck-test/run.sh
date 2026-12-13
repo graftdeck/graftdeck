@@ -15,6 +15,8 @@ fi
 for seconds in "$GD_TIMEOUT" "$GD_REQUEST_TIMEOUT"; do
   [[ $seconds =~ ^[1-9][0-9]*$ ]] || die "Timeouts must be positive whole seconds."
 done
+GD_RETRY_FAILED=${GD_RETRY_FAILED:-0}
+[[ $GD_RETRY_FAILED =~ ^[0-3]$ ]] || die "retry-failed must be a whole number from 0 to 3."
 [[ -z $GD_BUNDLE || -z $GD_GIT ]] || die "Supply one app/test bundle or a public git URL."
 [[ -n $GD_BUNDLE || $GD_GIT =~ ^https://[^/@?#]+/[^?#]+$ ]] || die "Supply a public HTTPS git URL without credentials or query parameters."
 
@@ -112,7 +114,8 @@ ready=$(wait_job "$open_job") || die "Timed out or lost the session open job."
 jq -e '.state == "done" and .result.state == "ready"' >/dev/null <<<"$ready" || die "Graftdeck could not open the session."
 
 data=$(jq -nc --arg scheme "$GD_SCHEME" --arg target "$GD_TARGET" --arg app "$GD_APP" \
-  --arg test_bundle "$GD_TEST_BUNDLE" --arg component "$GD_COMPONENT" '{ $scheme, $target, $app, $test_bundle, $component }')
+  --arg test_bundle "$GD_TEST_BUNDLE" --arg component "$GD_COMPONENT" --argjson retry_failed "$GD_RETRY_FAILED" \
+  '{ $scheme, $target, $app, $test_bundle, $component, $retry_failed }')
 test_job=$(json_request "$panel/api/sessions/$session/test" "$data" | job_id)
 tested=$(wait_job "$test_job") || die "Timed out or lost the test job."
 if jq -e '.result.junit == "junit.xml"' >/dev/null <<<"$tested"; then

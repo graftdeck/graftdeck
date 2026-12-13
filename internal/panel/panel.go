@@ -254,6 +254,7 @@ func (s *Server) Handler() http.Handler {
 	sess(mux, "GET /api/sessions/{id}/applog", false, s.appLog)
 	sess(mux, "POST /api/sessions/{id}/record/{what}", true, s.record)
 	sess(mux, "POST /api/sessions/{id}/exec", true, s.exec)
+	sess(mux, "POST /api/sessions/{id}/adb", true, s.adbTunnel)
 
 	h("GET /api/xcodes", identity.PermInstance, s.xcodes)
 	h("POST /api/xcodes/uploads", identity.PermInstance, s.xcodeUploadStart)

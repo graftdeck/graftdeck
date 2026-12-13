@@ -439,10 +439,11 @@ func Register(s *Server, d Deps) {
 	s.Add(Tool{Name: "session_test", Description: "Run the project's tests on this session's device. Returns counts, failures and saved artifacts; a run that gave no verdict has error and, in errors, the test log's first error lines (session_log reads the whole log). A run that stopped early (this call was closed, the deadline passed, the engine died) keeps the tests that had finished, read from its log, with partial true. Blocks until the run finishes; closing the call stops the run.",
 		Schema: Object(map[string]any{
 			"session": sessionArg(), "scheme": P("string", "shared Xcode test scheme"),
-			"target":      P("string", "optional iOS test target or test identifier"),
-			"app":         P("string", "optional app path inside a prebuilt upload"),
-			"test_bundle": P("string", "test APK, XCUITest runner app, or logic XCTest bundle path inside a prebuilt upload"),
-			"component":   P("string", "Android test package/runner, if the test APK has multiple runners"),
+			"target":       P("string", "optional iOS test target or test identifier"),
+			"app":          P("string", "optional app path inside a prebuilt upload"),
+			"test_bundle":  P("string", "test APK, XCUITest runner app, or logic XCTest bundle path inside a prebuilt upload"),
+			"component":    P("string", "Android test package/runner, if the test APK has multiple runners"),
+			"retry_failed": P("integer", "run each failed test again, alone, up to this many times (0-3); one that passes on a retry counts as passed and is listed under flaky"),
 		}, "session"),
 		Raw: func(ctx context.Context, c Caller, a map[string]any) (json.RawMessage, error) {
 			id, err := own(c, a, true)
@@ -451,7 +452,7 @@ func Register(s *Server, d Deps) {
 			}
 			result, err := m.Test(ctx, who(c), id, session.TestOptions{
 				Scheme: Str(a, "scheme"), Target: Str(a, "target"), App: Str(a, "app"),
-				TestBundle: Str(a, "test_bundle"), Component: Str(a, "component"),
+				TestBundle: Str(a, "test_bundle"), Component: Str(a, "component"), RetryFailed: Int(a, "retry_failed", 0),
 			}, nil)
 			if result == nil {
 				return nil, err

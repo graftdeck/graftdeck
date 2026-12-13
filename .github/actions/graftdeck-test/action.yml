@@ -29,6 +29,9 @@ inputs:
     description: Test APK, XCUITest runner app, or logic XCTest bundle path inside the upload.
   component:
     description: Android package/runner if the test APK has multiple runners.
+  retry-failed:
+    description: Run each failed test again, alone, up to this many times (0-3). One that passes on a retry counts as passed and is listed as flaky.
+    default: '0'
   timeout-seconds:
     description: Total deadline for upload, session startup, and test execution.
     default: '7200'
@@ -65,6 +68,7 @@ runs:
         GD_APP: ${{ inputs.app }}
         GD_TEST_BUNDLE: ${{ inputs.test-bundle }}
         GD_COMPONENT: ${{ inputs.component }}
+        GD_RETRY_FAILED: ${{ inputs.retry-failed }}
         GD_TIMEOUT: ${{ inputs.timeout-seconds }}
         GD_REQUEST_TIMEOUT: ${{ inputs.request-timeout-seconds }}
       run: bash "$GITHUB_ACTION_PATH/run.sh"
