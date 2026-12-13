@@ -55,8 +55,9 @@ type TestResult struct {
 	Screenshots  []string      `json:"screenshots,omitempty"`
 	Log          string        `json:"log"`
 	LogTruncated bool          `json:"log_truncated,omitempty"`
-	// Partial: the run stopped before its engine wrote a report, so the counts and failures are the tests that had
-	// finished, read from the run's output.
+	// Partial: the run stopped before it finished (its call was closed, its deadline passed, its engine died), so the
+	// counts and failures are the tests that had finished: from the engine's report when it gave one when stopped
+	// (Android), else read from the run's output.
 	Partial bool `json:"partial,omitempty"`
 }
 
@@ -132,6 +133,7 @@ func (m *Manager) Test(ctx context.Context, actor store.Actor, id string, option
 		fmt.Fprintln(out) // show the engine's last line even when it had no newline
 	}
 	result.LogTruncated = capped.truncated
+	stopped := ctx.Err() != nil
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		runErr = fmt.Errorf("test did not finish within its build deadline (session.timeouts.build): %w", context.DeadlineExceeded)
 	} else if ctx.Err() != nil {
@@ -156,17 +158,21 @@ func (m *Manager) Test(ctx context.Context, actor store.Actor, id string, option
 			} else {
 				result.JUnit = testJUnit
 			}
+			// An engine that reports the tests run so far when it is stopped (Android) gave a partial report.
+			result.Partial = stopped
 		}
-	} else if n := progress.finished(); n > 0 {
+	} else if progress.finished() > 0 {
 		// The engine stopped before it wrote its report: keep what had finished instead of 0/0.
 		progress.fill(result)
 		if runErr == nil {
 			runErr = errors.New("the engine did not return a JUnit report")
 		}
-		runErr = fmt.Errorf("the run stopped after %d finished tests (%d passed, %d failed, %d skipped, read from its log): %w",
-			n, result.Passed, result.Failed, result.Skipped, runErr)
 	} else if runErr == nil {
 		runErr = errors.New("the engine did not return a JUnit report")
+	}
+	if result.Partial {
+		runErr = fmt.Errorf("the run stopped after %d finished tests (%d passed, %d failed, %d skipped): %w",
+			result.Passed+result.Failed+result.Skipped, result.Passed, result.Failed, result.Skipped, runErr)
 	}
 	if result.Failed > 0 {
 		runErr = errors.Join(runErr, result.saveScreenshots(runDir, engine.Screenshots, limit))

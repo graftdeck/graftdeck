@@ -147,3 +147,21 @@ func TestStoppedTestRunKeepsTheTestsThatFinished(t *testing.T) {
 		})
 	}
 }
+
+func TestStoppedTestRunWithAnEngineReportIsPartial(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	b := &scriptedTestBackend{run: func(ctx context.Context, _ backend.TestRequest, _ io.Writer) (backend.TestOutput, error) {
+		cancel()
+		<-ctx.Done()
+		// Android's engine reports the tests that finished before it was stopped.
+		return backend.TestOutput{JUnit: []byte(`<testsuite><testcase name="a"/><testcase name="b"/></testsuite>`)}, ctx.Err()
+	}}
+	m := newTestManager(t, b)
+	s := up(t, m)
+	result, err := m.Test(ctx, agent, s.ID, TestOptions{}, nil)
+	if !errors.Is(err, context.Canceled) || result == nil || !result.Partial || result.Passed != 2 || result.JUnit != "junit.xml" ||
+		!strings.Contains(result.Error, "stopped after 2 finished tests") {
+		t.Fatalf("stopped run with a report not marked partial: %+v, %v", result, err)
+	}
+}

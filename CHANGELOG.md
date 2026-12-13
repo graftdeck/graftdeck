@@ -97,9 +97,9 @@ with guidance. Graftdeck is experimental: settings, the panel API and the MCP to
   waiting with "Status: timeout" (after 51 s on the Windows test PC), and Graftdeck reported a failed run although the
   app was on screen a moment later.
 - **A test run that stops early keeps the tests that had finished.** When the MCP call that started it is closed
-  (its client cancelled it or reached its own time limit), the deadline passes or the engine dies before writing a
-  report, the result lists the passed, failed and skipped tests read from the run's log, with `partial: true`, and
-  says why it stopped. A tvOS run stopped at 40 minutes reported 0/0 although 734 tests had passed.
+  (its client cancelled it or reached its own time limit), the deadline passes or the engine dies, the result lists
+  the passed, failed and skipped tests that had finished (read from the run's log when the engine wrote no report),
+  with `partial: true`, and says why it stopped. A tvOS run stopped at 40 minutes reported 0/0 although 734 tests had passed.
 - **`graftdeck update` reads a version with build metadata** (`0.9.0-rc.4-dev+4f36185`, as a development build
   carries), and `--force` installs over a version it cannot read; both stopped the update before.
 - **MCP actions are checked before they act.** `session_record` and `device_power` accept only `start` and `stop`
