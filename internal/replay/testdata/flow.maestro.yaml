@@ -1,0 +1,66 @@
+# Maestro flow exported by Graftdeck from session 20261214-101500-abc123 (x86sim, iPhone 17 Pro)
+# Typed secrets and hidden links are variables: maestro test -e PASSWORD=... -e URL=... <this file>
+# Note: 10:15:09 device_fill cannot be replayed yet: left out
+# Note: step 12 (key): Maestro has no key "cmd+a" (its KeyCode list)
+# Note: step 16 (swipe): Maestro has no "controlcenter" gesture
+# Note: step 24 (expect): checked only that the element is there: Maestro's selector has no contains
+appId: "com.example.shop"
+---
+- launchApp
+- tapOn:
+    id: "login\\.button"
+- tapOn:
+    text: "Email"
+- eraseText
+- inputText: "me@example.com"
+- inputText: "${PASSWORD}"
+- pressKey: "Enter"
+- tapOn:
+    text: "Pay \\$5\\.00 \\(1 item\\) \"now\"\\?"
+- tapOn:
+    text: "Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long .*"
+- tapOn:
+    point: "120,641"
+- longPressOn:
+    id: "com\\.example\\.cart"
+- longPressOn:
+    text: ".*Item 1.*"
+- pressKey: "Enter"
+- back
+# step 12 (key) not exported: Maestro has no key "cmd+a" (its KeyCode list)
+- pressKey: "Home"
+- swipe:
+    direction: LEFT
+- swipe:
+    start: "10,500"
+    end: "10,100"
+    duration: 300
+# step 16 (swipe) not exported: Maestro has no "controlcenter" gesture
+- scroll
+- swipe:
+    direction: DOWN
+- scrollUntilVisible:
+    element:
+      text: ".*Privacy & Security.*"
+    direction: DOWN
+- extendedWaitUntil:
+    visible:
+      text: ".*Welcome.*"
+    timeout: 20000
+- extendedWaitUntil:
+    notVisible:
+      text: ".*Loading.*"
+    timeout: 3000
+- assertVisible:
+    id: "total"
+    enabled: true
+- assertNotVisible:
+    text: ".*Error.*"
+- assertVisible:
+    text: ".*Total.*"
+- waitForAnimationToEnd:
+    timeout: 1500
+- openLink: "${URL}"
+- openLink: "shop://cart?item=3"
+- stopApp
+- stopApp: "com.apple.mobilesafari"

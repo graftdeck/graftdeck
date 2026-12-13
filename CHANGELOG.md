@@ -91,6 +91,14 @@ with guidance. Graftdeck is experimental: settings, the panel API and the MCP to
   launch and terminate, deep links and app install by upload. It needs an agent or personal token with the developer
   role; without one it stays dormant. Not on npm yet: `integrations/agent-device/scripts/build.sh` builds the package
   inside an agent-device checkout.
+- **A session becomes a test.** Every device action an agent takes through Graftdeck (tap, long press, type, key,
+  hardware button, swipe, scroll, scroll to, open link, wait for, expect, wait, app launch and stop) is recorded on its
+  timeline event with what replays it in a new session: a ref is kept as the element's id, label and point.
+  `session_export_test` (and `GET /api/sessions/{id}/test-export?format=graftdeck|maestro`) exports the session as a
+  Graftdeck replay script or a Maestro flow; `session_replay` runs a replay script on a session's device through the
+  device tools, waits up to `wait_s` for each step's element and answers every step's result, the first failure and a
+  screenshot of it.
+- **Android snapshots mark password fields** (`password`), as uiautomator reports them.
 - **Your own adb on a session's Android device.** `graftdeck adb SESSION` opens a local port that tunnels through the
   panel (`POST /api/sessions/{id}/adb`) to the device, for Android Studio, `adb reverse`, Appium or Maestro. Only a
   token that may drive the session gets a tunnel, and it ends when the session closes. On the Windows test PC
@@ -193,6 +201,11 @@ with guidance. Graftdeck is experimental: settings, the panel API and the MCP to
 
 ### Security
 
+- **Typed secrets stay out of the timeline.** Text typed into a password field (x86sim `securefield`, Android
+  `password`, or a field called password, PIN, passcode, token…) and text that is itself a credential are shown as a
+  `${NAME}` placeholder in the timeline's `args` and in exports; the text of a `type` that failed, and the text and
+  links inside `fill` and `batch`, show only their length. Before, a typed password was in `events.jsonl` and
+  Graftdeck's log in clear (cut at 80 characters). A link with credentials is kept as a variable too.
 - **A closed session's calls stop at its Android device.** With `snapshot_reset`, a released device goes back to the
   pool, and on to the next session, under the same ID. Once its release begins, a device call, a live link, a live
   screen, a boot or a copy into the device's workspace made for that session is refused (one that waited while the

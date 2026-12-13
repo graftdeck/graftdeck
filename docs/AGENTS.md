@@ -258,6 +258,41 @@ For a prebuilt Android job, set `backend: android`, supply `bundle: dist/app-wit
 by an earlier step or job. The action uploads JUnit to the workflow's artifacts, requests session
 release after the run, and fails the job for test failures or a run that could not complete.
 
+## Turn a session into a test
+
+Everything an agent does on a device through Graftdeck's device tools is recorded so it can run again without a
+model. `session_export_test {session, format}` returns the session as a test file:
+
+- `format: "graftdeck"` (default): a replay script (`schema: "graftdeck.replay/v1"`). Each step is one tool call:
+  `{action, args, element, vars}`, where `action` is one of `tap`, `long_press`, `type`, `key`, `press`, `swipe`,
+  `scroll`, `scroll_to`, `open_url`, `wait_for`, `expect`, `wait` (the `device_<action>` tools) or `launch` /
+  `terminate` (`session_app`).
+- `format: "maestro"`: a Maestro flow (`appId`, then `launchApp`, `tapOn`, `inputText`, `swipe`, `scroll`,
+  `scrollUntilVisible`, `extendedWaitUntil`, `assertVisible`, `pressKey`, `openLink`, `stopApp`, ...) for
+  `maestro test`. It needs the session's app: run or launch it in the session first.
+
+Refs (`@e17`) do not survive a new session, so a step keeps the element a ref named by its accessibility identifier
+(Android: resource-id) and label, and by the point it was touched only when it has neither. Calls that failed, reads
+(snapshots, screenshots, logs) and calls an agent made to the engine directly are not steps. Actions without a replay
+step yet (`fill`, `batch`, `drag`, `set_value`, hardware settings) are listed in the file's notes.
+
+Text typed into a password field, text that is itself a credential and links with credentials are never recorded:
+the step holds `${NAME}` (for example `${PASSWORD}`) and the file lists the names in `vars`. Pass the values when the
+test runs: `session_replay {..., vars: {"PASSWORD": "..."}}` or `maestro test -e PASSWORD=... flow.yaml`.
+
+`session_replay {session, script, vars, wait_s}` runs a replay script on a session you may drive, step by step
+through the same device tools (the session's lease, your role and the timeline apply to every step). It looks for a
+step's element for up to `wait_s` seconds (default 5, at most 60): x86sim finds it by `id:` or label itself, and on
+Android Graftdeck reads new snapshots and taps the element's fresh ref. It stops at the first failing step and
+answers each step's result (`ok`, `attempts`, `ms`, `error`), the failure and a screenshot of it (`file`, and `url`
+your token can GET). A replayed session is recorded too, with the same variables.
+
+```
+session_export_test {session: "2026…-ab12cd"}               -> {"schema": "graftdeck.replay/v1", "steps": [...]}
+session_open {...} -> session_wait -> session_run {session}     (install the app on a fresh device)
+session_replay {session, script, vars: {"PASSWORD": "..."}}  -> {"passed": true, "results": [...]}
+```
+
 ## What differs from Xcode on a Mac
 
 Builds run with Apple's open-source Swift Build on Linux (x86sim's `xcodebuild`). Found with a real app (Firebase,
@@ -283,7 +318,7 @@ RevenueCat, test plans) on 12 Dec 2026:
 
 Graftdeck's own tools: `status`, `backends`, `sessions_list`, `session_open`, `session_wait`, `session_get`,
 `session_run`, `session_test`, `session_screenshot` (PNG), `session_apps`, `session_app` (launch, terminate, uninstall),
-`session_app_log`, `session_timeline`, `session_live_link` (a browser link to the live screen for a person),
+`session_app_log`, `session_timeline`, `session_export_test`, `session_replay`, `session_live_link` (a browser link to the live screen for a person),
 `session_record` (MP4), `session_close`, `devices_models`, `devices_list`, `device_power`, `hosted_screen` and `hosted_input` (the macOS that xnulinux hosts: its screen as a
 picture, and mouse and keyboard events into it), `xcodes_list`,
 `logs_query`, `config_get`, `config_set`, `restart`, and `session_exec` when `panel.allow_exec` is on.

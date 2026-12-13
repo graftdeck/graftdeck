@@ -864,6 +864,8 @@ func Register(s *Server, d Deps) {
 			}})
 	}
 
+	registerReplay(s, d)
+
 	// Device tools: the backends' own MCP tools that act on one device, bound to a session.
 	s.Dynamic = func(ctx context.Context) []Tool {
 		var out []Tool

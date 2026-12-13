@@ -187,7 +187,7 @@ func parseAndroidHierarchy(ctx context.Context, data []byte, maxRefs int) (strin
 
 func androidNodeLine(node xml.StartElement) (string, androidUITap, bool) {
 	var class, text, desc, id, bounds, enabled string
-	var clickable, checkable, checked, focused, editable, scrollable bool
+	var clickable, checkable, checked, focused, editable, scrollable, password bool
 	for _, attr := range node.Attr {
 		switch attr.Name.Local {
 		case "class":
@@ -214,6 +214,10 @@ func androidNodeLine(node xml.StartElement) (string, androidUITap, bool) {
 			editable = attr.Value == "true"
 		case "scrollable":
 			scrollable = attr.Value == "true"
+		case "password":
+			// uiautomator writes node.isPassword() (AOSP cmds/uiautomator/library/core-src/com/android/uiautomator/
+			// core/AccessibilityNodeInfoDumper.java): a replay recording keeps text typed into such a field out
+			password = attr.Value == "true"
 		}
 	}
 	// Standard uiautomator dumps may omit the editable attribute for Android text fields.
@@ -238,7 +242,7 @@ func androidNodeLine(node xml.StartElement) (string, androidUITap, bool) {
 		set   bool
 	}{
 		{"clickable", clickable}, {"checkable", checkable}, {"checked", checked}, {"focused", focused},
-		{"enabled=false", enabled == "false"}, {"editable", editable}, {"scrollable", scrollable},
+		{"enabled=false", enabled == "false"}, {"editable", editable}, {"password", password}, {"scrollable", scrollable},
 	} {
 		if flag.set {
 			line.WriteByte(' ')

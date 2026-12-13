@@ -60,6 +60,7 @@ Secrets travel in bodies, never in paths (the access log records paths).
 | GET | `/api/apps` | use | the organization's library: `{apps: [{id, name, title, kind, platform, bundle_id, size, created, last_used, expires, owner_name, mine, can_delete, error}], keep_days, max_mb}` (see below) |
 | DELETE | `/api/apps/{id}` | use | the uploader or an admin of the organization; 409 while a live session runs from it |
 | GET | `/api/sessions/{id}` · `/timeline` · `/events[?follow=1]` · `/apps` · `/applog?bundle=` · `/files/{kind}/{name}` | watch | |
+| GET | `/api/sessions/{id}/test-export[?format=graftdeck\|maestro]` | watch | the session's recorded device actions as a test: `application/json` replay script (default; `session_replay` runs it) or `application/yaml` Maestro flow, as an attachment. 400 for another format, or for a Maestro flow of a session that launched no app |
 | POST | `/api/sessions/{id}/live` | watch | `{url, expires, control}`: the live frame. Use `?role=view` for a separate watch-only share link |
 | GET | `/api/sessions/{id}/thumb` | watch | `image/jpeg`: a small picture of the device's screen for lists (kept 3 s); 404 when the engine has none or the session is not ready |
 | POST | `/api/sessions/{id}/run` · `/screenshot` · `/record/{start\|stop}` · `/apps/{bundle}/{action}` · `/down` | drive | |

@@ -54,6 +54,7 @@ type Manager struct {
 	// An app that closed by then is reported as a crash with its reason, not as running. 0: no check.
 	LaunchCheck     time.Duration
 	pretranslations sync.Map
+	screens         screenMemos // what the sessions' last screens showed, for replay steps (replay.go)
 }
 
 // ErrNotSupported says the session's backend lacks a capability (a live screen on xnulinux, for example).
@@ -1557,7 +1558,8 @@ func (m *Manager) DeviceTools(ctx context.Context, backendName string) ([]backen
 }
 
 // CallDeviceTool runs a backend device tool on the session's own device and records it in the session's timeline
-// (tool, actor, duration, ok). It takes no operation lock: an agent may read or tap the screen while a build runs.
+// (tool, actor, duration, ok, and an action's replay step: replay.go). It takes no operation lock: an agent may read
+// or tap the screen while a build runs.
 func (m *Manager) CallDeviceTool(ctx context.Context, actor store.Actor, id, tool string, args map[string]any) (json.RawMessage, error) {
 	s, b, err := m.liveBackend(id)
 	if err != nil {
@@ -1579,18 +1581,23 @@ func (m *Manager) CallDeviceTool(ctx context.Context, actor store.Actor, id, too
 		_ = json.Unmarshal(r, &res)
 		isErr = res.IsError
 	}
-	summary := summarizeArgs(args)
+	step, shown := m.record(ctx, id, tool, args, r, err != nil || isErr)
+	summary := summarizeArgs(shown)
 	if err != nil {
 		l.Error("device tool failed", "event", "tool."+tool, "ok", false, "args", summary, logx.Since(start), "err", err.Error())
 		return nil, err
 	}
-	l.Info("device tool", "event", "tool."+tool, "ok", !isErr, "args", summary, logx.Since(start))
+	attrs := []any{"event", "tool." + tool, "ok", !isErr, "args", summary, logx.Since(start)}
+	if step != nil {
+		attrs = append(attrs, "replay", step)
+	}
+	l.Info("device tool", attrs...)
 	m.touch(id, func(x *store.Session) { x.Stats["tool_calls"] = toInt(x.Stats["tool_calls"]) + 1 })
 	return r, nil
 }
 
 // summarizeArgs keeps a tool call's arguments readable in the timeline: short values as they are, long ones cut
-// (text typed into a field stays visible; a pasted file does not flood the log).
+// (text typed into a field stays visible unless record masked it as a secret; a pasted file does not flood the log).
 func summarizeArgs(args map[string]any) string {
 	keys := make([]string, 0, len(args))
 	for k := range args {

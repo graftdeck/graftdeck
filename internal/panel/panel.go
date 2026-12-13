@@ -238,6 +238,7 @@ func (s *Server) Handler() http.Handler {
 	sess(mux, "GET /api/sessions/{id}", false, s.session)
 	sess(mux, "GET /api/sessions/{id}/events", false, s.events)
 	sess(mux, "GET /api/sessions/{id}/timeline", false, s.timeline)
+	sess(mux, "GET /api/sessions/{id}/test-export", false, s.testExport)
 	sess(mux, "GET /api/sessions/{id}/export", false, s.exportSession)
 	sess(mux, "GET /api/sessions/{id}/files/{kind}/{name}", false, s.file)
 	sess(mux, "POST /api/sessions/{id}/run", true, s.run)
