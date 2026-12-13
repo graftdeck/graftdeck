@@ -73,16 +73,10 @@ func (a *Android) maestroTest(ctx context.Context, d Device, req TestRequest, lo
 	if err := MaestroVars(req.Env); err != nil {
 		return TestOutput{}, err
 	}
-	transport, err := a.transport(ctx, d)
-	if err != nil {
-		return TestOutput{}, err
-	}
-	serial, ok := a.addresses.Load(d.ID)
-	if !ok {
-		return TestOutput{}, errors.New("Android session device has no ADB address")
-	}
+	var app string
+	var pkgs []string
 	if req.App != "" {
-		app := path.Join(req.Workspace, req.App)
+		app = path.Join(req.Workspace, req.App)
 		if !safeTestPath(req.App) || !strings.EqualFold(path.Ext(app), ".apk") {
 			return TestOutput{}, errors.New("app must name an APK inside the upload")
 		}
@@ -90,13 +84,20 @@ func (a *Android) maestroTest(ctx context.Context, d Device, req TestRequest, lo
 		if err != nil {
 			return TestOutput{}, err
 		}
-		if err := a.notePhoneInstall(ctx, d.ID, transport, pkg); err != nil {
-			return TestOutput{}, err
+		pkgs = []string{pkg}
+	}
+	if _, err := a.installing(ctx, d, pkgs, func(transport string) error {
+		if app == "" {
+			return nil
 		}
 		out, err := a.output(ctx, "adb install APK for the flow", "exec "+a.adbArgs("-t", transport, "install", "-r", "-t", app))
-		if err := adbSuccess("install", out, err); err != nil {
-			return TestOutput{}, err
-		}
+		return adbSuccess("install", out, err)
+	}); err != nil {
+		return TestOutput{}, err
+	}
+	serial, ok := a.addresses.Load(d.ID)
+	if !ok {
+		return TestOutput{}, errors.New("Android session device has no ADB address")
 	}
 	dir, err := a.output(ctx, "make Maestro output folder", `exec mktemp -d "${TMPDIR:-/tmp}/graftdeck-maestro.XXXXXX"`)
 	dir = strings.TrimSpace(dir)

@@ -183,6 +183,9 @@ with guidance. Graftdeck is experimental: settings, the panel API and the MCP to
 
 ### Fixed
 
+- Physical Android phones: an app install (session_install, an instrumentation run, a Maestro flow's app) under way
+  when its session closed could land after the release had cleaned the phone and stay for the next session. The
+  release now waits for the install and uninstalls it.
 - **iOS watch tools stay with viewers when Android is enabled.** On an installation with both engines,
   `device_snapshot` was offered only to people with drive rights, including on iOS sessions where x86sim lists it as a
   watch tool. The same would have happened to `app_logs`, `expect`, `screenshot` and `wait_for` once Android had those
@@ -256,6 +259,9 @@ with guidance. Graftdeck is experimental: settings, the panel API and the MCP to
 
 ### Security
 
+- Physical Android phones: one phone listed under two adb serials (its USB serial and its Wi-Fi address) is rejected,
+  as it could be leased twice, to two organizations. A lease records the phone's `ro.serialno` and holds the phone by
+  it, and a release cleans only the phone it leased, even after the configuration changed.
 - Secret values are stored with AES-256-GCM under `<home>/secrets.key` (made once, 0600, never regenerated), bound to
   their organization and name; they never appear in API answers, tool results, timelines, Graftdeck's log or the audit,
   and session and log exports mask them (values of 8 characters or more) in case the app under test prints what was

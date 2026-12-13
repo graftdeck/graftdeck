@@ -3,6 +3,7 @@ package backend
 import (
 	"context"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -307,5 +308,155 @@ func TestPhysicalPhoneLeaseCheckAppliesAfterRelease(t *testing.T) {
 	}
 	if err := a.Launch(ctx2, d2, testPackage); err != nil {
 		t.Fatalf("the new session's own call: %v", err)
+	}
+}
+
+// One phone listed under its USB serial and its Wi-Fi address (same ro.serialno) is leased once: configuration
+// refuses such a list, and a lease does not rely on it, nor on the configuration staying as it was when it was made.
+func TestPhysicalPhoneIsLeasedOnceByItsSerialNo(t *testing.T) {
+	a, root := physicalFixture(t, "AAA1 device 11 AAA1 o_a", "10.0.0.5:5555 device 15 AAA1 o_b")
+	d, err := a.Create(orgCtx(t, "o_a"), "s1", Target{Device: "Pixel 8"})
+	if err != nil || leasedSerial(t, a, d) != "AAA1" {
+		t.Fatalf("lease over USB: %v", err)
+	}
+	if d, err := a.Create(orgCtx(t, "o_b"), "s2", Target{Device: "Pixel 8"}); err == nil || !strings.Contains(err.Error(), "no free") {
+		t.Fatalf("the phone leased over USB was leased again over Wi-Fi to another organization: %+v %v", d, err)
+	}
+	// the configuration now lists the phone by its Wi-Fi address only (another process, the same leases)
+	cfg := a.cfg
+	cfg.Phones = []config.AndroidPhone{{Serial: "10.0.0.5:5555", SerialNo: "AAA1", Model: "Pixel 8", Organization: "o_a"}}
+	b := NewAndroid(cfg, filepath.Join(root, "local"), false, 4096)
+	if d, err := b.Create(orgCtx(t, "o_a"), "s3", Target{Device: "Pixel 8"}); err == nil || !strings.Contains(err.Error(), "no free") {
+		t.Fatalf("a leased phone was leased again under its other serial: %+v %v", d, err)
+	}
+}
+
+// A release cleans the phone its session used: when a Wi-Fi address goes to another phone and the configuration
+// follows, the old lease does not reach the phone now at that address (whose owner has the same app).
+func TestPhysicalPhoneReleaseCleansOnlyTheLeasedPhone(t *testing.T) {
+	a, root := physicalFixture(t, "10.0.0.5:5555 device 15 EEE5 o_a")
+	writeAndroidFile(t, filepath.Join(root, "pkgs-15"), nil, 0o600)
+	apk := filepath.Join(root, "app.apk")
+	prebuilt, err := os.ReadFile("../projects/testdata/android.apk")
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeAndroidFile(t, apk, prebuilt, 0o600)
+	ctx := WithLeaseSession(orgCtx(t, "o_a"), "s1")
+	d, err := a.Create(ctx, "s1", Target{Device: "Pixel 8"})
+	if err == nil {
+		err = a.Boot(ctx, d)
+	}
+	if err == nil {
+		err = a.Install(ctx, d, apk)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := filepath.Join(root, "pkgs-16")
+	writeAndroidFile(t, other, []byte(testPackage+"\n"), 0o600)
+	setPhone(t, root, "10.0.0.5:5555", "device 16 ZZZ9")
+	a.cfg.Phones[0].SerialNo = "ZZZ9"
+	if err := a.Release(ctx, d); err == nil || !strings.Contains(err.Error(), "stays out of use") {
+		t.Fatalf("release through an address now another phone's: %v", err)
+	}
+	if b, _ := os.ReadFile(other); string(b) != testPackage+"\n" {
+		t.Fatalf("the release uninstalled the other phone's app: %q", b)
+	}
+	if leases, _ := a.readPhoneLeases(); !leases[d.ID].Ending {
+		t.Fatalf("the lease was freed without its cleanup: %+v", leases)
+	}
+}
+
+// An install that has recorded its app but not yet run adb install when its session closes: the release waits for it
+// and then uninstalls the app, so it never stays on the phone for the next session (a phone keeps its ADB transport
+// after release). Each way a session installs an app is covered.
+func TestPhysicalPhoneReleaseWaitsForAnInstall(t *testing.T) {
+	prebuilt, err := os.ReadFile("../projects/testdata/android.apk")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// each one writes its files, then returns the call that installs
+	for name, prepare := range map[string]func(t *testing.T, root string) func(*Android, context.Context, Device) error{
+		"install": func(t *testing.T, root string) func(*Android, context.Context, Device) error {
+			apk := filepath.Join(root, "app.apk")
+			writeAndroidFile(t, apk, prebuilt, 0o600)
+			return func(a *Android, ctx context.Context, d Device) error { return a.Install(ctx, d, apk) }
+		},
+		"instrumentation": func(t *testing.T, root string) func(*Android, context.Context, Device) error {
+			dir := filepath.Join(root, "upload")
+			instrumentationAPK(t, filepath.Join(dir, "app.apk"), testPackage)
+			instrumentationAPK(t, filepath.Join(dir, "test.apk"), "com.example.grafttest")
+			return func(a *Android, ctx context.Context, d Device) error {
+				_, err := a.Test(ctx, d, TestRequest{Workspace: dir, App: "app.apk", Bundle: "test.apk", MaxBytes: 4096}, io.Discard)
+				return err
+			}
+		},
+		"maestro": func(t *testing.T, root string) func(*Android, context.Context, Device) error {
+			dir := filepath.Join(root, "upload")
+			writeAndroidFile(t, filepath.Join(dir, "flow.yaml"), []byte("appId: "+testPackage+"\n---\n- launchApp\n"), 0o600)
+			writeAndroidFile(t, filepath.Join(dir, "app.apk"), prebuilt, 0o600)
+			return func(a *Android, ctx context.Context, d Device) error {
+				_, err := a.Test(ctx, d, TestRequest{Workspace: dir, Flow: "flow.yaml", App: "app.apk", MaxBytes: 1 << 20}, io.Discard)
+				return err
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a, root := physicalFixture(t, "AAA1 device 11 AAA1 o_a")
+			maestro := filepath.Join(root, "maestro")
+			writeAndroidFile(t, maestro, []byte(fakeMaestro), 0o700)
+			t.Setenv("MAESTRO_ARGS", filepath.Join(root, "maestro-args"))
+			t.Setenv("MAESTRO_DEBUG", filepath.Join(root, "maestro-debug"))
+			a.cfg.Maestro, a.cfg.SourceBuilds = maestro, "on"
+			pkgs := filepath.Join(root, "pkgs-11")
+			writeAndroidFile(t, pkgs, nil, 0o600)
+			ctx := WithLeaseSession(orgCtx(t, "o_a"), "s1")
+			d, err := a.Create(ctx, "s1", Target{Device: "Pixel 8"})
+			if err == nil {
+				err = a.Boot(ctx, d)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			run := prepare(t, root)
+			writeAndroidFile(t, filepath.Join(root, "install-hold"), nil, 0o600)
+			goOn := func() { _ = os.WriteFile(filepath.Join(root, "install-go"), nil, 0o600) }
+			t.Cleanup(goOn) // the fake adb never waits out its limit
+			done := make(chan error, 1)
+			go func() { done <- run(a, ctx, d) }()
+			started := filepath.Join(root, "install-started")
+			for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+				if _, err := os.Stat(started); err == nil {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatal("adb install did not begin")
+				}
+			}
+			// the session closes while adb install is under way
+			closing, cancel := context.WithTimeout(ctx, time.Second)
+			early := a.Release(closing, d)
+			cancel()
+			goOn()
+			select {
+			case err := <-done:
+				t.Logf("%s: %v", name, err) // the instrumentation run itself fails on the fake adb; the install is what counts
+			case <-time.After(15 * time.Second):
+				t.Fatal("the install did not finish")
+			}
+			if err := a.Release(ctx, d); err != nil {
+				t.Fatal(err)
+			}
+			if b, _ := os.ReadFile(pkgs); len(b) != 0 || early == nil {
+				t.Fatalf("release during an install: %v; apps on the phone after release: %q", early, b)
+			}
+			if calls, _ := os.ReadFile(filepath.Join(root, "calls")); !strings.Contains(string(calls), "adb -t 11 uninstall "+testPackage+"\n") {
+				t.Fatalf("the release did not uninstall the session's app:\n%s", calls)
+			}
+			if leases, _ := a.readPhoneLeases(); len(leases) != 0 {
+				t.Fatalf("leases after release: %+v", leases)
+			}
+		})
 	}
 }

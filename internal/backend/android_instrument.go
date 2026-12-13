@@ -98,21 +98,18 @@ func (a *Android) Test(ctx context.Context, d Device, req TestRequest, log io.Wr
 		return TestOutput{}, errors.New("component must name a runner in the test APK's package")
 	}
 	// Keep the verified transport across all commands; an ADB port may be assigned to another session after Down.
-	transport, err := a.transport(ctx, d)
+	transport, err := a.installing(ctx, d, []string{appPackage, testPackage}, func(transport string) error {
+		for _, apk := range []string{app, tests} {
+			command := "exec " + a.adbArgs("-t", transport, "install", "-r", "-t", apk)
+			out, err := a.output(ctx, "adb install APK for tests", command)
+			if err := adbSuccess("install", out, err); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 	if err != nil {
 		return TestOutput{}, err
-	}
-	for _, pkg := range []string{appPackage, testPackage} {
-		if err := a.notePhoneInstall(ctx, d.ID, transport, pkg); err != nil {
-			return TestOutput{}, err
-		}
-	}
-	for _, apk := range []string{app, tests} {
-		command := "exec " + a.adbArgs("-t", transport, "install", "-r", "-t", apk)
-		out, err := a.output(ctx, "adb install APK for tests", command)
-		if err := adbSuccess("install", out, err); err != nil {
-			return TestOutput{}, err
-		}
 	}
 	out, err := a.output(ctx, "list instrumentation", a.guest(transport, "pm", "list", "instrumentation", appPackage))
 	if err != nil {

@@ -687,6 +687,10 @@ phone unlocked with its screen on while sessions use it: Graftdeck does not chan
 `serial` is what `adb devices` lists. For a Wi-Fi phone also set `serialno` to its `adb -s <serial> shell getprop
 ro.serialno`: Graftdeck checks it on every connection, so an address that moved to another phone is refused.
 
+List each phone once, under one adb serial: a phone listed under both its USB serial and its Wi-Fi address (the
+same `ro.serialno`, which defaults to `serial`) is refused at startup, as it would be leased twice. To move a phone
+from USB to Wi-Fi, change its entry with no session on it.
+
 **What a session does to a phone**: it installs and runs apps, takes screenshots, drives input and the live screen.
 When it closes, Graftdeck uninstalls the apps the session installed (an app that was on the phone before is left,
 in the version the session installed), deletes the scrcpy server it put on the phone and frees the phone. If the

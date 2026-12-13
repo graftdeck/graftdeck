@@ -137,8 +137,16 @@ shell)
     *) exit 23;;
     esac;;
 install)
-    [ "$2" = -r ] && [ -s "$3" ]
+    # the instrumentation and Maestro installs add -t (test APKs)
+    apk=$3; if [ "$apk" = -t ]; then apk=$4; fi
+    [ "$2" = -r ] && [ -s "$apk" ]
     if [ -e "$root/fail-install" ]; then echo 'Failure [INSTALL_FAILED_INVALID_APK]'; exit; fi
+    # install-hold: an install that, once begun (install-started), waits for install-go (at most 10 s)
+    if [ -e "$root/install-hold" ]; then
+        touch "$root/install-started"
+        n=0
+        while [ ! -e "$root/install-go" ]; do n=$((n + 1)); [ "$n" -le 200 ] || exit 1; sleep 0.05; done
+    fi
     if [ "$group" = phone ] && ! grep -qx com.example.graftdeck "$pkgs" 2>/dev/null; then echo com.example.graftdeck >> "$pkgs"; fi
     echo Success;;
 uninstall)

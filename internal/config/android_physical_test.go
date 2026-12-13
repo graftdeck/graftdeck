@@ -26,6 +26,13 @@ func TestAndroidPhysicalRejectsUnsafePhones(t *testing.T) {
 		"blank organization": {`{"serial":"A1","model":"Pixel 8","organization":" "}`, "phones[0].organization is required"},
 		"repeated serial": {`{"serial":"A1","model":"Pixel 8","organization":"o_1"},{"serial":"A1","model":"Galaxy S24","organization":"o_2"}`,
 			`phones[1].serial repeats "A1"`},
+		// one phone under its USB serial and its Wi-Fi address (same ro.serialno) would be leased twice
+		"phone by USB and Wi-Fi": {`{"serial":"R5CT1234567","model":"Pixel 8","organization":"o_1"},{"serial":"10.0.0.5:5555","serialno":"R5CT1234567","model":"Pixel 8","organization":"o_2"}`,
+			`phones[1].serialno is phones[0]'s ro.serialno "R5CT1234567"`},
+		"phone by Wi-Fi and USB": {`{"serial":"10.0.0.5:5555","serialno":"R5CT1234567","model":"Pixel 8","organization":"o_1"},{"serial":"R5CT1234567","model":"Pixel 8","organization":"o_2"}`,
+			`phones[1].serialno is phones[0]'s ro.serialno "R5CT1234567"`},
+		"phone by two addresses": {`{"serial":"10.0.0.5:5555","serialno":"R5CT1","model":"Pixel 8","organization":"o_1"},{"serial":"adb-R5CT1-x._adb-tls-connect._tcp","serialno":"R5CT1","model":"Pixel 8","organization":"o_1"}`,
+			`phones[1].serialno is phones[0]'s ro.serialno "R5CT1"`},
 		"unknown model":       {`{"serial":"A1","model":"iPhone","organization":"o_1"}`, "phones[0].model must name a model"},
 		"shell in serial":     {`{"serial":"A1;reboot","model":"Pixel 8","organization":"o_1"}`, "phones[0].serial must be an adb serial"},
 		"wifi needs serialno": {`{"serial":"10.0.0.5:5555","model":"Pixel 8","organization":"o_1"}`, "phones[0].serialno is required"},

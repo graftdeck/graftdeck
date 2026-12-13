@@ -39,8 +39,11 @@ func LeaseOrganization(ctx context.Context) string {
 // phoneLease is a phone in a session, keyed by the session's own group ID (Android.group).
 type phoneLease struct {
 	Serial string `json:"serial"`
-	Org    string `json:"org"`
-	Model  string `json:"model"`
+	// SerialNo is the ro.serialno of the phone leased: the phone itself, whichever adb serial reaches it. A phone is
+	// leased once by it, and only a transport that reports it reaches the lease, even after the configuration changed.
+	SerialNo string `json:"serialno"`
+	Org      string `json:"org"`
+	Model    string `json:"model"`
 	// Apps the session installed that the phone did not have before; release uninstalls them.
 	Apps []string `json:"apps,omitempty"`
 	// Ending: the release has begun. No session call reaches the phone any more, and it is not leased again until its
@@ -64,12 +67,12 @@ func (a *Android) readPhoneLeases() (phoneLeases, error) {
 	if err := json.Unmarshal(data, &leases); err != nil || leases == nil {
 		return nil, errors.New("invalid phone leases")
 	}
-	serials := map[string]bool{}
+	serials, phones := map[string]bool{}, map[string]bool{}
 	for group, l := range leases {
-		if !a.owns(group) || l.Serial == "" || l.Org == "" || l.Model == "" || serials[l.Serial] {
+		if !a.owns(group) || l.Serial == "" || l.SerialNo == "" || l.Org == "" || l.Model == "" || serials[l.Serial] || phones[l.SerialNo] {
 			return nil, errors.New("invalid phone lease")
 		}
-		serials[l.Serial] = true
+		serials[l.Serial], phones[l.SerialNo] = true, true
 		for _, pkg := range l.Apps {
 			if !projects.ValidAndroidPackage(pkg) {
 				return nil, errors.New("invalid phone lease app")
@@ -236,15 +239,17 @@ func (a *Android) leasePhone(ctx context.Context, sessionID string, t Target) (D
 	if _, ok := leases[id]; ok {
 		return Device{}, fmt.Errorf("android session group %s already exists", id)
 	}
-	leased := map[string]bool{}
+	// A lease holds its phone by ro.serialno as well as by adb serial: a configuration that since lists the phone under
+	// another serial (its Wi-Fi address instead of USB) does not lease it again, nor another phone under its serial.
+	serials, phones := map[string]bool{}, map[string]bool{}
 	for _, l := range leases {
-		leased[l.Serial] = true
+		serials[l.Serial], phones[l.SerialNo] = true, true
 	}
 	var own, free []config.AndroidPhone
 	for _, p := range a.cfg.Phones {
 		if p.Organization == org && p.Model == t.Device {
 			own = append(own, p)
-			if !leased[p.Serial] {
+			if !serials[p.Serial] && !phones[p.PhoneSerialNo()] {
 				free = append(free, p)
 			}
 		}
@@ -265,7 +270,7 @@ func (a *Android) leasePhone(ctx context.Context, sessionID string, t Target) (D
 			problems = append(problems, phoneStateError(p.Serial, state).Error())
 			continue
 		}
-		leases[id] = phoneLease{Serial: p.Serial, Org: org, Model: p.Model}
+		leases[id] = phoneLease{Serial: p.Serial, SerialNo: p.PhoneSerialNo(), Org: org, Model: p.Model}
 		if err := a.writePhoneLeases(leases); err != nil {
 			return Device{}, err
 		}
@@ -570,17 +575,26 @@ func (v physicalVM) connect(ctx context.Context, serial string) error {
 	return err
 }
 
-// verifyTransport checks the phone's own serial number: a Wi-Fi address can move to another phone.
-func (v physicalVM) verifyTransport(ctx context.Context, _, serial, transport string) error {
-	p, ok := v.a.configuredPhone(serial)
-	if !ok {
+// verifyTransport checks the phone's own serial number: a Wi-Fi address can move to another phone. It is the one the
+// lease was made with, not the configured one: the release cleans the phone the session used, never one a changed
+// configuration now names under that serial.
+func (v physicalVM) verifyTransport(ctx context.Context, group, serial, transport string) error {
+	if _, ok := v.a.configuredPhone(serial); !ok {
 		return fmt.Errorf("phone %s is not configured", phoneSerialHint(serial))
+	}
+	leases, err := v.a.readPhoneLeases()
+	if err != nil {
+		return err
+	}
+	l, ok := leases[group]
+	if !ok || l.Serial != serial {
+		return errAndroidLeaseEnded
 	}
 	got, err := v.a.output(ctx, "ADB phone serial", v.a.serialProperty(transport))
 	if err != nil {
 		return err
 	}
-	if got != p.PhoneSerialNo() {
+	if got != l.SerialNo {
 		return fmt.Errorf("ADB endpoint %s is not the configured phone (it reports another ro.serialno)", phoneSerialHint(serial))
 	}
 	return nil

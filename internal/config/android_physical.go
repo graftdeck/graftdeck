@@ -37,6 +37,9 @@ func (p AndroidPhone) PhoneSerialNo() string {
 
 func (a Android) androidPhysicalValidate(add func(string, string)) {
 	serials := map[string]bool{}
+	// A phone that adb reaches both over USB and over Wi-Fi has two adb serials but one ro.serialno: listed under each,
+	// it would be leased twice (to two organizations, if they differ). The phone is its ro.serialno.
+	phones := map[string]int{}
 	for i, p := range a.Phones {
 		key := fmt.Sprintf("phones[%d].", i)
 		if !androidPhoneSerial.MatchString(p.Serial) {
@@ -50,6 +53,12 @@ func (a Android) androidPhysicalValidate(add func(string, string)) {
 			add(key+"serialno", "is required for a Wi-Fi phone: the phone's ro.serialno (adb -s <serial> shell getprop ro.serialno)")
 		case p.SerialNo != "" && !androidPhoneSerial.MatchString(p.SerialNo):
 			add(key+"serialno", "must be the phone's ro.serialno (letters, digits, . _ : -)")
+		default:
+			if j, ok := phones[p.PhoneSerialNo()]; ok {
+				add(key+"serialno", fmt.Sprintf("is phones[%d]'s ro.serialno %q (a serialno defaults to the serial): a phone is configured once, under one adb serial", j, p.PhoneSerialNo()))
+			} else {
+				phones[p.PhoneSerialNo()] = i
+			}
 		}
 		if _, ok := a.Models[p.Model]; !ok {
 			add(key+"model", "must name a model from models")

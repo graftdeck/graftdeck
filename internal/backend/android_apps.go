@@ -144,10 +144,7 @@ func (a *Android) Install(ctx context.Context, d Device, apk string) error {
 	if !strings.EqualFold(path.Ext(apk), ".apk") || !path.IsAbs(apk) {
 		return errors.New("Android installs APK files only; upload an .apk")
 	}
-	t, err := a.transport(ctx, d)
-	if err != nil {
-		return err
-	}
+	var pkgs []string
 	if a.cfg.IsPhysical() {
 		limit := a.inspectBytes
 		if limit <= 0 {
@@ -157,12 +154,42 @@ func (a *Android) Install(ctx context.Context, d Device, apk string) error {
 		if err != nil {
 			return err
 		}
+		pkgs = []string{pkg}
+	}
+	_, err := a.installing(ctx, d, pkgs, func(t string) error {
+		out, err := a.output(ctx, "adb install", a.installAPK(t, apk))
+		return adbSuccess("install", out, err)
+	})
+	return err
+}
+
+// installing reaches the session's device and runs install, the adb installs of the packages pkgs, over its transport,
+// which it returns. On a phone it holds the device lock from the lease check through the install record to the end
+// of install: a phone keeps its ADB transport after its release (nothing stops it), so an install that paused after
+// its record would land after the release's cleanup had found the app absent, and stay on the phone for its next
+// session. The release takes the same lock before it cleans the phone, so an install either finishes first, and is
+// uninstalled, or finds the lease ended.
+func (a *Android) installing(ctx context.Context, d Device, pkgs []string, install func(transport string) error) (string, error) {
+	if a.cfg.IsPhysical() {
+		if !a.owns(d.ID) {
+			return "", errors.New("invalid Android session device ID")
+		}
+		unlock, err := a.lock(ctx, d.ID, true)
+		if err != nil {
+			return "", err
+		}
+		defer unlock()
+	}
+	t, err := a.transport(ctx, d)
+	if err != nil {
+		return "", err
+	}
+	for _, pkg := range pkgs {
 		if err := a.notePhoneInstall(ctx, d.ID, t, pkg); err != nil {
-			return err
+			return "", err
 		}
 	}
-	out, err := a.output(ctx, "adb install", a.installAPK(t, apk))
-	return adbSuccess("install", out, err)
+	return t, install(t)
 }
 
 func adbSuccess(op, out string, err error) error {
