@@ -119,6 +119,21 @@ func TestAndroidLifecycleAndApps(t *testing.T) {
 	if err := a.Launch(ctx, d1, "com.bad; exit 1"); err == nil {
 		t.Fatal("invalid package accepted")
 	}
+	// am start -W gave up waiting ("Status: timeout") on a slow first launch: the app counts as launched when its
+	// process runs, and the launch fails when it does not
+	writeAndroidFile(t, filepath.Join(root, "launch-timeout"), nil, 0o600)
+	if err := a.Launch(ctx, d1, testPackage); err != nil {
+		t.Fatalf("slow launch with the app running: %v", err)
+	}
+	writeAndroidFile(t, filepath.Join(root, "app-stopped"), nil, 0o600)
+	if err := a.Launch(ctx, d1, testPackage); err == nil || !strings.Contains(err.Error(), "Status: timeout") {
+		t.Fatalf("timed-out launch without a process: %v", err)
+	}
+	for _, f := range []string{"launch-timeout", "app-stopped"} {
+		if err := os.Remove(filepath.Join(root, f)); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if apps, err := a.ListApps(ctx, d1); err != nil || len(apps) != 2 || apps[0].BundleID != testPackage || apps[0].Type != "User" || apps[1].Type != "System" {
 		t.Fatalf("apps = %+v %v", apps, err)
 	}

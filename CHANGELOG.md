@@ -88,6 +88,9 @@ with guidance. Graftdeck is experimental: settings, the panel API and the MCP to
   builds.
 - **Android app logs** are kept for an app that has stopped (after an instrumented test, for example), so a closed
   session's History and export have them; an iOS-only device tool called on an Android session says what Android has.
+- **An Android app slow to draw its first screen counts as launched** when its process runs. `am start -W` stops
+  waiting with "Status: timeout" (after 51 s on the Windows test PC), and Graftdeck reported a failed run although the
+  app was on screen a moment later.
 - **`graftdeck update` reads a version with build metadata** (`0.9.0-rc.4-dev+4f36185`, as a development build
   carries), and `--force` installs over a version it cannot read; both stopped the update before.
 - **MCP actions are checked before they act.** `session_record` and `device_power` accept only `start` and `stop`

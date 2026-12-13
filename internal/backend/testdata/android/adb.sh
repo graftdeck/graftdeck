@@ -57,7 +57,9 @@ shell)
     "'getprop' 'sys.boot_completed'")
         if [ -e "$root/never-boot" ]; then echo 0; else echo 1; fi;;
     "'cmd' 'package' 'resolve-activity' "*) printf 'priority=0\ncom.example.graftdeck/.MainActivity\n';;
-    "'am' 'start' '-W' '-n' 'com.example.graftdeck/.MainActivity'") echo 'Status: ok';;
+    "'am' 'start' '-W' '-n' 'com.example.graftdeck/.MainActivity'")
+        if [ -e "$root/launch-timeout" ]; then printf 'Status: timeout\nLaunchState: UNKNOWN (-1)\nWaitTime: 51191\nComplete\n'
+        else echo 'Status: ok'; fi;;
     "'am' 'force-stop' 'com.example.graftdeck'") ;;
     "'pm' 'list' 'packages' '-3'") echo 'package:com.example.graftdeck';;
     "'pm' 'list' 'packages' '-s'") echo 'package:android';;

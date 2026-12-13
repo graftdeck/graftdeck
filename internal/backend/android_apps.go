@@ -130,6 +130,14 @@ func (a *Android) Launch(ctx context.Context, d Device, pkg string) error {
 	}
 	out, err = a.output(ctx, "launch Android app", a.startApp(t, pkg+"/"+name))
 	if err == nil && !strings.Contains(out, "Status: ok") {
+		// am start -W stops waiting with "Status: timeout" while a slow first launch is still drawing: on a Windows 11
+		// test PC (13 Dec 2026) it gave up after 51 s and the app was on screen a moment later. A launch whose process
+		// runs has started.
+		if strings.Contains(out, "Status: timeout") {
+			if pid, pidErr := a.output(ctx, "Android app PID", a.appPID(t, pkg)); pidErr == nil && strings.TrimSpace(pid) != "" {
+				return nil
+			}
+		}
 		err = fmt.Errorf("Android launch of %s failed: %s", pkg, truncate(out, 600))
 	}
 	return err
