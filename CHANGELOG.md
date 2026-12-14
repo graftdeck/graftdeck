@@ -140,6 +140,17 @@ with guidance. Graftdeck is experimental: settings, the panel API and the MCP to
   scripts run on the engine host). On the Windows test PC (Maestro 2.13.0, Cuttlefish) a passing flow that typed a
   variable and a failing flow with its message and screenshot came back as test results, and the variable was not in
   the log.
+- **A video of every test run on request.** `session_test {record: true}` records the screen during the run and keeps
+  `video.mp4` with the results (x86sim; Android has no recorder yet).
+- **Android environment tools.** `device_sim_ui` (dark mode, text size), `device_sim_privacy` (grant, revoke, reset
+  permissions), `device_sim_locale`, `device_sim_timezone` and `device_sim_shake` (Emulator) with x86sim's names and
+  arguments.
+- **Panel pages for CI sign-in and secrets.** Team › CI sign-in manages GitHub Actions trust rules and Team › Secrets
+  stores secrets for agents; the xnulinux macOS tab can stop a vmapple guest.
+- **Prometheus metrics.** `GET /metrics` (`panel.metrics`: off, local or token) reports sessions, pools, engine health
+  and the process; no organization, session or user is a label.
+- **Examples for live checks.** HelloWorld has a sign-in form with a password field, and HelloAndroid is a minimal
+  Android app with the same form, instrumented tests and a test that fails once on demand to show `retry_failed`.
 - **Your own adb on a session's Android device.** `graftdeck adb SESSION` opens a local port that tunnels through the
   panel (`POST /api/sessions/{id}/adb`) to the device, for Android Studio, `adb reverse`, Appium or Maestro. Only a
   token that may drive the session gets a tunnel. The panel checks the lease again once it has connected, checks the
@@ -187,6 +198,11 @@ with guidance. Graftdeck is experimental: settings, the panel API and the MCP to
 
 ### Fixed
 
+- **A session's close waits for its run or test to stop** before the engine releases the device, and a device tool
+  call under way keeps a session from being closed as unused.
+- **`device_type_secret` on iOS** types into a SwiftUI password field (x86sim lists it as a text field: Graftdeck
+  confirms it is secure with an empty probe first).
+- **A hung JavaScript test fails after 60 s** instead of holding CI for 30 minutes.
 - `graftdeck init`: a percent-escaped address keeps its escapes. Codex's `url` is written as a proper TOML string, so
   `%22` or `%0A` in the path can no longer break config.toml.
 - The hosted stop (`POST /api/backends/{name}/hosted/stop`) and new sessions of that engine now exclude each other
