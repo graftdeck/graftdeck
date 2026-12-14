@@ -437,3 +437,86 @@ func TestModernHTTPRefusesOtherSpellingsOfTheMirroredField(t *testing.T) {
 		})
 	}
 }
+
+// A duplicated or null mirrored parameter (such as {"name":"spy","name":null} with an empty Mcp-Name header) must
+// never pass validation under one name while dispatching another; HTTP refuses it as a header mismatch, and stdio
+// refuses it as invalid params.
+func TestModernHTTPRefusesDuplicateOrNullMirroredField(t *testing.T) {
+	s, lt := eraServer(t)
+	var spyCalls int
+	s.Add(Tool{Name: "spy", ReadOnly: true, Schema: Object(map[string]any{}), Run: func(context.Context, Caller, map[string]any) ([]Content, error) {
+		spyCalls++
+		return []Content{Text("spy ran")}, nil
+	}})
+	alice := agentTok("t_a", "a", identity.Developer)
+	h := s.HTTP(func(*http.Request) Caller { return *alice })
+	meta, _ := json.Marshal(meta26(true))
+
+	// Start a real task so a bypassed tasks/get could otherwise return it.
+	taskID := startTaskCall(t, s, alice, "session_run")["taskId"].(string)
+	<-lt.started
+	t.Cleanup(func() {
+		close(lt.release)
+		waitTasksDone(t, s)
+	})
+
+	for _, tc := range []struct {
+		name, method, header, params, want string
+	}{
+		{"duplicate name ending in null", "tools/call", "", `{"name":"spy","name":null}`, "appears more than once"},
+		{"duplicate name starting with null", "tools/call", "spy", `{"name":null,"name":"spy"}`, "appears more than once"},
+		{"duplicate name with two strings", "tools/call", "whoami", `{"name":"spy","name":"whoami"}`, "appears more than once"},
+		{"null name alone", "tools/call", "", `{"name":null}`, "must not be null"},
+		{"duplicate taskId ending in null", "tasks/get", "", `{"taskId":"` + taskID + `","taskId":null}`, "appears more than once"},
+		{"null taskId alone", "tasks/cancel", "", `{"taskId":null}`, "must not be null"},
+	} {
+		t.Run("http/"+tc.name, func(t *testing.T) {
+			params := strings.TrimSuffix(tc.params, "}") + `,"_meta":` + string(meta) + "}"
+			body := `{"jsonrpc":"2.0","id":3,"method":"` + tc.method + `","params":` + params + "}"
+			r := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(body))
+			r.Header.Set("MCP-Protocol-Version", "2026-07-28")
+			r.Header.Set("Mcp-Method", tc.method)
+			r.Header.Set("Mcp-Name", tc.header)
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, r)
+			var m map[string]any
+			_ = json.Unmarshal(w.Body.Bytes(), &m)
+			if code, _ := rpcErr(t, m); w.Code != 400 || code != -32020 || !strings.Contains(w.Body.String(), tc.want) {
+				t.Fatalf("%d %s (want 400/-32020 containing %q)", w.Code, w.Body.String(), tc.want)
+			}
+		})
+	}
+	if spyCalls != 0 {
+		t.Fatalf("spy ran %d times on refused HTTP requests", spyCalls)
+	}
+
+	// Without HTTP headers (stdio), duplicate or null mirrored fields are refused as invalid params.
+	for _, tc := range []struct{ name, method, params string }{
+		{"duplicate name ending in null", "tools/call", `{"name":"spy","name":null}`},
+		{"null name alone", "tools/call", `{"name":null}`},
+		{"duplicate taskId ending in null", "tasks/get", `{"taskId":"` + taskID + `","taskId":null}`},
+		{"null taskId alone", "tasks/get", `{"taskId":null}`},
+	} {
+		t.Run("stdio/"+tc.name, func(t *testing.T) {
+			params := strings.TrimSuffix(tc.params, "}") + `,"_meta":` + string(meta) + "}"
+			raw := []byte(`{"jsonrpc":"2.0","id":3,"method":"` + tc.method + `","params":` + params + "}")
+			resp := s.Handle(context.Background(), alice, raw)
+			if resp == nil || resp.Error == nil || resp.Error.Code != codeInvalidParams {
+				t.Fatalf("stdio %s: got %+v, want -32602", tc.name, resp)
+			}
+		})
+	}
+	if spyCalls != 0 {
+		t.Fatalf("spy ran %d times on refused stdio requests", spyCalls)
+	}
+
+	// A single valid mirrored parameter still dispatches normally.
+	w, m := post26(t, h, "tools/call", with26(map[string]any{"name": "spy"}, true), nil)
+	if txt, isErr := toolText(t, m); w.Code != 200 || isErr || txt != "spy ran" || spyCalls != 1 {
+		t.Fatalf("valid call: %d %q %v (spyCalls=%d)", w.Code, txt, isErr, spyCalls)
+	}
+	w, m = post26(t, h, "tasks/get", with26(map[string]any{"taskId": taskID}, true), nil)
+	if res := result(t, m); w.Code != 200 || res["taskId"] != taskID {
+		t.Fatalf("valid tasks/get: %d %v", w.Code, m)
+	}
+}

@@ -311,3 +311,36 @@ func TestReplayEngineErrorsNeverLogAVariablesValue(t *testing.T) {
 		t.Fatalf("a variable in a launch: %s\n%s", text, events)
 	}
 }
+
+// An engine's isError answer is masked completely before tail-truncation, so neither a variable longer than 2000 bytes
+// nor a shorter variable straddling the 2000-byte cut leaks a fragment into the step error.
+func TestReplayMasksLongVariableBeforeTruncatingEngineError(t *testing.T) {
+	f := &replayFake{fake: &fake{}, native: true, failExpect: true}
+	s, _, id := newReplayServer(t, f)
+	dev := agentTok("dev", "Dev", identity.Developer)
+
+	longSecret := strings.Repeat("s3cr3t-", 300) + "TAIL-LEAK-999" // > 2000 bytes, <= 4096 bytes
+	out, text, isErr := runReplay(t, s, dev, map[string]any{"session": id, "script": loginScript,
+		"vars": map[string]any{"PASSWORD": longSecret}, "wait_s": 0.01})
+	if isErr || out.Passed || out.Failed == nil || out.Failed.Step != 4 || !strings.Contains(out.Failed.Error, `value="${PASSWORD}"`) {
+		t.Fatalf("long secret expect: %s", text)
+	}
+	if strings.Contains(text, "TAIL-LEAK-999") || strings.Contains(text, "s3cr3t-") {
+		t.Fatalf("fragment of long variable leaked in replay error: %s", text)
+	}
+
+	// A shorter variable placed right across the 2000-byte tail boundary must also be masked whole before cutting.
+	pad := strings.Repeat("z", 1990)
+	boundaryScript := `{"schema": "graftdeck.replay/v1", "steps": [` +
+		`{"action": "type", "args": {"text": "${PASSWORD}` + pad + `"}, "vars": ["PASSWORD"]},` +
+		`{"action": "expect", "args": {"target": "Welcome"}}]}`
+	shortSecret := "S3CRET-BOUNDARY-TOKEN"
+	out, text, isErr = runReplay(t, s, dev, map[string]any{"session": id, "script": boundaryScript,
+		"vars": map[string]any{"PASSWORD": shortSecret}, "wait_s": 0.01})
+	if isErr || out.Passed || out.Failed == nil || out.Failed.Step != 2 {
+		t.Fatalf("boundary secret expect: %s", text)
+	}
+	if strings.Contains(text, "TOKEN") || strings.Contains(text, "BOUNDARY") || strings.Contains(text, "S3CRET") {
+		t.Fatalf("fragment of boundary variable leaked in replay error: %s", text)
+	}
+}

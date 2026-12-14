@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"runtime/debug"
 	"slices"
@@ -67,6 +68,13 @@ type taskStore struct {
 	keep, poll, maxRun, recheck time.Duration
 }
 
+// Cancellation causes for a task's context: credential expiry and revocation are reported as such, never as a
+// tool's own build timeout.
+var (
+	errTaskCredentialExpired = errors.New("stopped: the credential that started it expired")
+	errTaskCredentialRevoked = errors.New("stopped: the credential that started it was revoked or expired, or lost its rights")
+)
+
 type task struct {
 	id, owner, tool string
 	created         time.Time
@@ -75,7 +83,7 @@ type task struct {
 	result          json.RawMessage // completed: the tools/call result
 	size            int             // len(result), counted in taskStore.bytes
 	failure         *rpcError       // failed: the JSON-RPC error
-	cancel          context.CancelFunc
+	cancel          context.CancelCauseFunc
 	done            chan struct{} // closed when the work has returned
 }
 
@@ -110,7 +118,7 @@ func (ts *taskStore) sweep(now time.Time) {
 	keep, _, _, _ := ts.durations()
 	for _, t := range ts.tasks {
 		if !t.ended.IsZero() && now.Sub(t.ended) > keep {
-			t.cancel() // a cancelled task's work may still be ending
+			t.cancel(nil) // a cancelled task's work may still be ending
 			ts.drop(t)
 		}
 	}
@@ -176,18 +184,27 @@ func (s *Server) startTask(ctx context.Context, c Caller, name string, args map[
 	t := &task{id: hex.EncodeToString(b), owner: owner, tool: name, created: now, updated: now, status: "working",
 		message: name + " is running; tasks/get returns its result when it ends", done: make(chan struct{})}
 	deadline := now.Add(maxRun)
+	var deadlineCause error
 	if end := c.P.Lapses(); !end.IsZero() && end.Before(deadline) {
 		deadline = end
+		deadlineCause = errTaskCredentialExpired
 	}
-	var work context.Context
-	work, t.cancel = context.WithDeadline(withProgressSink(context.WithoutCancel(ctx), nil), deadline)
+	dlCtx, dlCancel := context.WithDeadlineCause(withProgressSink(context.WithoutCancel(ctx), nil), deadline, deadlineCause)
+	work, cancel := context.WithCancelCause(dlCtx)
+	t.cancel = func(cause error) {
+		cancel(cause)
+		dlCancel()
+	}
 	ts.tasks[t.id] = t
 	s.log.Info("tool started as a task", "event", "mcp.task", "tool", name, "client", c.Client, "agent", c.Name(), "org", c.P.Org, "transport", c.Transport)
 	go func() {
 		defer close(t.done)
-		defer t.cancel()
+		defer t.cancel(nil)
 		result, failure := s.runTask(work, c, name, args)
-		ts.finish(t, result, failure, func(size int) json.RawMessage { return s.tooLarge(name, size) })
+		cause := context.Cause(work)
+		if ts.finish(t, result, failure, cause, s.tooLarge) && errors.Is(cause, errTaskCredentialExpired) {
+			s.log.Warn("task stopped: its credential expired", "event", "mcp.task", "tool", name, "agent", c.Name(), "org", c.P.Org, "transport", c.Transport)
+		}
 	}()
 	if c.Holds != nil {
 		go s.watch(t, work, c)
@@ -212,7 +229,7 @@ func (s *Server) watch(t *task, work context.Context, c Caller) {
 			continue
 		}
 		s.tasks.mu.Lock()
-		stopped := t.stop(time.Now(), "stopped: the credential that started it was revoked or expired, or lost its rights")
+		stopped := t.stop(time.Now(), errTaskCredentialRevoked.Error(), errTaskCredentialRevoked)
 		s.tasks.mu.Unlock()
 		if stopped {
 			s.log.Warn("task stopped: its credential no longer holds", "event", "mcp.task", "tool", t.tool, "agent", c.Name(), "org", c.P.Org, "transport", c.Transport)
@@ -224,12 +241,12 @@ func (s *Server) watch(t *task, work context.Context, c Caller) {
 // stop ends a working task as cancelled, cooperatively (tasks.md "Task Cancellation"): the work's context ends now,
 // and a test run stops and keeps what it had, as when a request's caller goes away. False when it had already ended.
 // Called with the store's mu held.
-func (t *task) stop(now time.Time, message string) bool {
+func (t *task) stop(now time.Time, message string, cause error) bool {
 	if !t.ended.IsZero() {
 		return false
 	}
 	t.status, t.message, t.updated, t.ended = "cancelled", message, now, now
-	t.cancel()
+	t.cancel(cause)
 	return true
 }
 
@@ -251,31 +268,46 @@ func (s *Server) runTask(ctx context.Context, c Caller, name string, args map[st
 	return b, nil
 }
 
+func tooLargeMessage(name string, size int) string {
+	return fmt.Sprintf("the answer of %s was %d bytes, more than Graftdeck keeps for a task; session_get lists the session's logs and test results, and session_log reads them", name, size)
+}
+
 // tooLarge stands for an answer larger than a task may keep.
-func (s *Server) tooLarge(name string, size int) json.RawMessage {
-	b, _ := json.Marshal(s.decorate(map[string]any{"isError": true, "content": []Content{Text(fmt.Sprintf(
-		"the answer of %s was %d bytes, more than Graftdeck keeps for a task; session_get lists the session's logs and test results, and session_log reads them", name, size))}}, "complete"))
+func (s *Server) tooLarge(msg string) json.RawMessage {
+	b, _ := json.Marshal(s.decorate(map[string]any{"isError": true, "content": []Content{Text(msg)}}, "complete"))
 	return b
 }
 
-// finish records the work's end. A failure's message is Graftdeck's own (runTask), so only results count in bytes.
-func (ts *taskStore) finish(t *task, result json.RawMessage, failure *rpcError, tooLarge func(size int) json.RawMessage) {
+// finish records the work's end; false when the task had already ended (cancelled meanwhile). A failure's message is
+// Graftdeck's own (runTask or an oversized fallback that does not fit either), so only results count in bytes.
+func (ts *taskStore) finish(t *task, result json.RawMessage, failure *rpcError, cause error, tooLarge func(msg string) json.RawMessage) bool {
 	ts.mu.Lock()
 	defer ts.mu.Unlock()
 	if !t.ended.IsZero() {
-		return // cancelled meanwhile: a terminal status never changes
+		return false // cancelled meanwhile: a terminal status never changes
 	}
 	now := time.Now()
 	t.updated, t.ended = now, now
+	if errors.Is(cause, errTaskCredentialExpired) || errors.Is(cause, errTaskCredentialRevoked) {
+		t.status, t.message = "cancelled", cause.Error()
+		return true
+	}
 	if failure != nil {
 		t.status, t.message, t.failure = "failed", failure.Message, failure
-		return
+		return true
 	}
 	if !ts.room(t, len(result)) {
-		result = tooLarge(len(result))
+		msg := tooLargeMessage(t.tool, len(result))
+		fallback := tooLarge(msg)
+		if !ts.room(t, len(fallback)) {
+			t.status, t.message, t.failure = "failed", msg, &rpcError{Code: codeInternal, Message: msg}
+			return true
+		}
+		result = fallback
 	}
 	t.status, t.message, t.result, t.size = "completed", "", result, len(result)
 	ts.bytes += t.size
+	return true
 }
 
 // room makes room for size bytes of t's answer within the byte bounds: only its owner's oldest answers give way,
@@ -330,11 +362,18 @@ func (ts *taskStore) view(t *task, now time.Time) map[string]any {
 // taskRequest answers tasks/get, tasks/update and tasks/cancel. A task is only ever found by the principal that
 // started it, with the rights it had then (Caller.key: kind, subject, organization, role): for anyone else, and after
 // it expired, the answer is the same as for an id that never existed, so ids of others' tasks are not revealed.
-func (s *Server) taskRequest(c Caller, req request) (map[string]any, *rpcError) {
-	var p struct {
-		TaskID string `json:"taskId"`
+func (s *Server) taskRequest(c Caller, req request, validatedID string, hasValidated bool) (map[string]any, *rpcError) {
+	taskID := validatedID
+	if !hasValidated {
+		id, ok, problem := mirroredValue(req.Params, "taskId")
+		if problem != "" {
+			return nil, &rpcError{Code: codeInvalidParams, Message: "invalid params: " + problem}
+		}
+		if ok {
+			taskID = id
+		}
 	}
-	if json.Unmarshal(req.Params, &p) != nil || p.TaskID == "" {
+	if taskID == "" {
 		return nil, &rpcError{Code: codeInvalidParams, Message: "invalid params: taskId is required"}
 	}
 	ts := &s.tasks
@@ -342,7 +381,7 @@ func (s *Server) taskRequest(c Caller, req request) (map[string]any, *rpcError) 
 	ts.mu.Lock()
 	defer ts.mu.Unlock()
 	ts.sweep(now)
-	t := ts.tasks[p.TaskID]
+	t := ts.tasks[taskID]
 	if t == nil || t.owner != c.key() {
 		return nil, &rpcError{Code: codeInvalidParams, Message: "Failed to retrieve task: task not found or expired"}
 	}
@@ -350,7 +389,7 @@ func (s *Server) taskRequest(c Caller, req request) (map[string]any, *rpcError) 
 	case "tasks/get":
 		return ts.view(t, now), nil
 	case "tasks/cancel":
-		if t.stop(now, "cancelled by the client") {
+		if t.stop(now, "cancelled by the client", nil) {
 			s.log.Info("task cancelled", "event", "mcp.task", "tool", t.tool, "agent", c.Name(), "org", c.P.Org, "transport", c.Transport)
 		}
 	}

@@ -1,6 +1,7 @@
 package mcp
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/base64"
@@ -212,51 +213,101 @@ func (s *Server) parseEnvelope(meta map[string]json.RawMessage) (envelope, strin
 var nameSource = map[string]string{"tools/call": "name", "prompts/get": "name", "resources/read": "uri",
 	"tasks/get": "taskId", "tasks/update": "taskId", "tasks/cancel": "taskId"}
 
+// mirroredValue reads params's exact field key (name, taskId, uri) from a JSON object without encoding/json's
+// case-folding, duplicate-key overwriting, or null-into-string no-op rules: another spelling, a repeated key, or a null
+// value is reported in problem. When ok is true, value is the single string value of field.
+func mirroredValue(params json.RawMessage, field string) (value string, ok bool, problem string) {
+	if len(params) == 0 {
+		return "", false, ""
+	}
+	dec := json.NewDecoder(bytes.NewReader(params))
+	tok, err := dec.Token()
+	if err != nil {
+		return "", false, ""
+	}
+	if delim, isDelim := tok.(json.Delim); !isDelim || delim != '{' {
+		return "", false, ""
+	}
+	seen := 0
+	var isNull, isString bool
+	for dec.More() {
+		ktok, err := dec.Token()
+		if err != nil {
+			return "", false, ""
+		}
+		k, isKey := ktok.(string)
+		if !isKey {
+			return "", false, ""
+		}
+		var raw json.RawMessage
+		if err := dec.Decode(&raw); err != nil {
+			return "", false, ""
+		}
+		if k != field {
+			if strings.EqualFold(k, field) {
+				return "", false, "params has " + strconv.Quote(k) + ", another spelling of " + field
+			}
+			continue
+		}
+		seen++
+		if seen > 1 {
+			return "", false, "params." + field + " appears more than once"
+		}
+		trimmed := bytes.TrimSpace(raw)
+		if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+			isNull = true
+			continue
+		}
+		var s string
+		if json.Unmarshal(trimmed, &s) == nil {
+			value, isString = s, true
+		}
+	}
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('}') {
+		return "", false, ""
+	}
+	if isNull {
+		return "", false, "params." + field + " must not be null"
+	}
+	return value, isString, ""
+}
+
 // check is the Streamable HTTP server validation of a 2026-07-28 request: MCP-Protocol-Version and Mcp-Method must be
 // there, and Mcp-Name where the method names something, equal to the body (streamable-http.mdx "Server Validation":
 // a missing required header or a mismatch is 400 with HeaderMismatch). An intermediary may route on these headers,
-// so a body that says something else must not be served.
-func (h *mcpHeaders) check(req request) string {
+// so a body that says something else must not be served. When ok is true, the returned string is the exact body value
+// that matched Mcp-Name and should be used for dispatch.
+func (h *mcpHeaders) check(req request) (string, bool, string) {
 	switch {
 	case h.repeated != "":
-		return "the " + h.repeated + " header is repeated"
+		return "", false, "the " + h.repeated + " header is repeated"
 	case !h.hasVersion:
-		return "the MCP-Protocol-Version header is missing"
+		return "", false, "the MCP-Protocol-Version header is missing"
 	case !h.hasMethod:
-		return "the Mcp-Method header is missing"
+		return "", false, "the Mcp-Method header is missing"
 	}
 	field := nameSource[req.Method]
 	if field == "" {
-		return ""
+		return "", false, ""
 	}
-	var p map[string]json.RawMessage
-	if json.Unmarshal(req.Params, &p) != nil {
-		return "" // no such value in the body: the method itself refuses the request
+	body, ok, problem := mirroredValue(req.Params, field)
+	if problem != "" {
+		return "", false, problem
 	}
-	// The method reads params into a struct, and encoding/json fills a field from any key equal to its name under
-	// bytes.EqualFold, the last such key winning (encoding/json/fold.go; decode.go: "preferring an exact match but also
-	// accepting a case-insensitive match"). The header is checked against the exact key, so another spelling could
-	// carry the value that runs past it ({"NAME": ...} alone, or after "name"): any other spelling is refused.
-	for k := range p {
-		if k != field && strings.EqualFold(k, field) {
-			return "params has " + strconv.Quote(k) + ", another spelling of " + field
-		}
-	}
-	var body string
-	if json.Unmarshal(p[field], &body) != nil {
-		return "" // no such value in the body: the method itself refuses the request
+	if !ok {
+		return "", false, "" // no such value in the body: the method itself refuses the request
 	}
 	if !h.hasName {
-		return "the Mcp-Name header is missing (it mirrors params." + field + ")"
+		return "", false, "the Mcp-Name header is missing (it mirrors params." + field + ")"
 	}
-	name, ok := headerValue(h.name)
-	if !ok {
-		return "the Mcp-Name header has an invalid =?base64?…?= value"
+	name, valid := headerValue(h.name)
+	if !valid {
+		return "", false, "the Mcp-Name header has an invalid =?base64?…?= value"
 	}
 	if name != body {
-		return "the Mcp-Name header does not match params." + field
+		return "", false, "the Mcp-Name header does not match params." + field
 	}
-	return ""
+	return body, true, ""
 }
 
 // headerValue decodes a mirrored header: a value that is not plain ASCII comes as =?base64?<its UTF-8 in base64>?=
@@ -303,8 +354,12 @@ func (s *Server) modern(ctx context.Context, c Caller, in inbound, h *mcpHeaders
 		return refused(refuse(req.ID, http.StatusBadRequest, codeUnsupportedVersion, "Unsupported protocol version",
 			map[string]any{"supported": modernVersions, "requested": s.clientInfo(in.env.version)}))
 	}
+	var validatedName string
+	var hasValidatedName bool
 	if h != nil {
-		if problem := h.check(req); problem != "" {
+		var problem string
+		validatedName, hasValidatedName, problem = h.check(req)
+		if problem != "" {
 			return refused(refuse(req.ID, http.StatusBadRequest, codeHeaderMismatch, "Header mismatch: "+problem, nil))
 		}
 	}
@@ -330,13 +385,17 @@ func (s *Server) modern(ctx context.Context, c Caller, in inbound, h *mcpHeaders
 		if err != nil {
 			return errorResponse(req.ID, codeInvalidParams, "invalid params: "+err.Error(), nil), http.StatusOK
 		}
+		name := p.Name
+		if hasValidatedName {
+			name = validatedName
+		}
 		if in.env.tasks {
-			if created := s.startTask(ctx, c, p.Name, p.Arguments); created != nil {
+			if created := s.startTask(ctx, c, name, p.Arguments); created != nil {
 				return ok(created, "task")
 			}
 		}
-		stop := s.startProgress(ctx, p.Meta.ProgressToken, p.Name)
-		result := s.call(ctx, c, p.Name, p.Arguments)
+		stop := s.startProgress(ctx, p.Meta.ProgressToken, name)
+		result := s.call(ctx, c, name, p.Arguments)
 		stop()
 		return ok(result, "complete")
 	case "tasks/get", "tasks/update", "tasks/cancel":
@@ -345,7 +404,7 @@ func (s *Server) modern(ctx context.Context, c Caller, in inbound, h *mcpHeaders
 			return refused(refuse(req.ID, http.StatusBadRequest, codeMissingCapability, "Missing required client capability",
 				map[string]any{"requiredCapabilities": map[string]any{"extensions": map[string]any{tasksExtension: map[string]any{}}}}))
 		}
-		result, failure := s.taskRequest(c, req)
+		result, failure := s.taskRequest(c, req, validatedName, hasValidatedName)
 		if failure != nil {
 			return &response{JSONRPC: "2.0", ID: req.ID, Error: failure}, http.StatusOK
 		}

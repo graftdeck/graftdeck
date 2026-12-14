@@ -310,7 +310,7 @@ func (r *replayRun) answer(ctx context.Context, t Tool, args map[string]any) (st
 			}
 			text = b.String()
 			if res.IsError {
-				err = errors.New(tail(strings.TrimSpace(text), 2000))
+				err = errors.New(tail(strings.TrimSpace(mask(text, r.vars)), 2000))
 			}
 		}
 	} else {

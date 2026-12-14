@@ -470,4 +470,177 @@ func TestTaskWorkEndsWithItsToken(t *testing.T) {
 	if err := <-lt.ended; err != nil {
 		t.Fatal(err)
 	}
+	waitTasksDone(t, s) // the task records its answer after the work returns: let it before the next test's limits
+}
+
+// When the byte budget is exhausted, an oversized task's fallback error must still obey both the global and per-caller
+// byte caps: evicting only the caller's own older answers if that makes room, or recording the task as failed with no
+// stored result bytes when the global cap leaves no room for the fallback either.
+func TestTaskFallbackRespectsByteLimits(t *testing.T) {
+	callerBytes, total := maxCallerBytes, maxTaskBytes
+	t.Cleanup(func() { maxCallerBytes, maxTaskBytes = callerBytes, total })
+
+	// Case 1: global cap nearly full from alice; bob's oversized answer and its fallback both exceed remaining room.
+	maxCallerBytes, maxTaskBytes = 4000, 3800
+	s, _ := eraServer(t)
+	t.Cleanup(func() { waitTasksDone(t, s) }) // runs before the limits are put back
+	s.Add(Tool{Name: "session_wait", ReadOnly: true, Schema: Object(map[string]any{}), Run: func(_ context.Context, _ Caller, a map[string]any) ([]Content, error) {
+		return nil, errors.New(strings.Repeat("x", Int(a, "n", 0)))
+	}})
+	finished := func(srv *Server, c *Caller, n int) (string, map[string]any) {
+		r := call(t, srv, c, "tools/call", with26(map[string]any{"name": "session_wait", "arguments": map[string]any{"n": n}}, true))
+		id, _ := result(t, r)["taskId"].(string)
+		if id == "" {
+			t.Fatalf("no task: %v", r)
+		}
+		return id, pollUntil(t, srv, c, id)
+	}
+	alice := agentTok("t_a", "alice", identity.Viewer)
+	bob := agentTok("t_b", "bob", identity.Viewer)
+	a1, _ := finished(s, alice, 1700)
+	a2, _ := finished(s, alice, 1700)
+	_, bRes := finished(s, bob, 1000)
+	failure, _ := bRes["error"].(map[string]any)
+	if bRes["status"] != "failed" || bRes["result"] != nil || failure["code"] != -32603.0 ||
+		!strings.Contains(fmt.Sprint(bRes["statusMessage"]), "more than Graftdeck keeps for a task") {
+		t.Fatalf("bob's fallback when global cap is exhausted: %v", bRes)
+	}
+	for _, id := range []string{a1, a2} {
+		if res := result(t, taskOp(t, s, alice, "tasks/get", id)); res["status"] != "completed" {
+			t.Fatalf("alice's task %s was evicted: %v", id, res)
+		}
+	}
+	s.tasks.mu.Lock()
+	sum := 0
+	for _, x := range s.tasks.tasks {
+		sum += x.size
+	}
+	counted := s.tasks.bytes
+	s.tasks.mu.Unlock()
+	if sum != counted || sum > maxTaskBytes {
+		t.Fatalf("global cap exceeded: kept %d bytes, counted %d (bound %d)", sum, counted, maxTaskBytes)
+	}
+	waitTasksDone(t, s)
+
+	// Case 2: per-caller cap nearly full from carol; carol's oversized answer evicts her old answer to fit the fallback.
+	maxCallerBytes, maxTaskBytes = 2000, 10000
+	s2, _ := eraServer(t)
+	s2.Add(Tool{Name: "session_wait", ReadOnly: true, Schema: Object(map[string]any{}), Run: func(_ context.Context, _ Caller, a map[string]any) ([]Content, error) {
+		return nil, errors.New(strings.Repeat("x", Int(a, "n", 0)))
+	}})
+	carol := agentTok("t_c", "carol", identity.Viewer)
+	c1, _ := finished(s2, carol, 1700)
+	_, cRes := finished(s2, carol, 5000)
+	if cRes["status"] != "completed" {
+		t.Fatalf("carol's fallback should fit after evicting her older answer: %v", cRes)
+	}
+	if _, gone := taskOp(t, s2, carol, "tasks/get", c1)["error"]; !gone {
+		t.Fatalf("carol's older answer was not evicted to keep her fallback within maxCallerBytes")
+	}
+	s2.tasks.mu.Lock()
+	carolBytes := 0
+	for _, x := range s2.tasks.tasks {
+		carolBytes += x.size
+	}
+	s2Counted := s2.tasks.bytes
+	s2.tasks.mu.Unlock()
+	if carolBytes != s2Counted || carolBytes > maxCallerBytes {
+		t.Fatalf("caller cap exceeded: kept %d bytes, counted %d (bound %d)", carolBytes, s2Counted, maxCallerBytes)
+	}
+	waitTasksDone(t, s2)
+}
+
+// When a task's work stops because its credential expired or was revoked, its context carries the credential cause and
+// tasks/get reports cancellation due to the credential rather than a tool's build-timeout error; a plain maxRun
+// timeout still completes with the tool's result.
+func TestTaskCredentialExpiryAndRevocationReportCauseNotBuildTimeout(t *testing.T) {
+	newTestServer := func(t *testing.T) (*Server, chan struct{}, chan error) {
+		t.Helper()
+		s, _ := eraServer(t)
+		started := make(chan struct{}, 8)
+		causes := make(chan error, 8)
+		s.Add(Tool{Name: "session_test", Schema: Object(map[string]any{}), Run: func(ctx context.Context, _ Caller, _ map[string]any) ([]Content, error) {
+			started <- struct{}{}
+			<-ctx.Done()
+			causes <- context.Cause(ctx)
+			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				return nil, fmt.Errorf("test did not finish within its build deadline (session.timeouts.build): %w", ctx.Err())
+			}
+			return nil, ctx.Err()
+		}})
+		return s, started, causes
+	}
+
+	// Token expiry: context cause is errTaskCredentialExpired and task ends cancelled naming the credential.
+	s, started, causes := newTestServer(t)
+	logged := logTo(s)
+	soon := time.Now().Add(80 * time.Millisecond)
+	alice := agentTok("t_a", "alice", identity.Developer)
+	alice.P.Token.Expires = &soon
+	id := startTaskCall(t, s, alice, "session_test")["taskId"].(string)
+	<-started
+	select {
+	case cause := <-causes:
+		if !errors.Is(cause, errTaskCredentialExpired) {
+			t.Fatalf("token expiry cause = %v, want %v", cause, errTaskCredentialExpired)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("task did not end on token expiry")
+	}
+	res := pollUntil(t, s, alice, id)
+	waitTasksDone(t, s)
+	msg := fmt.Sprint(res["statusMessage"])
+	if res["status"] != "cancelled" || res["result"] != nil || !strings.Contains(msg, "credential") || !strings.Contains(msg, "expired") ||
+		strings.Contains(msg, "session.timeouts.build") {
+		t.Fatalf("expired task state = %v, want cancelled with credential expiry", res)
+	}
+	if !strings.Contains(logged.String(), "task stopped: its credential expired") {
+		t.Fatalf("expiry not logged:\n%s", logged.String())
+	}
+
+	// Credential revocation via watch: context cause is errTaskCredentialRevoked.
+	s2, started2, causes2 := newTestServer(t)
+	s2.tasks.recheck = 10 * time.Millisecond
+	var holds atomic.Bool
+	holds.Store(true)
+	bob := *agentTok("t_b", "bob", identity.Developer)
+	bob.Holds = holds.Load
+	id2 := startTaskCall(t, s2, &bob, "session_test")["taskId"].(string)
+	<-started2
+	holds.Store(false)
+	select {
+	case cause := <-causes2:
+		if !errors.Is(cause, errTaskCredentialRevoked) {
+			t.Fatalf("revocation cause = %v, want %v", cause, errTaskCredentialRevoked)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("task did not end on credential revocation")
+	}
+	res2 := pollUntil(t, s2, &bob, id2)
+	waitTasksDone(t, s2)
+	if res2["status"] != "cancelled" || res2["result"] != nil || !strings.Contains(fmt.Sprint(res2["statusMessage"]), "credential") {
+		t.Fatalf("revoked task state = %v, want cancelled with credential message", res2)
+	}
+
+	// Ordinary maxRun deadline without credential expiry still completes with the tool's own timeout error.
+	s3, started3, causes3 := newTestServer(t)
+	s3.tasks.maxRun = 80 * time.Millisecond
+	carol := agentTok("t_c", "carol", identity.Developer)
+	id3 := startTaskCall(t, s3, carol, "session_test")["taskId"].(string)
+	<-started3
+	select {
+	case cause := <-causes3:
+		if !errors.Is(cause, context.DeadlineExceeded) {
+			t.Fatalf("maxRun cause = %v, want context.DeadlineExceeded", cause)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("task did not end on maxRun")
+	}
+	res3 := pollUntil(t, s3, carol, id3)
+	waitTasksDone(t, s3)
+	inner, _ := res3["result"].(map[string]any)
+	txt, isErr := toolText(t, map[string]any{"result": inner})
+	if res3["status"] != "completed" || !isErr || !strings.Contains(txt, "session.timeouts.build") {
+		t.Fatalf("maxRun task state = %v (txt=%q, isErr=%v)", res3, txt, isErr)
+	}
 }

@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"math/big"
+	"strings"
 	"sync"
 	"sync/atomic"
 )
@@ -53,8 +55,8 @@ func messageHead(line []byte) (id string, cancel bool) {
 }
 
 // idKey names a request id as JSON-RPC compares them (1 and "1" are different ids); "" for none or an invalid one. A
-// number is keyed by its text, not as a float64: ids past 2^53 (9007199254740992 and 9007199254740993) round to the same
-// float, and the later request then took the earlier one's entry, so a cancellation stopped the wrong call.
+// number is canonicalized exactly without float64, so equivalent forms (1e3, 1000, 1000.0) share a key while adjacent
+// large integers past 2^53 (9007199254740992 and 9007199254740993) stay distinct.
 func idKey(raw json.RawMessage) string {
 	if len(raw) == 0 {
 		return ""
@@ -69,9 +71,42 @@ func idKey(raw json.RawMessage) string {
 	case string:
 		return "s" + v
 	case json.Number:
-		return "n" + v.String()
+		return "n" + canonicalNumber(v.String())
 	}
 	return ""
+}
+
+// canonicalNumber puts a valid JSON number in a unique exact form: "0" for every zero (-0, 0.0, 0e5), otherwise
+// "[-]digits e scale" where digits has no leading or trailing zeros and scale is exact via math/big. This matches
+// every equivalent spelling without expanding large exponents or losing precision in float64.
+func canonicalNumber(s string) string {
+	orig := s
+	neg := false
+	if strings.HasPrefix(s, "-") {
+		neg = true
+		s = s[1:]
+	}
+	mantissa, expPart := s, ""
+	if i := strings.IndexAny(s, "eE"); i >= 0 {
+		mantissa, expPart = s[:i], s[i+1:]
+	}
+	intPart, fracPart, _ := strings.Cut(mantissa, ".")
+	digits := strings.TrimLeft(intPart+fracPart, "0")
+	if digits == "" {
+		return "0"
+	}
+	trimmed := strings.TrimRight(digits, "0")
+	scale := new(big.Int)
+	if expPart != "" {
+		if _, ok := scale.SetString(expPart, 10); !ok {
+			return orig
+		}
+	}
+	scale.Add(scale, big.NewInt(int64(len(digits)-len(trimmed)-len(fracPart))))
+	if neg {
+		return "-" + trimmed + "e" + scale.String()
+	}
+	return trimmed + "e" + scale.String()
 }
 
 // add registers a request so that a later notifications/cancelled finds it (nil for a message without an id).

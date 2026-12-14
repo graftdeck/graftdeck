@@ -319,8 +319,17 @@ type callParams struct {
 
 func parseCall(params json.RawMessage) (callParams, error) {
 	var p callParams
-	err := json.Unmarshal(params, &p)
-	return p, err
+	if err := json.Unmarshal(params, &p); err != nil {
+		return p, err
+	}
+	name, ok, problem := mirroredValue(params, "name")
+	if problem != "" {
+		return callParams{}, errors.New(problem)
+	}
+	if ok {
+		p.Name = name
+	}
+	return p, nil
 }
 
 func (s *Server) clientInfo(value string) string {

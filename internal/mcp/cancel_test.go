@@ -156,3 +156,55 @@ func TestStdioCancelKeysLargeIdsExactly(t *testing.T) {
 		t.Fatalf("ServeStdio %v, answers %q, count ran %d times (want only 9007199254740992 answered, count once)", err, out, counted.Load())
 	}
 }
+
+// Equivalent numeric ids (such as 1e3 and 1000) canonicalize to the same key so stdio cancellation matches them, while
+// adjacent integers past 2^53 and different JSON types stay distinct.
+func TestStdioCancelMatchesEquivalentNumericIDs(t *testing.T) {
+	for _, group := range [][]string{
+		{"1e3", "1000", "1000.0", "1e+3", "1.00e3", "0.1e4"},
+		{"0", "-0", "0.0", "-0.00", "0e5"},
+		{"1.5", "1.50", "15e-1", "0.15e1"},
+		{"-1e3", "-1000", "-1000.0"},
+		{"9007199254740993", "9007199254740993.0", "90071992547409930e-1"},
+		{"1e99999999999999999999", "10e99999999999999999998"},
+	} {
+		want := idKey(json.RawMessage(group[0]))
+		if want == "" {
+			t.Fatalf("empty key for %s", group[0])
+		}
+		for _, other := range group[1:] {
+			if got := idKey(json.RawMessage(other)); got != want {
+				t.Fatalf("idKey(%s) = %q, want %q (same as %s)", other, got, want, group[0])
+			}
+		}
+	}
+	for _, pair := range [][2]string{
+		{"9007199254740992", "9007199254740993"},
+		{"1000", `"1000"`},
+		{"1000", "-1000"},
+		{"1.5", "1.51"},
+	} {
+		if a, b := idKey(json.RawMessage(pair[0])), idKey(json.RawMessage(pair[1])); a == b {
+			t.Fatalf("idKey(%s) == idKey(%s) == %q, want distinct", pair[0], pair[1], a)
+		}
+	}
+
+	s, lt := eraServer(t)
+	send, _, finish := stdioPipe(t, s)
+	send(`{"jsonrpc":"2.0","id":1e3,"method":"tools/call","params":{"name":"session_run"}}`)
+	<-lt.started
+	send(`{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":1000}}`)
+	select {
+	case err := <-lt.ended:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("the call ended with %v, want its context cancelled", err)
+		}
+	case <-time.After(2 * time.Second):
+		close(lt.release)
+		t.Fatal("cancelling 1000 did not stop request 1e3")
+	}
+	err, out := finish()
+	if err != nil || len(out) != 0 {
+		t.Fatalf("ServeStdio %v, answers %q (want no answer for cancelled 1e3)", err, out)
+	}
+}
