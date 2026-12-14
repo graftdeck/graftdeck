@@ -90,15 +90,15 @@ with guidance. Graftdeck is experimental: settings, the panel API and the MCP to
   through the MCP device tools: snapshot, press, long press, type, fill (iOS), scroll, back, home, screenshot, app
   launch and terminate, deep links and app install by upload. It needs an agent or personal token with the developer
   role; without one it stays dormant. Not on npm yet: `integrations/agent-device/scripts/build.sh` builds the package
-  inside an agent-device checkout.
+  inside an agent-device checkout. Tested against a stand-in panel only; not yet built or run inside agent-device.
 - **A session becomes a test.** Every device action an agent takes through Graftdeck (tap, long press, type, key,
   hardware button, swipe, scroll, scroll to, open link, wait for, expect, wait, app launch and stop) is recorded on its
   timeline event with what replays it in a new session: a ref is kept as the element's id, label and point.
   `session_export_test` (and `GET /api/sessions/{id}/test-export?format=graftdeck|maestro`) exports the session as a
   Graftdeck replay script or a Maestro flow; `session_replay` runs a replay script on a session's device through the
   device tools, waits up to `wait_s` for each step's element and answers every step's result, the first failure and a
-  screenshot of it. On the Windows test PC an Android session's export replayed on a new session (launch, scroll, back);
-  not yet tried on x86sim.
+  screenshot of it. On the Windows test PC an Android session's export replayed on a new session (launch, scroll, back),
+  and an x86sim session's sign-in export replayed on a new session with its password given as a variable.
 - **Android snapshots mark password fields** (`password`), as uiautomator reports them.
 - **Android device tools match iOS.** Android sessions gain `device_long_press`, `device_scroll`, `device_scroll_to`,
   `device_wait_for`, `device_expect`, `device_wait`, `device_batch`, `device_press` (home, back, recents, power, volume,
@@ -121,8 +121,7 @@ with guidance. Graftdeck is experimental: settings, the panel API and the MCP to
   that finished) instead of being ignored.
 - **CI sign-in without a stored token.** An organization admin trusts a GitHub repository (optionally one ref,
   environment or workflow, `*` at the end of a ref or workflow for a prefix) with a role (viewer or developer) and a
-  maximum token lifetime;
-  a GitHub Actions job of that repository exchanges its OIDC ID token at `POST /oauth/ci/github` for a short-lived agent
+  maximum token lifetime; a GitHub Actions job of that repository exchanges its OIDC ID token at `POST /oauth/ci/github` for a short-lived agent
   token of that organization. Graftdeck checks the token itself (RS256 against GitHub's published keys, issuer,
   audience, expiry). The GitHub Action signs in this way when `agent-token` is empty and the job has
   `permissions: id-token: write`. Tested against a local OIDC issuer; not yet run from a real GitHub Actions job.
@@ -139,14 +138,17 @@ with guidance. Graftdeck is experimental: settings, the panel API and the MCP to
   reads its JUnit report and screenshots. It needs `backend.android.maestro` and the source-build permission (a flow's
   scripts run on the engine host). On the Windows test PC (Maestro 2.13.0, Cuttlefish) a passing flow that typed a
   variable and a failing flow with its message and screenshot came back as test results, and the variable was not in
-  the log.
+  the log. Known issue: twice, right after a session opened, Maestro said the device was not connected; Graftdeck now
+  tries once more and logs `android.maestro_device_missing`, and the cause is not known yet.
 - **A video of every test run on request.** `session_test {record: true}` records the screen during the run and keeps
-  `video.mp4` with the results (x86sim; Android has no recorder yet). 16 WUW TV unit tests on x86sim gave a 150 s video.
+  `video.mp4` with the results (x86sim; Android has no recorder yet). A real app's 16 unit tests on x86sim gave a 150 s
+  video.
 - **Android environment tools.** `device_sim_ui` (dark mode, text size), `device_sim_privacy` (grant, revoke, reset
   permissions), `device_sim_locale`, `device_sim_timezone` and `device_sim_shake` (Emulator) with x86sim's names and
   arguments.
 - **Panel pages for CI sign-in and secrets.** Team › CI sign-in manages GitHub Actions trust rules and Team › Secrets
-  stores secrets for agents; the xnulinux macOS tab can stop a vmapple guest.
+  stores secrets for agents; the xnulinux macOS tab can stop a vmapple guest. Covered by the panel's script tests; not
+  yet used in a browser.
 - **Prometheus metrics.** `GET /metrics` (`panel.metrics`: off, local or token) reports sessions, pools, engine health
   and the process; no organization, session or user is a label.
 - **Examples for live checks.** HelloWorld has a sign-in form with a password field, and HelloAndroid is a minimal
@@ -345,9 +347,7 @@ with guidance. Graftdeck is experimental: settings, the panel API and the MCP to
 - Secret values are stored with AES-256-GCM under `<home>/secrets.key` (made once, 0600, never regenerated), bound to
   their organization and name; they never appear in API answers, tool results, timelines, Graftdeck's log or the audit,
   and session and log exports mask them, and the old values of replaced or deleted secrets too (an
-  organization's last 200), in case the app under test prints what was typed into it; a value is 8 to
-  4096 bytes in case the app under test prints what was
-  typed into it.
+  organization's last 200), in case the app under test prints what was typed into it; a value is 8 to 4096 bytes.
 - CI tokens from a trust rule last at most the rule's `max_ttl_seconds` (5 min to 24 h, default 3 h), are revoked when
   the rule is deleted, and are dropped from `identity.json` a day after they expire. A rule gives at most the developer
   role (an admin token could make long-lived tokens and invitations that outlive it), and no token creates trust rules.

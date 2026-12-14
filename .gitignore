@@ -8,3 +8,7 @@
 /bin/
 /dist/
 dist/
+
+# Python bytecode
+__pycache__/
+*.pyc

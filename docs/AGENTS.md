@@ -313,7 +313,7 @@ log. It needs `backend.android.maestro` (the operator installs Maestro on the en
 Set `record: true` to record the device's screen for the run: the result names `video` (`video.mp4` in the run's
 folder, served like the JUnit report), also for a run that failed or was stopped. A recording a person started is
 left alone (the run is then not recorded and says so), and a run longer than the recording limit keeps what was
-recorded. Android has no recorder yet and refuses `record`. Checked on 14 Dec 2026: 16 WUW TV unit tests on x86sim
+recorded. Android has no recorder yet and refuses `record`. Checked on 14 Dec 2026: a real app's 16 unit tests on x86sim
 gave a 150 s video.
 
 Set `retry_failed` (1–3) to run each failed test again, alone, up to that many times; at most 20 failed tests are
