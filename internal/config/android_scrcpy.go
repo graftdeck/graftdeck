@@ -33,6 +33,9 @@ type AndroidScrcpy struct {
 
 	VideoBytesPerSecond int `json:"video_bytes_per_second"`
 	VideoBurstBytes     int `json:"video_burst_bytes"`
+	// Audio: "on" asks the device server for the device's sound (Opus; Android 11 and later can capture it), which the
+	// live view plays when a viewer turns Sound on; "off" leaves it out.
+	Audio string `json:"audio"`
 }
 
 func defaultAndroidScrcpy() AndroidScrcpy {
@@ -44,6 +47,7 @@ func defaultAndroidScrcpy() AndroidScrcpy {
 		DeviceServer: "/data/local/tmp/graftdeck-scrcpy.jar", ServerMaxBytes: 4 << 20, DownloadTimeout: "15s",
 		IdleGrace: "3s", ConnectRetry: "100ms", RetryAfter: "15s", ControlTimeout: "2s",
 		MoveInterval: "16ms", ViewerBuffer: 4, VideoBytesPerSecond: 16 << 20, VideoBurstBytes: 16 << 20,
+		Audio: "on",
 	}
 }
 
@@ -66,6 +70,11 @@ func (s AndroidScrcpy) validate(add func(string, string)) {
 	case "auto", "on", "off":
 	default:
 		addErr("enabled", "must be auto, on or off")
+	}
+	switch s.Audio {
+	case "on", "off":
+	default:
+		addErr("audio", "must be on or off")
 	}
 	if !androidScrcpyVersion.MatchString(s.Version) {
 		addErr("version", "must be a numeric scrcpy release version")

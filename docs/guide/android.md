@@ -101,6 +101,14 @@ For manual SDK setup commands and advanced settings, see [Android Cuttlefish](..
 
 Use the first [Ask your agent](#ask-your-agent) prompt to do the same through MCP.
 
+## Sound
+
+The live screen of an Android device has a **Sound** button. It plays the device's sound in your browser, through the
+same connection as the screen (scrcpy captures it on Android 11 and later). Watch-only links hear it too. Browsers start
+sound only after a click, so it is off until you press it, and they decode it only on a page served over HTTPS or from
+the machine itself. A device that cannot share its sound says so. To leave sound out entirely, set
+`backend.android.scrcpy.audio` to `off`.
+
 ## Ask your agent
 
 To install another Android version with an installation admin token:

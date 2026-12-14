@@ -16,7 +16,8 @@ func TestAndroidScrcpyDefaults(t *testing.T) {
 		s.DownloadURL() != "https://github.com/Genymobile/scrcpy/releases/download/v5.1/scrcpy-server-v5.1" ||
 		s.SHA256 != "7adb82c9634e015df3b34d7eef44a2a0fde4cd2a5d302a886e438e47f15c1739" ||
 		s.Server != "scrcpy/scrcpy-server-v{version}" || s.MaxFPS != 60 || s.MaxSize != 0 ||
-		s.StartTimeout != "10s" || s.VideoBytesPerSecond != 16<<20 || s.VideoBurstBytes != 16<<20 || s.BitRate(c.Backend.Android.LiveBitRate) != 5500000 {
+		s.StartTimeout != "10s" || s.VideoBytesPerSecond != 16<<20 || s.VideoBurstBytes != 16<<20 || s.BitRate(c.Backend.Android.LiveBitRate) != 5500000 ||
+		s.Audio != "on" {
 		t.Fatalf("scrcpy defaults = %+v", s)
 	}
 	s.VideoBitRate = 8000000
@@ -45,6 +46,7 @@ func TestAndroidScrcpyValidation(t *testing.T) {
 		"device_server": `"/data/local/tmp/../server.jar"`, "server_max_bytes": `0`,
 		"idle_grace": `"-1s"`, "connect_retry": `"invalid"`, "retry_after": `""`,
 		"control_timeout": `"2h"`, "download_timeout": `"0"`, "move_interval": `"-5ms"`, "viewer_buffer": `17`,
+		"audio": `"opus"`,
 	} {
 		t.Run(key, func(t *testing.T) {
 			_, err := Parse([]byte(`{"backend":{"android":{"scrcpy":{"` + key + `":` + value + `}}}}`))

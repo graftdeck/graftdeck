@@ -372,17 +372,17 @@ test("Android-only onboarding links to the Android platform", async () => {
 
 const androidUnit = new Uint8Array([0, 0, 0, 1, 0x67, 0x42, 0xc0, 0x29, 0, 0, 0, 1, 0x68, 0xce, 0, 0, 1, 0x65, 0x88]);
 
-function androidViewer(fetch, hasVideo = true) {
+function androidViewer(fetch, hasVideo = true, extra = {}) {
   const el = () => {
     const listeners = {};
     return {hidden: true, dataset: {}, value: "", naturalWidth: 720, naturalHeight: 1348,
       addEventListener: (name, fn) => listeners[name] = fn,
-      fire: (name, e = {}) => listeners[name](e), setPointerCapture() {},
+      fire: (name, e = {}) => listeners[name](e), setPointerCapture() {}, setAttribute(k, v) { this[k] = v; },
       getBoundingClientRect: () => ({left: 0, top: 0, width: 100, height: 100}),
       querySelectorAll: () => []};
   };
   const keys = ["Back", "Home", "AppSwitch"].map(key => Object.assign(el(), {dataset: {key}}));
-  const elements = Object.fromEntries(["#screen", "#video", "#status", "#toolbar", "#screenshot", "#rotate", "#paste", "#text", "form"].map(q => [q, el()]));
+  const elements = Object.fromEntries(["#screen", "#video", "#status", "#toolbar", "#screenshot", "#sound", "#rotate", "#paste", "#text", "form"].map(q => [q, el()]));
   elements.form.querySelectorAll = () => keys;
   const {["#video"]: video} = elements;
   Object.assign(video, {width: 0, height: 0, getContext: () => ({drawImage() {}}),
@@ -424,6 +424,7 @@ function androidViewer(fetch, hasVideo = true) {
     },
     EncodedVideoChunk: class { constructor(o) { Object.assign(this, o); } },
   });
+  Object.assign(system, extra);
   system.window = system;
   system.parent = system;
   vm.runInNewContext(fs.readFileSync(`${__dirname}/../backend/android_viewer/viewer.js`, "utf8"), system);
@@ -975,3 +976,85 @@ test("Engines › xnulinux macOS tab offers Stop macOS, posts /hosted/stop, and 
   assert.doesNotMatch(nonAdmin.el.innerHTML, /id="macStop"/);
 });
 
+// the device's sound over scrcpy: frames of a kind byte, a 4-byte length and the payload (0: OpusHead, 1: a packet)
+function androidAudioBody(frames, keepOpen = true) {
+  const parts = [];
+  for (const [kind, payload] of frames) {
+    const f = new Uint8Array(5 + payload.length);
+    f[0] = kind;
+    new DataView(f.buffer).setUint32(1, payload.length);
+    f.set(payload, 5);
+    parts.push(f.slice(0, 3), f.slice(3)); // a frame split over two reads
+  }
+  return {getReader: () => ({read: async () => {
+    if (parts.length) return {value: parts.shift(), done: false};
+    if (!keepOpen) return {done: true};
+    return new Promise(() => {});
+  }})};
+}
+
+test("an Android viewer on scrcpy plays the device's sound when Sound is turned on, and stops it", async () => {
+  const opusHead = new Uint8Array([79, 112, 117, 115, 72, 101, 97, 100, 1, 2]);
+  const configs = [], decoded = [], starts = [], closed = [];
+  const audio = {
+    AudioDecoder: class {
+      constructor(o) { this.o = o; this.state = "unconfigured"; }
+      configure(cfg) { this.state = "configured"; configs.push(cfg); }
+      decode(chunk) { decoded.push(chunk); this.o.output({numberOfFrames: 960, numberOfChannels: 2, sampleRate: 48000, copyTo() {}, close() {}}); }
+      close() { this.state = "closed"; }
+    },
+    EncodedAudioChunk: class { constructor(o) { Object.assign(this, o); } },
+    AudioContext: class {
+      constructor(o) { this.o = o; this.currentTime = 1; this.destination = {}; }
+      createBuffer() { return {copyToChannel() {}}; }
+      createBufferSource() { return {connect() {}, start: t => starts.push(t)}; }
+      close() { closed.push(true); return Promise.resolve(); }
+    },
+    DataView,
+  };
+  let audioAnswer;
+  const {calls, elements} = androidViewer(async (what, opts) => {
+    if (what === "audio") { audioAnswer = opts; return {ok: true, status: 200, body: androidAudioBody([[0, opusHead], [1, new Uint8Array([1, 2, 3])]])}; }
+    return androidViewerResponse("scrcpy", what === "stream" ? androidVideoBody() : null, false);
+  }, true, audio);
+  await flush();
+  const sound = elements["#sound"];
+  assert.equal(sound.hidden, false, "scrcpy offers Sound, a watch link too");
+  sound.fire("click");
+  for (let i = 0; i < 20; i++) await flush();
+  const asked = calls.find(c => c.what === "audio");
+  assert.equal(asked.query.get("t"), "TOKEN");
+  assert.equal(sound["aria-pressed"], "true");
+  assert.equal(sound.textContent, "Sound off");
+  assert.equal(configs.length, 1);
+  assert.equal(configs[0].codec, "opus");
+  assert.deepEqual([...configs[0].description], [...opusHead]);
+  assert.deepEqual([...decoded[0].data], [1, 2, 3]);
+  assert.equal(starts.length, 1);
+  assert.ok(starts[0] > 1 && starts[0] < 1.1, "played just ahead of now");
+  sound.fire("click");
+  assert.equal(audioAnswer.signal.aborted, true);
+  assert.equal(closed.length, 1);
+  assert.equal(sound["aria-pressed"], "false");
+  assert.equal(sound.textContent, "Sound on");
+});
+
+test("an Android viewer says why there is no sound", async () => {
+  const audio = {AudioDecoder: class {}, EncodedAudioChunk: class {}, AudioContext: class { close() { return Promise.resolve(); } }, DataView};
+  const {elements} = androidViewer(async what => {
+    if (what === "audio") return {ok: false, status: 409, text: async () => "this device cannot share its sound (Android 11 or later plays it here)\n"};
+    return androidViewerResponse("scrcpy", what === "stream" ? androidVideoBody() : null, false);
+  }, true, audio);
+  await flush();
+  elements["#sound"].fire("click");
+  for (let i = 0; i < 10; i++) await flush();
+  assert.equal(elements["#sound"]["aria-pressed"], "false");
+  assert.match(elements["#status"].textContent, /^Sound: this device cannot share its sound/);
+  // without WebCodecs (a page not on HTTPS or this machine) it says what it needs and asks nothing
+  const plain = androidViewer(async what => androidViewerResponse("scrcpy", what === "stream" ? androidVideoBody() : null, false));
+  await flush();
+  plain.elements["#sound"].fire("click");
+  await flush();
+  assert.match(plain.elements["#status"].textContent, /Sound needs HTTPS/);
+  assert.ok(!plain.calls.some(c => c.what === "audio"));
+});

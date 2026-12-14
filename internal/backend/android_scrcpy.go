@@ -46,6 +46,8 @@ type androidScrcpySession struct {
 	resetPending bool
 	viewers      map[chan []byte]scrcpyViewer
 
+	audio scrcpyAudio
+
 	control     net.Conn
 	gate        chan struct{} // serializes control writes and pointer state
 	pointers    map[scrcpyPointerKey]scrcpyPointer
@@ -159,7 +161,15 @@ func (s *androidScrcpySession) run(key scrcpyDeviceKey, d Device, maxFrame int, 
 		stop := context.AfterFunc(s.ctx, func() {
 			_ = sockets.video.Close()
 			_ = sockets.control.Close()
+			if sockets.audio != nil {
+				_ = sockets.audio.Close()
+			}
 		})
+		if sockets.audio != nil {
+			go s.audio.read(sockets.audio, d.ID)
+		} else {
+			s.audio.finish(scrcpyAudioOff)
+		}
 		defer stop()
 		go func() {
 			// This integration never requests clipboard data or acknowledgements.
@@ -192,6 +202,8 @@ func (s *androidScrcpySession) run(key scrcpyDeviceKey, d Device, maxFrame int, 
 		!errors.Is(s.startErr, errAndroidLeaseEnded) // a start for an ended lease says nothing of the device
 	s.cancel()
 	s.endErr = err
+	// A start that failed never read the audio socket; a stream still on ends with the session.
+	s.audio.finish(scrcpyAudioFailed)
 	// Readers and writers are woken by cancellation. Wait for cleanup before
 	// another job may start this device's server.
 	sockets.close()

@@ -175,6 +175,7 @@ func writeScrcpyTemp(dir string, data []byte, mode os.FileMode) (string, error) 
 
 type scrcpySockets struct {
 	video, control            net.Conn
+	audio                     net.Conn // nil when the server was started without audio
 	nativeWidth, nativeHeight int
 	cleanup                   func()
 }
@@ -182,6 +183,9 @@ type scrcpySockets struct {
 func (s scrcpySockets) close() {
 	if s.video != nil {
 		_ = s.video.Close()
+	}
+	if s.audio != nil {
+		_ = s.audio.Close()
 	}
 	if s.control != nil {
 		_ = s.control.Close()
@@ -340,8 +344,11 @@ func (a *Android) startScrcpy(life, start context.Context, d Device) (scrcpySock
 		return fail(errors.New("could not allocate scrcpy ADB forward"))
 	}
 
+	// The device's sound as Opus (scrcpy captures it on Android 11 and later; an older or silent device answers with a
+	// disabled stream and the video goes on). It is read whether anyone listens or not, so it never holds the server.
+	audio := cfg.Audio != "off"
 	guest := "exec " + androidWords("env", "CLASSPATH="+launch, "app_process", "/", "com.genymobile.scrcpy.Server", cfg.Version,
-		"scid="+scid, "tunnel_forward=true", "audio=false", "video=true", "control=true", "video_codec=h264",
+		"scid="+scid, "tunnel_forward=true", "audio="+strconv.FormatBool(audio), "audio_codec=opus", "video=true", "control=true", "video_codec=h264",
 		"cleanup=true", "clipboard_autosync=false", "send_dummy_byte=true", "send_device_meta=false",
 		"send_frame_meta=true", "send_stream_meta=true",
 		"max_fps="+strconv.Itoa(cfg.MaxFPS), "max_size="+strconv.Itoa(cfg.MaxSize),
@@ -354,11 +361,11 @@ func (a *Android) startScrcpy(life, start context.Context, d Device) (scrcpySock
 	}()
 
 	addr := net.JoinHostPort("127.0.0.1", port)
-	sockets.video, sockets.control, err = connectScrcpy(start, addr, processDone, config.Dur(cfg.ConnectRetry))
+	sockets.video, sockets.audio, sockets.control, err = connectScrcpy(start, addr, processDone, config.Dur(cfg.ConnectRetry), audio)
 	if err != nil {
 		return fail(err)
 	}
-	// ADB only needs the listener for these two connections. Removing it
+	// ADB only needs the listener for these connections. Removing it
 	// prevents further connections and leaves no listener across device release.
 	if err := removeForward(start); err != nil {
 		return fail(errors.New("could not close the scrcpy ADB listener"))
@@ -374,7 +381,9 @@ func scrcpyValidPort(port string) bool {
 	return err == nil && n != 0 && strconv.FormatUint(n, 10) == port
 }
 
-func connectScrcpy(ctx context.Context, addr string, exited <-chan struct{}, retry time.Duration) (net.Conn, net.Conn, error) {
+// connectScrcpy opens the server's sockets in its order (scrcpy's doc/develop.md, "Connection"): video, then audio
+// when it was asked for, then control. Only the first carries the dummy byte that says the server is there.
+func connectScrcpy(ctx context.Context, addr string, exited <-chan struct{}, retry time.Duration, audio bool) (video, audioConn, control net.Conn, err error) {
 	var dialer net.Dialer
 	for {
 		video, err := dialer.DialContext(ctx, "tcp4", addr)
@@ -386,16 +395,26 @@ func connectScrcpy(ctx context.Context, addr string, exited <-chan struct{}, ret
 			_, err = io.ReadFull(video, dummy[:])
 			stop()
 			if err == nil && dummy[0] == 0 {
+				if audio {
+					if audioConn, err = dialer.DialContext(ctx, "tcp4", addr); err != nil {
+						_ = video.Close()
+						return nil, nil, nil, err
+					}
+				}
 				control, err := dialer.DialContext(ctx, "tcp4", addr)
-				return video, control, err
+				if err != nil && audioConn != nil {
+					_ = audioConn.Close()
+					audioConn = nil
+				}
+				return video, audioConn, control, err
 			}
 			_ = video.Close()
 		}
 		select {
 		case <-ctx.Done():
-			return nil, nil, ctx.Err()
+			return nil, nil, nil, ctx.Err()
 		case <-exited:
-			return nil, nil, errors.New("scrcpy server exited before connecting")
+			return nil, nil, nil, errors.New("scrcpy server exited before connecting")
 		case <-time.After(retry):
 		}
 	}

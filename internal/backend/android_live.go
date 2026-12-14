@@ -198,6 +198,7 @@ func (a *Android) LiveRelay(ancestors []string) http.Handler {
 
 const (
 	androidStreamsPerGrant = 2
+	androidSoundsPerGrant  = 1
 	androidInputsPerDevice = 4
 )
 
@@ -393,6 +394,22 @@ func (a *Android) liveRelayWithScrcpy(ancestors []string, writeTimeout time.Dura
 		}
 		path := filepath.Join(a.linksDir(d.ID), r.URL.Query().Get("t"))
 		a.relayAndroidStream(ctx, writer, r, d, path, g, start)
+	}))
+	// The device's sound for a viewer that turned Sound on. Watching is enough: a watch link hears the device too. It
+	// rides on the screen's scrcpy session, one sound stream per link.
+	sounds := androidLiveSlots{active: make(map[string]int), limit: androidSoundsPerGrant}
+	mux.HandleFunc("GET "+androidRelayPath+"audio", a.withLiveGrantFor(false, 0, func(w http.ResponseWriter, r *http.Request, d Device, _ androidLiveGrant) {
+		ctx, stop := context.WithCancel(r.Context())
+		defer stop()
+		writer := newAndroidLiveWriter(w, writeTimeout, stop)
+		release, ok := sounds.try(r.URL.Query().Get("t"))
+		if !ok {
+			http.Error(writer, "sound already plays for this link", http.StatusTooManyRequests)
+			return
+		}
+		defer release()
+		path := filepath.Join(a.linksDir(d.ID), r.URL.Query().Get("t"))
+		a.relayAndroidAudio(ctx, writer, r, d, path, start)
 	}))
 	inputs := androidLiveSlots{active: make(map[string]int), limit: androidInputsPerDevice}
 	mux.HandleFunc("POST "+androidRelayPath+"input", a.withLiveGrantFor(true, androidLiveAnswer+config.Dur(a.cfg.Scrcpy.StartTimeout), func(w http.ResponseWriter, r *http.Request, d Device, _ androidLiveGrant) {

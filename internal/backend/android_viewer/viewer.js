@@ -7,6 +7,7 @@ const form = document.querySelector("form");
 const text = document.querySelector("#text");
 const toolbar = document.querySelector("#toolbar");
 const screenshot = document.querySelector("#screenshot");
+const sound = document.querySelector("#sound");
 const query = new URLSearchParams(location.search);
 const theme = query.get("theme");
 if (theme === "light" || theme === "dark") document.documentElement.dataset.theme = theme;
@@ -52,6 +53,9 @@ function showing(el, mode, canDrive, id = "") {
   video.hidden = el !== video;
   toolbar.hidden = false;
   form.hidden = !driving;
+  // sound comes from the scrcpy device server (a watch link hears it too)
+  sound.hidden = mode !== "scrcpy";
+  if (mode !== "scrcpy" && audio) soundOff();
   samples++;
   updateStatus();
   if (!announced) {
@@ -346,4 +350,77 @@ window.addEventListener("keydown", e => {
   else return;
   e.preventDefault();
 });
+// Sound: the device's Opus stream from "audio" (frames of a kind byte, a 4-byte big-endian length and the payload; kind
+// 0 is the OpusHead, 1 an Opus packet), decoded by WebCodecs and played about 50 ms ahead. Browsers start audio only
+// from a click, so it is off until then; scrcpy captures sound on Android 11 and later.
+let audio = null;
+function setSound(on, note = "") {
+  sound.setAttribute("aria-pressed", String(on));
+  sound.textContent = on ? "Sound off" : "Sound on";
+  if (note) { inputError = note; updateStatus(); }
+}
+function soundOff(note = "") {
+  const s = audio;
+  audio = null;
+  if (s) {
+    s.abort.abort();
+    if (s.decoder && s.decoder.state !== "closed") s.decoder.close();
+    s.ctx.close();
+  }
+  setSound(false, note);
+}
+function playAudio(s, d) {
+  const n = d.numberOfFrames, channels = Math.max(1, Math.min(2, d.numberOfChannels));
+  const b = s.ctx.createBuffer(2, n, d.sampleRate);
+  for (let c = 0; c < 2; c++) {
+    const plane = new Float32Array(n);
+    d.copyTo(plane, {planeIndex: Math.min(c, channels - 1), format: "f32-planar"});
+    b.copyToChannel(plane, c);
+  }
+  d.close();
+  const now = s.ctx.currentTime;
+  if (s.next < now + 0.02 || s.next > now + 0.5) s.next = now + 0.05; // late or drifted: start again just ahead
+  const src = s.ctx.createBufferSource();
+  src.buffer = b;
+  src.connect(s.ctx.destination);
+  src.start(s.next);
+  s.next += n / d.sampleRate;
+}
+async function soundOn() {
+  if (!("AudioDecoder" in window && "EncodedAudioChunk" in window)) return setSound(false, "Sound needs HTTPS or this machine (WebCodecs)");
+  const s = audio = {abort: new AbortController(), ctx: new AudioContext({sampleRate: 48000, latencyHint: "interactive"}), next: 0, decoder: null};
+  setSound(true);
+  try {
+    const r = await fetch(endpoint("audio"), {signal: s.abort.signal});
+    if (!r.ok) throw new Error((await r.text()).trim() || "no sound");
+    const reader = r.body.getReader();
+    let buf = new Uint8Array(0), at = 0;
+    for (;;) {
+      const {value, done} = await reader.read();
+      if (done || audio !== s) break;
+      const joined = new Uint8Array(buf.length + value.length);
+      joined.set(buf);
+      joined.set(value, buf.length);
+      buf = joined;
+      while (buf.length >= 5) {
+        const n = new DataView(buf.buffer, buf.byteOffset, buf.byteLength).getUint32(1);
+        if (buf.length < 5 + n) break;
+        const kind = buf[0], payload = buf.slice(5, 5 + n);
+        buf = buf.slice(5 + n);
+        if (kind === 0) {
+          if (s.decoder && s.decoder.state !== "closed") s.decoder.close();
+          s.decoder = new AudioDecoder({output: d => audio === s ? playAudio(s, d) : d.close(), error: () => {}});
+          s.decoder.configure({codec: "opus", sampleRate: 48000, numberOfChannels: 2, description: payload});
+        } else if (s.decoder?.state === "configured") {
+          s.decoder.decode(new EncodedAudioChunk({type: "key", timestamp: at, data: payload}));
+          at += 20000;
+        }
+      }
+    }
+    if (audio === s) soundOff();
+  } catch (e) {
+    if (audio === s) soundOff(e.name === "AbortError" ? "" : "Sound: " + e.message);
+  }
+}
+sound.addEventListener("click", () => audio ? soundOff() : soundOn());
 live();

@@ -143,6 +143,7 @@
         "video_bit_rate": 0,
         "video_bytes_per_second": 16777216,
         "video_burst_bytes": 16777216,
+        "audio": "on",
         "device_server": "/data/local/tmp/graftdeck-scrcpy.jar",
         "server_max_bytes": 4194304,
         "download_timeout": "15s",

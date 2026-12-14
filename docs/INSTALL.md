@@ -557,6 +557,10 @@ The Android image fetch also installs and verifies the Apache-2.0 [scrcpy device
 The default file is `<paths.home>/android/scrcpy/scrcpy-server-v5.1`. In `backend.android.scrcpy`, `auto` uses a
 verified file when available, `off` selects screenrecord and adb, and `on` reports a failed server download as a fetch
 error. A server startup failure uses screenrecord and adb. Set `video_bit_rate` to `0` to inherit the live bit rate.
+`scrcpy.audio` (`on` by default) asks the server for the device's sound as Opus: the live view's **Sound** button plays
+it, for watch links too, in a page on HTTPS or on this machine (the browser decodes Opus with WebCodecs). scrcpy
+captures sound on Android 11 and later; a device that cannot share it says so and its video goes on. `off` leaves the
+sound out.
 `backend.android.live_streams_per_device` defaults to 3, leaving a fourth concurrent video slot available to the
 other device with the default two-instance configuration. `scrcpy.video_bytes_per_second` and
 `scrcpy.video_burst_bytes` both default to 16 MiB in their respective units. The burst accommodates key frames.

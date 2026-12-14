@@ -22,6 +22,10 @@ with guidance. Graftdeck is experimental: settings, the panel API and the MCP to
   getting started, running on a server, Xcode, iOS versions, Android, agents and logs. Each ends with prompts to copy
   into an agent ("Ask your agent"), and Platforms offers those prompts beside the work they do. New device links to
   where another iOS or Android version comes from: an admin to the page that adds it, anyone to the guide.
+- **Sound from Android devices.** The Android live view has a Sound button too: scrcpy 5.1 forwards the device's
+  sound as Opus (Android 11 and later) over the screen's own device-server session, and the browser plays it with
+  WebCodecs (HTTPS or this machine); watch links hear it, and a device that cannot share its sound says so while its
+  video goes on. `backend.android.scrcpy.audio` (`on`) can leave it out.
 - **Sound from iOS devices.** The device viewer has a Sound button where the engine plays sound (x86sim 0.13: Opus
   through WebCodecs over HTTPS, PCM otherwise); watch-only links get it too. It is off until clicked, as browsers
   require.
