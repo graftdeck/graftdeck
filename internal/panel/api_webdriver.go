@@ -12,6 +12,7 @@ import (
 
 	"github.com/graftdeck/graftdeck/internal/backend"
 	"github.com/graftdeck/graftdeck/internal/identity"
+	"github.com/graftdeck/graftdeck/internal/logx"
 	"github.com/graftdeck/graftdeck/internal/projects"
 	"github.com/graftdeck/graftdeck/internal/store"
 	"github.com/graftdeck/graftdeck/internal/webdriver"
@@ -240,7 +241,19 @@ func (b *webdriverBroker) Close(ctx context.Context, c webdriver.Caller, d webdr
 	}
 	b.s.Manager.Note(d.Session, who, "WebDriver session ended", "event", "webdriver.session_end")
 	if !d.Attached {
-		errs = append(errs, b.s.Manager.Down(ctx, who, d.Session, "its WebDriver session ended"))
+		// Releasing a device can outlast the client's cleanup window (an Android Emulator takes seconds to stop; seen
+		// on the Windows test PC, 15 Dec 00:53, DELETE answered 500 after 10 s while the release went on): the release keeps its own
+		// deadline (session.timeouts.release) and the Manager logs its outcome; the WebDriver session ends either way.
+		done := make(chan error, 1)
+		go func() {
+			done <- b.s.Manager.Down(context.WithoutCancel(ctx), who, d.Session, "its WebDriver session ended")
+		}()
+		select {
+		case err := <-done:
+			errs = append(errs, err)
+		case <-ctx.Done():
+			logx.For("webdriver").Info("device release continues after the WebDriver session ended", "event", "webdriver.release_async", "session_id", d.Session)
+		}
 	}
 	return errors.Join(errs...)
 }

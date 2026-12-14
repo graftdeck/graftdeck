@@ -12,11 +12,13 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/graftdeck/graftdeck/internal/backend"
 	"github.com/graftdeck/graftdeck/internal/identity"
 	"github.com/graftdeck/graftdeck/internal/session"
 	"github.com/graftdeck/graftdeck/internal/store"
+	"github.com/graftdeck/graftdeck/internal/webdriver"
 )
 
 // automationFake is an engine whose devices run a stand-in for WebDriverAgent: an httptest server that answers the
@@ -309,3 +311,47 @@ func TestWebDriverAndroidAppTools(t *testing.T) {
 }
 
 func jsonString(v any) string { b, _ := json.Marshal(v); return string(b) }
+
+// slowRelease is an engine whose device release takes longer than a WebDriver client's cleanup window.
+type slowRelease struct {
+	*automationFake
+	release chan struct{}
+}
+
+func (f *slowRelease) Release(ctx context.Context, d backend.Device) error {
+	<-f.release
+	return f.automationFake.Release(ctx, d)
+}
+
+// Ending the WebDriver session does not wait for, or fail on, a device release that outlasts the cleanup window: the
+// release goes on and closes the session.
+func TestWebDriverCloseDoesNotWaitForASlowRelease(t *testing.T) {
+	e := newEnv(t)
+	f := &slowRelease{automationFake: newAutomationFake(t), release: make(chan struct{})}
+	e.m.Backends["fake"] = f
+	caps := map[string]any{"capabilities": map[string]any{"alwaysMatch": map[string]any{"platformName": "iOS", "appium:bundleId": "dev.graftdeck.helloagent"}}}
+	code, out := e.wd(t, "POST", "/session", "Bearer "+token, caps)
+	id, _ := out["value"].(map[string]any)["sessionId"].(string)
+	if code != 200 || id == "" {
+		t.Fatalf("new session: %d %v", code, out)
+	}
+	b := &webdriverBroker{s: e.s, stops: map[string]func(context.Context) error{}}
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	p := identity.Local(e.s.Identity.FirstOrg(), "setup-key")
+	if err := b.Close(ctx, p, webdriver.Driven{Session: id, Platform: "ios"}); err != nil {
+		t.Fatalf("Close failed on a release that is still going: %v", err)
+	}
+	close(f.release)
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if x, _ := e.m.Store.Get(id); x.State == store.Closed {
+			break
+		}
+		if time.Now().After(deadline) {
+			x, _ := e.m.Store.Get(id)
+			t.Fatalf("the release did not go on to close the session: %s", x.State)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
