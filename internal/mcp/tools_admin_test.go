@@ -618,6 +618,7 @@ func TestAdminAndroidEmulatorImageTools(t *testing.T) {
 	const spec = "system-images;android-34;google_apis;x86_64"
 	if err := os.WriteFile(sdkmanager, []byte(`#!/bin/sh
 set -eu
+if [ "$1" = --version ]; then echo 22.0; exit 0; fi # tools that ask before accepting a licence
 sdk=${1#--sdk_root=}
 image="$sdk/system-images/android-34/google_apis/x86_64"
 case "$2" in
