@@ -70,11 +70,11 @@ are the same guides as the panel's **Docs** page.
 Install a release candidate with its own installer (the [releases page](https://github.com/graftdeck/graftdeck/releases) has the newest):
 
 ```powershell
-irm https://github.com/graftdeck/graftdeck/releases/download/v0.9.0-rc.10/install.ps1 | iex
+irm https://github.com/graftdeck/graftdeck/releases/download/v0.9.0-rc.11/install.ps1 | iex
 ```
 
 ```bash
-curl -fsSLO https://github.com/graftdeck/graftdeck/releases/download/v0.9.0-rc.10/install.sh && bash install.sh
+curl -fsSLO https://github.com/graftdeck/graftdeck/releases/download/v0.9.0-rc.11/install.sh && bash install.sh
 ```
 
 Or install from a checkout. Clone the repository and build a `graftdeck-linux-amd64` binary with Go 1.27.5 or newer:

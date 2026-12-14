@@ -16,14 +16,14 @@ See [Requirements](#requirements) for RAM and disk space. For arm64 Linux, see [
 
 ## 2. Install
 
-The commands below use the releases of [graftdeck/graftdeck](https://github.com/graftdeck/graftdeck); a fork uses its own `OWNER/NAME`. The `latest` links take the newest stable release. Until the first stable release, use a release candidate's own installer: an installer downloaded from a release installs that release. For example, for `v0.9.0-rc.10`:
+The commands below use the releases of [graftdeck/graftdeck](https://github.com/graftdeck/graftdeck); a fork uses its own `OWNER/NAME`. The `latest` links take the newest stable release. Until the first stable release, use a release candidate's own installer: an installer downloaded from a release installs that release. For example, for `v0.9.0-rc.11`:
 
 ```bash
-curl -fsSLO https://github.com/graftdeck/graftdeck/releases/download/v0.9.0-rc.10/install.sh && bash install.sh
+curl -fsSLO https://github.com/graftdeck/graftdeck/releases/download/v0.9.0-rc.11/install.sh && bash install.sh
 ```
 
 ```powershell
-irm https://github.com/graftdeck/graftdeck/releases/download/v0.9.0-rc.10/install.ps1 | iex
+irm https://github.com/graftdeck/graftdeck/releases/download/v0.9.0-rc.11/install.ps1 | iex
 ```
 
 The [releases page](https://github.com/graftdeck/graftdeck/releases) lists every version. You can also install from a checkout as in the README.
@@ -878,7 +878,7 @@ The installers set `update.url` to the newest stable release, which skips releas
 release candidate to the next, name its release:
 
 ```bash
-graftdeck update --url https://github.com/graftdeck/graftdeck/releases/download/v0.9.0-rc.10
+graftdeck update --url https://github.com/graftdeck/graftdeck/releases/download/v0.9.0-rc.11
 ```
 
 Restart the service after an update.
