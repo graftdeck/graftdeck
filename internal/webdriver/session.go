@@ -69,7 +69,8 @@ func (s *Server) createSession(w http.ResponseWriter, r *http.Request, caller Ca
 }
 
 func (s *Server) openSession(ctx context.Context, caller Caller, candidate sessionCandidate) *session {
-	payload, err := json.Marshal(innerCapabilities(candidate.platform, candidate.caps))
+	inner := innerCapabilities(candidate.platform, candidate.caps)
+	payload, err := json.Marshal(inner)
 	if err != nil || int64(len(payload)) > s.opts.MaxBodyBytes {
 		return nil
 	}
@@ -106,6 +107,14 @@ func (s *Server) openSession(ctx context.Context, caller Caller, candidate sessi
 	d.base, err = innerBase(driven.Inner)
 	if err != nil {
 		return nil
+	}
+	if always := inner["capabilities"].(map[string]any)["alwaysMatch"].(Capabilities); platform == "ios" && driven.App != "" && always["bundleId"] == nil {
+		// The client named no app: give WDA the one Graftdeck built and installed, as Appium's XCUITest driver
+		// always does, or WDA's session drives whatever is in front (its own runner after it starts).
+		always["bundleId"] = driven.App
+		if payload, err = json.Marshal(inner); err != nil {
+			return nil
+		}
 	}
 	reply, err := s.sendInner(ctx, http.MethodPost, innerURL(d.base, "/session", ""), nil, payload)
 	if err != nil || reply.status >= 300 {

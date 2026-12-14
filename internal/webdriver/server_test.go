@@ -49,6 +49,7 @@ type fakeBroker struct {
 	biometrics []biometricCall
 	records    []recordCall
 	extra      map[string]any
+	app        string
 	onOpen     func(context.Context, Capabilities) error
 	onClose    func(context.Context, Driven) error
 	afterClose func()
@@ -82,7 +83,7 @@ func (b *fakeBroker) Open(ctx context.Context, c Caller, caps Capabilities) (Dri
 	b.owners[id] = c
 	return Driven{
 		Session: id, Platform: strings.ToLower(caps["platformName"].(string)),
-		Inner: b.url, Attached: attached, Extra: b.extra,
+		Inner: b.url, Attached: attached, Extra: b.extra, App: b.app,
 	}, nil
 }
 
@@ -332,6 +333,32 @@ func assertError(t *testing.T, w *httptest.ResponseRecorder, status int, code st
 	}
 	if !strings.HasPrefix(w.Header().Get("Content-Type"), "application/json") {
 		t.Errorf("non-JSON content type %q", w.Header().Get("Content-Type"))
+	}
+}
+
+func TestSessionCreationNamesTheBrokersApp(t *testing.T) {
+	for _, tc := range []struct{ name, body, golden string }{
+		{"iOS without bundleId", `{"capabilities":{"alwaysMatch":{"platformName":"iOS","graftdeck:project":"HelloAgent/ios"}}}`,
+			`{"capabilities":{"alwaysMatch":{"bundleId":"org.built"},"firstMatch":[{}]}}`},
+		{"iOS with its own bundleId", `{"capabilities":{"alwaysMatch":{"platformName":"iOS","appium:bundleId":"org.client"}}}`,
+			`{"capabilities":{"alwaysMatch":{"bundleId":"org.client"},"firstMatch":[{}]}}`},
+		{"Android", `{"capabilities":{"alwaysMatch":{"platformName":"Android"}}}`,
+			`{"capabilities":{"alwaysMatch":{},"firstMatch":[{"platformName":"Android"}]}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			inner := startInner(t, nil)
+			b := inner.broker()
+			b.app = "org.built"
+			s := testServer(t, b, Options{})
+			if w := call(s, http.MethodPost, "/session", tc.body, "Bearer alpha"); w.Code != http.StatusOK {
+				t.Fatalf("create status %d: %s", w.Code, w.Body)
+			}
+			requests := inner.requests()
+			if len(requests) != 1 || requests[0].uri != "/session" {
+				t.Fatalf("inner requests: %+v", requests)
+			}
+			assertJSON(t, requests[0].body, tc.golden)
+		})
 	}
 }
 

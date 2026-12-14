@@ -23,6 +23,7 @@ type Driven struct {
 	Platform string         // "ios" or "android".
 	Inner    string         // Base URL of WDA or UiAutomator2.
 	Attached bool           // Close stops only the automation server.
+	App      string         // The app under test (bundle ID or package) when the broker knows it.
 	Extra    map[string]any // Capabilities to report to the client.
 }
 
@@ -205,6 +206,11 @@ func (s *Server) serveSession(w http.ResponseWriter, r *http.Request, caller Cal
 	status, handled := 0, false
 	if r.Method == http.MethodPost && (commandPath == "/execute/sync" || commandPath == "/execute") {
 		status, handled = s.biometric(w, r.WithContext(ctx), caller, d, body)
+	}
+	if !handled && d.driven.Platform == "android" {
+		if inner, translated, ok := uiautomator2Find(r.Method, commandPath, body); ok {
+			suffix, body = inner, translated
+		}
 	}
 	if !handled {
 		status = s.proxy(w, r.WithContext(ctx), d, suffix, body)

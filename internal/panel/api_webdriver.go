@@ -194,7 +194,7 @@ func (b *webdriverBroker) Open(ctx context.Context, c webdriver.Caller, caps web
 	b.stops[x.ID] = a.Stop
 	b.mu.Unlock()
 	m.Note(x.ID, who, "WebDriver session started", "event", "webdriver.session", "platform", platform, "attached", attached)
-	return webdriver.Driven{Session: x.ID, Platform: platform, Inner: a.BaseURL, Attached: attached,
+	return webdriver.Driven{Session: x.ID, Platform: platform, Inner: a.BaseURL, Attached: attached, App: bundle,
 		Extra: map[string]any{"deviceName": x.Device, "platformVersion": x.Runtime, "udid": x.Endpoints["device"],
 			"graftdeck:sessionUrl": strings.TrimRight(b.s.PublicURL, "/") + "/#/devices/" + x.ID}}, nil
 }
