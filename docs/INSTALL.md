@@ -690,7 +690,9 @@ ro.serialno`: Graftdeck checks it on every connection, so an address that moved 
 
 List each phone once, under one adb serial: a phone listed under both its USB serial and its Wi-Fi address (the
 same `ro.serialno`, which defaults to `serial`) is refused at startup, as it would be leased twice. To move a phone
-from USB to Wi-Fi, change its entry with no session on it.
+from USB to Wi-Fi, change its entry with no session on it. A lease written by an earlier
+build without the phone's `serialno` puts only that phone in quarantine: **Engines** shows it, it is not leased
+again, and its release is retried once its identity can be checked (or delete its record with no session on it).
 
 **What a session does to a phone**: it installs and runs apps, takes screenshots, drives input and the live screen.
 When it closes, Graftdeck uninstalls the apps the session installed (an app that was on the phone before is left,
@@ -880,6 +882,16 @@ Re-enable a disabled user:
 ```bash
 graftdeck users enable EMAIL
 ```
+
+### Prometheus metrics
+
+`GET /metrics` gives Prometheus text metrics when `panel.metrics` allows it: `off` (the default), `local` (requests
+from this machine that no proxy passed on, for a Prometheus on the same host) or `token` (a bearer token of an
+installation admin). It reports `graftdeck_build_info`, `graftdeck_sessions{state,backend}` for live sessions,
+`graftdeck_pool_devices{backend,state}` (ready, booting, leased), `graftdeck_engine_healthy{backend}`,
+`graftdeck_uptime_seconds`, `go_memstats_alloc_bytes` and `go_goroutines`; no organization, session or user is a
+label. Checked on the Windows test PC on 14 Dec 2026 with `local`: the host's own request was answered, one carrying
+`X-Forwarded-For` got 403.
 
 ## Requirements
 

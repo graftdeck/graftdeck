@@ -240,6 +240,14 @@ text or content description: exact first, then prefix, then substring.
 - `device_sim_location {session,action:"set",lat,lon}`: Android Emulator only.
 - `device_app_clear_data {session,bundle_id}`: runs `pm clear`.
 - `device_app_logs {session,bundle_id,lines}`: crash and ANR reports, then the app's last log lines.
+- `device_sim_ui {session,setting,value}`: appearance (`light`, `dark`), `content_size` (x86sim's Dynamic Type names
+  as Android's font scale) or `reduce_motion`; without `value` it reports the setting, without both all three.
+- `device_sim_privacy {session,action,service,bundle_id}`: grant or revoke a runtime permission the app declares
+  (`camera`, `microphone`, `location`, `contacts`, `photos`, `calendar`, … or an `android.permission.*` name), or reset.
+- `device_sim_timezone {session,zone}`: sets an Olson name such as `Europe/Paris`, or reports it.
+- `device_sim_locale {session}`: reports the locale and language order (setting them over ADB is not possible).
+- `device_sim_shake {session}`: Android Emulator only.
+  On physical phones these tools only report: Graftdeck does not put a phone's settings back after a session.
 
 Most Android input tools answer `"Input sent"`. `device_type` with `target` answers `"Input sent into a password
 field"` or `"Input sent into a text field"`, `device_open_url` answers `"URL opened"`, `device_scroll_to` and
@@ -301,6 +309,12 @@ with `session_run`). Each flow is one test case, a failed one has Maestro's mess
 log. It needs `backend.android.maestro` (the operator installs Maestro on the engine host) and, because a flow's
 `runScript` and `http` steps run there, the same permission as Gradle source builds (`backend.android.source_builds`).
 `session_export_test {format: "maestro"}` makes such a flow from a session.
+
+Set `record: true` to record the device's screen for the run: the result names `video` (`video.mp4` in the run's
+folder, served like the JUnit report), also for a run that failed or was stopped. A recording a person started is
+left alone (the run is then not recorded and says so), and a run longer than the recording limit keeps what was
+recorded. Android has no recorder yet and refuses `record`. Checked on 14 Dec 2026: 16 WUW TV unit tests on x86sim
+gave a 150 s video.
 
 Set `retry_failed` (1–3) to run each failed test again, alone, up to that many times; at most 20 failed tests are
 retried. A test that passes on a retry counts as passed, and the result lists it under `retries` and counts it in

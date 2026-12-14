@@ -132,8 +132,8 @@ with guidance. Graftdeck is experimental: settings, the panel API and the MCP to
 - **Secrets for agents.** Organization admins store named secrets (passwords, API keys) in an encrypted vault (`PUT
   /api/org/secrets/{name}`); agents type them into a device with `device_type_secret {session, name, target?}` (only
   into a password field: iOS `securefield`, Android `password`) and list their names with `secrets_list`. Agents never
-  see a value: the answer and the timeline say "typed secret NAME". Tested against the fake engines; not yet typed into
-  a real device.
+  see a value: the answer and the timeline say "typed secret NAME". On the Windows test PC (14 Dec) a secret went into
+  the HelloWorld (SwiftUI) and HelloAndroid password fields and was in neither the timeline, a snapshot nor the log.
 - **Maestro flows on Android.** `session_test {flow, env, app}` runs a Maestro flow file or folder of the upload or
   project with `maestro test` against the session's device, with the flow's variables kept out of the test log, and
   reads its JUnit report and screenshots. It needs `backend.android.maestro` and the source-build permission (a flow's
@@ -141,7 +141,7 @@ with guidance. Graftdeck is experimental: settings, the panel API and the MCP to
   variable and a failing flow with its message and screenshot came back as test results, and the variable was not in
   the log.
 - **A video of every test run on request.** `session_test {record: true}` records the screen during the run and keeps
-  `video.mp4` with the results (x86sim; Android has no recorder yet).
+  `video.mp4` with the results (x86sim; Android has no recorder yet). 16 WUW TV unit tests on x86sim gave a 150 s video.
 - **Android environment tools.** `device_sim_ui` (dark mode, text size), `device_sim_privacy` (grant, revoke, reset
   permissions), `device_sim_locale`, `device_sim_timezone` and `device_sim_shake` (Emulator) with x86sim's names and
   arguments.
@@ -161,7 +161,8 @@ with guidance. Graftdeck is experimental: settings, the panel API and the MCP to
   tried with Google's Emulator engine.
 - **Flaky tests are retried and reported.** `session_test` and `POST /api/sessions/{id}/test` take `retry_failed` (0–3),
   and the GitHub Action `retry-failed`: each failed test runs again alone, and one that passes on a retry counts as
-  passed and is listed under `retries` and `flaky`. Tested with a scripted test runner; not yet with a real flaky test.
+  passed and is listed under `retries` and `flaky`. On the Windows test PC (14 Dec) HelloAndroid's once-failing test
+  came back as `flaky: 1` with no failure.
 
 ### Changed
 

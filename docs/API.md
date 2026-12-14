@@ -69,12 +69,12 @@ The secrets routes answer 501 when the vault did not open (Graftdeck's log says 
 | POST | `/api/apps/platform` | use | `{upload}` or `{project}` → `{platform}`: advisory platform preview for a finished upload or server project (empty for git or unrecognized sources) |
 | DELETE | `/api/apps/{id}` | use | the uploader or an admin of the organization; 409 while a live session runs from it |
 | GET | `/api/sessions/{id}` · `/timeline` · `/events[?follow=1]` · `/apps` · `/applog?bundle=` · `/files/{kind}/{name}` | watch | |
-| GET | `/api/sessions/{id}/export` | watch | `application/zip`: masked session archive (`README.txt`, `activity.txt`, `activity.jsonl`, text logs, terminal recordings, test summaries/JUnit and this session's `graftdeck.jsonl` lines; omits screenshots and recordings) |
+| GET | `/api/sessions/{id}/export` | watch | `application/zip`: masked session archive (`README.txt`, `activity.txt`, `activity.jsonl`, text logs, terminal recordings, test summaries/JUnit and this session's `graftdeck.jsonl` lines; omits screenshots and recordings). 503 when the secrets vault exists but cannot be read: an export is not sent without masking its stored values |
 | GET | `/api/sessions/{id}/test-export[?format=graftdeck\|maestro]` | watch | the session's recorded device actions as a test: `application/json` replay script (default; `session_replay` runs it) or `application/yaml` Maestro flow, as an attachment. 400 for another format, or for a Maestro flow of a session that launched no app |
 | POST | `/api/sessions/{id}/live` | watch | `{url, expires, control}`: the live frame. Use `?role=view` for a separate watch-only share link |
 | GET | `/api/sessions/{id}/thumb` | watch | `image/jpeg`: a small picture of the device's screen for lists (kept 3 s); 404 when the engine has none or the session is not ready |
 | POST | `/api/sessions/{id}/run` · `/screenshot` · `/record/{start\|stop}` · `/apps/{bundle}/{action}` · `/down` | drive | |
-| POST | `/api/sessions/{id}/test` | drive | `{scheme, target, app, test_bundle, component, retry_failed, flow, env}` → 202 test job; `retry_failed` (0–3) runs each failed test again, alone; `flow` and `env` run an Android Maestro flow |
+| POST | `/api/sessions/{id}/test` | drive | `{scheme, target, app, test_bundle, component, retry_failed, flow, env, record}` → 202 test job; `retry_failed` (0–3) runs each failed test again, alone; `flow` and `env` run an Android Maestro flow; `record` keeps a video of the run (the result's `video`) |
 | POST | `/api/sessions/{id}/adb` | drive | Android only: with `Connection: Upgrade` and `Upgrade: graftdeck-adb`, 101 and the connection becomes a raw TCP tunnel to the device's adbd (what `graftdeck adb` uses); 426 without the upgrade, 409 if the session stops being ready before tracking, 501 if unsupported, 502 if adbd is unreachable. Closes when the session stops being ready |
 | GET | `/api/sessions/{id}/test` | watch | `{result, job}` with the latest saved summary and the panel job log |
 | GET | `/api/sessions/{id}/test/{run}/{file}` | watch | `junit.xml`, `summary.json` or an image named in the summary |
@@ -130,7 +130,8 @@ organizations.
 | GET | `/api/devices` · POST `/api/devices/{backend}/{id}/{start\|stop}` | every engine's devices |
 | GET | `/api/backends` · `/api/backends/{name}/extras` · `/screen` · `/log` | engine health, state, hosted screen and kernel log |
 | POST | `/api/backends/{name}/ui` | creates a console link and ends the previous one |
-| GET | `/api/backends/{name}/hosted` | what the engine's hosted system offers a page: `{screen, frame, input, stop}` |
+| GET | `/api/backends/{name}/hosted` | what the engine's hosted system offers a page: `{screen, frame, input, stop}` (`stop`: a vmapple guest the panel can stop) |
+| GET | `/metrics` | Prometheus text metrics, per `panel.metrics`: off (404), `local` (this machine only, not through a proxy), `token` (an installation admin's bearer token) |
 | GET | `/api/backends/{name}/hosted/frame?q=70` | the hosted screen as `image/jpeg` (quality 30 to 90), never cached |
 | POST | `/api/backends/{name}/hosted/input` | mouse and keyboard into the hosted system (below) → `{"sent": N}` |
 | POST | `/api/backends/{name}/hosted/stop` | shut down the hosted system cleanly (xnulinux in vmapple mode) → `{"stopped": true}`; 400 if sessions are open, 409 if already stopping, 501 if unsupported |
