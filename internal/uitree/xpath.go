@@ -29,13 +29,28 @@ func (p *xpathParser) union() ([]int, error) {
 		return nil, err
 	}
 	defer func() { p.depth-- }()
-	var result []int
+	result, err := p.path()
+	if err != nil || !p.accept("|") {
+		return result, err
+	}
+	seen := make([]bool, len(p.tree.nodes))
+	for _, i := range result {
+		seen[i] = true
+	}
 	for {
+		if err := p.take(&p.limits.unionBranches, "union branches"); err != nil {
+			return nil, err
+		}
 		nodes, err := p.path()
 		if err != nil {
 			return nil, err
 		}
-		result = append(result, nodes...)
+		for _, i := range nodes {
+			if !seen[i] {
+				seen[i] = true
+				result = append(result, i)
+			}
+		}
 		if !p.accept("|") {
 			return p.order(result), nil
 		}
@@ -71,6 +86,9 @@ func (p *xpathParser) path() ([]int, error) {
 		}
 	}
 	for {
+		if err := p.take(&p.limits.steps, "steps"); err != nil {
+			return nil, err
+		}
 		step := p.current.text
 		switch {
 		case p.accept("*"), p.accept("."), p.accept(".."):
@@ -136,12 +154,12 @@ func (p *xpathParser) step(contexts []int, desc bool, step string, filters []nod
 		seen := make([]bool, len(p.tree.nodes))
 		for _, i := range contexts {
 			if !seen[i] {
-				p.tree.visit(i, func(j int) {
+				for j := range p.tree.walk(i) {
 					if !seen[j] {
 						seen[j] = true
 						visit(j)
 					}
-				})
+				}
 			}
 		}
 	} else {
@@ -170,6 +188,9 @@ func (p *xpathParser) order(nodes []int) []int {
 func (p *xpathParser) filters() ([]nodeFilter, error) {
 	var filters []nodeFilter
 	for p.accept("[") {
+		if err := p.take(&p.limits.predicates, "predicates"); err != nil {
+			return nil, err
+		}
 		var filter nodeFilter
 		var err error
 		switch {
@@ -215,6 +236,9 @@ func (p *xpathParser) atom() (nodeTest, error) {
 			return func(i int) bool { return !test(i) }, nil
 		}
 		return test, nil
+	}
+	if err := p.take(&p.limits.conditions, "conditions"); err != nil {
+		return nil, err
 	}
 	if p.is("contains") || p.is("starts-with") {
 		fn := p.current.text

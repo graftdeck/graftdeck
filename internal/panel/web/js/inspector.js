@@ -17,20 +17,34 @@ function inspDepths(elements) {
     byIndex.set(idx, item);
   });
   const cache = new Map();
-  const depthOf = (idx, seen) => {
-    if (cache.has(idx)) return cache.get(idx);
-    const item = byIndex.get(idx);
-    if (!item || item.parent == null || item.parent < 0 || item.parent === idx || !byIndex.has(item.parent)) {
-      cache.set(idx, 0);
-      return 0;
+  const depthOf = start => {
+    let idx = start;
+    const path = [];
+    const seen = new Set();
+    while (!cache.has(idx)) {
+      if (seen.has(idx)) {
+        // Treat nodes in a malformed cycle as roots.
+        let cyclic;
+        do {
+          cyclic = path.pop();
+          cache.set(cyclic, 0);
+        } while (cyclic !== idx);
+        break;
+      }
+      const parent = byIndex.get(idx)?.parent;
+      if (parent == null || parent < 0 || parent === idx || !byIndex.has(parent)) {
+        cache.set(idx, 0);
+        break;
+      }
+      seen.add(idx);
+      path.push(idx);
+      idx = parent;
     }
-    if (seen.has(idx)) return 0;
-    seen.add(idx);
-    const d = depthOf(item.parent, seen) + 1;
-    cache.set(idx, d);
-    return d;
+    let depth = cache.get(idx);
+    while (path.length) cache.set(path.pop(), ++depth);
+    return cache.get(start);
   };
-  return elements.map((item, pos) => depthOf(item && item.index != null ? item.index : pos, new Set()));
+  return elements.map((item, pos) => depthOf(item && item.index != null ? item.index : pos));
 }
 
 function inspSummary(item) {
@@ -91,7 +105,7 @@ function inspDetailHTML(item, canDrive) {
   const actionsHTML = canDrive ? `<div class="insp-actions" id="inspActions">
     <button class="btn sm primary" type="button" id="inspTap"${canTap ? "" : " disabled"}>Tap</button>
     <form class="insp-type-form" id="inspTypeForm">
-      <input class="input insp-type-input" id="inspTypeInput" type="text" placeholder="Type text…" aria-label="Text to type">
+      <input class="input insp-type-input" id="inspTypeInput" ${masked ? 'type="password" autocomplete="off"' : 'type="text"'} placeholder="Type text…" aria-label="Text to type">
       <button class="btn sm" type="submit" id="inspTypeBtn">Type text</button>
     </form>
   </div>` : "";
@@ -168,16 +182,12 @@ function paneInspect(id, d, el) {
     if (ro) { ro.disconnect(); ro = null; }
     if (typeof removeEventListener === "function") removeEventListener("resize", layoutBoxes);
   };
-  el._inspCleanup = cleanup;
-  if (typeof onLeave === "function") onLeave(cleanup);
-  if (typeof addEventListener === "function") addEventListener("resize", layoutBoxes);
-
   el.innerHTML = `<div class="insp">
     <div class="insp-bar">
       <div class="insp-meta muted small trunc" id="inspMeta"></div>
       <div class="insp-bar-act">
-        ${canDrive ? `<button class="btn sm" type="button" id="inspRefresh">${ic("refresh")}Refresh</button>` : ""}
-        <button class="btn sm" type="button" id="inspSourceBtn" aria-expanded="false">${ic("file")}Page source</button>
+        ${canDrive ? `<button class="btn sm" type="button" id="inspRefresh">${ic("refresh")}Refresh</button>
+        <button class="btn sm" type="button" id="inspSourceBtn" aria-expanded="false">${ic("file")}Page source</button>` : ""}
         <span class="insp-export">
           <span class="muted small">Export as test</span>
           <a class="btn sm" id="inspExportMaestro" href="${esc(exportMaestro)}" download>${ic("download")}Maestro</a>
@@ -187,8 +197,13 @@ function paneInspect(id, d, el) {
     </div>
     <div id="inspErr" hidden></div>
     <div class="insp-source" id="inspSource" hidden></div>
-    <div class="insp-body" id="inspBody"><div class="empty small"><span class="spin"></span></div></div>
+    <div class="insp-body" id="inspBody"><div class="empty small">${canDrive ? '<span class="spin"></span>' : "Inspect needs control of the session"}</div></div>
   </div>`;
+
+  if (!canDrive) return;
+  el._inspCleanup = cleanup;
+  if (typeof onLeave === "function") onLeave(cleanup);
+  if (typeof addEventListener === "function") addEventListener("resize", layoutBoxes);
 
   const metaEl = $("#inspMeta", el);
   const refreshBtn = $("#inspRefresh", el);

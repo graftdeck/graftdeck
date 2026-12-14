@@ -1,7 +1,10 @@
 package uitree
 
 import (
+	"bytes"
 	"encoding/xml"
+	"errors"
+	"iter"
 	"math"
 	"strconv"
 	"strings"
@@ -46,15 +49,19 @@ func (s Screen) links(hierarchy bool) treeLinks {
 	return t
 }
 
-func (t treeLinks) visit(node int, visit func(int)) {
-	pending := []int{node}
-	for len(pending) != 0 {
-		i := pending[len(pending)-1]
-		pending = pending[:len(pending)-1]
-		visit(i)
-		children := t.children[i]
-		for j := len(children) - 1; j >= 0; j-- {
-			pending = append(pending, children[j])
+func (t treeLinks) walk(node int) iter.Seq[int] {
+	return func(yield func(int) bool) {
+		pending := []int{node}
+		for len(pending) != 0 {
+			i := pending[len(pending)-1]
+			pending = pending[:len(pending)-1]
+			if !yield(i) {
+				return
+			}
+			children := t.children[i]
+			for j := len(children) - 1; j >= 0; j-- {
+				pending = append(pending, children[j])
+			}
 		}
 	}
 }
@@ -67,23 +74,25 @@ type sourceTree struct {
 func (s Screen) source() sourceTree {
 	t := sourceTree{treeLinks: s.links(s.Platform == android)}
 	t.nodes = make([]sourceNode, t.root+1)
-	if s.Platform == android {
-		t.nodes[len(s.Elements)] = sourceNode{"hierarchy", []sourceAttr{
+	for i := 0; i < t.root; i++ {
+		t.nodes[i] = s.sourceNode(i, t.position[i])
+	}
+	return t
+}
+
+func (s Screen) sourceNode(i, position int) sourceNode {
+	if i == len(s.Elements) {
+		return sourceNode{"hierarchy", []sourceAttr{
 			{"index", "0"}, {"class", "hierarchy"}, {"rotation", strconv.Itoa(s.rotation)},
 			{"width", coord(s.Width)}, {"height", coord(s.Height)},
 		}}
 	}
-	for i, e := range s.Elements {
-		node := sourceNode{tag: sourceTag(e.Type)}
-		index := strconv.Itoa(t.position[i])
-		if s.Platform == android {
-			node.attrs = e.androidAttrs(index)
-		} else {
-			node.attrs = e.iosAttrs(index)
-		}
-		t.nodes[i] = node
+	e := s.Elements[i]
+	tag, index := sourceTag(e.Type), strconv.Itoa(position)
+	if s.Platform == android {
+		return sourceNode{tag, e.androidAttrs(index)}
 	}
-	return t
+	return sourceNode{tag, e.iosAttrs(index)}
 }
 
 // Android inner classes can contain a dollar sign, which XML names cannot carry.
@@ -154,59 +163,117 @@ func (e Element) androidAttrs(index string) []sourceAttr {
 func (n sourceNode) attr(key string) (string, bool) {
 	for _, attr := range n.attrs {
 		if attr.name == key {
-			return strings.Map(func(r rune) rune {
-				if r < 0x20 && r != '\t' && r != '\n' && r != '\r' || r == 0xfffe || r == 0xffff {
-					return utf8.RuneError
-				}
-				return r
-			}, attr.value), true
+			return sourceValue(attr.value), true
 		}
 	}
 	return "", false
 }
 
+func sourceValue(value string) string {
+	return strings.Map(func(r rune) rune {
+		if r < 0x20 && r != '\t' && r != '\n' && r != '\r' || r == 0xfffe || r == 0xffff {
+			return utf8.RuneError
+		}
+		return r
+	}, value)
+}
+
+const (
+	maxSourceBytes  = 2 << 20
+	maxSourceIndent = 64
+	sourceTruncated = "<!-- Page source truncated -->\n"
+)
+
 func (s Screen) PageSource() string {
-	tree := s.source()
-	var out strings.Builder
+	tree := s.links(s.Platform == android)
+	var out sourceOutput
 	out.WriteString(xml.Header)
-	// Hold open only the ancestors of the current node.
-	var open []int
-	tree.visit(tree.root, func(i int) {
-		if i == tree.root {
-			return
-		}
-		for len(open) != 0 && open[len(open)-1] != tree.parent[i] {
-			writeSourceEnd(&out, tree, open)
-			open = open[:len(open)-1]
-		}
-		node := tree.nodes[i]
-		out.WriteString(strings.Repeat("  ", len(open)))
-		out.WriteByte('<')
-		out.WriteString(node.tag)
-		for _, attr := range node.attrs {
-			out.WriteByte(' ')
-			out.WriteString(attr.name)
-			out.WriteString(`="`)
-			xml.EscapeText(&out, []byte(attr.value))
-			out.WriteByte('"')
-		}
-		if len(tree.children[i]) == 0 {
-			out.WriteString("/>\n")
-		} else {
-			out.WriteString(">\n")
-			open = append(open, i)
-		}
-	})
-	for len(open) != 0 {
-		writeSourceEnd(&out, tree, open)
+	type ancestor struct {
+		index int
+		tag   string
+	}
+	var open []ancestor
+	// Reserve room for the truncation marker and every open closing tag.
+	reserved := len(sourceTruncated)
+	closeNode := func() {
+		end := open[len(open)-1]
 		open = open[:len(open)-1]
+		indent := min(len(open), maxSourceIndent) * 2
+		reserved -= indent + len(end.tag) + len("</>\n")
+		out.WriteString(strings.Repeat(" ", indent))
+		out.WriteString("</" + end.tag + ">\n")
+	}
+	for i := range tree.walk(tree.root) {
+		if i == tree.root {
+			continue
+		}
+		for len(open) != 0 && open[len(open)-1].index != tree.parent[i] {
+			closeNode()
+		}
+		node := s.sourceNode(i, tree.position[i])
+		indent := min(len(open), maxSourceIndent) * 2
+		leaf := len(tree.children[i]) == 0
+		endSize := 0
+		if !leaf {
+			endSize = indent + len(node.tag) + len("</>\n")
+		}
+		start := out.Len()
+		out.limit = maxSourceBytes - reserved - endSize
+		if !out.start(node, indent, leaf) {
+			out.Truncate(start)
+			out.WriteString(sourceTruncated)
+			if start == len(xml.Header) {
+				out.WriteString("<truncated/>\n")
+			}
+			break
+		}
+		if !leaf {
+			open = append(open, ancestor{i, node.tag})
+			reserved += endSize
+		}
+	}
+	for len(open) != 0 {
+		closeNode()
 	}
 	return out.String()
 }
 
-func writeSourceEnd(out *strings.Builder, tree sourceTree, open []int) {
-	out.WriteString(strings.Repeat("  ", len(open)-1))
-	out.WriteString("</")
-	out.WriteString(tree.nodes[open[len(open)-1]].tag)
+type sourceOutput struct {
+	bytes.Buffer
+	limit int
+}
+
+var errSourceLimit = errors.New("page source size limit")
+
+func (out *sourceOutput) Write(p []byte) (int, error) {
+	if len(p) > out.limit-out.Len() {
+		return 0, errSourceLimit
+	}
+	return out.Buffer.Write(p)
+}
+
+func (out *sourceOutput) start(node sourceNode, indent int, leaf bool) bool {
+	if indent+len(node.tag)+len("< />\n") > out.limit-out.Len() {
+		return false
+	}
+	out.WriteString(strings.Repeat(" ", indent))
+	out.WriteByte('<')
+	out.WriteString(node.tag)
+	for _, attr := range node.attrs {
+		if len(attr.name)+len(attr.value)+len(` =""`)+len("/>\n") > out.limit-out.Len() {
+			return false
+		}
+		out.WriteByte(' ')
+		out.WriteString(attr.name)
+		out.WriteString(`="`)
+		if err := xml.EscapeText(out, []byte(attr.value)); err != nil || out.limit-out.Len() < len("\"/>\n") {
+			return false
+		}
+		out.WriteByte('"')
+	}
+	if leaf {
+		out.WriteByte('/')
+	}
 	out.WriteString(">\n")
+	return true
 }

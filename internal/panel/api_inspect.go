@@ -12,6 +12,7 @@ import (
 	_ "image/png"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/graftdeck/graftdeck/internal/uitree"
@@ -21,6 +22,13 @@ import (
 // and taps and typing that go through the device tools (so they land in the activity and in test export).
 
 const inspectTimeout = time.Minute
+
+type inspectSession struct {
+	server *Server
+	id     string
+}
+
+var activeInspections sync.Map // inspectSession -> struct{}, held only during the request
 
 // deviceToolResult is the MCP-style answer of a backend device tool.
 type deviceToolResult struct {
@@ -87,6 +95,13 @@ type inspectElement struct {
 }
 
 func (s *Server) inspect(w http.ResponseWriter, r *http.Request) {
+	key := inspectSession{s, r.PathValue("id")}
+	if _, busy := activeInspections.LoadOrStore(key, struct{}{}); busy {
+		writeError(w, http.StatusTooManyRequests, "an Inspect request is already running for this session")
+		return
+	}
+	defer activeInspections.Delete(key)
+
 	ctx, cancel := context.WithTimeout(r.Context(), inspectTimeout)
 	defer cancel()
 	snap, err := s.callTool(ctx, r, "snapshot", map[string]any{"json": true})
@@ -148,20 +163,41 @@ func (s *Server) inspect(w http.ResponseWriter, r *http.Request) {
 			screen.Elements[i].Text, screen.Elements[i].Value = "", ""
 		}
 	}
+	out, err := inspectElements(ctx, screen)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	source := screen.PageSource()
+	if err := ctx.Err(); err != nil {
+		fail(w, err)
+		return
+	}
+	writeJSON(w, map[string]any{"platform": screen.Platform, "app": screen.App, "width": screen.Width,
+		"height": screen.Height, "screenshot": dataURL, "scale": scale, "elements": out, "source": source})
+}
+
+func inspectElements(ctx context.Context, screen uitree.Screen) ([]inspectElement, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	locators := screen.LocatorIndex()
 	out := make([]inspectElement, 0, len(screen.Elements))
 	for i, e := range screen.Elements {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		el := inspectElement{Index: e.Index, Parent: e.Parent, Ref: e.Ref, Type: e.Type, Name: e.Name, Label: e.Label,
 			Text: e.Text, Value: e.Value, ID: e.ID,
 			Rect:    map[string]float64{"x": e.Rect.X, "y": e.Rect.Y, "w": e.Rect.W, "h": e.Rect.H},
 			Enabled: e.Enabled, Visible: e.Visible, Selected: e.Selected, Focused: e.Focused, Checked: e.Checked,
-			Clickable: e.Clickable, Password: e.Password, Attrs: e.Attrs, Locators: screen.Locators(i)}
+			Clickable: e.Clickable, Password: e.Password, Attrs: e.Attrs, Locators: locators.Locators(i)}
 		if el.Locators == nil {
 			el.Locators = []uitree.Locator{}
 		}
 		out = append(out, el)
 	}
-	writeJSON(w, map[string]any{"platform": screen.Platform, "app": screen.App, "width": screen.Width,
-		"height": screen.Height, "screenshot": dataURL, "scale": scale, "elements": out, "source": screen.PageSource()})
+	return out, nil
 }
 
 // inspectTap taps an element by its snapshot ref, or a point, through the device's own tap tool.

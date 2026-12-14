@@ -2,6 +2,9 @@ package uitree
 
 import (
 	"regexp"
+	"regexp/syntax"
+	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"unicode"
@@ -13,7 +16,11 @@ type predicateParser struct {
 }
 
 func (s Screen) parsePredicate(selector string) (nodeTest, error) {
-	p := predicateParser{newParser(iosPredicate, selector), s}
+	return s.predicate(newParser(iosPredicate, selector))
+}
+
+func (s Screen) predicate(parser *selectorParser) (nodeTest, error) {
+	p := predicateParser{parser, s}
 	test, err := p.boolean(p.atom)
 	if err != nil {
 		return nil, err
@@ -40,6 +47,9 @@ func (p *predicateParser) atom() (nodeTest, error) {
 			return nil, err
 		}
 		return test, p.expect(")")
+	}
+	if err := p.take(&p.limits.conditions, "conditions"); err != nil {
+		return nil, err
 	}
 	field := strings.ToLower(p.current.text)
 	if p.current.kind != wordToken {
@@ -137,17 +147,23 @@ func (p *predicateParser) textComparison(field string) (nodeTest, error) {
 }
 
 func predicateMatch(op, value string, insensitive, strip bool) (func(string) bool, error) {
+	regex := op == "LIKE" || op == "MATCHES"
+	if regex && len(value) > maxRegexpBytes {
+		return nil, invalid("regexp exceeds %d bytes", maxRegexpBytes)
+	}
 	if strip {
 		value = removeDiacritics(value)
 	}
-	if op == "LIKE" || op == "MATCHES" {
+	if regex {
+		var flags syntax.Flags
 		if op == "LIKE" {
-			value = "(?s)" + strings.NewReplacer(`\*`, ".*", `\?`, ".").Replace(regexp.QuoteMeta(value))
+			flags |= syntax.DotNL
+			value = strings.NewReplacer(`\*`, ".*", `\?`, ".").Replace(regexp.QuoteMeta(value))
 		}
 		if insensitive {
-			value = "(?i)" + value
+			flags |= syntax.FoldCase
 		}
-		re, err := wholeRegexp(value)
+		re, err := wholeRegexpWithFlags(value, flags)
 		if err != nil {
 			return nil, err
 		}
@@ -216,6 +232,9 @@ func (s Screen) findClassChain(selector string) ([]int, error) {
 		contexts = []int{0}
 	}
 	for {
+		if err := p.take(&p.limits.steps, "steps"); err != nil {
+			return nil, err
+		}
 		desc := false
 		tag := "*"
 		if p.accept("*") {
@@ -240,6 +259,9 @@ func (s Screen) findClassChain(selector string) ([]int, error) {
 		}
 		var filters []nodeFilter
 		for p.accept("[") {
+			if err := p.take(&p.limits.predicates, "predicates"); err != nil {
+				return nil, err
+			}
 			f, err := s.classChainFilter(p)
 			if err != nil {
 				return nil, err
@@ -249,36 +271,86 @@ func (s Screen) findClassChain(selector string) ([]int, error) {
 			}
 			filters = append(filters, f)
 		}
-		var result []int
-		var candidates []int
-		for _, root := range contexts {
-			candidates = candidates[:0]
-			collect := func(i int) {
-				if i != root && (tag == "*" || s.Elements[i].Type == tag) {
-					candidates = append(candidates, i)
-				}
-			}
-			if desc {
-				tree.visit(root, collect)
-			} else {
+		if desc {
+			contexts = s.classDescendants(tree, contexts, tag, filters)
+		} else {
+			var result, candidates []int
+			for _, root := range contexts {
+				candidates = candidates[:0]
 				for _, child := range tree.children[root] {
-					collect(child)
+					if tag == "*" || s.Elements[child].Type == tag {
+						candidates = append(candidates, child)
+					}
 				}
+				result = append(result, applyFilters(candidates, filters)...)
 			}
-			result = append(result, applyFilters(candidates, filters)...)
+			contexts = inOrder(result)
 		}
-		contexts = inOrder(result)
 		if !p.accept("/") {
 			return contexts, p.done()
 		}
 	}
 }
 
+func (s Screen) classDescendants(tree treeLinks, contexts []int, tag string, filters []nodeFilter) []int {
+	if len(contexts) == 0 {
+		return nil
+	}
+	// Mark descendants of any context once, even when the contexts overlap.
+	covered := make([]bool, len(tree.parent))
+	for _, root := range contexts {
+		covered[root] = true
+	}
+	var candidates []int
+	for i := range s.Elements {
+		if covered[tree.parent[i]] {
+			covered[i] = true
+			if tag == "*" || s.Elements[i].Type == tag {
+				candidates = append(candidates, i)
+			}
+		}
+	}
+	firstPosition := slices.IndexFunc(filters, func(f nodeFilter) bool { return f.test == nil })
+	if firstPosition < 0 {
+		return applyFilters(candidates, filters)
+	}
+
+	// A positional filter needs each context's own descendants in traversal
+	// order. Index subtree ranges and run the preceding tests once per node.
+	starts, sizes := make([]int, len(tree.parent)), make([]int, len(tree.parent))
+	pos := 0
+	for i := range tree.walk(tree.root) {
+		starts[i] = pos
+		pos++
+	}
+	for i := len(s.Elements) - 1; i >= 0; i-- {
+		sizes[i]++
+		sizes[tree.parent[i]] += sizes[i]
+	}
+	candidates = applyFilters(candidates, filters[:firstPosition])
+	slices.SortFunc(candidates, func(a, b int) int { return starts[a] - starts[b] })
+	bound := func(pos int) int {
+		return sort.Search(len(candidates), func(i int) bool { return starts[candidates[i]] >= pos })
+	}
+	var result []int
+	for _, root := range contexts {
+		nodes := candidates[bound(starts[root]+1):bound(starts[root]+sizes[root])]
+		nodes = atPosition(nodes, filters[firstPosition].position)
+		if len(nodes) != 0 {
+			one := [1]int{nodes[0]}
+			result = append(result, applyFilters(one[:], filters[firstPosition+1:])...)
+		}
+	}
+	return inOrder(result)
+}
+
 func (s Screen) classChainFilter(p *selectorParser) (nodeFilter, error) {
 	if p.current.kind == backtickToken {
 		text := p.current.text
 		p.next()
-		test, err := s.parsePredicate(text[1 : len(text)-1])
+		parser := newParser(iosPredicate, text[1:len(text)-1])
+		parser.limits = p.limits
+		test, err := s.predicate(parser)
 		return nodeFilter{test: test}, err
 	}
 	negative := p.accept("-")

@@ -279,7 +279,7 @@ func (s *Server) Handler() http.Handler {
 	sess(mux, "POST /api/sessions/{id}/record/{what}", true, s.record)
 	sess(mux, "POST /api/sessions/{id}/exec", true, s.exec)
 	sess(mux, "POST /api/sessions/{id}/adb", true, s.adbTunnel)
-	sess(mux, "GET /api/sessions/{id}/inspect", false, s.inspect)
+	sess(mux, "GET /api/sessions/{id}/inspect", true, s.inspect)
 	sess(mux, "POST /api/sessions/{id}/inspect/tap", true, s.inspectTap)
 	sess(mux, "POST /api/sessions/{id}/inspect/type", true, s.inspectType)
 	sess(mux, "POST /api/sessions/{id}/biometric", true, s.biometric)

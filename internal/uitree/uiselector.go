@@ -87,6 +87,9 @@ func (s Screen) uiSelection(p *selectorParser, positions []int) (uiSelection, er
 		return q, err
 	}
 	for p.accept(".") {
+		if err := p.take(&p.limits.predicates, "predicates"); err != nil {
+			return q, err
+		}
 		method := p.current.text
 		if p.current.kind != wordToken {
 			return q, p.unexpected("UiSelector method")

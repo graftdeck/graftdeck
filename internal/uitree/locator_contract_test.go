@@ -39,9 +39,10 @@ func TestLocatorRoundTripsAll(t *testing.T) {
 		iosScreen(t, "ios-app"), iosScreen(t, "ios-home"), iosScreen(t, "ios-selectors"),
 		androidScreen(t, "android-dump"), androidScreen(t, "android-selectors"),
 	} {
+		index := s.LocatorIndex()
 		for i, e := range s.Elements {
 			var xpath bool
-			for _, l := range s.Locators(i) {
+			for _, l := range index.Locators(i) {
 				matchStrategy, selector := locatorQuery(t, s, l)
 				got, err := s.Find(matchStrategy, selector)
 				if err != nil || !slices.Equal(got, []int{i}) {
@@ -55,6 +56,38 @@ func TestLocatorRoundTripsAll(t *testing.T) {
 		}
 		if len(s.Locators(-1))+len(s.Locators(len(s.Elements))) != 0 {
 			t.Errorf("%s: locators for an invalid index", s.App)
+		}
+	}
+}
+
+func TestLocatorIndexAccountsForSelectorAliases(t *testing.T) {
+	s, err := FromAndroid([]byte(`{"nodes":[
+		{"index":0,"parent":-1,"class":"Widget$Inner","id":"a:id/x"},
+		{"index":1,"parent":-1,"class":"Widget_Inner","id":"b:id/a:id/x"},
+		{"index":2,"parent":-1,"class":"Widget$Inner","desc":"\u0000"},
+		{"index":3,"parent":-1,"class":"Widget_Inner","desc":"\uFFFD"}
+	]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	index := s.LocatorIndex()
+	for i := range s.Elements {
+		var xpath bool
+		for _, locator := range index.Locators(i) {
+			strategy, selector := locatorQuery(t, s, locator)
+			nodes, err := s.Find(strategy, selector)
+			if err != nil || !slices.Equal(nodes, []int{i}) {
+				t.Errorf("%d: %+v found %v (%v)", i, locator, nodes, err)
+			}
+			if locator.Strategy == xpathStrategy {
+				xpath = true
+				if i >= 2 && !strings.HasPrefix(locator.Value, "/hierarchy[1]/Widget_Inner[") {
+					t.Errorf("%d: expected positional XPath, got %s", i, locator.Value)
+				}
+			}
+		}
+		if !xpath {
+			t.Errorf("%d: missing XPath", i)
 		}
 	}
 }

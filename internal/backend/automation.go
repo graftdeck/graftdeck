@@ -158,6 +158,7 @@ func downloadAutomationPackage(ctx context.Context, dst io.Writer, cfg config.Au
 }
 
 func extractAutomationPackage(ctx context.Context, archive io.Reader, dir string, maxBytes int64, keep func(string) bool) error {
+	const maxEntries, maxPathDepth = 20000, 32
 	gz, err := gzip.NewReader(archive)
 	if err != nil {
 		return err
@@ -165,7 +166,7 @@ func extractAutomationPackage(ctx context.Context, archive io.Reader, dir string
 	defer gz.Close()
 	expanded := &io.LimitedReader{R: gz, N: maxBytes + 1}
 	tr := tar.NewReader(expanded)
-	for {
+	for entries := 0; ; entries++ {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -179,9 +180,15 @@ func extractAutomationPackage(ctx context.Context, archive io.Reader, dir string
 		if err != nil {
 			return err
 		}
+		if entries >= maxEntries {
+			return fmt.Errorf("automation archive exceeds %d entries", maxEntries)
+		}
 		name := strings.TrimSuffix(h.Name, "/")
 		if !filepath.IsLocal(name) || strings.ContainsAny(name, "\\\x00\r\n") || strings.Contains("/"+name+"/", "/../") {
 			return fmt.Errorf("unsafe automation archive path %q", h.Name)
+		}
+		if strings.Count(name, "/") >= maxPathDepth {
+			return fmt.Errorf("automation archive path exceeds %d levels", maxPathDepth)
 		}
 		if h.Typeflag != tar.TypeDir && h.Typeflag != tar.TypeReg {
 			return fmt.Errorf("unsupported automation archive entry %q (type %d)", h.Name, h.Typeflag)

@@ -1,6 +1,7 @@
 package uitree
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"strconv"
@@ -13,7 +14,46 @@ const (
 	ios     Platform = "ios"
 	android Platform = "android"
 	xc               = "XCUIElementType"
+
+	maxTreeElements = 5000
+	maxTreeDepth    = 256
+	maxSnapshotSize = 16 << 20
 )
+
+// Decode the array incrementally so a large array of tiny objects cannot
+// allocate more than the element limit before we reject it.
+type snapshotElements[T any] []T
+
+func (elements *snapshotElements[T]) UnmarshalJSON(raw []byte) error {
+	if bytes.Equal(raw, []byte("null")) {
+		*elements = nil
+		return nil
+	}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	if first, err := decoder.Token(); err != nil || first != json.Delim('[') {
+		return fmt.Errorf("expected an array of UI elements")
+	}
+	*elements = nil
+	for decoder.More() {
+		if len(*elements) >= maxTreeElements {
+			return fmt.Errorf("UI tree exceeds %d elements", maxTreeElements)
+		}
+		var el T
+		if err := decoder.Decode(&el); err != nil {
+			return err
+		}
+		*elements = append(*elements, el)
+	}
+	_, err := decoder.Token()
+	return err
+}
+
+func decodeSnapshot(structured []byte, input any) error {
+	if len(structured) > maxSnapshotSize {
+		return fmt.Errorf("UI snapshot exceeds %d bytes", maxSnapshotSize)
+	}
+	return json.Unmarshal(structured, input)
+}
 
 type Rect struct{ X, Y, W, H float64 }
 
@@ -61,9 +101,9 @@ func FromX86Sim(structured []byte) (Screen, error) {
 	var input struct {
 		Screen   [2]float64
 		Front    []string
-		Elements []iosElement
+		Elements snapshotElements[iosElement]
 	}
-	if err := json.Unmarshal(structured, &input); err != nil {
+	if err := decodeSnapshot(structured, &input); err != nil {
 		return Screen{}, fmt.Errorf("x86sim snapshot: %w", err)
 	}
 	s := Screen{Platform: ios, Width: input.Screen[0], Height: input.Screen[1]}
@@ -112,6 +152,11 @@ func FromX86Sim(structured []byte) (Screen, error) {
 		case el.App == s.App && (el.Layer == "app" || s.App == springboard && el.Layer == "home"):
 			content = append(content, el)
 		}
+	}
+	// The synthetic application and window count toward the normalized limit.
+	// The flat capture can only add content and one nested tab level.
+	if len(s.Elements)+len(content)+len(alerts) > maxTreeElements {
+		return Screen{}, fmt.Errorf("x86sim snapshot: UI tree exceeds %d elements", maxTreeElements)
 	}
 	s.appendIOS(append(content, alerts...))
 	return s, nil
@@ -201,23 +246,29 @@ func FromAndroid(structured []byte) (Screen, error) {
 		Package string
 		Screen  [2]float64
 		Rot     int
-		Nodes   []androidNode
+		Nodes   snapshotElements[androidNode]
 	}
-	if err := json.Unmarshal(structured, &input); err != nil {
+	if err := decodeSnapshot(structured, &input); err != nil {
 		return Screen{}, fmt.Errorf("Android snapshot: %w", err)
 	}
 	s := Screen{Platform: android, App: input.Package, Width: input.Screen[0], Height: input.Screen[1], rotation: input.Rot}
 	indices := make(map[int]int, len(input.Nodes))
+	depths := make([]int, len(input.Nodes))
 	for i, node := range input.Nodes {
 		if _, exists := indices[node.Index]; node.Index < 0 || exists {
 			return Screen{}, fmt.Errorf("Android snapshot: invalid node index %d", node.Index)
 		}
 		parent := -1
+		depths[i] = 1
 		if node.Parent != -1 {
 			var ok bool
 			parent, ok = indices[node.Parent]
 			if !ok {
 				return Screen{}, fmt.Errorf("Android snapshot: parent %d must precede node %d", node.Parent, node.Index)
+			}
+			depths[i] = depths[parent] + 1
+			if depths[i] > maxTreeDepth {
+				return Screen{}, fmt.Errorf("Android snapshot: UI tree exceeds %d levels", maxTreeDepth)
 			}
 		}
 		indices[node.Index] = i

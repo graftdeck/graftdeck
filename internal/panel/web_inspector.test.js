@@ -385,6 +385,20 @@ test("password elements mask text and value and never leak them into HTML", asyn
   assert.match(detailHTML, /<th>text<\/th><td><span class="mono">••••<\/span><\/td>/);
   assert.match(detailHTML, /<th>value<\/th><td><span class="mono">••••<\/span><\/td>/);
   assert.match(detailHTML, /<dt>value<\/dt><dd>••••<\/dd>/);
+  const input = el.querySelector("#inspTypeInput");
+  assert.equal(input.getAttribute("type"), "password");
+  assert.equal(input.getAttribute("autocomplete"), "off");
+});
+
+test("inspector depth handles a deep leaf-first tree and malformed parent links", () => {
+  const {ui} = createEnv();
+  const count = 30000;
+  const deep = Array.from({length: count}, (_, pos) => ({index: count - pos - 1, parent: count - pos - 2}));
+  const depths = ui.inspDepths(deep);
+  assert.equal(depths.length, count);
+  assert.ok(depths.every((depth, pos) => depth === deep[pos].index));
+  const malformed = [{index: 5, parent: 3}, {index: 3, parent: 4}, {index: 4, parent: 3}, {index: 9, parent: 10}];
+  assert.deepEqual(Array.from(ui.inspDepths(malformed)), [1, 0, 0, 0]);
 });
 
 test("Tap posts {ref} or center {x, y}, Type posts {ref, text}, and both schedule auto-refresh", async () => {
@@ -416,6 +430,7 @@ test("Tap posts {ref} or center {x, y}, Type posts {ref, text}, and both schedul
 
   // Type text into the selected ref element.
   const input = el.querySelector("#inspTypeInput");
+  assert.equal(input.getAttribute("type"), "text");
   input.value = "hello world";
   await el.querySelector("#inspTypeForm").onsubmit({preventDefault() {}});
   assert.deepEqual(env.calls.at(-1), {
@@ -436,22 +451,21 @@ test("Tap posts {ref} or center {x, y}, Type posts {ref, text}, and both schedul
   });
 });
 
-test("viewer (can_drive false) gets no inspector action buttons and no biometric button", async () => {
-  const data = sampleInspect();
-  const env = createEnv(() => data);
+test("viewer sees why Inspect needs control without requesting a snapshot", async () => {
+  const env = createEnv(() => assert.fail("viewer requested Inspect"));
   const el = fakeEl("div");
   const viewer = {session: {backend: "x86sim", device: "iPhone 16"}, can_drive: false};
   await env.ui.paneInspect("s1", viewer, el);
 
-  el.querySelectorAll("[data-insp-box]")[2].onclick();
+  assert.deepEqual(env.calls, []);
   assert.equal(el.querySelector("#inspActions"), null);
   assert.equal(el.querySelector("#inspTap"), null);
   assert.equal(el.querySelector("#inspTypeForm"), null);
   assert.equal(el.querySelector("#inspTypeBtn"), null);
   assert.equal(el.querySelector("#inspRefresh"), null);
-  // Read-only inspector info remains visible.
-  assert.match(el.querySelector("#inspDetail").innerHTML, /Tap me/);
-  assert.match(el.querySelector("#inspDetail").innerHTML, /data-copy="tap"/);
+  assert.equal(el.querySelector("#inspSourceBtn"), null);
+  assert.equal(el.querySelector("#inspExportMaestro").getAttribute("href"), "/api/sessions/s1/test-export?format=maestro");
+  assert.match(el.innerHTML, /Inspect needs control of the session/);
 
   assert.equal(env.ui.biometricButton(viewer), "");
   const btn = fakeEl("button");

@@ -16,11 +16,15 @@ import (
 var ErrInvalidSelector = errors.New("invalid selector")
 
 const (
-	accessibilityID = "accessibility id"
-	xpathStrategy   = "xpath"
-	iosPredicate    = "-ios predicate string"
-	iosChain        = "-ios class chain"
-	uiAutomator     = "-android uiautomator"
+	accessibilityID  = "accessibility id"
+	xpathStrategy    = "xpath"
+	iosPredicate     = "-ios predicate string"
+	iosChain         = "-ios class chain"
+	uiAutomator      = "-android uiautomator"
+	maxSelectorBytes = 4 << 10
+	maxSelectorParts = 64
+	maxRegexpBytes   = 256
+	maxCountedRepeat = 64
 )
 
 func invalid(format string, args ...any) error {
@@ -28,6 +32,9 @@ func invalid(format string, args ...any) error {
 }
 
 func (s Screen) Find(strategy, selector string) ([]int, error) {
+	if len(selector) > maxSelectorBytes {
+		return nil, invalid("selector exceeds %d bytes", maxSelectorBytes)
+	}
 	switch strategy {
 	case xpathStrategy:
 		return s.findXPath(selector)
@@ -101,15 +108,49 @@ func atPosition(nodes []int, position int) []int {
 }
 
 func wholeRegexp(pattern string) (*regexp.Regexp, error) {
-	parsed, err := syntax.Parse(pattern, syntax.Perl)
+	return wholeRegexpWithFlags(pattern, 0)
+}
+
+func wholeRegexpWithFlags(pattern string, flags syntax.Flags) (*regexp.Regexp, error) {
+	if len(pattern) > maxRegexpBytes {
+		return nil, invalid("regexp exceeds %d bytes", maxRegexpBytes)
+	}
+	parsed, err := syntax.Parse(pattern, syntax.Perl|flags)
 	if err != nil {
 		return nil, invalid("unsupported or invalid regexp %q: %v", pattern, err)
+	}
+	if err := checkRepeats(parsed, false, false); err != nil {
+		return nil, err
 	}
 	re, err := regexp.Compile(`\A(?:` + parsed.String() + `)\z`)
 	if err != nil {
 		return nil, invalid("unsupported or invalid regexp %q: %v", pattern, err)
 	}
 	return re, nil
+}
+
+func checkRepeats(re *syntax.Regexp, repeated, counted bool) error {
+	switch re.Op {
+	case syntax.OpRepeat:
+		if re.Min > maxCountedRepeat || re.Max > maxCountedRepeat {
+			return invalid("regexp counted repeat exceeds %d", maxCountedRepeat)
+		}
+		if repeated {
+			return invalid("regexp has nested counted repeats")
+		}
+		counted, repeated = true, true
+	case syntax.OpStar, syntax.OpPlus, syntax.OpQuest:
+		if counted {
+			return invalid("regexp has nested counted repeats")
+		}
+		repeated = true
+	}
+	for _, sub := range re.Sub {
+		if err := checkRepeats(sub, repeated, counted); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 type tokenKind uint8
@@ -133,10 +174,15 @@ type selectorParser struct {
 	label   string
 	current token
 	depth   int
+	limits  *selectorLimits
+}
+
+type selectorLimits struct {
+	steps, predicates, conditions, unionBranches int
 }
 
 func newParser(label, input string) *selectorParser {
-	p := &selectorParser{input: input, label: label}
+	p := &selectorParser{input: input, label: label, limits: &selectorLimits{unionBranches: 1}}
 	p.next()
 	return p
 }
@@ -248,10 +294,18 @@ func (p *selectorParser) done() error {
 }
 
 func (p *selectorParser) enter() error {
-	if p.depth >= 128 {
-		return invalid("%s: unsupported nesting depth above 128", p.label)
+	if p.depth >= maxSelectorParts {
+		return invalid("%s: unsupported nesting depth above %d", p.label, maxSelectorParts)
 	}
 	p.depth++
+	return nil
+}
+
+func (p *selectorParser) take(count *int, part string) error {
+	if *count >= maxSelectorParts {
+		return invalid("%s exceeds %d %s", p.label, maxSelectorParts, part)
+	}
+	(*count)++
 	return nil
 }
 

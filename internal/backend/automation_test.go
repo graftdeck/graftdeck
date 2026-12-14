@@ -67,6 +67,32 @@ func automationFixtureConfig(data []byte) config.Automation {
 	return cfg
 }
 
+func TestExtractAutomationArchiveLimits(t *testing.T) {
+	t.Run("entries include skipped files", func(t *testing.T) {
+		entries := make([]automationTarEntry, 20001)
+		for i := range entries {
+			entries[i].name = "package/unused.js"
+		}
+		for _, n := range []int{20000, 20001} {
+			raw := automationTarball(t, entries[:n]...)
+			err := extractAutomationPackage(t.Context(), bytes.NewReader(raw), t.TempDir(), 16<<20, func(string) bool { return false })
+			if n == 20000 && err != nil || n > 20000 && (err == nil || !strings.Contains(err.Error(), "20000 entries")) {
+				t.Fatalf("%d entries: %v", n, err)
+			}
+		}
+	})
+	t.Run("depth includes skipped paths", func(t *testing.T) {
+		for _, n := range []int{32, 33} {
+			name := "package/" + strings.Repeat("dir/", n-2) + "unused.js"
+			raw := automationTarball(t, automationTarEntry{name: name})
+			err := extractAutomationPackage(t.Context(), bytes.NewReader(raw), t.TempDir(), 1<<20, func(string) bool { return false })
+			if n == 32 && err != nil || n > 32 && (err == nil || !strings.Contains(err.Error(), "32 levels")) {
+				t.Fatalf("%d levels: %v", n, err)
+			}
+		}
+	})
+}
+
 func TestAutomationPackageCache(t *testing.T) {
 	wanted := automationTarEntry{name: "package/server.apk", body: "valid APK contents"}
 	tests := []struct {
