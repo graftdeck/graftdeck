@@ -2,6 +2,8 @@
 
 This SwiftUI example opens to a large **Hello, World!** label. The example includes its Xcode project.
 
+The sign-in form below the label lets you exercise typing and password fields in recorded tests. Enter a username and a nonempty password, then tap **Sign in** to check the welcome text.
+
 Install an iOS runtime and the build SDK on your engine first. From the root of the Graftdeck repository, zip the
 example directory.
 
