@@ -28,7 +28,10 @@ From v0.9.0-rc.8, every release has a `SHA256SUMS` file listing the SHA-256 of e
 release key by `ssh-keygen -Y sign` in the namespace `release@graftdeck` (`SHA256SUMS.sig`). `install.sh`,
 `install.ps1` and `graftdeck update` install nothing unless that signature and the SHA-256 match. The public key is
 [internal/release/release.pub](internal/release/release.pub) (fingerprint `SHA256:4cB1vNFvsvPeLiU7VIpeAB7s5Dsk1SqdOjaPM+zDCLM`);
-`graftdeck update` has it built in and each release's installers carry it.
+`graftdeck update` has it built in and each release's installers carry it. The check covers what they download; files
+you name yourself are used as they are: `--from FILE` (`-From FILE`), scripts placed beside `install.ps1` (as in a
+checkout), and a `graftdeck update --url file:///FOLDER` folder without `SHA256SUMS.sig` (installed with a warning,
+checked against its `SHA256SUMS` only).
 
 To check a release by hand, put `release.pub`, `SHA256SUMS`, `SHA256SUMS.sig` and the files in one folder and run
 (OpenSSH 8.1 or later):
