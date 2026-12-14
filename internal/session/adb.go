@@ -146,6 +146,9 @@ type opEntry struct {
 	done   chan struct{}
 }
 
+// opLiveCheck is how often a running operation checks that its session is still ready.
+var opLiveCheck = time.Second
+
 // opStopWait bounds how long a release waits for the session's operations to return after cancelling them.
 var opStopWait = 20 * time.Second
 
@@ -167,6 +170,25 @@ func (m *Manager) endsWithSession(ctx context.Context, id string) (context.Conte
 	if _, err := m.live(id); err != nil {
 		cancel()
 	}
+	// A release by another process (`graftdeck down` from the command line) cannot reach this registry: the
+	// operation also stops itself within opLiveCheck once its session is no longer ready, as adb tunnels do.
+	go func() {
+		t := time.NewTicker(opLiveCheck)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-e.done:
+				return
+			case <-t.C:
+				if _, err := m.live(id); err != nil {
+					cancel()
+					return
+				}
+			}
+		}
+	}()
 	return ctx, func() {
 		m.ops.mu.Lock()
 		delete(m.ops.running[id], e)

@@ -295,3 +295,24 @@ func TestTestRunStoppedWithACauseSaysIt(t *testing.T) {
 		t.Fatalf("stopped run says: %v", err)
 	}
 }
+
+// A session released by another process (its record turns releasing there) stops this process's operation within
+// opLiveCheck, as an adb tunnel does.
+func TestOperationStopsWhenAnotherProcessReleases(t *testing.T) {
+	old := opLiveCheck
+	opLiveCheck = 20 * time.Millisecond
+	t.Cleanup(func() { opLiveCheck = old })
+	fb := &fakeBackend{}
+	m := newTestManager(t, fb)
+	s := up(t, m)
+	ctx, end := m.endsWithSession(context.Background(), s.ID)
+	defer end()
+	if _, err := m.Store.Update(s.ID, func(x *store.Session) error { x.State = store.Releasing; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-ctx.Done():
+	case <-time.After(2 * time.Second):
+		t.Fatal("the operation went on after its session was released elsewhere")
+	}
+}
