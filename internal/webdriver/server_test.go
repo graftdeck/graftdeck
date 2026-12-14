@@ -65,6 +65,7 @@ type fakeBroker struct {
 	onOpen     func(context.Context, Capabilities) error
 	onOpening  func(context.Context) error
 	onClose    func(context.Context, Driven) error
+	onCommand  func(context.Context, string) (func(), error)
 	afterClose func()
 	bioError   error
 	dial       func(context.Context, string, string) (net.Conn, error)
@@ -151,6 +152,13 @@ func (b *fakeBroker) Tool(_ context.Context, c Caller, id, name string, args map
 	defer b.mu.Unlock()
 	b.tools = append(b.tools, deviceToolCall{c, id, name, args})
 	return b.toolResult, b.toolError
+}
+
+func (b *fakeBroker) BeginCommand(ctx context.Context, id string) (func(), error) {
+	if b.onCommand != nil {
+		return b.onCommand(ctx, id)
+	}
+	return func() {}, nil
 }
 
 func (b *fakeBroker) Record(_ context.Context, c Caller, id, method, path string, status int, took time.Duration) {
@@ -964,11 +972,49 @@ func TestProxyRejectsTraversal(t *testing.T) {
 	s := testServer(t, b, Options{})
 	id := create(t, s, "/session", iosRequest)
 	for _, path := range []string{"/../another-id/source", "/%2e%2e/another-id/source", "/x%2f..%2f..%2fother/source",
-		"/element/id%252Ename", "/element/id%252fname", "/element/id%255Cname"} {
+		"/element/id%252Ename", "/element/id%252fname", "/element/id%255Cname",
+		"/element/part%2Fname/text", "/element/part%5cname/text"} {
 		assertError(t, call(s, http.MethodGet, "/session/"+id+path, "", "Bearer alpha"), 400, "invalid argument")
 	}
 	if len(inner.requests()) != 1 {
 		t.Error("path traversal reached device")
+	}
+}
+
+func TestProxyUsesCanonicalCommandPath(t *testing.T) {
+	inner := startInner(t, nil)
+	s := testServer(t, inner.broker(), Options{})
+	id := create(t, s, "/session", iosRequest)
+	w := call(s, http.MethodGet, "/session/"+id+"/element//test%20name/text/?one=1", "", "Bearer alpha")
+	if got := inner.requests(); w.Code != 200 || len(got) != 2 || got[1].uri != "/session/inner-1/element/test%20name/text/?one=1" {
+		t.Fatalf("unexpected canonical proxy request: HTTP %d, %+v", w.Code, got)
+	}
+}
+
+func TestProxyRegistersCommandUntilDispatchCompletes(t *testing.T) {
+	var active atomic.Bool
+	inner := startInner(t, func(w http.ResponseWriter, r *http.Request) bool {
+		if strings.HasSuffix(r.URL.Path, "/source") {
+			if !active.Load() {
+				t.Error("the device received a command without an active broker registration")
+			}
+			fmt.Fprint(w, `{"value":"screen"}`)
+			return true
+		}
+		return false
+	})
+	b := inner.broker()
+	b.onCommand = func(_ context.Context, id string) (func(), error) {
+		if !active.CompareAndSwap(false, true) {
+			t.Error("the command was admitted twice")
+		}
+		return func() { active.Store(false) }, nil
+	}
+	s := testServer(t, b, Options{})
+	id := create(t, s, "/session", iosRequest)
+	got := call(s, http.MethodGet, "/session/"+id+"/source", "", "Bearer alpha")
+	if got.Code != 200 || active.Load() {
+		t.Fatalf("dispatch returned HTTP %d with active registration %v", got.Code, active.Load())
 	}
 }
 

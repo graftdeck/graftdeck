@@ -429,34 +429,40 @@ func (a *Android) cleanPhone(ctx context.Context, group string, lease phoneLease
 	if err != nil {
 		return err
 	}
+	automationErr := a.cleanPhoneAutomation(ctx, group, lease.Serial, t)
 	for _, pkg := range lease.Apps {
 		installed, err := a.phoneHasPackage(ctx, t, pkg)
 		if err != nil {
-			return err
+			return errors.Join(automationErr, err)
 		}
 		if installed {
 			out, err := a.output(ctx, "adb uninstall", a.uninstallApp(t, pkg))
 			if err := adbSuccess("uninstall", out, err); err != nil {
-				return err
+				return errors.Join(automationErr, err)
 			}
 		}
 		if err := a.updatePhoneLease(ctx, group, func(l *phoneLease) error {
 			l.Apps = slices.DeleteFunc(l.Apps, func(p string) bool { return p == pkg })
 			return nil
 		}); err != nil {
-			return err
+			return errors.Join(automationErr, err)
 		}
 	}
+	return automationErr
+}
+
+func (a *Android) cleanPhoneAutomation(ctx context.Context, group, serial, t string) error {
+	recordErr := a.clearUIA2Endpoint(ctx, group)
 	_, stopErr := a.output(ctx, "UiAutomator2 force-stop", a.stopApp(t, uia2Package))
 	// A cut-short startup can leave a scrcpy or UiAutomator2 forward behind. Scope removal to this phone's transport.
 	list, err := a.output(ctx, "list ADB forwards", "exec "+a.adbArgs("forward", "--list"))
 	if err != nil {
-		return errors.Join(stopErr, err)
+		return errors.Join(recordErr, stopErr, err)
 	}
 	var forwardErr error
 	for line := range strings.SplitSeq(list, "\n") {
 		fields := strings.Fields(line)
-		if len(fields) != 3 || fields[0] != lease.Serial {
+		if len(fields) != 3 || fields[0] != serial {
 			continue
 		}
 		port, tcp := strings.CutPrefix(fields[1], "tcp:")
@@ -467,7 +473,7 @@ func (a *Android) cleanPhone(ctx context.Context, group string, lease phoneLease
 	}
 	// the verified server Graftdeck keeps on the phone and any per-run copy a cut-short start left
 	_, err = a.output(ctx, "remove scrcpy server", a.guest(t, "sh", "-c", `rm -f -- "$1" "$1".*.jar`, "sh", a.cfg.Scrcpy.DeviceServer))
-	return errors.Join(stopErr, forwardErr, err)
+	return errors.Join(recordErr, stopErr, forwardErr, err)
 }
 
 // phoneHasPackage: pm's filter matches substrings, so the exact name is looked for in its list.

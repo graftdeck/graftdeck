@@ -128,32 +128,70 @@ func (m *Manager) logger(s *store.Session, actor store.Actor) (*slog.Logger, fun
 // Note writes one entry in a session's timeline for work done outside the device tools (a WebDriver client's
 // command through the gateway), in the actor's name.
 func (m *Manager) Note(id string, actor store.Actor, msg string, attrs ...any) {
-	m.note(id, actor, false, msg, attrs...)
+	m.note(context.Background(), id, actor, false, msg, attrs...)
 }
 
-// NoteActivity records a command and refreshes a ready session's activity at most once a minute.
-func (m *Manager) NoteActivity(id string, actor store.Actor, msg string, attrs ...any) {
-	m.note(id, actor, true, msg, attrs...)
+// NoteActivity records a command and refreshes a ready session's activity, with throttled writes.
+func (m *Manager) NoteActivity(ctx context.Context, id string, actor store.Actor, msg string, attrs ...any) {
+	m.note(ctx, id, actor, true, msg, attrs...)
 }
 
-func (m *Manager) note(id string, actor store.Actor, activity bool, msg string, attrs ...any) {
+func (m *Manager) note(ctx context.Context, id string, actor store.Actor, activity bool, msg string, attrs ...any) {
 	s, err := m.Store.Get(id)
 	if err != nil {
 		return
 	}
-	if activity && s.State == store.Ready && time.Since(s.LastActive) >= time.Minute {
-		_, _ = m.Store.Update(id, func(x *store.Session) error {
-			now := time.Now().UTC()
-			if x.State != store.Ready || now.Sub(x.LastActive) < time.Minute {
-				return errStillInUse
-			}
-			x.LastActive = now
-			return nil
-		})
+	if activity && s.State == store.Ready {
+		_ = m.refreshWebDriverActivity(ctx, s)
 	}
 	l, done := m.logger(s, actor)
 	defer done()
 	l.Info(msg, attrs...)
+}
+
+var errWebDriverNotReady = errors.New("the WebDriver session is no longer ready")
+
+// BeginWebDriverCommand admits an external command and keeps the idle sweep away until it finishes.
+func (m *Manager) BeginWebDriverCommand(ctx context.Context, id string) (func(), error) {
+	finish := m.toolStarted(id)
+	s, err := m.Store.Get(id)
+	if err == nil {
+		if s.State != store.Ready {
+			err = errWebDriverNotReady
+		} else {
+			err = m.refreshWebDriverActivity(ctx, s)
+		}
+	}
+	if err != nil {
+		finish()
+		return nil, err
+	}
+	return finish, nil
+}
+
+func (m *Manager) refreshWebDriverActivity(ctx context.Context, s *store.Session) error {
+	interval := time.Minute
+	if m.IdleTimeout > 0 {
+		interval = min(interval, m.IdleTimeout/2)
+	}
+	if time.Since(s.LastActive) < interval {
+		return ctx.Err()
+	}
+	_, err := m.Store.UpdateContext(ctx, s.ID, func(x *store.Session) error {
+		now := time.Now().UTC()
+		if x.State != store.Ready {
+			return errWebDriverNotReady
+		}
+		if now.Sub(x.LastActive) < interval {
+			return errStillInUse
+		}
+		x.LastActive = now
+		return nil
+	})
+	if errors.Is(err, errStillInUse) {
+		return nil
+	}
+	return err
 }
 
 func step(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
@@ -1365,10 +1403,11 @@ func (m *Manager) closeIdle(ctx context.Context) (int, []error) {
 			continue
 		}
 		var why string
+		expired := m.MaxLifetime > 0 && now.Sub(s.Created) > m.MaxLifetime
 		switch {
-		case (m.hasADBTunnel(s.ID) || m.toolsInFlight(s.ID)) && (m.MaxLifetime <= 0 || now.Sub(s.Created) <= m.MaxLifetime):
+		case !expired && (m.hasADBTunnel(s.ID) || m.toolsInFlight(s.ID)):
 			continue // a developer's adb, or a device tool call under way, is using the device
-		case m.MaxLifetime > 0 && now.Sub(s.Created) > m.MaxLifetime:
+		case expired:
 			why = fmt.Sprintf("closed: open longer than session.max_lifetime (%s)", m.MaxLifetime)
 		case m.IdleTimeout > 0 && now.Sub(s.LastActive) > m.IdleTimeout:
 			why = fmt.Sprintf("closed: unused for session.idle_timeout (%s)", m.IdleTimeout)
@@ -1381,13 +1420,7 @@ func (m *Manager) closeIdle(ctx context.Context) (int, []error) {
 		if err != nil {
 			continue // an operation still runs (or the session just went): the next round looks again
 		}
-		x, err := m.Store.Update(s.ID, func(x *store.Session) error {
-			if x.State != store.Ready || !x.LastActive.Equal(s.LastActive) {
-				return errStillInUse
-			}
-			queueClose(x, why)
-			return nil
-		})
+		x, err := m.queueIdleClose(ctx, s, why, expired)
 		unlock()
 		if errors.Is(err, errStillInUse) {
 			continue
@@ -1402,6 +1435,31 @@ func (m *Manager) closeIdle(ctx context.Context) (int, []error) {
 		n++
 	}
 	return n, failures
+}
+
+func (m *Manager) queueIdleClose(ctx context.Context, listed *store.Session, why string, expired bool) (*store.Session, error) {
+	locked := false
+	defer func() {
+		if locked {
+			m.ops.mu.Unlock()
+		}
+	}()
+	return m.Store.UpdateContext(ctx, listed.ID, func(x *store.Session) error {
+		if x.State != store.Ready || !x.LastActive.Equal(listed.LastActive) {
+			return errStillInUse
+		}
+		if !expired {
+			// Keep new commands out until the closing state is published. Take
+			// this lock after the record lock so commands can start while we wait for it.
+			m.ops.mu.Lock()
+			locked = true
+			if m.ops.inflight[x.ID] > 0 {
+				return errStillInUse
+			}
+		}
+		queueClose(x, why)
+		return nil
+	})
 }
 
 const statLostSince = "lost_since"

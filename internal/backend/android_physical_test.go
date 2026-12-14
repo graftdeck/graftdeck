@@ -433,6 +433,34 @@ func TestPhysicalPhoneReleaseCleansOnlyTheLeasedPhone(t *testing.T) {
 	}
 }
 
+func TestPhysicalPhoneReleaseCleansAutomationBeforeUninstallFailure(t *testing.T) {
+	a, root := physicalFixture(t, "AAA1 device 11 AAA1 o_a")
+	ctx := WithLeaseSession(orgCtx(t, "o_a"), "s1")
+	d, err := a.Create(ctx, "s1", Target{Device: "Pixel 8"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.updatePhoneLease(ctx, d.ID, func(l *phoneLease) error {
+		l.Apps = []string{testPackage}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	writeAndroidFile(t, filepath.Join(root, "pkgs-11"), []byte(testPackage+"\n"), 0o600)
+	writeAndroidFile(t, filepath.Join(root, "fail-uninstall"), nil, 0o600)
+	forwards := filepath.Join(root, "forwards")
+	writeAndroidFile(t, forwards, []byte("AAA1 tcp:8211 tcp:6790\n"), 0o600)
+	if err := a.Release(ctx, d); err == nil || !strings.Contains(err.Error(), "DELETE_FAILED_INTERNAL_ERROR") {
+		t.Fatalf("release did not report failed uninstall: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "uia2-force-stop-11")); err != nil {
+		t.Fatalf("failed uninstall prevented UiAutomator2 stop: %v", err)
+	}
+	if got := readAutomationFile(t, forwards); got != "" {
+		t.Fatalf("failed uninstall left a UiAutomator2 forward: %q", got)
+	}
+}
+
 // An install that has recorded its app but not yet run adb install when its session closes: the release waits for it
 // and then uninstalls the app, so it never stays on the phone for the next session (a phone keeps its ADB transport
 // after release). Each way a session installs an app is covered.

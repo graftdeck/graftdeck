@@ -71,6 +71,15 @@ func sessionCandidates(body []byte) ([]sessionCandidate, error) {
 		if platform != "ios" && platform != "android" {
 			continue
 		}
+		if platform == "ios" {
+			for _, key := range []string{"bundleId", "appium:bundleId", "appPackage", "appium:appPackage"} {
+				if value, present := merged[key]; present {
+					if err := validateIOSBundle(value); err != nil {
+						return nil, err
+					}
+				}
+			}
+		}
 		idle, err := idleTimeout(merged)
 		if err != nil {
 			return nil, err

@@ -21,6 +21,7 @@ import (
 
 	"github.com/graftdeck/graftdeck/internal/config"
 	"github.com/graftdeck/graftdeck/internal/logx"
+	"github.com/graftdeck/graftdeck/internal/uitree"
 )
 
 // androidUINode is one meaningful element of a UI dump: the line the snapshot prints for it and what a target
@@ -44,7 +45,7 @@ func (n androidUINode) center() (int, int) {
 type androidUIScreen struct {
 	text     string
 	nodes    []androidUINode
-	area     image.Rectangle     // the union of every node's bounds, plain layouts too: the window the dump shows
+	area     image.Rectangle     // the union of visible bounds, including plain layouts
 	packages map[string]struct{} // displayed packages, including plain layouts and nodes beyond the ref limit
 }
 
@@ -158,12 +159,9 @@ func (a *Android) readUIOnce(ctx context.Context, d Device, tree *androidUITree)
 	if err != nil {
 		return androidUIScreen{}, androidUICommandError("connect to the device", err)
 	}
-	var data []byte
 	var dumpSaid string
-	server, running := androidUIA2Servers.Load(uia2DeviceKey{a.state, d.ID})
-	if running {
-		data, err = a.readUIA2Hierarchy(ctx, server.(uia2Server))
-	} else {
+	data, running, err := a.readRunningUIA2Hierarchy(ctx, d.ID)
+	if err == nil && !running {
 		data, dumpSaid, err = a.dumpAndroidHierarchy(ctx, t)
 	}
 	if err != nil {
@@ -171,6 +169,9 @@ func (a *Android) readUIOnce(ctx context.Context, d Device, tree *androidUITree)
 	}
 	screen, err := parseAndroidHierarchy(ctx, data, a.cfg.SnapshotRefs, tree)
 	if err != nil {
+		if !errors.Is(err, errAndroidHierarchy) {
+			return androidUIScreen{}, err
+		}
 		trimmed := bytes.TrimSpace(data)
 		// A short, non-XML answer from uiautomator is the dump command's own diagnostic.
 		var said string
@@ -238,7 +239,7 @@ func parseAndroidHierarchy(ctx context.Context, data []byte, maxRefs int, tree *
 	dec := xml.NewDecoder(bytes.NewReader(data))
 	screen := androidUIScreen{packages: make(map[string]struct{})}
 	var out strings.Builder
-	depth := 0
+	depth, nodes := 0, 0
 	root, limited := false, false
 	var ancestors []int
 	if tree != nil {
@@ -270,12 +271,21 @@ func parseAndroidHierarchy(ctx context.Context, data []byte, maxRefs int, tree *
 				}
 			}
 			if depth > 0 {
-				node, ok := androidNode(token)
-				if node.displayed && node.pkg != "" {
-					screen.packages[node.pkg] = struct{}{}
+				nodes++
+				if nodes > uitree.MaxTreeElements {
+					return androidUIScreen{}, fmt.Errorf("Android UI tree exceeds %d elements", uitree.MaxTreeElements)
 				}
-				if r, valid := androidBounds(nodeAttr(token, "bounds")); valid {
-					screen.area = screen.area.Union(r)
+				if depth > uitree.MaxTreeDepth {
+					return androidUIScreen{}, fmt.Errorf("Android UI tree exceeds %d levels", uitree.MaxTreeDepth)
+				}
+				node, ok := androidNode(token)
+				if node.displayed {
+					if node.pkg != "" {
+						screen.packages[node.pkg] = struct{}{}
+					}
+					if r, valid := androidBounds(nodeAttr(token, "bounds")); valid {
+						screen.area = screen.area.Union(r)
+					}
 				}
 				if ok && len(screen.nodes) == maxRefs {
 					limited = true
@@ -286,7 +296,10 @@ func parseAndroidHierarchy(ctx context.Context, data []byte, maxRefs int, tree *
 				}
 				if tree != nil {
 					parent := ancestors[len(ancestors)-1]
-					ancestors = append(ancestors, tree.addNode(token, node, parent))
+					if err := tree.addNode(token, node, parent); err != nil {
+						return androidUIScreen{}, err
+					}
+					ancestors = append(ancestors, len(tree.Nodes)-1)
 				}
 			}
 			depth++
@@ -368,7 +381,7 @@ func androidNode(token xml.StartElement) (androidUINode, bool) {
 	// Standard uiautomator dumps may omit the editable attribute for Android text fields.
 	n.editable = n.editable || n.class == "EditText" || n.class == "AutoCompleteTextView" || n.class == "MultiAutoCompleteTextView"
 	n.disabled = enabled == "false"
-	if n.text == "" && n.desc == "" && n.id == "" && !n.clickable && !n.checkable && !n.editable && !n.scrollable {
+	if !n.displayed || n.text == "" && n.desc == "" && n.id == "" && !n.clickable && !n.checkable && !n.editable && !n.scrollable {
 		return n, false
 	}
 	class := n.class

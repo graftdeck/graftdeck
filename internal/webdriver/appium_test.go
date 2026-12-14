@@ -9,6 +9,44 @@ import (
 	"testing"
 )
 
+func TestIOSAppRoutesValidateBundleIDs(t *testing.T) {
+	inner := startInner(t, nil)
+	b := inner.broker()
+	s := testServer(t, b, Options{})
+	for _, caps := range []string{
+		`"appium:bundleId":"invalid id"`, `"bundleId":123`,
+		`"appium:options":{"bundleId":"invalid id"}`,
+	} {
+		body := `{"capabilities":{"alwaysMatch":{"platformName":"iOS",` + caps + `}}}`
+		assertError(t, call(s, http.MethodPost, "/session", body, "Bearer alpha"), 400, "invalid argument")
+	}
+	if len(b.opens) != 0 {
+		t.Fatalf("bad bundle capabilities allocated %d devices", len(b.opens))
+	}
+	id := create(t, s, "/session", iosRequest)
+	base := "/session/" + id
+	for _, route := range []string{
+		"/wda/apps/activate", "/wda/apps/launch", "/wda/apps/terminate", "/wda/apps/state", "/appium/device/activate_app", "/url",
+	} {
+		body := `{"bundleId":"invalid id","url":"example://test"}`
+		assertError(t, call(s, http.MethodPost, base+route, body, "Bearer alpha"), 400, "invalid argument")
+	}
+	for _, action := range []string{"activateApp", "launchApp", "terminateApp", "queryAppState", "deepLink"} {
+		body := `{"script":"mobile: ` + action + `","args":[{"bundleId":"invalid id","url":"example://test"}]}`
+		assertError(t, call(s, http.MethodPost, base+"/execute/sync", body, "Bearer alpha"), 400, "invalid argument")
+	}
+	if got := inner.requests(); len(got) != 1 {
+		t.Fatalf("unexpected requests to WDA: %+v", got)
+	}
+	body := `{"bundleId":"test.app","shouldWaitForQuiescence":false}`
+	w := call(s, http.MethodPost, base+"/wda//apps/%6Caunch/", body, "Bearer alpha")
+	if got := inner.requests(); w.Code != 200 || len(got) != 2 || got[1].uri != "/session/inner-1/wda/apps/launch" {
+		t.Fatalf("valid WDA app route did not reach its canonical path: HTTP %d, %+v", w.Code, got)
+	} else {
+		assertJSON(t, got[1].body, body)
+	}
+}
+
 func mobileScript(name, args string) string {
 	return fmt.Sprintf(`{"script":%q,"args":%s}`, "mobile: "+name, args)
 }

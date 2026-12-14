@@ -139,6 +139,9 @@ func (s *Server) openSession(ctx context.Context, caller Caller, candidate sessi
 	if always := inner["capabilities"].(map[string]any)["alwaysMatch"].(Capabilities); platform == "ios" && driven.App != "" && always["bundleId"] == nil {
 		// The client named no app: give WDA the one Graftdeck built and installed, as Appium's XCUITest driver
 		// always does, or WDA's session drives whatever is in front (its own runner after it starts).
+		if validateIOSBundle(driven.App) != nil {
+			return nil
+		}
 		always["bundleId"] = driven.App
 		if payload, err = json.Marshal(inner); err != nil {
 			return nil

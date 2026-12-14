@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"path"
 	"strings"
 	"sync"
 	"time"
@@ -24,12 +25,13 @@ type Capabilities map[string]any
 
 // Driven describes a broker-managed automation endpoint.
 type Driven struct {
-	Session  string         // Graftdeck and outer WebDriver session ID.
-	Platform string         // "ios" or "android".
-	Inner    string         // Base URL of WDA or UiAutomator2.
-	Attached bool           // Close stops only the automation server.
-	App      string         // The app under test (bundle ID or package) when the broker knows it.
-	Extra    map[string]any // Capabilities to report to the client.
+	Session  string                      // Graftdeck and outer WebDriver session ID.
+	Platform string                      // "ios" or "android".
+	Inner    string                      // Base URL of WDA or UiAutomator2.
+	Attached bool                        // Close stops only the automation server.
+	App      string                      // The app under test (bundle ID or package) when the broker knows it.
+	Extra    map[string]any              // Capabilities to report to the client.
+	Stop     func(context.Context) error // Stops this allocation's automation server, if started.
 }
 
 // ErrSessionNotReady reports that the underlying allocation cannot be driven anymore.
@@ -44,6 +46,7 @@ type Broker interface {
 	Open(ctx context.Context, c Caller, caps Capabilities, track func(Driven) error) (Driven, error)
 	Close(ctx context.Context, c Caller, d Driven) error
 	Check(ctx context.Context, c Caller, session string) error
+	BeginCommand(ctx context.Context, session string) (finish func(), err error)
 	Biometric(ctx context.Context, c Caller, session, action, kind string) error
 	Tool(ctx context.Context, c Caller, session, name string, args map[string]any) (json.RawMessage, error)
 	Record(ctx context.Context, c Caller, session, method, path string, status int, took time.Duration)
@@ -200,10 +203,16 @@ func (s *Server) serveSession(w http.ResponseWriter, r *http.Request, caller Cal
 	s.mu.Lock()
 	d := s.sessions[id]
 	s.mu.Unlock()
-	commandPath, _ := url.PathUnescape(suffix)
-	if !validCommandPath(commandPath) {
+	commandPath, err := url.PathUnescape(suffix)
+	if err != nil || encodedPathSeparator(suffix) || !validCommandPath(commandPath) {
 		writeError(w, "invalid argument", "invalid WebDriver command path")
 		return
+	}
+	commandPath = strings.TrimRight(path.Clean("/"+commandPath), "/")
+	trailingSlash := commandPath != "" && strings.HasSuffix(suffix, "/")
+	suffix = (&url.URL{Path: commandPath}).EscapedPath()
+	if trailingSlash {
+		suffix += "/" // Retain a custom upstream route's trailing delimiter.
 	}
 
 	caller, body, ok := s.readAuthorizedBody(w, r, caller)
@@ -218,7 +227,6 @@ func (s *Server) serveSession(w http.ResponseWriter, r *http.Request, caller Cal
 		return
 	}
 	started := time.Now()
-	commandPath = strings.TrimRight(commandPath, "/")
 	if r.Method == http.MethodDelete && commandPath == "" {
 		s.mu.Lock()
 		claimed := s.claimCloseLocked(d)
@@ -246,6 +254,12 @@ func (s *Server) serveSession(w http.ResponseWriter, r *http.Request, caller Cal
 	stop := context.AfterFunc(d.commandContext, cancel)
 	defer stop()
 	defer cancel()
+	finish, err := s.broker.BeginCommand(ctx, id)
+	if err != nil {
+		writeError(w, "invalid session id", "WebDriver command could not be admitted")
+		return
+	}
+	defer finish()
 
 	status, handled := 0, false
 	if r.Method == http.MethodPost && (commandPath == "/execute/sync" || commandPath == "/execute") {
@@ -270,7 +284,7 @@ func (s *Server) serveSession(w http.ResponseWriter, r *http.Request, caller Cal
 	if !handled {
 		status = s.proxy(w, r.WithContext(ctx), d, suffix, body)
 	}
-	s.record(r, caller, id, status, started)
+	s.record(r.WithContext(ctx), caller, id, status, started)
 }
 
 func validID(id string) bool {
@@ -281,8 +295,7 @@ func validCommandPath(path string) bool {
 	if strings.ContainsRune(path, '\\') {
 		return false
 	}
-	lower := strings.ToLower(path)
-	if strings.Contains(lower, "%2e") || strings.Contains(lower, "%2f") || strings.Contains(lower, "%5c") {
+	if strings.Contains(strings.ToLower(path), "%2e") || encodedPathSeparator(path) {
 		return false
 	}
 	for _, part := range strings.Split(path, "/") {
@@ -293,8 +306,13 @@ func validCommandPath(path string) bool {
 	return true
 }
 
+func encodedPathSeparator(path string) bool {
+	path = strings.ToLower(path)
+	return strings.Contains(path, "%2f") || strings.Contains(path, "%5c")
+}
+
 func (s *Server) record(r *http.Request, caller Caller, id string, status int, started time.Time) {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), cleanupTimeout)
+	ctx, cancel := context.WithTimeout(r.Context(), cleanupTimeout)
 	defer cancel()
 	path := strings.ToValidUTF8(r.URL.Path[:min(len(r.URL.Path), maxRecordPathBytes)], "")
 	s.broker.Record(ctx, caller, id, r.Method, path, status, time.Since(started))

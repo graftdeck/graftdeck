@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -250,6 +251,71 @@ func TestIdleCloseKeepsASessionWithAToolCallUnderWay(t *testing.T) {
 	stop()
 	if n, _ := m.Reap(context.Background(), time.Hour); n != 1 {
 		t.Fatal("the session stayed open after the call ended")
+	}
+}
+
+func TestWebDriverCommandAdmissionKeepsSessionActive(t *testing.T) {
+	m := newTestManager(t, &fakeBackend{})
+	s := up(t, m)
+	m.IdleTimeout = 20 * time.Second
+	old := time.Now().Add(-30 * time.Second).UTC()
+	age := func() {
+		t.Helper()
+		if _, err := m.Store.Update(s.ID, func(x *store.Session) error { x.LastActive = old; return nil }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	age()
+	finish, err := m.BeginWebDriverCommand(t.Context(), s.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	admitted, err := m.Store.Get(s.ID)
+	if err != nil || time.Since(admitted.LastActive) >= m.IdleTimeout {
+		t.Fatalf("admitting the command did not refresh activity: %+v, %v", admitted, err)
+	}
+	age() // The command is still running after its admission timestamp becomes idle.
+	if n, errs := m.closeIdle(t.Context()); n != 0 || len(errs) != 0 {
+		t.Fatalf("closed a session with a command in flight: %d, %v", n, errs)
+	}
+	finish()
+	if n, errs := m.closeIdle(t.Context()); n != 1 || len(errs) != 0 {
+		t.Fatalf("completed command still prevented idle close: %d, %v", n, errs)
+	}
+}
+
+func TestWebDriverActivityWriteHonorsCancellation(t *testing.T) {
+	m := newTestManager(t, &fakeBackend{})
+	s := up(t, m)
+	old := time.Now().Add(-2 * time.Hour).UTC()
+	if _, err := m.Store.Update(s.ID, func(x *store.Session) error { x.LastActive = old; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	unlock, busy, err := store.TryLockFile(filepath.Join(m.Store.Dir(s.ID), ".record.lock"))
+	if err != nil || busy {
+		t.Fatalf("could not hold the record lock: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		m.NoteActivity(ctx, s.ID, store.Actor{}, "finished a WebDriver command")
+	}()
+	select {
+	case <-done:
+		unlock()
+	case <-time.After(time.Second):
+		unlock()
+		select {
+		case <-done:
+		case <-time.After(time.Second):
+		}
+		t.Fatal("WebDriver activity write did not stop waiting for the record lock")
+	}
+	got, err := m.Store.Get(s.ID)
+	if err != nil || !got.LastActive.Equal(old) {
+		t.Fatalf("cancelled command updated activity: %+v, %v", got, err)
 	}
 }
 

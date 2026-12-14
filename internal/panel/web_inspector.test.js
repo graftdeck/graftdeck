@@ -451,6 +451,26 @@ test("Tap posts {ref} or center {x, y}, Type posts {ref, text}, and both schedul
   });
 });
 
+test("hidden elements cannot be tapped by ref or by coordinates", async () => {
+  const data = sampleInspect();
+  data.elements[2].visible = false;
+  data.elements[3].visible = false;
+  const env = createEnv((method, path) => {
+    assert.equal(method, "GET");
+    assert.equal(path, "/api/sessions/s1/inspect");
+    return data;
+  });
+  const el = fakeEl("div");
+  await env.ui.paneInspect("s1", {session: {backend: "android"}, can_drive: true}, el);
+  for (const pos of [2, 3]) {
+    el.querySelectorAll("[data-insp-box]")[pos].onclick();
+    const tap = el.querySelector("#inspTap");
+    assert.equal(tap.disabled, true);
+    await tap.onclick();
+  }
+  assert.equal(env.calls.length, 1);
+});
+
 test("viewer sees why Inspect needs control without requesting a snapshot", async () => {
   const env = createEnv(() => assert.fail("viewer requested Inspect"));
   const el = fakeEl("div");

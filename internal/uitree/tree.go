@@ -15,9 +15,9 @@ const (
 	android Platform = "android"
 	xc               = "XCUIElementType"
 
-	maxTreeElements = 5000
-	maxTreeDepth    = 256
-	maxSnapshotSize = 16 << 20
+	MaxTreeElements = 5000
+	MaxTreeDepth    = 256
+	MaxSnapshotSize = 16 << 20
 )
 
 // Decode the array incrementally so a large array of tiny objects cannot
@@ -35,8 +35,8 @@ func (elements *snapshotElements[T]) UnmarshalJSON(raw []byte) error {
 	}
 	*elements = nil
 	for decoder.More() {
-		if len(*elements) >= maxTreeElements {
-			return fmt.Errorf("UI tree exceeds %d elements", maxTreeElements)
+		if len(*elements) >= MaxTreeElements {
+			return fmt.Errorf("UI tree exceeds %d elements", MaxTreeElements)
 		}
 		var el T
 		if err := decoder.Decode(&el); err != nil {
@@ -49,8 +49,8 @@ func (elements *snapshotElements[T]) UnmarshalJSON(raw []byte) error {
 }
 
 func decodeSnapshot(structured []byte, input any) error {
-	if len(structured) > maxSnapshotSize {
-		return fmt.Errorf("UI snapshot exceeds %d bytes", maxSnapshotSize)
+	if len(structured) > MaxSnapshotSize {
+		return fmt.Errorf("UI snapshot exceeds %d bytes", MaxSnapshotSize)
 	}
 	return json.Unmarshal(structured, input)
 }
@@ -155,8 +155,8 @@ func FromX86Sim(structured []byte) (Screen, error) {
 	}
 	// The synthetic application and window count toward the normalized limit.
 	// The flat capture can only add content and one nested tab level.
-	if len(s.Elements)+len(content)+len(alerts) > maxTreeElements {
-		return Screen{}, fmt.Errorf("x86sim snapshot: UI tree exceeds %d elements", maxTreeElements)
+	if len(s.Elements)+len(content)+len(alerts) > MaxTreeElements {
+		return Screen{}, fmt.Errorf("x86sim snapshot: UI tree exceeds %d elements", MaxTreeElements)
 	}
 	s.appendIOS(append(content, alerts...))
 	return s, nil
@@ -267,8 +267,8 @@ func FromAndroid(structured []byte) (Screen, error) {
 				return Screen{}, fmt.Errorf("Android snapshot: parent %d must precede node %d", node.Parent, node.Index)
 			}
 			depths[i] = depths[parent] + 1
-			if depths[i] > maxTreeDepth {
-				return Screen{}, fmt.Errorf("Android snapshot: UI tree exceeds %d levels", maxTreeDepth)
+			if depths[i] > MaxTreeDepth {
+				return Screen{}, fmt.Errorf("Android snapshot: UI tree exceeds %d levels", MaxTreeDepth)
 			}
 		}
 		indices[node.Index] = i

@@ -25,17 +25,17 @@ import (
 // Broker: who may do what, and the session work.
 
 type webdriverBroker struct {
-	s        *Server
-	mu       sync.Mutex
-	stops    map[string]func(context.Context) error // session → its automation server's Stop
-	releases int
-	released chan struct{}
+	s             *Server
+	mu            sync.Mutex
+	releases      int
+	released      chan struct{}
+	releaseErrors []error
 }
 
 // webdriverHandler serves the gateway at /wd/hub and at the root paths Appium 2 clients use (/session, /status).
 func (s *Server) webdriverHandler() http.Handler {
 	if s.webdriver == nil {
-		s.webdriver = webdriver.New(&webdriverBroker{s: s, stops: map[string]func(context.Context) error{}},
+		s.webdriver = webdriver.New(&webdriverBroker{s: s},
 			s.webdriverAuthorize, webdriver.Options{Version: s.Version, MaxBodyBytes: 4 << 20, MaxResponseBytes: 64 << 20})
 		if s.Manager != nil {
 			// a session closed from the panel, by its idle timeout or with its device lost stops its WebDriver session
@@ -169,7 +169,14 @@ func (b *webdriverBroker) Open(ctx context.Context, c webdriver.Caller, caps web
 			return webdriver.Driven{}, err
 		}
 	}
-	driven := webdriver.Driven{Session: x.ID, Platform: platform, Attached: attached}
+	// Teardown runs after Open returns, even when opening fails after track.
+	var stop func(context.Context) error
+	driven := webdriver.Driven{Session: x.ID, Platform: platform, Attached: attached, Stop: func(ctx context.Context) error {
+		if stop != nil {
+			return stop(ctx)
+		}
+		return nil
+	}}
 	if err := track(driven); err != nil {
 		if !attached {
 			_ = m.Down(context.WithoutCancel(ctx), who, x.ID, "the WebDriver session could not be tracked")
@@ -207,9 +214,7 @@ func (b *webdriverBroker) Open(ctx context.Context, c webdriver.Caller, caps web
 	if err != nil {
 		return webdriver.Driven{}, fmt.Errorf("start the automation server: %w", err)
 	}
-	b.mu.Lock()
-	b.stops[x.ID] = a.Stop
-	b.mu.Unlock()
+	stop = a.Stop
 	if platform == "android" && bundle != "" {
 		// UiAutomator2's own session does not start the app (Appium's driver does it with adb): bring it to the front
 		if err := m.AppAction(ctx, who, x.ID, "launch", bundle); err != nil {
@@ -229,20 +234,16 @@ func (b *webdriverBroker) Close(ctx context.Context, c webdriver.Caller, d webdr
 		return err
 	}
 	who := principalActor(p)
-	b.mu.Lock()
-	stop := b.stops[d.Session]
-	delete(b.stops, d.Session)
-	b.mu.Unlock()
 	var errs []error
-	if stop != nil {
-		errs = append(errs, stop(ctx))
+	if d.Stop != nil {
+		errs = append(errs, d.Stop(ctx))
 	}
 	b.s.Manager.Note(d.Session, who, "WebDriver session ended", "event", "webdriver.session_end")
 	if !d.Attached {
 		// Releasing a device can outlast the client's cleanup window (an Android Emulator takes seconds to stop; seen
 		// on the Windows test PC, 15 Dec 00:53, DELETE answered 500 after 10 s while the release went on): the release keeps its own
 		// deadline (session.timeouts.release) and the Manager logs its outcome; the WebDriver session ends either way.
-		done := make(chan error, 1)
+		done := make(chan error)
 		wait, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
 		b.mu.Lock()
@@ -252,9 +253,17 @@ func (b *webdriverBroker) Close(ctx context.Context, c webdriver.Caller, d webdr
 		b.releases++
 		b.mu.Unlock()
 		go func() {
-			done <- b.s.Manager.Down(context.WithoutCancel(ctx), who, d.Session, "its WebDriver session ended")
+			err := b.s.Manager.Down(context.WithoutCancel(ctx), who, d.Session, "its WebDriver session ended")
+			select {
+			case done <- err:
+				err = nil // Close received the outcome.
+			case <-wait.Done():
+			}
 			b.mu.Lock()
 			defer b.mu.Unlock()
+			if err != nil {
+				b.releaseErrors = append(b.releaseErrors, fmt.Errorf("release WebDriver session %s: %w", d.Session, err))
+			}
 			b.releases--
 			if b.releases == 0 {
 				close(b.released)
@@ -273,18 +282,19 @@ func (b *webdriverBroker) Close(ctx context.Context, c webdriver.Caller, d webdr
 // Wait waits for device releases after the gateway has drained its broker calls.
 func (b *webdriverBroker) Wait(ctx context.Context) error {
 	b.mu.Lock()
-	if b.releases == 0 {
-		b.mu.Unlock()
-		return nil
-	}
-	done := b.released
+	done, pending := b.released, b.releases != 0
 	b.mu.Unlock()
-	select {
-	case <-done:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
+	var waitErr error
+	if pending {
+		select {
+		case <-done:
+		case <-ctx.Done():
+			waitErr = ctx.Err()
+		}
 	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return errors.Join(errors.Join(b.releaseErrors...), waitErr)
 }
 
 // Check: the caller may drive the session (as the panel's own session actions are checked); someone else's session
@@ -337,8 +347,8 @@ func (b *webdriverBroker) Tool(ctx context.Context, c webdriver.Caller, id, name
 			if !projects.ValidAndroidPackage(bundle) {
 				return nil, errors.New("invalid Android package name")
 			}
-		} else if backend.ValidateBundleID(bundle) != nil || strings.HasPrefix(bundle, "-") || strings.HasPrefix(bundle, ".") {
-			return nil, errors.New("invalid iOS bundle ID")
+		} else if err := backend.ValidateBundleID(bundle); err != nil {
+			return nil, err
 		}
 		// Android exposes most app operations through the session app API.
 		if android && name != "app_clear_data" {
@@ -380,11 +390,15 @@ func (b *webdriverBroker) androidAppState(ctx context.Context, id, bundle string
 	return json.Marshal(map[string]any{"structuredContent": map[string]any{"apps": []any{app}}})
 }
 
-func (b *webdriverBroker) Record(_ context.Context, c webdriver.Caller, id, method, path string, status int, took time.Duration) {
+func (b *webdriverBroker) BeginCommand(ctx context.Context, id string) (func(), error) {
+	return b.s.Manager.BeginWebDriverCommand(ctx, id)
+}
+
+func (b *webdriverBroker) Record(ctx context.Context, c webdriver.Caller, id, method, path string, status int, took time.Duration) {
 	p, err := b.principal(c)
 	if err != nil {
 		return
 	}
-	b.s.Manager.NoteActivity(id, principalActor(p), "WebDriver "+method+" "+path, "event", "webdriver.command",
+	b.s.Manager.NoteActivity(ctx, id, principalActor(p), "WebDriver "+method+" "+path, "event", "webdriver.command",
 		"status", status, "duration_ms", took.Milliseconds())
 }

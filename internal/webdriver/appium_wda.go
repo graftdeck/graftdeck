@@ -10,6 +10,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/graftdeck/graftdeck/internal/backend"
 )
 
 // References in this table are relative to appium-xcuitest-driver/package/build/lib.
@@ -53,9 +55,25 @@ var iosAppium = map[string]appiumCommand{
 	"scrollToElement":        wdaScrollTo,                                                                     // commands/gesture.js: mobileScrollToElement
 }
 
+func validateIOSBundle(value any) error {
+	id, _ := value.(string)
+	return backend.ValidateBundleID(id)
+}
+
+func wdaAppRoute(route string) bool {
+	switch strings.ToLower(route) {
+	case "/wda/apps/launch", "/wda/apps/activate", "/wda/apps/terminate", "/wda/apps/state":
+		return true
+	}
+	return false
+}
+
 func wdaApp(path string) appiumCommand {
 	return func(args map[string]any) (appiumAction, error) {
 		id, err := appIdentifier(args, "bundleId", "appId")
+		if err == nil {
+			err = validateIOSBundle(id)
+		}
 		return appiumAction{method: "POST", path: path, args: map[string]any{"bundleId": id}}, err
 	}
 }
@@ -86,6 +104,11 @@ func wdaLaunch(args map[string]any) (appiumAction, error) {
 func wdaDeepLink(args map[string]any) (appiumAction, error) {
 	if _, err := appiumURL(args); err != nil {
 		return appiumAction{}, err
+	}
+	if id, present := args["bundleId"]; present {
+		if err := validateIOSBundle(id); err != nil {
+			return appiumAction{}, err
+		}
 	}
 	return forwardAppium("POST", "/url", "url", "bundleId", "idleTimeoutMs")(args)
 }

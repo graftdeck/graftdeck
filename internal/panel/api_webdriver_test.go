@@ -354,6 +354,7 @@ func jsonString(v any) string { b, _ := json.Marshal(v); return string(b) }
 type slowRelease struct {
 	*fake
 	started, release chan struct{}
+	err              error
 }
 
 func (f *slowRelease) Release(ctx context.Context, d backend.Device) error {
@@ -362,6 +363,9 @@ func (f *slowRelease) Release(ctx context.Context, d backend.Device) error {
 	case <-ctx.Done():
 		return ctx.Err()
 	case <-f.release:
+		if f.err != nil {
+			return f.err
+		}
 		return f.fake.Release(ctx, d)
 	}
 }
@@ -398,6 +402,80 @@ func TestWebDriverShutdownWaitsForSlowRelease(t *testing.T) {
 	}
 	if x, err := b.s.Manager.Store.Get(id); err != nil || x.State != store.Closed {
 		t.Fatalf("release did not close the session: %+v, %v", x, err)
+	}
+}
+
+func TestWebDriverShutdownReportsReleaseErrorAfterCloseReturns(t *testing.T) {
+	releaseErr := errors.New("failed to release test device")
+	f := &slowRelease{fake: &fake{}, started: make(chan struct{}), release: make(chan struct{}), err: releaseErr}
+	b, id := newWebDriverToolBroker(t, f)
+	b.s.webdriver = webdriver.New(b, nil, webdriver.Options{})
+	caller := identity.Principal{Kind: "local"}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := b.Close(ctx, caller, webdriver.Driven{Session: id, Platform: "ios"}); err != nil {
+		t.Fatalf("Close waited for the blocked release: %v", err)
+	}
+	close(f.release)
+	wait, cancelWait := context.WithTimeout(t.Context(), time.Second)
+	defer cancelWait()
+	if err := b.s.Shutdown(wait); !errors.Is(err, releaseErr) {
+		t.Fatalf("Shutdown dropped the release error: %v", err)
+	}
+	if err := b.s.Shutdown(wait); !errors.Is(err, releaseErr) {
+		t.Fatalf("Shutdown called after release completed dropped the error: %v", err)
+	}
+}
+
+type exclusiveAutomationFake struct {
+	*fake
+	running bool
+	stops   int
+}
+
+func (f *exclusiveAutomationFake) StartAutomation(context.Context, backend.Device, backend.AutomationOptions) (backend.Automation, error) {
+	if f.running {
+		return backend.Automation{}, errors.New("automation is already running")
+	}
+	f.running = true
+	return backend.Automation{Stop: func(context.Context) error {
+		f.stops++
+		f.running = false
+		return nil
+	}}, nil
+}
+
+func TestWebDriverFailedReattachLeavesPreviousAllocationRunning(t *testing.T) {
+	f := &exclusiveAutomationFake{fake: &fake{}}
+	b, id := newWebDriverToolBroker(t, f)
+	if _, err := b.s.Manager.Store.Update(id, func(x *store.Session) error { x.Org = "o_test"; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	caller := identity.Principal{Kind: "local", InstanceAdmin: true}
+	caps := webdriver.Capabilities{"platformName": "iOS", "graftdeck:session": id}
+	open := func() (webdriver.Driven, error) {
+		var tracked webdriver.Driven
+		_, err := b.Open(t.Context(), caller, caps, func(d webdriver.Driven) error {
+			tracked = d
+			return nil
+		})
+		return tracked, err
+	}
+	old, err := open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The gateway accepts track while the old allocation is closing, then
+	// tears down the failed open using the tracked value.
+	failed, err := open()
+	if err == nil || failed.Session != id {
+		t.Fatalf("second attach should fail after tracking: %+v, %v", failed, err)
+	}
+	if err := b.Close(t.Context(), caller, failed); err != nil || !f.running || f.stops != 0 {
+		t.Fatalf("failed attach stopped the earlier allocation: %v, stopped %d times", err, f.stops)
+	}
+	if err := b.Close(t.Context(), caller, old); err != nil || f.running || f.stops != 1 {
+		t.Fatalf("the original allocation lost its stop handle: %v, stopped %d times", err, f.stops)
 	}
 }
 

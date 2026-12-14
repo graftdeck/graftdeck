@@ -101,7 +101,7 @@ function inspDetailHTML(item, canDrive) {
   const attrsHTML = attrEntries.length
     ? `<dl class="insp-attrs-map">${attrEntries.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${masked && /^(text|value)$/i.test(k) ? INSP_MASK : esc(v)}</dd>`).join("")}</dl>`
     : '<span class="faint">—</span>';
-  const canTap = Boolean(item.ref || (item.rect && item.rect.w > 0 && item.rect.h > 0));
+  const canTap = item.visible !== false && Boolean(item.ref || (item.rect && item.rect.w > 0 && item.rect.h > 0));
   const actionsHTML = canDrive ? `<div class="insp-actions" id="inspActions">
     <button class="btn sm primary" type="button" id="inspTap"${canTap ? "" : " disabled"}>Tap</button>
     <form class="insp-type-form" id="inspTypeForm">

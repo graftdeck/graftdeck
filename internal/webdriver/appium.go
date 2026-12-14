@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"path"
 	"strings"
 	"time"
 )
@@ -84,9 +83,19 @@ var appiumUnsupported = map[string]string{
 }
 
 func (s *Server) appium(w http.ResponseWriter, r *http.Request, caller Caller, d *session, commandPath string, body []byte) (int, bool) {
-	route := path.Clean(commandPath)
+	route := commandPath
 	if blockedInnerRoute(strings.ToLower(route)) {
 		return writeError(w, "unsupported operation", "device automation route is not supported through the gateway"), true
+	}
+	if d.driven.Platform == "ios" && r.Method == http.MethodPost && wdaAppRoute(route) {
+		args := map[string]any{}
+		if !decodeAppiumArgs(body, &args) {
+			return writeError(w, "invalid argument", "expected a WDA app argument object"), true
+		}
+		if err := validateIOSBundle(args["bundleId"]); err != nil {
+			return writeError(w, "invalid argument", err.Error()), true
+		}
+		return s.appiumProxy(w, r, d, appiumAction{method: r.Method, path: route, args: args}), true
 	}
 	name := appiumRoutes[appiumRoute{r.Method, route}]
 	mobile := r.Method == http.MethodPost && (route == "/execute/sync" || route == "/execute")

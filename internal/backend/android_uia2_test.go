@@ -8,12 +8,16 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/graftdeck/graftdeck/internal/config"
+	"github.com/graftdeck/graftdeck/internal/uitree"
 )
 
 func configureAndroidUIA2Fixture(t *testing.T, a *Android, root string) []byte {
@@ -179,7 +183,100 @@ func TestAndroidUIA2AutomationRequiresLease(t *testing.T) {
 	}
 }
 
+func TestPhysicalPhoneReleaseWaitsForUIA2Startup(t *testing.T) {
+	a, root := physicalFixture(t, "AAA1 device 11 AAA1 o_a")
+	tarball := configureAndroidUIA2Fixture(t, a, root)
+	a.automationHTTP = automationHTTPFunc(func(req *http.Request) (*http.Response, error) {
+		if req.URL.String() == a.cfg.Automation.DownloadURL() {
+			return automationResponse(http.StatusOK, bytes.NewReader(tarball)), nil
+		}
+		return automationResponse(http.StatusOK, strings.NewReader(`{"value":{"ready":true}}`)), nil
+	})
+	ctx, cancel := context.WithTimeout(WithLeaseSession(orgCtx(t, "o_a"), "uia2-phone"), 12*time.Second)
+	defer cancel()
+	d, err := a.Create(ctx, "uia2-phone", Target{Device: "Pixel 8"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeAndroidFile(t, filepath.Join(root, "uia2-forward-hold"), nil, 0o600)
+	goOn := filepath.Join(root, "uia2-forward-go")
+	t.Cleanup(func() { _ = os.WriteFile(goOn, nil, 0o600) })
+	type result struct {
+		server Automation
+		err    error
+	}
+	done := make(chan result, 1)
+	go func() {
+		server, err := a.StartAutomation(ctx, d, AutomationOptions{})
+		done <- result{server, err}
+	}()
+	for {
+		if _, err := os.Stat(filepath.Join(root, "uia2-forward-started")); err == nil {
+			break
+		}
+		select {
+		case result := <-done:
+			stopIfStarted(t, result.server)
+			t.Fatalf("start did not reach ADB forward: %v", result.err)
+		case <-ctx.Done():
+			t.Fatal("start did not reach the held ADB forward")
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+
+	// Release uses a different Android instance and must wait on the phone's file lock.
+	releaser := NewAndroid(a.cfg, a.state, false, 4096)
+	closing, cancelClose := context.WithTimeout(ctx, 300*time.Millisecond)
+	early := releaser.Release(closing, d)
+	cancelClose()
+	writeAndroidFile(t, goOn, nil, 0o600)
+	select {
+	case result := <-done:
+		stopIfStarted(t, result.server)
+		if !errors.Is(result.err, errAndroidLeaseEnded) || !errors.Is(early, context.DeadlineExceeded) {
+			t.Errorf("release crossed startup: release = %v, start = %v", early, result.err)
+		}
+	case <-ctx.Done():
+		t.Fatal("startup did not finish")
+	}
+	if err := releaser.Release(ctx, d); err != nil {
+		t.Fatal(err)
+	}
+	if got := readAutomationFile(t, filepath.Join(root, "forwards")); got != "" {
+		t.Fatalf("release left the UiAutomator2 forward: %q", got)
+	}
+	if _, err := os.Stat(filepath.Join(root, "uia2-force-stop-11")); err != nil {
+		t.Fatalf("release did not stop UiAutomator2: %v", err)
+	}
+}
+
+func stopIfStarted(t *testing.T, server Automation) {
+	t.Helper()
+	if server.Stop != nil {
+		stopTestAutomation(t, server)
+	}
+}
+
 func TestAndroidUIA2SnapshotWhileAutomationRuns(t *testing.T) {
+	if state := os.Getenv("GRAFTDECK_TEST_UIA2_STATE"); state != "" {
+		a := NewAndroid(config.AndroidSettings{SnapshotBytes: 4096, SnapshotWait: "1s"}, state, false, 4096)
+		a.automationHTTP = automationHTTPFunc(func(req *http.Request) (*http.Response, error) {
+			switch req.URL.String() {
+			case "http://127.0.0.1:8211/wd/hub/sessions":
+				return automationResponse(http.StatusOK, strings.NewReader(`{"value":[{"id":"uia2-test-id"}]}`)), nil
+			case "http://127.0.0.1:8211/wd/hub/session/uia2-test-id/source":
+				return automationResponse(http.StatusOK, strings.NewReader(`{"value":"<hierarchy/>"}`)), nil
+			default:
+				return nil, fmt.Errorf("unexpected child request %s", req.URL)
+			}
+		})
+		ctx := WithLeaseSession(t.Context(), "uia2-snapshot")
+		xml, running, err := a.readRunningUIA2Hierarchy(ctx, os.Getenv("GRAFTDECK_TEST_UIA2_DEVICE"))
+		if err != nil || !running || string(xml) != "<hierarchy/>" {
+			t.Fatalf("separate process could not read UiAutomator2: %q, %t, %v", xml, running, err)
+		}
+		return
+	}
 	a, root := androidUIFixture(t)
 	tarball := configureAndroidUIA2Fixture(t, a, root)
 	d := startFakeAndroid(t, a, "uia2-snapshot", "")
@@ -187,6 +284,7 @@ func TestAndroidUIA2SnapshotWhileAutomationRuns(t *testing.T) {
 	source, err := json.Marshal(map[string]string{"value": `<?xml version="1.0" encoding="UTF-8"?>
 <hierarchy rotation="1">
   <android.widget.FrameLayout index="0" package="demo" class="android.widget.FrameLayout" bounds="[0,0][1080,2400]" displayed="true">
+    <android.widget.Button index="0" package="demo" class="android.widget.Button" text="From UiAutomator2" resource-id="demo:id/open" clickable="true" bounds="[1,1][99,99]" displayed="false"/>
     <android.widget.Button index="0" package="demo" class="android.widget.Button" text="From UiAutomator2" resource-id="demo:id/open" clickable="true" enabled="true" bounds="[100,200][300,400]" displayed="true"/>
   </android.widget.FrameLayout>
 </hierarchy>`})
@@ -194,6 +292,8 @@ func TestAndroidUIA2SnapshotWhileAutomationRuns(t *testing.T) {
 		t.Fatal(err)
 	}
 	var sessions atomic.Bool
+	var oversized atomic.Bool
+	var reads atomic.Int32
 	a.automationHTTP = automationHTTPFunc(func(req *http.Request) (*http.Response, error) {
 		if req.URL.String() == a.cfg.Automation.DownloadURL() {
 			return automationResponse(http.StatusOK, bytes.NewReader(tarball)), nil
@@ -207,6 +307,7 @@ func TestAndroidUIA2SnapshotWhileAutomationRuns(t *testing.T) {
 		case "/status":
 			return automationResponse(http.StatusNotFound, strings.NewReader(`{}`)), nil
 		case "/wd/hub/sessions":
+			reads.Add(1)
 			reply := `{"value":[]}`
 			if sessions.Load() {
 				reply = `{"value":[{"id":"uia2-test-id"}]}`
@@ -215,6 +316,10 @@ func TestAndroidUIA2SnapshotWhileAutomationRuns(t *testing.T) {
 		case "/wd/hub/session/uia2-test-id/source":
 			if !sessions.Load() {
 				return nil, errors.New("source requested without a session")
+			}
+			if oversized.Load() {
+				xml := "<hierarchy>" + strings.Repeat("<node/>", uitree.MaxTreeElements+1) + "</hierarchy>"
+				return automationResponse(http.StatusOK, strings.NewReader(fmt.Sprintf(`{"value":%q}`, xml))), nil
 			}
 			return automationResponse(http.StatusOK, bytes.NewReader(source)), nil
 		default:
@@ -227,6 +332,39 @@ func TestAndroidUIA2SnapshotWhileAutomationRuns(t *testing.T) {
 	}
 	t.Cleanup(func() { stopTestAutomation(t, server) })
 
+	record := filepath.Join(a.state, "automation", d.ID+".uia2.json")
+	saved, err := os.ReadFile(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var endpoint uia2Server
+	if err := json.Unmarshal(saved, &endpoint); err != nil || endpoint.Base != server.BaseURL || endpoint.Lease != "uia2-snapshot" {
+		t.Fatalf("wrong shared endpoint: %q, %v", saved, err)
+	}
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	childCtx, cancelChild := context.WithTimeout(ctx, 5*time.Second)
+	defer cancelChild()
+	cmd := exec.CommandContext(childCtx, executable, "-test.run=^"+t.Name()+"$")
+	cmd.Env = append(os.Environ(), "GRAFTDECK_TEST_UIA2_STATE="+a.state, "GRAFTDECK_TEST_UIA2_DEVICE="+d.ID)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("cross-process snapshot: %v\n%s", err, out)
+	}
+	// An independently constructed backend (as in standalone MCP) shares only the Android state directory.
+	reader := NewAndroid(a.cfg, a.state, false, 4096)
+	reader.automationHTTP = a.automationHTTP
+	for _, lease := range []string{"", "other-lease"} {
+		if _, err := reader.CallDeviceTool(WithLeaseSession(t.Context(), lease), d, "snapshot", nil); err == nil ||
+			!strings.Contains(err.Error(), "different Android lease") {
+			t.Fatalf("hierarchy read with lease %q: %v", lease, err)
+		}
+	}
+	if got := reads.Load(); got != 0 {
+		t.Fatalf("wrong or missing leases made %d HTTP requests", got)
+	}
+
 	if _, err := a.CallDeviceTool(ctx, d, "snapshot", nil); err == nil || err.Error() != "the Appium session's UiAutomator2 server has no session yet" {
 		t.Fatalf("snapshot with no UiAutomator2 session: %v", err)
 	}
@@ -237,7 +375,13 @@ func TestAndroidUIA2SnapshotWhileAutomationRuns(t *testing.T) {
 		t.Fatalf("oversized UiAutomator2 response: %v", err)
 	}
 	a.cfg.SnapshotBytes = limit
-	raw, err := a.CallDeviceTool(ctx, d, "snapshot", map[string]any{"json": true})
+	oversized.Store(true)
+	if raw, err := reader.CallDeviceTool(ctx, d, "snapshot", map[string]any{"json": true}); len(raw) != 0 ||
+		err == nil || !strings.Contains(err.Error(), "5000 elements") {
+		t.Fatalf("oversized UiAutomator2 hierarchy returned %d bytes and %v", len(raw), err)
+	}
+	oversized.Store(false)
+	raw, err := reader.CallDeviceTool(ctx, d, "snapshot", map[string]any{"json": true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -250,24 +394,36 @@ func TestAndroidUIA2SnapshotWhileAutomationRuns(t *testing.T) {
 	}
 	tree := res.StructuredContent
 	if len(res.Content) != 1 || !strings.Contains(res.Content[0].Text, `Button text="From UiAutomator2"`) ||
-		tree.Package != "demo" || tree.Rot != 90 || len(tree.Nodes) != 2 {
+		tree.Package != "demo" || tree.Rot != 90 || len(tree.Nodes) != 3 {
 		t.Fatalf("invalid UiAutomator2 snapshot: %s", raw)
 	}
-	button := tree.Nodes[1]
+	hidden, button := tree.Nodes[1], tree.Nodes[2]
+	if hidden.Displayed || hidden.Ref != "" || strings.Count(res.Content[0].Text, "From UiAutomator2") != 1 {
+		t.Fatalf("hidden duplicate was actionable: %+v, %s", hidden, res.Content[0].Text)
+	}
 	if button.Parent != 0 || button.Ref == "" || button.Class != "android.widget.Button" || button.Bounds != [4]int{100, 200, 300, 400} {
 		t.Fatalf("invalid UiAutomator2 button: %+v", button)
 	}
-	if _, err := a.CallDeviceTool(ctx, d, "tap", map[string]any{"ref": button.Ref}); err != nil {
+	if _, err := reader.CallDeviceTool(ctx, d, "tap", map[string]any{"ref": button.Ref}); err != nil {
 		t.Fatal(err)
 	}
-	if input := androidInputs(t, root); input != "input tap 200 300\n" {
-		t.Fatalf("tap by UiAutomator2 ref: %q", input)
+	for _, target := range []string{"From UiAutomator2", "id:demo:id/open"} {
+		if _, err := reader.CallDeviceTool(ctx, d, "tap", map[string]any{"target": target}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if input := androidInputs(t, root); input != strings.Repeat("input tap 200 300\n", 3) {
+		t.Fatalf("taps selected the wrong UiAutomator2 node: %q", input)
 	}
 	if _, err := os.Stat(filepath.Join(root, "dumps")); !os.IsNotExist(err) {
 		t.Fatalf("snapshot ran uiautomator dump while UiAutomator2 was active: %v", err)
 	}
 	stopTestAutomation(t, server)
-	if text := androidSnapshotText(t, a, d); !strings.Contains(text, "Open & go") {
+	if _, err := os.Stat(record); !os.IsNotExist(err) {
+		t.Fatalf("Stop left its shared endpoint: %v", err)
+	}
+	writeAndroidFile(t, record, saved, 0o600) // a stale record from a process that exited without Stop
+	if text := androidSnapshotText(t, reader, d); !strings.Contains(text, "Open & go") {
 		t.Fatalf("snapshot after stopping UiAutomator2 did not return the adb hierarchy: %q", text)
 	}
 }

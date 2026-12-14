@@ -310,6 +310,7 @@ install)
     echo Success;;
 uninstall)
     if [ "$group" = phone ]; then
+        if [ -e "$root/fail-uninstall" ]; then echo 'Failure [DELETE_FAILED_INTERNAL_ERROR]'; exit; fi
         grep -qx -- "$2" "$pkgs"
         grep -vx -- "$2" "$pkgs" > "$pkgs.new" || :; mv "$pkgs.new" "$pkgs"
     else
@@ -319,10 +320,15 @@ uninstall)
 forward)
     if [ "$2" = --no-rebind ]; then
         [ "$4" = tcp:6790 ]
+        if [ -e "$root/uia2-forward-hold" ]; then
+            touch "$root/uia2-forward-started"
+            n=0
+            while [ ! -e "$root/uia2-forward-go" ]; do n=$((n + 1)); [ "$n" -le 200 ] || exit 1; sleep 0.05; done
+        fi
         port=${3#tcp:}
         if [ "$port" = 0 ]; then port=$(value_or uia2-port 8211); fi
         if [ -f "$root/forwards" ] && grep -q " tcp:$port " "$root/forwards"; then exit 1; fi
-        printf 'localhost:%s tcp:%s tcp:6790\n' "$((6519+num))" "$port" >> "$root/forwards"
+        printf '%s tcp:%s tcp:6790\n' "${phone:-localhost:$((6519+num))}" "$port" >> "$root/forwards"
         if [ "$3" = tcp:0 ]; then echo "$port"; fi
         exit
     fi

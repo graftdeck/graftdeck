@@ -7,6 +7,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/graftdeck/graftdeck/internal/uitree"
 )
 
 func TestAndroidSnapshotJSON(t *testing.T) {
@@ -36,23 +38,21 @@ func TestAndroidSnapshotJSON(t *testing.T) {
 		}
 		return result.Content[0].Text, result.StructuredContent
 	}
-	textLines := func(text string) (button, password, normalized string) {
+	textLine := func(text string) (button, normalized string) {
 		t.Helper()
-		lines := strings.Split(text, "\n")
-		if len(lines) != 2 {
+		if strings.Contains(text, "\n") {
 			t.Fatalf("snapshot text = %q", text)
 		}
-		button, first, _ := strings.Cut(lines[0], " ")
-		password, second, _ := strings.Cut(lines[1], " ")
-		return button, password, first + "\n" + second
+		button, normalized, _ = strings.Cut(text, " ")
+		return button, normalized
 	}
 	legacy, structured := read(nil)
 	if structured != nil {
 		t.Fatalf("default snapshot returned structuredContent: %s", structured)
 	}
 	plainText, structured := read(map[string]any{"json": false})
-	_, _, legacyText := textLines(legacy)
-	if _, _, got := textLines(plainText); got != legacyText || structured != nil {
+	_, legacyText := textLine(legacy)
+	if _, got := textLine(plainText); got != legacyText || structured != nil {
 		t.Fatalf("json=false = %q, %s", got, structured)
 	}
 
@@ -62,9 +62,8 @@ func TestAndroidSnapshotJSON(t *testing.T) {
 	if got := emulatorTestRead(t, dumps); got != before+"dump\n" {
 		t.Fatalf("JSON snapshot used %q extra dumps", strings.TrimPrefix(got, before))
 	}
-	button, password, gotText := textLines(withJSON)
-	wantText := `Button text="Go & see" content-desc="Open" resource-id="app:id/open" clickable checkable checked selected focused scrollable bounds=[10,20][50,60]` +
-		"\n" + `EditText enabled=false editable password bounds=invalid`
+	button, gotText := textLine(withJSON)
+	wantText := `Button text="Go & see" content-desc="Open" resource-id="app:id/open" clickable checkable checked selected focused scrollable bounds=[10,20][50,60]`
 	if gotText != wantText || gotText != legacyText {
 		t.Fatalf("snapshot text = %q, legacy = %q, want %q", gotText, legacyText, wantText)
 	}
@@ -73,10 +72,10 @@ func TestAndroidSnapshotJSON(t *testing.T) {
   "nodes": [
     {"index":0,"parent":-1,"ref":"","class":"android.widget.FrameLayout","package":"app","text":"","desc":"","id":"","bounds":[5,10,305,410],"clickable":false,"long_clickable":false,"checkable":false,"checked":false,"enabled":true,"focusable":false,"focused":false,"scrollable":false,"selected":false,"password":false,"displayed":true,"sibling":0},
     {"index":1,"parent":0,"ref":%q,"class":"android.widget.Button","package":"app","text":"Go & see","desc":"Open","id":"app:id/open","bounds":[10,20,50,60],"clickable":true,"long_clickable":true,"checkable":true,"checked":true,"enabled":true,"focusable":true,"focused":true,"scrollable":true,"selected":true,"password":false,"displayed":true,"sibling":2},
-    {"index":2,"parent":1,"ref":%q,"class":"android.widget.EditText","package":"app","text":"","desc":"","id":"","bounds":[80,100,80,100],"clickable":false,"long_clickable":false,"checkable":false,"checked":false,"enabled":false,"focusable":false,"focused":false,"scrollable":false,"selected":false,"password":true,"displayed":false,"sibling":0},
+    {"index":2,"parent":1,"ref":"","class":"android.widget.EditText","package":"app","text":"","desc":"","id":"","bounds":[80,100,80,100],"clickable":false,"long_clickable":false,"checkable":false,"checked":false,"enabled":false,"focusable":false,"focused":false,"scrollable":false,"selected":false,"password":true,"displayed":false,"sibling":0},
     {"index":3,"parent":0,"ref":"","class":"android.widget.LinearLayout","package":"app","text":"","desc":"","id":"","bounds":[5,20,405,360],"clickable":false,"long_clickable":false,"checkable":false,"checked":false,"enabled":true,"focusable":false,"focused":false,"scrollable":false,"selected":false,"password":false,"displayed":true,"sibling":3}
   ]
-}`, button, password)
+}`, button)
 	var gotTree, wantTree any
 	if err := json.Unmarshal(structured, &gotTree); err != nil {
 		t.Fatal(err)
@@ -105,7 +104,41 @@ func TestAndroidSnapshotJSON(t *testing.T) {
 	}
 	if fallback.Screen != [2]int{400, 400} || len(fallback.Nodes) != 4 ||
 		fallback.Nodes[1].Ref != strings.Fields(limited)[0] || fallback.Nodes[2].Ref != "" ||
-		!strings.HasSuffix(limited, "\n[Snapshot limited to 1 elements]") {
+		strings.Contains(limited, "[Snapshot limited") {
 		t.Fatalf("snapshot with unknown wm size and a one-ref limit = %q, %s", limited, structured)
+	}
+}
+
+func TestAndroidSnapshotRejectsOversizedTreesDuringParse(t *testing.T) {
+	a, root := androidUIFixture(t)
+	d := startFakeAndroid(t, a, "snapshot-limits", "")
+	for _, test := range []struct {
+		name, xml, limit string
+	}{
+		{"count", strings.Repeat("<node/>", uitree.MaxTreeElements+1), "5000 elements"},
+		{"depth", strings.Repeat("<layout>", uitree.MaxTreeDepth) + "<node/>" +
+			strings.Repeat("</layout>", uitree.MaxTreeDepth), "256 levels"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			data := []byte("<hierarchy>" + test.xml + "</hierarchy>")
+			tree := &androidUITree{}
+			if _, err := parseAndroidHierarchy(t.Context(), data, 1, tree); err == nil || !strings.Contains(err.Error(), test.limit) {
+				t.Fatalf("XML parser returned %v, want %s", err, test.limit)
+			}
+			if len(tree.Nodes) > uitree.MaxTreeElements || test.name == "depth" && len(tree.Nodes) > uitree.MaxTreeDepth {
+				t.Fatalf("parser built %d nodes before rejecting the XML", len(tree.Nodes))
+			}
+			writeAndroidFile(t, filepath.Join(root, "ui.xml"), data, 0o600)
+			if raw, err := a.CallDeviceTool(t.Context(), d, "snapshot", map[string]any{"json": true}); len(raw) != 0 ||
+				err == nil || !strings.Contains(err.Error(), test.limit) {
+				t.Fatalf("ADB snapshot returned %d bytes and %v, want %s", len(raw), err, test.limit)
+			}
+		})
+	}
+
+	// XML text can grow during JSON encoding, even though the node count is small.
+	xml := []byte(`<hierarchy><node text="` + strings.Repeat("&lt;", uitree.MaxSnapshotSize/6+1) + `"/></hierarchy>`)
+	if _, err := parseAndroidHierarchy(t.Context(), xml, 1, &androidUITree{}); err != errAndroidUITreeBytes {
+		t.Fatalf("oversized structured JSON returned %v", err)
 	}
 }

@@ -3,6 +3,7 @@ package backend
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -162,7 +163,12 @@ func parseListApps(b []byte) ([]App, error) {
 }
 
 // ValidateBundleID checks the identifier before it is used in a command or filename.
-func ValidateBundleID(s string) error { return validBundleID(s) }
+func ValidateBundleID(s string) error {
+	if strings.HasPrefix(s, ".") || strings.HasPrefix(s, "-") || validBundleID(s) != nil {
+		return errors.New("invalid iOS bundle ID")
+	}
+	return nil
+}
 
 // validBundleID accepts reverse-DNS identifiers only, so a value from the panel cannot carry shell syntax.
 func validBundleID(s string) error {
