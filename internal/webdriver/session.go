@@ -1,0 +1,270 @@
+package webdriver
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+)
+
+const cleanupTimeout = 10 * time.Second
+
+type session struct {
+	driven         Driven
+	owner          Caller
+	base           *url.URL
+	innerID        string
+	innerPath      string
+	commandContext context.Context
+	cancelCommands context.CancelFunc
+
+	// The server mutex guards these fields.
+	ready     bool
+	closing   bool
+	active    int
+	drained   chan struct{}
+	idle      time.Duration
+	idleTimer *time.Timer
+	idleUntil time.Time
+}
+
+func (s *Server) createSession(w http.ResponseWriter, r *http.Request, caller Caller, body []byte) {
+	candidates, err := sessionCandidates(body)
+	if err != nil {
+		writeError(w, "invalid argument", err.Error())
+		return
+	}
+
+	s.mu.Lock()
+	if s.stopping {
+		s.mu.Unlock()
+		writeError(w, "session not created", "WebDriver gateway is shutting down")
+		return
+	}
+	s.pending.Add(1)
+	s.mu.Unlock()
+	defer s.pending.Done()
+
+	ctx, cancel := context.WithCancel(r.Context())
+	stop := context.AfterFunc(s.openContext, cancel)
+	defer stop()
+	defer cancel()
+
+	for _, candidate := range candidates {
+		if ctx.Err() != nil || s.openContext.Err() != nil {
+			break
+		}
+		d := s.openSession(ctx, caller, candidate)
+		if d != nil {
+			writeValue(w, http.StatusOK, map[string]any{
+				"sessionId": d.driven.Session, "capabilities": reportedCapabilities(candidate, d.driven),
+			})
+			return
+		}
+	}
+	writeError(w, "session not created", "could not create a device automation session")
+}
+
+func (s *Server) openSession(ctx context.Context, caller Caller, candidate sessionCandidate) *session {
+	payload, err := json.Marshal(innerCapabilities(candidate.platform, candidate.caps))
+	if err != nil || int64(len(payload)) > s.opts.MaxBodyBytes {
+		return nil
+	}
+	driven, err := s.broker.Open(ctx, caller, candidate.caps)
+	if err != nil {
+		return nil
+	}
+	d := &session{driven: driven, owner: caller, idle: candidate.idle, drained: make(chan struct{})}
+	s.mu.Lock()
+	if previous := s.sessions[driven.Session]; previous != nil && !previous.closing {
+		s.mu.Unlock()
+		// Close on a duplicate ID could stop the existing session. The broker
+		// must reject duplicate acquisitions before returning a Driven.
+		return nil
+	}
+	s.sessions[driven.Session] = d
+	s.mu.Unlock()
+
+	published := false
+	defer func() {
+		if !published {
+			s.mu.Lock()
+			d.closing = true
+			s.mu.Unlock()
+			err := s.teardown(context.WithoutCancel(ctx), caller, d)
+			s.forget(d, err)
+		}
+	}()
+
+	platform := strings.ToLower(driven.Platform)
+	if !validID(driven.Session) || platform != candidate.platform || ctx.Err() != nil || s.openContext.Err() != nil {
+		return nil
+	}
+	d.base, err = innerBase(driven.Inner)
+	if err != nil {
+		return nil
+	}
+	reply, err := s.sendInner(ctx, http.MethodPost, innerURL(d.base, "/session", ""), nil, payload)
+	if err != nil || reply.status >= 300 {
+		return nil
+	}
+	d.innerID = reply.sessionID()
+	if !validID(d.innerID) {
+		return nil
+	}
+	d.innerPath = "/session/" + url.PathEscape(d.innerID)
+	d.driven.Platform = platform
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.stopping || ctx.Err() != nil {
+		return nil
+	}
+	d.commandContext, d.cancelCommands = context.WithCancel(context.Background())
+	d.ready = true
+	published = true
+	s.pending.Add(1)
+	s.armIdleLocked(d)
+	return d
+}
+
+func (s *Server) beginCommand(d *session) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.stopping || !d.ready || d.closing {
+		return false
+	}
+	d.active++
+	s.stopIdleLocked(d)
+	return true
+}
+
+func (s *Server) endCommand(d *session) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	d.active--
+	if d.active == 0 {
+		if d.closing {
+			close(d.drained)
+		} else {
+			s.armIdleLocked(d)
+		}
+	}
+}
+
+func (s *Server) stopIdleLocked(d *session) {
+	if d.idleTimer != nil {
+		d.idleTimer.Stop()
+		d.idleTimer = nil
+	}
+}
+
+func (s *Server) armIdleLocked(d *session) {
+	if d.idle == 0 {
+		return
+	}
+	d.idleUntil = time.Now().Add(d.idle)
+	d.idleTimer = time.AfterFunc(d.idle, func() {
+		s.mu.Lock()
+		expired := d.idleTimer != nil && !time.Now().Before(d.idleUntil) && s.claimCloseLocked(d)
+		s.mu.Unlock()
+		if expired {
+			_ = s.closeSession(context.Background(), d.owner, d)
+		}
+	})
+}
+
+func (s *Server) claimCloseLocked(d *session) bool {
+	if !d.ready || d.closing {
+		return false
+	}
+	d.closing = true
+	s.stopIdleLocked(d)
+	d.cancelCommands()
+	if d.active == 0 {
+		close(d.drained)
+	}
+	return true
+}
+
+// closeSession is called only by the operation that claimed closure.
+func (s *Server) closeSession(ctx context.Context, caller Caller, d *session) error {
+	defer s.pending.Done()
+	waitCtx, cancel := context.WithTimeout(ctx, cleanupTimeout)
+	defer cancel()
+	select {
+	case <-d.drained:
+	case <-waitCtx.Done():
+	}
+	err := s.teardown(ctx, caller, d)
+	s.forget(d, err)
+	return err
+}
+
+func (s *Server) teardown(ctx context.Context, caller Caller, d *session) error {
+	var innerErr error
+	if d.innerPath != "" {
+		deleteCtx, cancel := context.WithTimeout(ctx, cleanupTimeout)
+		reply, err := s.sendInner(deleteCtx, http.MethodDelete, innerURL(d.base, d.innerPath, ""), nil, nil)
+		cancel()
+		if err != nil || (reply.status >= 300 && !alreadyDeleted(reply)) {
+			innerErr = errors.New("device automation server did not delete the session")
+		}
+	}
+	closeCtx, cancel := context.WithTimeout(ctx, cleanupTimeout)
+	defer cancel()
+	if err := s.broker.Close(closeCtx, caller, d.driven); err != nil {
+		return errors.Join(innerErr, errors.New("broker did not close the session"))
+	}
+	return innerErr
+}
+
+func alreadyDeleted(reply innerResponse) bool {
+	value, _ := reply.object["value"].(map[string]any)
+	return value["error"] == "invalid session id"
+}
+
+func (s *Server) forget(d *session, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	// The broker can have released this ID to a new attachment while the old
+	// cleanup was returning. Its table entry belongs to the new allocation.
+	if s.sessions[d.driven.Session] == d {
+		delete(s.sessions, d.driven.Session)
+	}
+	if s.stopping && err != nil {
+		s.shutdownError = errors.Join(s.shutdownError, err)
+	}
+}
+
+// Shutdown stops new sessions and closes all tracked allocations. Its context
+// bounds the wait and the cleanup it starts. Broker operations must honor their
+// contexts so that cancellation can drain in-flight work.
+func (s *Server) Shutdown(ctx context.Context) error {
+	s.mu.Lock()
+	if !s.stopping {
+		s.stopping = true
+		s.cancelOpens()
+		for _, d := range s.sessions {
+			if s.claimCloseLocked(d) {
+				go s.closeSession(ctx, d.owner, d)
+			}
+		}
+		go func() {
+			s.pending.Wait()
+			s.client.CloseIdleConnections()
+			close(s.shutdownDone)
+		}()
+	}
+	s.mu.Unlock()
+
+	select {
+	case <-s.shutdownDone:
+		return s.shutdownError
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}

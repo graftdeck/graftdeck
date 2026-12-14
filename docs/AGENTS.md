@@ -286,6 +286,13 @@ text or content description: exact first, then prefix, then substring.
 - `device_sim_timezone {session,zone}`: sets an Olson name such as `Europe/Paris`, or reports it.
 - `device_sim_locale {session}`: reports the locale and language order (setting them over ADB is not possible).
 - `device_sim_shake {session}`: Android Emulator only.
+- `device_sim_biometric {session,action,kind}`: `enroll`, `unenroll`, `match` or `nomatch` for an app's biometric
+  prompt. On iOS (x86sim) `kind` is `face`, `touch` or `optic` (default: the device's) and answers `LAContext` as
+  Apple's simulator does. On Android only Google's Emulator has a sensor: `kind` `touch` or empty; `enroll` sets a
+  PIN Graftdeck owns (`1111`), walks the Settings wizard and touches the sensor (about 20 s), `match` touches the
+  enrolled finger, `nomatch` another one, `unenroll` clears the PIN and with it the fingerprints.
+- `device_snapshot {session,json}`: on Android too, `json: true` adds the whole UI dump as structured content (every
+  node, parents, refs, pixel bounds), as x86sim's JSON snapshot does for iOS.
   On physical phones these tools only report: Graftdeck does not put a phone's settings back after a session.
 
 Most Android input tools answer `"Input sent"`. `device_type` with `target` answers `"Input sent into a password

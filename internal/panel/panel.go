@@ -39,6 +39,7 @@ import (
 	"github.com/graftdeck/graftdeck/internal/session"
 	"github.com/graftdeck/graftdeck/internal/store"
 	"github.com/graftdeck/graftdeck/internal/vault"
+	"github.com/graftdeck/graftdeck/internal/webdriver"
 )
 
 //go:embed web
@@ -110,6 +111,7 @@ type Server struct {
 	CheckEvery time.Duration     // device check interval (housekeeping)
 	Extra      map[string]string // shown on the overview (paths, versions)
 	MCP        http.Handler      // Graftdeck's MCP endpoint for agents (bearer token), mounted at /mcp
+	webdriver  *webdriver.Server // the Appium / WebDriver gateway (api_webdriver.go), made by Handler
 	MCPServer  *mcp.Server       // the same server, for the tool list the Agents page shows
 	log        *slog.Logger
 	started    string
@@ -333,6 +335,12 @@ func (s *Server) Handler() http.Handler {
 	h("POST /api/oauth/decide", in, s.oauthDecide)
 	s.ciRoutes(h)     // CI sign-in with GitHub Actions OIDC (api_ci.go)
 	s.secretRoutes(h) // the organization's secrets (api_secrets.go)
+	// the Appium / WebDriver gateway: Appium 1 clients use /wd/hub, Appium 2+ the root (api_webdriver.go)
+	wd := s.webdriverHandler()
+	for _, p := range []string{"GET /wd/hub/", "POST /wd/hub/", "DELETE /wd/hub/", "POST /session", "GET /session/",
+		"POST /session/", "DELETE /session/", "GET /status"} {
+		mux.Handle(p, wd)
+	}
 	if s.MCP != nil {
 		mux.HandleFunc("POST /mcp", s.mcpAuth(s.MCP.ServeHTTP))
 		mux.HandleFunc("DELETE /mcp", s.mcpAuth(s.MCP.ServeHTTP))

@@ -123,6 +123,18 @@ func (m *Manager) logger(s *store.Session, actor store.Actor) (*slog.Logger, fun
 	return l, closeFn
 }
 
+// Note writes one entry in a session's timeline for work done outside the device tools (a WebDriver client's
+// command through the gateway), in the actor's name.
+func (m *Manager) Note(id string, actor store.Actor, msg string, attrs ...any) {
+	s, err := m.Store.Get(id)
+	if err != nil {
+		return
+	}
+	l, done := m.logger(s, actor)
+	defer done()
+	l.Info(msg, attrs...)
+}
+
 func step(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
 	if d <= 0 {
 		return context.WithCancel(ctx)
