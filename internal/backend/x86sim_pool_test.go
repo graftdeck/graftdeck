@@ -69,16 +69,30 @@ case "$1 $2" in
     mode=high
     if test -f fidelity; then mode=$(cat fidelity); fi
     printf '%s (screen 1206x2622 at 3x)\n' "$mode" ;;
-  "pool status") if test -f killed_status; then kill -TERM $$; fi; cat status ;;
+  "pool status")
+    if test -f killed_status; then kill -TERM $$; fi
+    if test -f slow_recovery_status && test -f take_committed; then exec sleep 30; fi
+    cat status ;;
   "pool take")
     if test -f take_error; then cat take_error >&2; exit 1; fi
-    cat take_name
-    if test -f after_take; then cp after_take status; fi ;;
+    if test -f after_take; then cp after_take status; fi
+    if test -f pause_take; then
+      touch take_committed
+      exec sleep 30
+    fi
+    cat take_name ;;
+  "limits --json") cat limits_status ;;
+  "limits cancel")
+    test "$3" = native-probe-ticket || exit 89
+    if test -f cancel_ticket_error; then exit 1; fi
+    if test -f grant_on_cancel; then cp grant_on_cancel status; fi
+    printf '{"waiting":[]}\n' > limits_status ;;
   "pool renew") echo 'pool: gdprobe-1 held until 1797060757 (unix time)' ;;
   "pool release")
+    cp status "$3-before-release"
     if test -f release_error; then cat release_error >&2; exit 1; fi
     echo 'pool: gdprobe-1 released (reset: erase)'
-    cp resetting status ;;
+    if test -f "$3-after-release"; then cp "$3-after-release" status; else cp resetting status; fi ;;
   "pool up")
     cat up_output
     if test -f slow_up; then exec sleep 3; fi
@@ -108,6 +122,7 @@ esac
 		"status": emptyProbePool, "empty": emptyProbePool, "free": freeProbePool, "resetting": resettingProbePool,
 		"take_name": "gdprobe-1\n", "up_output": probeUpOutput,
 		"template_only": strings.Replace(emptyProbePool, `"template":null`, `"template":"gdprobe-template"`, 1),
+		"limits_status": `{"waiting":[]}`,
 	} {
 		f.write(t, name, value)
 	}
@@ -147,6 +162,9 @@ func (f *poolFixture) calls(t *testing.T) []string {
 
 func TestX86SimPoolLifecycle(t *testing.T) {
 	f := fakeX86SimPool(t)
+	if err := (&store.Store{Root: f.dir}).Create(&store.Session{ID: "probe", State: store.Ready}); err != nil {
+		t.Fatal(err)
+	}
 	ctx := WithLeaseSession(t.Context(), "probe")
 	state, diagnostic, _ := f.refillPool(ctx)
 	if state != "refill completed" || diagnostic != "" {
@@ -335,6 +353,9 @@ func TestX86SimPoolMaintenance(t *testing.T) {
 	}
 	f.cfg.Backend.X86Sim.Pool.Size = 0
 	f.ConfigurePool(f.cfg)
+	if err := (&store.Store{Root: f.dir}).Create(&store.Session{ID: "probe", State: store.Preparing}); err != nil {
+		t.Fatal(err)
+	}
 	f.write(t, "status", leasedProbePool("probe"))
 	if state, _, done := f.refillPool(ctx); state != "waiting to remove pool" || done {
 		t.Fatalf("down while leased: %s", state)

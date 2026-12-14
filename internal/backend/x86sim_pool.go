@@ -82,6 +82,8 @@ func (x *X86Sim) DefaultDevice() string {
 type leaseSessionKey struct{}
 type poolDeadlineKey struct{}
 
+const poolHolderPrefix = "graftdeck "
+
 // WithLeaseSession identifies the session in calls that otherwise only carry a device name.
 func WithLeaseSession(ctx context.Context, id string) context.Context {
 	return context.WithValue(ctx, leaseSessionKey{}, id)
@@ -349,7 +351,9 @@ func (x *X86Sim) tryPool(ctx context.Context, sessionID string, t Target, room *
 		return Device{}, false
 	}
 	start := time.Now()
+	var missReason string
 	miss := func(reason string) (Device, bool) {
+		missReason = reason
 		x.log.Info("x86sim pool missed", "event", "pool.miss", "pool", x.pool.Name, "session_id", sessionID, "reason", reason, logx.Since(start))
 		return Device{}, false
 	}
@@ -383,7 +387,7 @@ func (x *X86Sim) tryPool(ctx context.Context, sessionID string, t Target, room *
 		return miss("invalid session ID")
 	}
 	reset, org := x.poolReset()
-	holder := "graftdeck " + sessionID
+	holder := poolHolderPrefix + sessionID
 	take := []string{"pool", "take", "--pool", x.pool.Name, "--ttl", x.pool.leaseTTL, "--reset", reset, "--holder", holder}
 	limit := x.pool.quick
 	wait := takeWait(s, config.Dur(x.pool.TakeWait))
@@ -404,17 +408,24 @@ func (x *X86Sim) tryPool(ctx context.Context, sessionID string, t Target, room *
 		defer cancelTake()
 		stop = x.monitorRoom(takeCtx, "", holder, room.report)
 	}
+	recoverLease := true
+	queueMayRemain := wait > 0
+	defer func() {
+		if recoverLease && missReason != "" {
+			x.recoverPoolTake(ctx, sessionID, missReason, queueMayRemain)
+		}
+	}()
 	out, code, err := x.poolCommand(takeCtx, limit, take...)
+	if err == nil {
+		err = takeCtx.Err()
+	}
+	if err == nil && code == 0 {
+		queueMayRemain = false // A successful take consumed its queue ticket.
+	}
 	if stop != nil {
-		interrupted := takeCtx.Err() != nil
 		room.remaining = max(0, room.remaining-time.Since(started))
 		cancelTake()
-		_, ticket := stop()
-		if interrupted {
-			inspect, done := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
-			x.cancelRoomTicket(inspect, "", holder, ticket)
-			done()
-		}
+		stop()
 	}
 	switch {
 	case err != nil:
@@ -439,20 +450,27 @@ func (x *X86Sim) tryPool(ctx context.Context, sessionID string, t Target, room *
 	if err != nil {
 		return miss("take could not confirm the new lease")
 	}
-	ctx, cancel := context.WithDeadline(ctx, expires.Add(-x.pool.quick))
+	leaseCtx, cancel := context.WithDeadline(ctx, expires.Add(-x.pool.quick))
 	defer cancel()
 	if member.Reset != reset {
 		// An empty organization can never authorize a weak reset. Keep the
 		// marker across expiry and process restarts until an erase succeeds.
 		markErr := x.markPoolWeak(phone, "")
-		revokeErr := x.revokePoolLinks(ctx, phone)
-		eraseErr := x.returnPoolLease(ctx, phone, "erase")
+		cleanup, done := x.poolTakeCleanupContext(ctx, expires)
+		defer done()
+		revokeErr := x.revokePoolLinks(cleanup, phone)
+		eraseErr := x.returnPoolLease(cleanup, phone, "erase")
 		x.log.Warn("x86sim reported a different reset policy", "event", "pool.reset_mismatch", "device", phone, "marked", markErr == nil, "revoked", revokeErr == nil, "erase_requested", eraseErr == nil)
+		if eraseErr == nil {
+			recoverLease = false
+			x.logPoolTakeRecovered(sessionID, phone, "effective lease reset differs from request")
+		}
 		return miss("effective lease reset differs from request")
 	}
-	if err := x.revokePoolLinks(ctx, phone); err != nil {
-		// Keep the lease quarantined until its TTL. A later take must also clear
-		// stale links before handing the device to a session.
+	if err := x.revokePoolLinks(leaseCtx, phone); err != nil {
+		// Quarantine a phone if revocation fails while the open is still active.
+		// A cancelled open gets a fresh chance to revoke before returning it.
+		recoverLease = leaseCtx.Err() != nil
 		return miss("could not clear existing live links")
 	}
 	weakOrg, marked, err := x.poolWeakOrganization(phone)
@@ -462,8 +480,13 @@ func (x *X86Sim) tryPool(ctx context.Context, sessionID string, t Target, room *
 	if marked && (reset == "erase" || weakOrg != org) {
 		// The take mode governs lease expiry. A previous weak reset can
 		// already have left this phone dirty, so erase it before reusing it.
-		if err := x.returnPoolLease(ctx, phone, "erase"); err != nil {
+		cleanup, done := x.poolTakeCleanupContext(ctx, expires)
+		defer done()
+		if err := x.returnPoolLease(cleanup, phone, "erase"); err != nil {
 			x.log.Warn("could not erase x86sim pool member", "event", "pool.reset", "device", phone, "err", err.Error())
+		} else {
+			recoverLease = false
+			x.logPoolTakeRecovered(sessionID, phone, "previous single-organization lease requires an erase")
 		}
 		return miss("previous single-organization lease requires an erase")
 	}
@@ -472,8 +495,98 @@ func (x *X86Sim) tryPool(ctx context.Context, sessionID string, t Target, room *
 			return miss("could not record single-organization reset")
 		}
 	}
+	if err := leaseCtx.Err(); err != nil {
+		return miss("take: " + err.Error())
+	}
 	x.log.Info("x86sim pool device taken", "event", "pool.take", "pool", x.pool.Name, "session_id", sessionID, "device", phone, logx.Since(start))
 	return d, true
+}
+
+func (x *X86Sim) poolTakeCleanupContext(ctx context.Context, expires time.Time) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), min(x.pool.quick, time.Until(expires.Add(-x.pool.quick))))
+}
+
+func (x *X86Sim) recoverPoolTake(ctx context.Context, sessionID, reason string, queueMayRemain bool) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), x.pool.quick)
+	defer cancel()
+	holder := poolHolderPrefix + sessionID
+	warn := func(phone string, err error) {
+		x.log.Warn("could not recover an x86sim pool take", "event", "pool.take_recovery_failed", "pool", x.pool.Name, "session_id", sessionID, "device", phone, "reason", reason, "err", err.Error())
+	}
+	// Stop the take's queue entry first. A grant that wins the race with
+	// cancellation is visible to the status read below. A ticket left in the
+	// queue could be granted after the read, so leave that case to maintenance.
+	if queueMayRemain {
+		if err := x.cancelPoolTakeTicket(ctx, holder); err != nil {
+			warn("", err)
+			return
+		}
+	}
+	s, err := x.readPool(ctx)
+	if err != nil {
+		warn("", err)
+		return
+	}
+	ctx = WithLeaseSession(ctx, sessionID)
+	for _, m := range s.Members {
+		if m.State == "leased" && m.Holder == holder {
+			if err := x.releaseOwnedPoolDevice(ctx, m.Phone); err != nil {
+				warn(m.Phone, err)
+			} else {
+				x.logPoolTakeRecovered(sessionID, m.Phone, reason)
+			}
+		}
+	}
+}
+
+func (x *X86Sim) logPoolTakeRecovered(sessionID, phone, reason string) {
+	x.log.Info("recovered an x86sim pool take", "event", "pool.take_recovered", "pool", x.pool.Name, "session_id", sessionID, "device", phone, "reason", reason)
+}
+
+func (x *X86Sim) cancelPoolTakeTicket(ctx context.Context, holder string) error {
+	// Read the current ticket by exact holder, even if the room monitor had
+	// no time to see it. Use the pool runner to bound command output.
+	findTicket := func() (string, error) {
+		out, code, err := x.poolCommand(ctx, x.pool.quick, "limits", "--json")
+		if err != nil {
+			return "", fmt.Errorf("reading x86sim queue: %w", err)
+		}
+		if code != 0 {
+			return "", fmt.Errorf("x86sim limits exited %d", code)
+		}
+		var limits struct {
+			Waiting []struct{ ID, Holder string }
+		}
+		if err := json.Unmarshal([]byte(out), &limits); err != nil {
+			return "", errors.New("x86sim returned an invalid queue status")
+		}
+		for _, ticket := range limits.Waiting {
+			if ticket.Holder == holder {
+				if ticket.ID == "" || strings.HasPrefix(ticket.ID, "-") {
+					return "", errors.New("x86sim returned an invalid pool queue ticket")
+				}
+				return ticket.ID, nil
+			}
+		}
+		return "", nil
+	}
+	ticket, err := findTicket()
+	if err != nil || ticket == "" {
+		return err
+	}
+	_, code, err := x.poolCommand(ctx, x.pool.quick, "limits", "cancel", ticket)
+	if err == nil && code == 0 {
+		return nil
+	}
+	if err == nil {
+		err = fmt.Errorf("x86sim limits cancel exited %d", code)
+	}
+	// A grant may have consumed the ticket before the cancel command ran.
+	remaining, checkErr := findTicket()
+	if checkErr == nil && remaining == "" {
+		return nil
+	}
+	return fmt.Errorf("cancelling x86sim pool queue ticket: %w", errors.Join(err, checkErr))
 }
 
 func (x *X86Sim) lockPoolDevice(phone string, exclusive bool) (func(), error) {
@@ -628,7 +741,7 @@ func (x *X86Sim) ownedPoolLease(ctx context.Context, phone string) (x86simPoolMe
 		if m.Phone != phone || m.State != "leased" {
 			continue
 		}
-		id, held := strings.CutPrefix(m.Holder, "graftdeck ")
+		id, held := strings.CutPrefix(m.Holder, poolHolderPrefix)
 		want := leaseSession(ctx)
 		if !held || !store.ValidID(id) || want != "" && want != id {
 			break
@@ -665,7 +778,7 @@ func (x *X86Sim) poolDeviceContext(ctx context.Context, id string) (context.Cont
 		unlock()
 		return ctx, func() {}, err
 	}
-	ctx = WithLeaseSession(ctx, strings.TrimPrefix(member.Holder, "graftdeck "))
+	ctx = WithLeaseSession(ctx, strings.TrimPrefix(member.Holder, poolHolderPrefix))
 	ctx, cancel := context.WithDeadline(ctx, deadline)
 	return context.WithValue(ctx, poolDeadlineKey{}, deadline), func() { cancel(); unlock() }, nil
 }
@@ -709,10 +822,15 @@ func (x *X86Sim) revokePoolLinks(ctx context.Context, phone string) error {
 }
 
 func (x *X86Sim) releasePoolDevice(ctx context.Context, phone string) error {
-	member, expires, err := x.ownedPoolLease(ctx, phone)
+	err := x.releaseOwnedPoolDevice(ctx, phone)
 	if errors.Is(err, ErrDeviceLeaseLost) {
 		return nil // An earlier attempt, or the lease's TTL, already returned it.
 	}
+	return err
+}
+
+func (x *X86Sim) releaseOwnedPoolDevice(ctx context.Context, phone string) error {
+	member, expires, err := x.ownedPoolLease(ctx, phone)
 	if err != nil {
 		return err
 	}
@@ -721,7 +839,7 @@ func (x *X86Sim) releasePoolDevice(ctx context.Context, phone string) error {
 		ctx, cancel = context.WithTimeout(ctx, x.pool.quick)
 		defer cancel()
 	}
-	ctx = WithLeaseSession(ctx, strings.TrimPrefix(member.Holder, "graftdeck "))
+	ctx = WithLeaseSession(ctx, strings.TrimPrefix(member.Holder, poolHolderPrefix))
 	ctx, cancel := context.WithDeadline(ctx, expires.Add(-x.pool.quick))
 	defer cancel()
 	// Signal followers in serve even when the CLI is doing the release.
@@ -739,9 +857,6 @@ func (x *X86Sim) releasePoolDevice(ctx context.Context, phone string) error {
 		unlock()
 	}()
 	member, _, err = x.ownedPoolLease(ctx, phone)
-	if errors.Is(err, ErrDeviceLeaseLost) {
-		return nil
-	}
 	if err != nil {
 		return err
 	}
@@ -825,6 +940,37 @@ func (x *X86Sim) maintainPool(ctx context.Context) {
 	}
 }
 
+func (x *X86Sim) recoverOrphanedPoolLeases(ctx context.Context, members []x86simPoolMember) {
+	sessions := store.Store{Root: x.pool.stateDir}
+	for _, m := range members {
+		id, graftdeck := strings.CutPrefix(m.Holder, poolHolderPrefix)
+		if ctx.Err() != nil || m.State != "leased" || !graftdeck || !store.ValidID(id) {
+			continue
+		}
+		warn := func(err error) {
+			x.log.Warn("could not recover an orphaned x86sim pool lease", "event", "pool.orphan_recovery_failed", "pool", x.pool.Name, "device", m.Phone, "session_id", id, "err", err.Error())
+		}
+		s, err := sessions.Get(id)
+		if err != nil {
+			// An unreadable record could still belong to a live session.
+			if _, statErr := os.Lstat(sessions.Dir(id)); !errors.Is(statErr, os.ErrNotExist) {
+				warn(errors.Join(err, statErr))
+				continue
+			}
+		} else if s.State.Live() {
+			continue
+		}
+		release, cancel := context.WithTimeout(WithLeaseSession(ctx, id), x.pool.quick)
+		err = x.releaseOwnedPoolDevice(release, m.Phone)
+		cancel()
+		if err != nil {
+			warn(err)
+			continue
+		}
+		x.log.Info("recovered an orphaned x86sim pool lease", "event", "pool.orphan_recovered", "pool", x.pool.Name, "device", m.Phone, "session_id", id)
+	}
+}
+
 func (x *X86Sim) refillPool(ctx context.Context) (state, output string, done bool) {
 	unlock, busy, err := store.TryLockFile(filepath.Join(x.pool.stateDir, ".x86sim-pool-"+x.pool.Name+".lock"))
 	if err != nil {
@@ -859,6 +1005,9 @@ func (x *X86Sim) refillPool(ctx context.Context) (state, output string, done boo
 	}
 	if !owned && (s.Template != "" || len(s.Members) != 0 || s.Model != "" || s.WatchModel != "") {
 		return "configured pool name is in use", poolAdoption, false
+	}
+	if owned {
+		x.recoverOrphanedPoolLeases(ctx, s.Members)
 	}
 	p := x.summarizePool(s)
 	args := []string{"pool", "up", strconv.Itoa(x.pool.Size), "--pool", x.pool.Name, "--model", x.pool.Model}
