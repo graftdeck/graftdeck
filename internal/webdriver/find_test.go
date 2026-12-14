@@ -1,7 +1,9 @@
 package webdriver
 
 import (
+	"fmt"
 	"net/http"
+	"path"
 	"strings"
 	"testing"
 )
@@ -45,5 +47,42 @@ func TestFindBodies(t *testing.T) {
 			t.Fatalf("%s %s: inner requests %+v, want one to ...%s", tc.id, tc.path, got, tc.wantPath)
 		}
 		assertJSON(t, got[0].body, tc.wantBody)
+	}
+}
+
+func TestUiAutomator2ElementState(t *testing.T) {
+	inner := startInner(t, func(w http.ResponseWriter, r *http.Request) bool {
+		name, ok := strings.CutPrefix(path.Base(r.URL.Path), "")
+		if !strings.Contains(r.URL.Path, "/attribute/") || !ok {
+			return false
+		}
+		value := map[string]string{"displayed": "true", "enabled": "false", "selected": "true", "className": "android.widget.Button"}[name]
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprintf(w, `{"value":%q,"sessionId":"inner-1"}`, value)
+		return true
+	})
+	s := testServer(t, inner.broker(), Options{})
+	android := create(t, s, "/session", androidRequest)
+	ios := create(t, s, "/session", iosRequest)
+	for _, tc := range []struct{ what, want, attribute string }{
+		{"displayed", `true`, "displayed"}, {"enabled", `false`, "enabled"}, {"selected", `true`, "selected"},
+		{"name", `"android.widget.Button"`, "className"},
+	} {
+		before := len(inner.requests())
+		w := call(s, http.MethodGet, "/session/"+android+"/element/E%201/"+tc.what, "", "Bearer alpha")
+		if w.Code != 200 {
+			t.Fatalf("%s: %d %s", tc.what, w.Code, w.Body)
+		}
+		assertJSON(t, w.Body.String(), `{"value":`+tc.want+`,"sessionId":"`+android+`"}`)
+		got := inner.requests()[before:]
+		if len(got) != 1 || !strings.HasSuffix(got[0].uri, "/element/E%201/attribute/"+tc.attribute) {
+			t.Fatalf("%s reached the server as %+v", tc.what, got)
+		}
+	}
+	// WebDriverAgent serves /displayed itself: iOS goes through as sent
+	before := len(inner.requests())
+	call(s, http.MethodGet, "/session/"+ios+"/element/E1/displayed", "", "Bearer alpha")
+	if got := inner.requests()[before:]; len(got) != 1 || !strings.HasSuffix(got[0].uri, "/element/E1/displayed") {
+		t.Fatalf("iOS displayed reached the server as %+v", got)
 	}
 }

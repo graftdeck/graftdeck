@@ -3,6 +3,7 @@ package webdriver
 import (
 	"encoding/json"
 	"net/http"
+	"net/url"
 	"strings"
 )
 
@@ -99,4 +100,37 @@ func wdaFind(method, path string, body []byte) (translated []byte, ok bool) {
 	find["value"], _ = json.Marshal(value)
 	translated, err := json.Marshal(find)
 	return translated, err == nil
+}
+
+// uiautomator2State answers what the UiAutomator2 server has no route for but Appium's UiAutomator2 driver answers
+// itself from an element's attribute (appium-uiautomator2-driver build/lib/commands/element.js elementDisplayed,
+// elementEnabled, elementSelected; build/lib/driver.js keeps these routes from its proxy): GET
+// /element/{id}/displayed, /enabled and /selected read that attribute and answer a boolean, and /name reads
+// className. WebdriverIO's waitForDisplayed asks /displayed (the Windows test PC, 15 Dec 2026 01:18: 404 from the server).
+func (s *Server) uiautomator2State(w http.ResponseWriter, r *http.Request, d *session, path string) (int, bool) {
+	if r.Method != http.MethodGet {
+		return 0, false
+	}
+	rest, found := strings.CutPrefix(path, "/element/")
+	id, what, ok := strings.Cut(rest, "/")
+	if !found || !ok || id == "" {
+		return 0, false
+	}
+	attribute, boolean := what, true
+	switch what {
+	case "displayed", "enabled", "selected":
+	case "name":
+		attribute, boolean = "className", false
+	default:
+		return 0, false
+	}
+	target := innerURL(d.base, d.innerPath+"/element/"+url.PathEscape(id)+"/attribute/"+attribute, "")
+	reply, err := s.sendInner(r.Context(), http.MethodGet, target, nil, nil)
+	if err == nil && reply.status < 300 && boolean {
+		if value, ok := reply.object["value"].(string); ok {
+			reply.object["value"] = value == "true"
+			reply.body, err = json.Marshal(reply.object)
+		}
+	}
+	return s.writeInner(w, d, reply, err), true
 }

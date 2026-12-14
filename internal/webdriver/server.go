@@ -252,6 +252,9 @@ func (s *Server) serveSession(w http.ResponseWriter, r *http.Request, caller Cal
 		status, handled = s.biometric(w, r.WithContext(ctx), caller, d, body)
 	}
 	if !handled && d.driven.Platform == "android" {
+		status, handled = s.uiautomator2State(w, r.WithContext(ctx), d, commandPath)
+	}
+	if !handled && d.driven.Platform == "android" {
 		if inner, translated, ok := uiautomator2Find(r.Method, commandPath, body); ok {
 			suffix, body = inner, translated
 		}
