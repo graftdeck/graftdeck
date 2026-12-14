@@ -26,23 +26,36 @@ func TestX86SimTestUsesSessionDeviceAndExportsOnlyReportFiles(t *testing.T) {
 set -eu
 [ "$PWD" = "$TEST_PROJECT" ] || exit 90
 case "$1" in
+--version)
+    echo "x86Sim $X86SIM_FAKE_VERSION (Darling 9cf1344c38d7f791, userns mode)"
+    exit 0
+    ;;
 dev)
     test "$2" = env
     echo "export GD_DEV_ENV='from dev env'"
     exit 0
     ;;
 tool)
+    if [ "$3 $4 $5 $6" = '-project Example.xcodeproj -list -json' ]; then
+        echo '{"project":{"name":"Example","schemes":["Other","Example"]}}'
+        exit 0
+    fi
     test "$2 $3 $4 $5" = 'xcodebuild test -destination platform=iOS Simulator,name=leased-phone'
     test "$6 $7 $8" = '-parallel-testing-enabled NO -resultBundlePath'
+    report="$9.x86sim"
     test "${10} ${11}" = "-derivedDataPath $WANT_DD"
     test "${12}" = -scheme
-    test "${13}" = "John's UI Tests"
-    test "${14}" = '-only-testing:LoginTests'
-    test "${15}" = DEBUG_INFORMATION_FORMAT=dwarf
+    test "${13}" = "$WANT_SCHEME"
+    shift 13
+    if [ -n "$WANT_TARGET" ]; then test "$1" = "-only-testing:$WANT_TARGET"; shift; fi
     test "$GD_DEV_ENV" = 'from dev env'
     test "$X86SIM_XCTEST_PLATFORMS" = "$HOME/.swiftpm/swift-sdks/darwin.artifactbundle/Developer/Platforms"
+    if [ "$X86SIM_FAKE_VERSION" = 0.13.2 ]; then
+        test "$*" = DEBUG_INFORMATION_FORMAT=dwarf
+    else
+        test "$#" = 0 # 0.13.3 signs around the dSYM itself
+    fi
     if grep -q storeKitConfigurationFileReference "$TEST_PROJECT/Plans/App.xctestplan"; then exit 91; fi
-    report="$9.x86sim"
     ;;
 test)
     test "$2 $3 $5 $7 $8" = 'leased-phone --out --junit --parallel-workers 1'
@@ -83,6 +96,9 @@ exit 1
 	plan := filepath.Join(realProject, "Plans", "App.xctestplan")
 	writeAndroidFile(t, plan, []byte(`{"defaultOptions":{"storeKitConfigurationFileReference":{"identifier":"../Shop.storekit"},"language":"tr"},"configurations":[{"name":"Smoke","options":{"storeKitConfigurationFileReference":{}}}],"version":1}`), 0600)
 	t.Setenv("RESULT_JSON", `{"targets":[{"incomplete":false}]}`)
+	t.Setenv("X86SIM_FAKE_VERSION", "0.13.2") // before x86sim/x86sim#356 and #357
+	t.Setenv("WANT_SCHEME", "John's UI Tests")
+	t.Setenv("WANT_TARGET", "LoginTests")
 	shell := []string{"sh", "-c", "cd " + shellQuote(ws) + ` && exec sh -c "$1"`, "shell"}
 	x := NewX86Sim([]string{bin}, shell, ws, time.Minute)
 	x.ShellBin = "./" + filepath.Base(bin)
@@ -104,6 +120,28 @@ exit 1
 		!strings.Contains(log.String(), filepath.Join("Plans", "App.xctestplan")+": runs without its StoreKit configuration") {
 		t.Fatalf("test plan with StoreKit: %s, %v; log %q", b, err, log.String())
 	}
+	// x86sim 0.13.3 keeps the project's dSYM setting; its StoreKit handling misses XcodeGen's schemes, so the plan still
+	// runs without StoreKit
+	writeAndroidFile(t, plan, []byte(`{"defaultOptions":{"storeKitConfigurationFileReference":{"identifier":"../Shop.storekit"}},"version":1}`), 0600)
+	t.Setenv("X86SIM_FAKE_VERSION", "0.13.3")
+	log.Reset()
+	req.Run = "test-112"
+	if _, err := x.Test(ctx, device, req, &log); !errors.As(err, &exit) || exit.Code != 1 {
+		t.Fatalf("test run on x86sim 0.13.3: %v; log %q", err, log.String())
+	}
+	if b, err := os.ReadFile(plan); err != nil || bytes.Contains(b, []byte("storeKit")) || !strings.Contains(log.String(), "runs without its StoreKit") {
+		t.Fatalf("x86sim 0.13.3 StoreKit plan: %s, %v; log %q", b, err, log.String())
+	}
+	// without a scheme the run tests the project's own (named after the project), so its test plan applies: x86sim's
+	// xcodebuild leaves the plan out without -scheme
+	t.Setenv("WANT_SCHEME", "Example")
+	t.Setenv("WANT_TARGET", "")
+	log.Reset()
+	req.Run, req.Scheme, req.Target = "test-113", "", ""
+	if _, err := x.Test(ctx, device, req, &log); !errors.As(err, &exit) || exit.Code != 1 || !strings.Contains(log.String(), "testing scheme Example") {
+		t.Fatalf("test run without a scheme: %v; log %q", err, log.String())
+	}
+	t.Setenv("X86SIM_FAKE_VERSION", "0.13.2")
 	req.Run, req.Scheme, req.Target = "test-222", "", ""
 	req.App, req.Bundle = "Example.app", "ExampleUITests-Runner.app"
 	t.Setenv("RESULT_JSON", `{"targets":[{"incomplete":true}]}`)

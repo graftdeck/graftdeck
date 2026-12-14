@@ -1049,10 +1049,12 @@ def receipt(slot, name):
 `
 
 // buildX86Project builds the project in argv[2] with the x86sim binary in argv[1]. A plain Xcode project or workspace
-// is built as Xcode's Run builds it: the scheme's own build configuration (x86sim's `dev build` always passes Debug,
-// which projects with their own configuration names, such as Development, do not have), in the DerivedData folder
-// x86sim uses, under `x86sim dev env` (Swift Build's toolchain). Every other kind of project, and a host where
-// `dev env` fails, goes to `x86sim dev build`. The .app's path is printed after "product: ".
+// is built as Xcode's Run builds it: the scheme Graftdeck was asked for (XCODE_SCHEME) with the scheme's own build
+// configuration, in the DerivedData folder x86sim uses, under `x86sim dev env` (Swift Build's toolchain), after
+// clearing what a crashed build left behind. x86sim's `dev build` takes no scheme, and before x86sim 0.13.3
+// (x86sim/x86sim#355) it always passed Debug, which projects with their own configuration names, such as
+// Development, do not have. Every other kind of project, and a host where `dev env` fails, goes to `x86sim dev build`.
+// The .app's path is printed after "product: ".
 const buildX86Project = projectDerivedData + `
 import json, subprocess
 binary, project, platform, metro_project = sys.argv[1:5]

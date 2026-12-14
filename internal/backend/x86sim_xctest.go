@@ -115,7 +115,7 @@ func (x *X86Sim) Test(ctx context.Context, d Device, req TestRequest, log io.Wri
 // Force a single destination and disable simulator cloning even if a plan asks
 // for parallel testing, since a session owns just one simulator.
 const runX86Test = projectDerivedData + `
-import json, shutil, signal, subprocess, time
+import json, re, shutil, signal, subprocess, time
 out, project, deadline, binary, phone, scheme, target, app, bundle, platform = sys.argv[1:]
 deadline = int(deadline) / 1000
 binary = shutil.which(binary)
@@ -159,9 +159,32 @@ else:
         args += ["-scheme", scheme]
     if target:
         args += ["-only-testing:" + target]
-    # x86sim's xcodebuild writes a hosted test bundle's dSYM into the host app's PlugIns folder, where signing the
-    # app at install fails ("__LINKEDIT isn't final Mach-O segment"); tests run with the debug information in place
-    args += ["DEBUG_INFORMATION_FORMAT=dwarf"]
+    # Before x86sim 0.13.3 (x86sim/x86sim#357) its xcodebuild wrote a hosted test bundle's dSYM into the host app's
+    # PlugIns folder, where signing the app at install failed ("__LINKEDIT isn't final Mach-O segment"): only an older
+    # x86sim gets the tests built with the debug information in place (checked on 0.13.3 on the Windows test PC, 14 Dec
+    # 2026: the dSYM in PlugIns, the tests installed and passed).
+    def x86sim_version():
+        # within the run's deadline; an x86sim that does not say its version gets the workarounds
+        try:
+            asked = subprocess.Popen([binary, "--version"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                     stderr=subprocess.STDOUT, start_new_session=True)
+        except OSError:
+            return None
+        try:
+            said = asked.communicate(timeout=max(0, min(60, deadline - time.time())))[0].decode(errors="replace")
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(asked.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            asked.communicate()
+            return None
+        found = re.search(r"\b(\d+)\.(\d+)\.(\d+)\b", said)
+        return tuple(int(n) for n in found.groups()) if found else None
+    version = x86sim_version()
+    old_x86sim = version is None or version < (0, 13, 3)
+    if old_x86sim:
+        args += ["DEBUG_INFORMATION_FORMAT=dwarf"]
     got = subprocess.Popen(["bash", "-c", 'out=$("$0" dev env) && eval "$out" && env -0', binary], stdin=subprocess.DEVNULL,
                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
     try:
@@ -177,8 +200,30 @@ else:
         os.environ.update(kv.split("=", 1) for kv in env.decode(errors="replace").split("\0") if "=" in kv)
     else:
         print("== x86sim dev env failed (%s): the tests build without Swift Build's environment" % err.decode(errors="replace").strip()[-300:], flush=True)
+    # Without -scheme, x86sim's xcodebuild tests every target once and leaves the scheme's test plan out: its
+    # configurations do not run, and a StoreKit option in it is reported as unsupported (x86sim 0.13.3, a plan with two
+    # configurations on the Windows test PC, 14 Dec 2026). Xcode itself requires a scheme. Pick it as session_run
+    # does: the scheme named after the project, else the first.
+    if not scheme and containers:
+        flag = "-workspace" if containers[0].endswith(".xcworkspace") else "-project"
+        try:
+            listed = subprocess.run([binary, "tool", "xcodebuild", flag, containers[0], "-list", "-json"], stdin=subprocess.DEVNULL,
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=max(1, min(120, deadline - time.time())))
+            info = json.loads(listed.stdout)
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            info = {}
+        schemes = [s for k in ("project", "workspace") for s in ((info if isinstance(info, dict) else {}).get(k) or {}).get("schemes") or [] if isinstance(s, str)]
+        stem = os.path.splitext(containers[0])[0]
+        scheme = stem if stem in schemes else (schemes[0] if schemes else "")
+        if scheme:
+            at = args.index("-derivedDataPath") + 2
+            args[at:at] = ["-scheme", scheme]
+            print("== testing scheme %s, the project's own (pass a scheme to test another)" % scheme, flush=True)
     # x86sim's xcodebuild refuses a test plan that names a StoreKit configuration ("unsupported test-plan option
-    # 'storeKitConfigurationFileReference'"): run the plan without it, and say so
+    # 'storeKitConfigurationFileReference'"). 0.13.3 leaves the option out itself (x86sim/x86sim#356), but only when it
+    # finds the scheme's plan, and it misses it in a scheme that XcodeGen wrote (default = "YES" before reference =;
+    # checked on 0.13.3 on the Windows test PC, 14 Dec 2026; fix proposed in x86sim/x86sim#561): run the plan without
+    # it, and say so
     for root, dirs, files in os.walk("."):
         dirs[:] = [d for d in dirs if not d.startswith(".") and d not in ("DerivedData", "build", "Pods", "node_modules")]
         for name in files:
