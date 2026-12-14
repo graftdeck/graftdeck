@@ -6,7 +6,14 @@ import (
 	"strings"
 )
 
-type Locator struct{ Tool, Strategy, Value string }
+// Locator is one ready-to-paste way to find an element. Its JSON names are the panel's (inspector.js reads tool,
+// strategy and value; without tags they went out capitalized and the Inspect tab showed empty locators, found in a
+// browser on the Windows test PC, 15 Dec 2026).
+type Locator struct {
+	Tool     string `json:"tool"`
+	Strategy string `json:"strategy"`
+	Value    string `json:"value"`
+}
 
 const (
 	idPrefix       = ":id/"

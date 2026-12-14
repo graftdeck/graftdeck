@@ -197,6 +197,10 @@ func TestInspectIOSElementsActionsAndBiometrics(t *testing.T) {
 	if l := tap.Locators[0]; l.Tool != "Appium" || l.Strategy != "accessibility id" || l.Value != "tap" {
 		t.Fatalf("best locator: %+v", l)
 	}
+	// the panel reads these JSON names (inspector.js); Go decoding above ignores case, so check the raw answer
+	if !strings.Contains(string(b), `"locators":[{"tool":"Appium","strategy":"accessibility id","value":"tap"}`) {
+		t.Fatalf("locators are not in the panel's JSON form: %.400s", b[strings.Index(string(b), `"locators"`):])
+	}
 
 	for _, c := range []struct {
 		path string
