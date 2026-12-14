@@ -166,6 +166,8 @@ func TestAppiumToolMappings(t *testing.T) {
 		{"ios press", iosRequest, "/execute", mobileScript("pressButton", `[{"name":"volumeUp"}]`), "press", `{"button":"volup"}`, "", `null`},
 		{"android press", androidRequest, "/execute/sync", mobileScript("pressButton", `[{"name":" Back "}]`), "press", `{"button":"back"}`, "", `null`},
 		{"ios legacy GPS", iosRequest, "/location", `{"location":{"latitude":"41.2","longitude":29}}`, "sim_location", `{"action":"set","lat":41.2,"lon":29}`, "", `{"latitude":41.2,"longitude":29,"altitude":0}`},
+		// x86sim has no altitude: the position is set and the answer says altitude 0, as Appium does where it cannot set one
+		{"ios GPS with altitude", iosRequest, "/location", `{"location":{"latitude":41.0082,"longitude":28.9784,"altitude":10}}`, "sim_location", `{"action":"set","lat":41.0082,"lon":28.9784}`, "", `{"latitude":41.0082,"longitude":28.9784,"altitude":0}`},
 		{"ios orientation", iosRequest, "/appium/device/orientation", `{"orientation":"landscape"}`, "sim_orientation", `{"set":"landscapeLeft"}`, "", `null`},
 		{"android activate", androidRequest, "/appium/device/activate_app", `{"appId":"test.app"}`, "app_launch", `{"bundle_id":"test.app"}`, "", `null`},
 		{"android launch", androidRequest, "/execute/sync", mobileScript("launchApp", `[{"appId":"test.app"}]`), "app_launch", `{"bundle_id":"test.app"}`, "", `null`},
@@ -223,6 +225,7 @@ func TestAppiumContextsAndErrors(t *testing.T) {
 		{"mobile contexts", androidRequest, "POST", "/execute/sync", mobileScript("getContexts", `[]`), 200, "", "", `["NATIVE_APP"]`},
 		{"webview", androidRequest, "POST", "/context", `{"name":"WEBVIEW_test.app"}`, 404, "no such context", "web views are not supported", ""},
 		{"bad context args", iosRequest, "POST", "/context", `[]`, 400, "invalid argument", "argument object", ""},
+		{"altitude not a number", iosRequest, "POST", "/location", `{"location":{"latitude":1,"longitude":2,"altitude":"high"}}`, 400, "invalid argument", "", ""},
 		{"missing context", androidRequest, "POST", "/context", `{}`, 400, "invalid argument", "name", ""},
 		{"install legacy", iosRequest, "POST", "/appium/device/install_app", `{"appPath":"/client/test.ipa"}`, 500, "unsupported operation", "unsupported: upload the app with graftdeck:upload", ""},
 		{"install mobile", androidRequest, "POST", "/execute/sync", mobileScript("installApp", `[{"appPath":"/client/test.apk"}]`), 500, "unsupported operation", "upload the app", ""},

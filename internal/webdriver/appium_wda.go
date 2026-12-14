@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"net/url"
 	"slices"
@@ -303,10 +304,13 @@ func wdaSetLocation(args map[string]any) (appiumAction, error) {
 	if err != nil {
 		return appiumAction{}, err
 	}
+	// x86sim's location has no altitude. Appium ignores an altitude a device cannot set (XCUITest driver
+	// commands/location.js setGeoLocation, real devices) and Java's Location always carries one: set the position
+	// and answer altitude 0 instead of refusing the call (the Windows test PC, 15 Dec 2026: set_location(lat, lon, 10)
+	// was refused). An altitude that is not a number is still an invalid argument.
 	if location, _ := args["location"].(map[string]any); location["altitude"] != nil {
-		altitude, err := locationNumber(location["altitude"], 0, 0)
-		if err != nil || altitude != 0 {
-			return unsupportedAppium("setting iOS simulator altitude is unavailable through the gateway")(args)
+		if _, err := locationNumber(location["altitude"], -math.MaxFloat64, math.MaxFloat64); err != nil {
+			return appiumAction{}, err
 		}
 	}
 	action.result = func(json.RawMessage) (any, error) {
