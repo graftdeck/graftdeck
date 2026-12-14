@@ -66,11 +66,11 @@ are the same guides as the panel's **Docs** page.
 Install a release candidate with its own installer (the [releases page](https://github.com/graftdeck/graftdeck/releases) has the newest):
 
 ```powershell
-irm https://github.com/graftdeck/graftdeck/releases/download/v0.9.0-rc.8/install.ps1 | iex
+irm https://github.com/graftdeck/graftdeck/releases/download/v0.9.0-rc.10/install.ps1 | iex
 ```
 
 ```bash
-curl -fsSLO https://github.com/graftdeck/graftdeck/releases/download/v0.9.0-rc.8/install.sh && bash install.sh
+curl -fsSLO https://github.com/graftdeck/graftdeck/releases/download/v0.9.0-rc.10/install.sh && bash install.sh
 ```
 
 Or install from a checkout. Clone the repository and build a `graftdeck-linux-amd64` binary with Go 1.27.5 or newer:
@@ -217,7 +217,7 @@ Measured on 12 Dec 2026 on the test PC above, with 15.9 GB available to WSL2.
 | Next iPhone session immediately after the first | 18 s | Waited for the roughly 3 s device reset and avoided a cold boot |
 | HelloWorld build | 1.0–1.8 s incremental | 5.1 s cold |
 | **Run again** with an unchanged app | 9.3 s with installation skipped | 35–52 s before install skipping |
-| 8 agents opening at once: 4 iPhones and 4 Android devices on Google's Emulator (14 Dec, 23 GB) | 2.0 s for the three from the pools | 103–105 s for three cold Emulators, 221–223 s for two cold iPhones booting alongside; none refused |
+| 8 agents opening at once: 4 iPhones and 4 Android devices on Google's Emulator (14 Dec, 23 GB, v0.9.0-rc.10) | 2.0 s for the three from the pools | 103–105 s for two cold Emulators and 193–196 s for two cold iPhones booting together; the third cold Emulator waited for the iPhones' memory and was ready after 303 s; none refused, no out-of-memory kill (rc.9 started all five at once: 103–105 s and 221–223 s) |
 
 The installer sized the pools from available memory and finished with `Ready: 1 iPhone(s) and 1 Android device(s) waiting.` A rerun on the configured host took about four minutes.
 
@@ -297,9 +297,10 @@ Bring your own Xcode and review the terms that apply to your host. The operator 
   reaches its own time limit). Its result keeps the tests that had finished, marked `partial`; the rest did not run.
 - **Release candidates.** `graftdeck update` follows the newest stable release, which skips release candidates. To
   move from one release candidate to the next, pass its download address with `--url`
-  ([Updates](docs/INSTALL.md#updates)). The release candidate's Windows installer ran on a clean WSL2 distro of the
-  test PC (13 Dec 2026, iOS only): 30 minutes to two ready iPhones, Xcode and the iOS runtime included; HelloWorld then
-  ran on a pool device ready in 2.0 s.
+  ([Updates](docs/INSTALL.md#updates)). The v0.9.0-rc.10 candidate's Windows installer ran on a clean WSL2 distro of
+  the test PC with Google's Emulator (14 Dec 2026): 33 minutes to two ready iPhones and a ready Android 16 device,
+  Xcode and the iOS runtime included, with only `android-sdk-license` recorded in the new SDK. An iOS-only clean
+  install (13 Dec) took 30 minutes, and HelloWorld then ran on a pool device ready in 2.0 s.
 - **Engine switch and removal.** The switch from Cuttlefish to the Emulator ran on the WSL2 host (12 Dec 2026); turning
   the ready-device pool back on after a switch, and removal, are covered by automated tests only.
 - **Device isolation testing.** Real-host verification that an already-open iOS stream loses access before the next session is pending.
@@ -311,12 +312,16 @@ Bring your own Xcode and review the terms that apply to your host. The operator 
 - **Not yet tried for real.** Physical Android phones, xnulinux on vmapple, CI sign-in from a real GitHub Actions job,
   pull request previews, the agent-device provider inside agent-device, and the **Team › CI sign-in** and
   **Team › Secrets** pages in a browser are covered by automated tests against stand-ins only.
-- **New since v0.9.0-rc.8.** Checked live on the Windows test PC (14 Dec 2026): the installer's Android SDK licence
-  flag and the switch to Google's Emulator on an existing install, the Logs pane following the app in front on iOS and
-  Android (debug lines included), the admin tools over MCP, an iPhone's sound in the viewer (Opus, decoded in the page),
-  Android's sound stream (Opus header and packets reached the viewer's endpoint; a device actually playing a sound was
-  not tried), devices of the previous Android engine stopped after the switch, and 8 agents at once. Not yet tried for
-  real: installing a second Android version through Platforms, and a fresh install that asks the licence question.
+- **New in v0.9.0-rc.9 and rc.10.** Checked live on the Windows test PC (14 Dec 2026): a clean install that asks the
+  Android licence question (rc.9: 33 minutes to two iPhones and an Android 16 device ready; it accepted every pending
+  SDK licence, which rc.10 fixes); the installer and Platforms on an SDK whose command-line tools are Google's Android
+  CLI (the installer added tools 22.0 beside them, Platforms then installed the Android 16 Google Play image in 34 s,
+  a session on it was ready in 55 s, and the SDK still held only `android-sdk-license`); the Logs pane following the
+  app in front on iOS and Android (debug lines included); the admin tools over MCP; an iPhone's sound in the viewer;
+  Android's sound with the device playing ringtones (Opus packets of 70–165 bytes on average against 3 bytes in
+  silence); devices of the previous Android engine stopped after the switch; and 8 agents at once (see Performance).
+  The Windows installer's tests run on a Windows CI runner. Covered by automated tests only: a pool iPhone returned
+  when its open is cancelled at the moment of the grant, and two controllers sharing one remote Cuttlefish account.
 - **Maestro.** Twice, right after a session opened, Maestro reported the session's device as not connected. Graftdeck
   tries once more and logs `android.maestro_device_missing`; the cause is not known yet.
 - **Release files.** From v0.9.0-rc.8, each release's `SHA256SUMS` is signed with the Graftdeck release key, and the

@@ -256,12 +256,13 @@ with guidance. Graftdeck is experimental: settings, the panel API and the MCP to
   not cut short.
 - **iOS and Android cold starts share one view of host memory.** Two cold starts at the same moment could both use the
   same free memory. Each cold start is now recorded (`paths.home/cold-starts`, entries of stopped processes and old
-  entries ignored) and both engines count the others; an iPhone refused for memory waits within its room time and
-  says why. A spare Android device that is still booting can be stopped to make room for a session.
+  entries ignored). Android counts every pending start; an iPhone counts Android's (x86sim already admits its own
+  starts), and an iPhone refused for memory waits within its room time and says why. A spare Android device that is still booting can be stopped to make room for a session.
 - **Switching engines only stops this installation's devices.** Two controllers with the same state path and the same
   remote Cuttlefish account share a device name prefix; Graftdeck now records which groups it made (and recognises
   its own older ones by their spare record or live-link folder) and leaves the rest.
-- **Docs pages number steps across code blocks and link `<https://...>` addresses.**
+- **Docs pages number steps across code blocks and link `<https://...>` addresses.** The guides are also linked from
+  the README and from the panel's Docs page to GitHub, so they can be read before installing.
 - **The Windows installer's tests run.** They only run on Windows and the test package did not build there, so they
   had never run; a Windows CI job runs them now. One of them had a bug of its own (its fake binary sat where the
   installer writes its log), and the installer now checks that its transcript was really written before naming it.
