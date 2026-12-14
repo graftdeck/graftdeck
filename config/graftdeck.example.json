@@ -328,7 +328,9 @@
     "restart_command": "systemctl --user restart graftdeck",
     "pretranslation_stall": "5m",
     "hosted_timeout": "15s",
-    "trusted_proxies": null
+    "trusted_proxies": null,
+    // Prometheus metrics at GET /metrics: "off" (default), "local" (this machine only), or "token" (installation admin bearer token).
+    "metrics": "off"
   },
   "agents": {
     // the aud a GitHub Actions OIDC token must carry to sign in ("" = panel.public_url)

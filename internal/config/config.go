@@ -404,6 +404,9 @@ type Config struct {
 		// TrustedProxies: reverse proxies (IPs or CIDRs) whose X-Forwarded-For names the visitor (sign-in throttling,
 		// audit). Empty: the connection's address is the visitor's.
 		TrustedProxies []string `json:"trusted_proxies"`
+		// Metrics exposes Prometheus text metrics at GET /metrics: "off" (default), "local" (requests from this
+		// machine only, not forwarded by a proxy), or "token" (bearer token of an installation admin).
+		Metrics string `json:"metrics"`
 	} `json:"panel"`
 
 	// Agents: tokens the owner gives agents for Graftdeck's MCP (panel > Agents).
@@ -579,6 +582,7 @@ func Default() Config {
 	c.Panel.RelayLogPathBytes = relay.DefaultLogPathBytes
 	c.Panel.RelayErrorKeys = relay.DefaultErrorKeys
 	c.Panel.RelayErrorInterval = relay.DefaultErrorInterval.String()
+	c.Panel.Metrics = "off"
 	c.Agents.ClientInfoBytes = 256
 	c.Agents.LegacyTTL = DefaultLegacyTTL
 	c.Agents.MaxTTLDays = 30
@@ -839,6 +843,11 @@ func (c Config) Validate() error {
 	}
 	if err := relay.CheckViewerPath(c.Panel.DeviceViewerPath); err != nil {
 		errs = append(errs, "panel.device_viewer_path "+err.Error())
+	}
+	switch c.Panel.Metrics {
+	case "off", "local", "token":
+	default:
+		errs = append(errs, fmt.Sprintf("panel.metrics %q: use off, local or token", c.Panel.Metrics))
 	}
 	if len(errs) > 0 {
 		return errors.New("invalid config: " + strings.Join(errs, "; "))

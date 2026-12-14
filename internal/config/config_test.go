@@ -377,3 +377,45 @@ func TestSessionMaxLifetimeIsADuration(t *testing.T) {
 		}
 	}
 }
+
+func TestPanelMetricsConfig(t *testing.T) {
+	if got := Default().Panel.Metrics; got != "off" {
+		t.Fatalf("default panel.metrics = %q, want off", got)
+	}
+	example, err := os.ReadFile("../../config/graftdeck.example.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Parse(example)
+	if err != nil || cfg.Panel.Metrics != "off" {
+		t.Fatalf("example panel.metrics = %q: %v", cfg.Panel.Metrics, err)
+	}
+	for value, ok := range map[string]bool{
+		"off":    true,
+		"local":  true,
+		"token":  true,
+		"":       false,
+		"on":     false,
+		"public": false,
+		"LOCAL":  false,
+	} {
+		c, err := Parse(fmt.Appendf(nil, `{"panel":{"metrics":%q}}`, value))
+		if (err == nil) != ok {
+			t.Errorf("panel.metrics %q: err = %v, want ok=%v", value, err, ok)
+		}
+		if ok && c.Panel.Metrics != value {
+			t.Errorf("panel.metrics %q: got %q", value, c.Panel.Metrics)
+		}
+		if !ok && (err == nil || !strings.Contains(err.Error(), "panel.metrics")) {
+			t.Errorf("panel.metrics %q: err = %v, want mention of panel.metrics", value, err)
+		}
+	}
+	t.Setenv("GRAFTDECK_PANEL_METRICS", "local")
+	if cfg, err := Parse(nil); err != nil || cfg.Panel.Metrics != "local" {
+		t.Fatalf("env override panel.metrics = %q, err = %v", cfg.Panel.Metrics, err)
+	}
+	t.Setenv("GRAFTDECK_PANEL_METRICS", "everyone")
+	if _, err := Parse(nil); err == nil || !strings.Contains(err.Error(), "panel.metrics") {
+		t.Fatalf("invalid env panel.metrics: %v", err)
+	}
+}

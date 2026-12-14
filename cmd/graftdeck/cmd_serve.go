@@ -74,7 +74,7 @@ func cmdServe(cfg config.Config, _ []string) error {
 		MaxTokenDays: cfg.Agents.MaxTTLDays, OAuthAccessTTL: config.Dur(cfg.Agents.OAuthAccess), TrustedProxies: proxyNets(cfg.Panel.TrustedProxies),
 		XcodesDir: cfg.Paths.Xcodes, CacheDir: cfg.Paths.Cache, ProjectsDir: cfg.Paths.Projects, DefaultDev: cfg.Session.DefaultDevice,
 		Listen: cfg.Panel.Listen, PublicURLDefault: cfg.Panel.PublicURLDefault, DeviceURLDefault: cfg.Panel.DeviceURLDefault,
-		PublicURL: cfg.Panel.PublicURL, DevicePublicURL: cfg.Panel.DevicePublicURL, AllowExec: cfg.Panel.AllowExec,
+		PublicURL: cfg.Panel.PublicURL, DevicePublicURL: cfg.Panel.DevicePublicURL, AllowExec: cfg.Panel.AllowExec, Metrics: cfg.Panel.Metrics,
 		Refresh: config.Dur(cfg.Panel.Refresh), HealthEvery: config.Dur(cfg.Panel.HealthEvery), EngineTimeout: config.Dur(cfg.Panel.EngineTimeout), PretranslationStall: config.Dur(cfg.Panel.PretranslationStall), HostedTimeout: config.Dur(cfg.Panel.HostedTimeout), ConfigFile: cfgFile, ConfigJSON: func() any { return cfg }, Restart: restart,
 		X86SimListen: cfg.Backend.X86Sim.Serve.Listen,
 		Host:         host, CheckEvery: config.Dur(cfg.Session.DeviceCheck), MCP: ms.HTTP(panel.MCPIdentity), MCPServer: ms,

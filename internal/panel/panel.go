@@ -91,6 +91,7 @@ type Server struct {
 	// server's own page).
 	DeviceViewerPath  string
 	AllowExec         bool
+	Metrics           string // Prometheus metrics access at GET /metrics: off (default), local or token
 	Refresh           time.Duration
 	HealthEvery       time.Duration // how often an engine's health check may run
 	X86SimListen      string        // x86sim's own hub address, on the engine machine
@@ -111,6 +112,7 @@ type Server struct {
 	MCPServer  *mcp.Server       // the same server, for the tool list the Agents page shows
 	log        *slog.Logger
 	started    string
+	startedAt  time.Time
 	jobs       jobs
 	routes     []routeInfo
 	limits     throttle
@@ -157,8 +159,12 @@ func (s *Server) Handler() http.Handler {
 	files := http.FileServer(http.FS(sub))
 	// The page names its script and styles with this process's start time, so a browser never runs an old build's
 	// script against a new server (it had cached app.js across a restart).
-	stamp := fmt.Sprint(time.Now().UnixNano())
+	now := time.Now()
+	stamp := fmt.Sprint(now.UnixNano())
 	s.started = stamp
+	if s.startedAt.IsZero() {
+		s.startedAt = now
+	}
 	index, _ := fs.ReadFile(sub, "index.html")
 	index = assetRef.ReplaceAll(index, []byte(`$1$2?v=`+stamp+`"`))
 	mux.Handle("GET /", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -172,6 +178,7 @@ func (s *Server) Handler() http.Handler {
 		files.ServeHTTP(w, r)
 	}))
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte("ok\n")) })
+	mux.HandleFunc("GET /metrics", s.metrics)
 	s.routes = nil
 	pub, in, sess := identity.PermPublic, identity.PermSignedIn, s.handleSession
 	h := func(pattern string, perm identity.Perm, fn http.HandlerFunc) { s.handle(mux, pattern, perm, fn) }
