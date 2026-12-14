@@ -151,6 +151,7 @@ func TestWDAAutomationParallelStarts(t *testing.T) {
 			"<key>TestingEnvironmentVariables</key><dict><key>USE_PORT</key><string>" + res.port + "</string>",
 			"<key>FormatVersion</key><integer>1</integer>",
 			"<key>MJPEG_SERVER_PORT</key><string>",
+			"<key>USE_IP</key><string>127.0.0.1</string>", // WDA and its MJPEG server listen on loopback only
 		} {
 			if !strings.Contains(run, field) {
 				t.Errorf("%s: missing %s in %s", res.device, field, run)
@@ -217,5 +218,16 @@ func stopTestAutomation(t *testing.T, server Automation) {
 	defer cancel()
 	if err := server.Stop(ctx); err != nil {
 		t.Errorf("stop automation: %v", err)
+	}
+}
+
+func TestWDARefusesAStartWithoutALeaseSession(t *testing.T) {
+	x := NewX86Sim([]string{"/nonexistent/x86sim"}, []string{"bash", "-c"}, t.TempDir(), time.Minute)
+	_, err := x.startWDA(t.Context(), Device{ID: "gd556298531105-1"}, AutomationOptions{}, func(int) (int, func() error, error) {
+		t.Fatal("a port was reserved for a start without a lease session")
+		return 0, nil, nil
+	})
+	if err == nil || !strings.Contains(err.Error(), "lease") {
+		t.Fatalf("start without a lease session: %v", err)
 	}
 }

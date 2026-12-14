@@ -239,7 +239,7 @@ func TestIdleTimeoutValues(t *testing.T) {
 	}{
 		{Capabilities{}, 300 * time.Second},
 		{Capabilities{"appium:newCommandTimeout": nil}, 300 * time.Second},
-		{Capabilities{"appium:newCommandTimeout": float64(0)}, 0},
+		{Capabilities{"appium:newCommandTimeout": float64(0)}, time.Hour}, // never off on a shared farm
 		{Capabilities{"appium:newCommandTimeout": float64(10000)}, time.Hour},
 		{Capabilities{"newCommandTimeout": 2.5}, 2500 * time.Millisecond},
 	} {
@@ -422,5 +422,28 @@ func TestConcurrentSessions(t *testing.T) {
 	if len(b.closes) != count || len(b.checks) != count*2 || len(b.records) != count*2 || len(inner.requests()) != count*3 {
 		t.Errorf("closes = %d, checks = %d, records = %d, inner requests = %d",
 			len(b.closes), len(b.checks), len(b.records), len(inner.requests()))
+	}
+}
+
+func TestEndStopsTheAutomationOfAnEndingSession(t *testing.T) {
+	inner := startInner(t, nil)
+	b := inner.broker()
+	s := testServer(t, b, Options{})
+	id := create(t, s, "/session", iosRequest)
+	if !s.End(t.Context(), id) {
+		t.Fatal("End found no WebDriver session")
+	}
+	b.mu.Lock()
+	closes := slices.Clone(b.closes)
+	b.mu.Unlock()
+	if len(closes) != 1 || closes[0].Session != id || !closes[0].Attached {
+		t.Fatalf("broker closes %+v: want one, as attached, so the ending session is not taken down twice", closes)
+	}
+	if s.End(t.Context(), id) {
+		t.Error("a second End found the session again")
+	}
+	assertError(t, call(s, http.MethodGet, "/session/"+id+"/source", "", "Bearer alpha"), 404, "invalid session id")
+	if s.End(t.Context(), "unknown") {
+		t.Error("End of an unknown session answered true")
 	}
 }

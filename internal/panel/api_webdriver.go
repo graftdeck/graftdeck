@@ -36,8 +36,23 @@ func (s *Server) webdriverHandler() http.Handler {
 	if s.webdriver == nil {
 		s.webdriver = webdriver.New(&webdriverBroker{s: s, stops: map[string]func(context.Context) error{}},
 			s.webdriverAuthorize, webdriver.Options{Version: s.Version})
+		if s.Manager != nil {
+			// a session closed from the panel, by its idle timeout or with its device lost stops its WebDriver session
+			// and automation server before the device goes back
+			wd := s.webdriver
+			s.Manager.OnSessionEnding(func(ctx context.Context, id string) { wd.End(ctx, id) })
+		}
 	}
 	return s.webdriver
+}
+
+// Shutdown closes the WebDriver gateway's sessions (their automation servers stop and their Graftdeck sessions close,
+// attached ones stay open), so that a restart does not leave WebDriverAgent or UiAutomator2 running on a device.
+func (s *Server) Shutdown(ctx context.Context) error {
+	if s.webdriver == nil {
+		return nil
+	}
+	return s.webdriver.Shutdown(ctx)
 }
 
 // webdriverAuthorize lets a WebDriver client in with a token: as a bearer header, or as the password of HTTP Basic
@@ -120,6 +135,12 @@ func (b *webdriverBroker) Open(ctx context.Context, c webdriver.Caller, caps web
 		if x, err = m.Store.Get(id); err != nil {
 			return webdriver.Driven{}, err
 		}
+		// Only a live session of this platform with its device: a closed session's device can belong to another
+		// session by now (pool devices keep their IDs).
+		if be, err := m.Backend(x.Backend); err != nil || x.Endpoints["device"] == "" ||
+			(be.Name() == "android") != (platform == "android") {
+			return webdriver.Driven{}, fmt.Errorf("graftdeck:session %s is not an open %s session", id, platform)
+		}
 		attached = true
 	} else {
 		name, _, err := b.engineFor(platform)
@@ -178,7 +199,10 @@ func (b *webdriverBroker) Open(ctx context.Context, c webdriver.Caller, caps web
 			}
 		}
 	}
-	a, err := auto.StartAutomation(ctx, backend.Device{ID: x.Endpoints["device"]}, backend.AutomationOptions{BundleID: bundle})
+	// The lease session scopes every device step to this session's lease: a device that went back to the pool
+	// meanwhile is refused, not driven for whoever holds it now.
+	a, err := auto.StartAutomation(backend.WithLeaseSession(ctx, x.ID), backend.Device{ID: x.Endpoints["device"]},
+		backend.AutomationOptions{BundleID: bundle})
 	if err != nil {
 		closeOnFail("Appium's automation server did not start")
 		return webdriver.Driven{}, fmt.Errorf("start the automation server: %w", err)
@@ -229,8 +253,8 @@ func (b *webdriverBroker) Check(_ context.Context, c webdriver.Caller, id string
 		return err
 	}
 	x, err := b.s.Manager.Store.Get(id)
-	if err != nil || !p.CanSession(b.s.sessionOrg(x.Org), x.Owner, true) {
-		return errors.New("no such session")
+	if err != nil || !p.CanSession(b.s.sessionOrg(x.Org), x.Owner, true) || x.State != store.Ready {
+		return errors.New("no such session") // a closed or lost session takes no more commands
 	}
 	return nil
 }

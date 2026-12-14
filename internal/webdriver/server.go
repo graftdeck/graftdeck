@@ -213,6 +213,11 @@ func (s *Server) serveSession(w http.ResponseWriter, r *http.Request, caller Cal
 			suffix, body = inner, translated
 		}
 	}
+	if !handled && d.driven.Platform == "ios" {
+		if translated, ok := wdaFind(r.Method, commandPath, body); ok {
+			body = translated
+		}
+	}
 	if !handled {
 		status, handled = s.appium(w, r.WithContext(ctx), caller, d, commandPath, body)
 	}

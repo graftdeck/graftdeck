@@ -56,6 +56,8 @@ type Manager struct {
 	tunnels                  adbTunnels
 	ops                      opCancels
 	testRecordings           sync.Map // session ID to completion channel for an active test recording
+	endingMu                 sync.Mutex
+	ending                   []func(ctx context.Context, id string) // OnSessionEnding
 	// LaunchCheck: how long after a launch Run asks the backend whether the app still runs (session.launch_check).
 	// An app that closed by then is reported as a crash with its reason, not as running. 0: no check.
 	LaunchCheck     time.Duration
@@ -1190,6 +1192,7 @@ func (m *Manager) releasePendingAs(ctx context.Context, actor store.Actor, id st
 	if err != nil || x.State != store.Releasing {
 		return err
 	}
+	m.sessionEnding(ctx, id)
 	if n := m.closeADBTunnels(id); n > 0 {
 		logx.For("session").Info("adb tunnels closed before the release", "event", "adb.tunnel_closed", "session_id", id, "count", n)
 	}
@@ -1518,12 +1521,39 @@ func (m *Manager) setDeviceState(s *store.Session, to store.State, event, why st
 	l, done := m.logger(x, store.Actor{Kind: "system", Name: "device-check"})
 	defer done()
 	if to == store.Lost {
+		go m.sessionEnding(context.Background(), x.ID)
 		l.Warn("device stopped under the session", "event", event, "device", x.Endpoints["device"], "reason", why)
 	} else {
 		l.Info("device back", "event", event, "device", x.Endpoints["device"])
 	}
 	return true
 }
+
+// OnSessionEnding registers fn, called with a session's ID when the session starts releasing or loses its device,
+// before the device goes back: what drives the device on the session's behalf outside the Manager (the WebDriver
+// gateway's on-device automation server) stops there. fn must honor its context.
+func (m *Manager) OnSessionEnding(fn func(ctx context.Context, id string)) {
+	m.endingMu.Lock()
+	defer m.endingMu.Unlock()
+	m.ending = append(m.ending, fn)
+}
+
+func (m *Manager) sessionEnding(ctx context.Context, id string) {
+	m.endingMu.Lock()
+	hooks := slices.Clone(m.ending)
+	m.endingMu.Unlock()
+	if len(hooks) == 0 {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), sessionEndingWait)
+	defer cancel()
+	for _, fn := range hooks {
+		fn(ctx, id)
+	}
+}
+
+// sessionEndingWait bounds the ending hooks of one session (stopping an automation server takes seconds).
+const sessionEndingWait = 30 * time.Second
 
 // Entry is one line of a session's timeline: an Graftdeck event or an agent's call through the backend's MCP server.
 type Entry struct {

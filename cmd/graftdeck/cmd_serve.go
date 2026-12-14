@@ -161,6 +161,12 @@ func cmdServe(cfg config.Config, _ []string) error {
 	for _, hs := range servers {
 		_ = hs.Shutdown(sctx)
 	}
+	// the WebDriver gateway's sessions get their own deadline: stopping an automation server takes seconds
+	wctx, wcancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer wcancel()
+	if err := srv.Shutdown(wctx); err != nil {
+		l.Warn("WebDriver sessions did not all close", "event", "webdriver.shutdown", "err", err.Error())
+	}
 	l.Info("stopped", "event", "panel.stop")
 	return nil
 }

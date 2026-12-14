@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-func TestUiAutomator2FindBodies(t *testing.T) {
+func TestFindBodies(t *testing.T) {
 	inner := startInner(t, nil)
 	s := testServer(t, inner.broker(), Options{})
 	android := create(t, s, "/session", androidRequest)
@@ -26,6 +26,15 @@ func TestUiAutomator2FindBodies(t *testing.T) {
 		{android, "/element", `{"strategy":"id","selector":"x"}`, "/element", `{"strategy":"id","selector":"x"}`},
 		{android, "/element/E1/click", `{}`, "/element/E1/click", `{}`},
 		{ios, "/element", `{"using":"accessibility id","value":"tap"}`, "/element", `{"using":"accessibility id","value":"tap"}`},
+		// WDA's own names for Appium's iOS strategies.
+		{ios, "/elements", `{"using":"-ios predicate string","value":"type == 'XCUIElementTypeButton'"}`,
+			"/elements", `{"using":"predicate string","value":"type == 'XCUIElementTypeButton'"}`},
+		{ios, "/element/E2/element", `{"using":"-ios class chain","value":"**/XCUIElementTypeButton"}`,
+			"/element/E2/element", `{"using":"class chain","value":"**/XCUIElementTypeButton"}`},
+		{ios, "/element", `{"using":"class name","value":"Button"}`, "/element", `{"using":"class name","value":"XCUIElementTypeButton"}`},
+		{ios, "/element", `{"using":"class name","value":"UIAImageView"}`, "/element", `{"using":"class name","value":"XCUIElementTypeImage"}`},
+		{ios, "/element", `{"using":"class name","value":"TextView"}`, "/element", `{"using":"class name","value":"XCUIElementTypeTextView"}`},
+		{ios, "/element", `{"using":"class name","value":"XCUIElementTypeOther"}`, "/element", `{"using":"class name","value":"XCUIElementTypeOther"}`},
 	} {
 		before := len(inner.requests())
 		if w := call(s, http.MethodPost, "/session/"+tc.id+tc.path, tc.body, "Bearer alpha"); w.Code != http.StatusOK {

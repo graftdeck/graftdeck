@@ -89,6 +89,9 @@ func WithLeaseSession(ctx context.Context, id string) context.Context {
 	return context.WithValue(ctx, leaseSessionKey{}, id)
 }
 
+// LeaseSession names the session whose lease scopes ctx's device steps ("": none).
+func LeaseSession(ctx context.Context) string { return leaseSession(ctx) }
+
 func leaseSession(ctx context.Context) string {
 	id, _ := ctx.Value(leaseSessionKey{}).(string)
 	return id

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -27,11 +28,13 @@ type automationFake struct {
 	started int
 	stopped int
 	paths   []string
+	leases  []string // the lease session of each start
 }
 
-func (f *automationFake) StartAutomation(context.Context, backend.Device, backend.AutomationOptions) (backend.Automation, error) {
+func (f *automationFake) StartAutomation(ctx context.Context, _ backend.Device, _ backend.AutomationOptions) (backend.Automation, error) {
 	f.mu.Lock()
 	f.started++
+	f.leases = append(f.leases, backend.LeaseSession(ctx))
 	f.mu.Unlock()
 	return backend.Automation{BaseURL: f.inner.URL, Stop: func(context.Context) error {
 		f.mu.Lock()
@@ -151,6 +154,54 @@ func TestWebDriverGatewayOpensProxiesAndCloses(t *testing.T) {
 	b, _ := json.Marshal(tl)
 	if !strings.Contains(string(b), "WebDriver GET /source") && !strings.Contains(string(b), "webdriver.command") {
 		t.Fatalf("the commands are not in the session's activity: %s", b)
+	}
+}
+
+// The automation server starts under its session's lease; a session that ends from elsewhere (the panel, its idle
+// timeout, a lost device) stops it and its WebDriver session; a closed session cannot be attached again.
+func TestWebDriverGatewayFollowsTheSessionsLife(t *testing.T) {
+	e := newEnv(t)
+	f := newAutomationFake(t)
+	e.m.Backends["fake"] = f
+	bearer := "Bearer " + token
+	caps := func(extra map[string]any) map[string]any {
+		always := map[string]any{"platformName": "iOS", "appium:bundleId": "dev.graftdeck.helloagent"}
+		for k, v := range extra {
+			always[k] = v
+		}
+		return map[string]any{"capabilities": map[string]any{"alwaysMatch": always}}
+	}
+	code, out := e.wd(t, "POST", "/session", bearer, caps(nil))
+	id, _ := out["value"].(map[string]any)["sessionId"].(string)
+	if code != 200 || id == "" {
+		t.Fatalf("new session: %d %v", code, out)
+	}
+	f.mu.Lock()
+	leases := slices.Clone(f.leases)
+	f.mu.Unlock()
+	if len(leases) != 1 || leases[0] != id {
+		t.Fatalf("automation started under lease sessions %q, want [%s]", leases, id)
+	}
+	if err := e.m.Down(context.Background(), store.Actor{Kind: "system", Name: "test"}, id, "closed from the panel"); err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	stopped := f.stopped
+	f.mu.Unlock()
+	if stopped != 1 {
+		t.Fatalf("closing the Graftdeck session stopped the automation server %d times, want 1", stopped)
+	}
+	if code, out := e.wd(t, "GET", "/session/"+id+"/source", bearer, nil); code != 404 {
+		t.Fatalf("a command after the session closed: %d %v", code, out)
+	}
+	if code, out := e.wd(t, "POST", "/session", bearer, caps(map[string]any{"graftdeck:session": id})); code == 200 {
+		t.Fatalf("attached to a closed session: %v", out)
+	}
+	f.mu.Lock()
+	started := f.started
+	f.mu.Unlock()
+	if started != 1 {
+		t.Fatalf("an automation server started for the closed session (%d starts)", started)
 	}
 }
 

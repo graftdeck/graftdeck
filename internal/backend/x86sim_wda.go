@@ -111,6 +111,21 @@ func (x *X86Sim) StartAutomation(ctx context.Context, d Device, o AutomationOpti
 	return x.startWDA(ctx, d, o, listenWDAPort)
 }
 
+// stopLeftoverWDA ends a WebDriverAgent runner still on a pool phone that goes back to the pool. The WebDriver gateway
+// stops its runner when the session ends, but one Graftdeck stopped without that (a crash, a kill) leaves running, and
+// a pool phone stays booted between sessions of one organization: its runner would keep driving the phone for
+// whoever reaches its port. Not running is the usual answer and is not an error.
+func (x *X86Sim) stopLeftoverWDA(ctx context.Context, d Device) {
+	if devicePlatform(d) != "ios" {
+		return
+	}
+	stop, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if err := x.Terminate(stop, d, wdaBundleID); err != nil {
+		x.log.Debug("no WebDriverAgent runner stopped at release", "event", "x86sim.wda.release_stop", "device", d.ID, "err", truncate(err.Error(), 200))
+	}
+}
+
 func listenWDAPort(port int) (int, func() error, error) {
 	listener, err := net.Listen("tcp4", net.JoinHostPort("0.0.0.0", strconv.Itoa(port)))
 	if err != nil {
@@ -131,6 +146,10 @@ func (x *X86Sim) startWDA(ctx context.Context, d Device, o AutomationOptions, re
 	}
 	if devicePlatform(d) != "ios" {
 		return Automation{}, errors.New("WebDriverAgent requires an iOS simulator")
+	}
+	if leaseSession(ctx) == "" {
+		// without it a pool phone's lease check accepts whichever session holds the phone now
+		return Automation{}, errors.New("WebDriverAgent starts only for a session that holds the device's lease")
 	}
 	budget := config.Dur(x.automationConfig.StartTimeout)
 	prepare, cancelPrepare := context.WithTimeout(ctx, budget)
@@ -356,8 +375,8 @@ func wdaTestRun(target string, port, mjpeg int) []byte {
     <key>TestBundlePath</key><string>__TESTHOST__/%s</string>
     <key>UITargetAppPath</key><string>%s</string>
     <key>IsUITestBundle</key><true/>
-    <key>EnvironmentVariables</key><dict><key>USE_PORT</key><string>%d</string><key>MJPEG_SERVER_PORT</key><string>%d</string></dict>
-    <key>TestingEnvironmentVariables</key><dict><key>USE_PORT</key><string>%d</string><key>MJPEG_SERVER_PORT</key><string>%d</string></dict>
+    <key>EnvironmentVariables</key><dict><key>USE_PORT</key><string>%d</string><key>MJPEG_SERVER_PORT</key><string>%d</string><key>USE_IP</key><string>127.0.0.1</string></dict>
+    <key>TestingEnvironmentVariables</key><dict><key>USE_PORT</key><string>%d</string><key>MJPEG_SERVER_PORT</key><string>%d</string><key>USE_IP</key><string>127.0.0.1</string></dict>
   </dict>
   <key>__xctestrun_metadata__</key><dict><key>FormatVersion</key><integer>1</integer></dict>
 </dict></plist>

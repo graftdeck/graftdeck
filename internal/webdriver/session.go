@@ -29,6 +29,7 @@ type session struct {
 	idle      time.Duration
 	idleTimer *time.Timer
 	idleUntil time.Time
+	ending    bool // the Graftdeck session is ending: Close must not take it down again
 }
 
 func (s *Server) createSession(w http.ResponseWriter, r *http.Request, caller Caller, body []byte) {
@@ -225,7 +226,11 @@ func (s *Server) teardown(ctx context.Context, caller Caller, d *session) error 
 	}
 	closeCtx, cancel := context.WithTimeout(ctx, cleanupTimeout)
 	defer cancel()
-	if err := s.broker.Close(closeCtx, caller, d.driven); err != nil {
+	driven := d.driven
+	if d.ending {
+		driven.Attached = true // stop only the automation server: the session itself is already going down
+	}
+	if err := s.broker.Close(closeCtx, caller, driven); err != nil {
 		return errors.Join(innerErr, errors.New("broker did not close the session"))
 	}
 	return innerErr
@@ -247,6 +252,23 @@ func (s *Server) forget(d *session, err error) {
 	if s.stopping && err != nil {
 		s.shutdownError = errors.Join(s.shutdownError, err)
 	}
+}
+
+// End closes the WebDriver session that drives Graftdeck session id because that session is ending (released, or its
+// device lost): its commands stop and the broker stops the automation server, without taking the session down
+// again. It answers whether there was such a WebDriver session.
+func (s *Server) End(ctx context.Context, id string) bool {
+	s.mu.Lock()
+	d := s.sessions[id]
+	claimed := d != nil && s.claimCloseLocked(d)
+	if claimed {
+		d.ending = true
+	}
+	s.mu.Unlock()
+	if claimed {
+		_ = s.closeSession(ctx, d.owner, d)
+	}
+	return claimed
 }
 
 // Shutdown stops new sessions and closes all tracked allocations. Its context

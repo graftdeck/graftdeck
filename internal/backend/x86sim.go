@@ -750,6 +750,7 @@ func (x *X86Sim) Release(ctx context.Context, d Device) error {
 	}
 	x.automationApps.Delete(d.ID)
 	if phone, ok := x.pooledPhone(d.ID); ok {
+		x.stopLeftoverWDA(ctx, d)
 		return x.releasePoolDevice(ctx, phone)
 	}
 	if pool, _, _ := poolNamespace(d.ID); pool != "" {

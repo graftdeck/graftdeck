@@ -212,6 +212,7 @@ func TestX86SimPoolLifecycle(t *testing.T) {
 		"pool|take|--pool|gdprobe|--ttl|900|--reset|erase|--holder|graftdeck probe",
 		"--phone|gdprobe-1|wait|home|5",
 		"pool|renew|gdprobe-1|--pool|gdprobe|--ttl|900",
+		"--phone|device-a64-gdprobe-1|terminate|com.facebook.WebDriverAgentRunner.xctrunner", // a leftover WDA runner stops before release
 		"pool|release|gdprobe-1|--pool|gdprobe|--reset|erase",
 		"device|delete|scold|--stop",
 	}

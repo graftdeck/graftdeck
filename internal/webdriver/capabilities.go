@@ -120,7 +120,9 @@ func idleTimeout(caps Capabilities) (time.Duration, error) {
 		return 0, errors.New("newCommandTimeout must be a nonnegative number of seconds")
 	}
 	if seconds == 0 {
-		return 0, nil
+		// Appium's 0 turns the timeout off. A shared farm never holds a device forever for a client that went away:
+		// 0 is the longest timeout instead.
+		return maxIdleSeconds * time.Second, nil
 	}
 	return max(time.Nanosecond, time.Duration(min(seconds, maxIdleSeconds)*float64(time.Second))), nil
 }
