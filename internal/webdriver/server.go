@@ -4,12 +4,17 @@ package webdriver
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
 	"net/url"
 	"strings"
 	"sync"
 	"time"
 )
+
+const bodyReadTimeout = 10 * time.Second
+const maxRecordPathBytes = 256
 
 // Caller is the opaque identity returned by the authorization function.
 type Caller any
@@ -27,11 +32,16 @@ type Driven struct {
 	Extra    map[string]any // Capabilities to report to the client.
 }
 
+// ErrSessionNotReady reports that the underlying allocation cannot be driven anymore.
+var ErrSessionNotReady = errors.New("Graftdeck session is not ready")
+
 // Broker owns device allocation, authorization and teardown. Open must acquire
 // the automation endpoint exclusively for the returned Session until Close.
-// Check verifies that the caller may drive the specified Graftdeck session.
+// Open calls track once it has an ID, before starting automation. After track
+// succeeds, the gateway calls Close on failure as well as after a regular session.
+// Check returns ErrSessionNotReady for a missing or non-ready allocation.
 type Broker interface {
-	Open(ctx context.Context, c Caller, caps Capabilities) (Driven, error)
+	Open(ctx context.Context, c Caller, caps Capabilities, track func(Driven) error) (Driven, error)
 	Close(ctx context.Context, c Caller, d Driven) error
 	Check(ctx context.Context, c Caller, session string) error
 	Biometric(ctx context.Context, c Caller, session, action, kind string) error
@@ -42,9 +52,10 @@ type Broker interface {
 // Options configures the gateway. Zero values require authorization and use a
 // 64 MiB request and response limit.
 type Options struct {
-	Version      string // Build version reported by /status. Defaults to "dev".
-	PublicStatus bool   // Allow GET /status without successful authorization.
-	MaxBodyBytes int64  // A smaller body limit in bytes, when positive.
+	Version          string // Build version reported by /status. Defaults to "dev".
+	PublicStatus     bool   // Allow GET /status without successful authorization.
+	MaxBodyBytes     int64  // A smaller request body limit in bytes, when positive.
+	MaxResponseBytes int64  // Inner response limit. Defaults to MaxBodyBytes.
 }
 
 // Server implements the WebDriver routes at the root and under /wd/hub.
@@ -56,6 +67,7 @@ type Server struct {
 
 	mu            sync.Mutex
 	sessions      map[string]*session
+	opening       map[string]*sessionOpen
 	stopping      bool
 	openContext   context.Context
 	cancelOpens   context.CancelFunc
@@ -70,35 +82,40 @@ func New(b Broker, authorize func(*http.Request) (Caller, error), opts Options) 
 	if opts.MaxBodyBytes <= 0 || opts.MaxBodyBytes > maxBodyBytes {
 		opts.MaxBodyBytes = maxBodyBytes
 	}
+	if opts.MaxResponseBytes <= 0 || opts.MaxResponseBytes > maxBodyBytes {
+		opts.MaxResponseBytes = opts.MaxBodyBytes
+	}
 	if opts.Version == "" {
 		opts.Version = "dev"
 	}
 	openContext, cancelOpens := context.WithCancel(context.Background())
 	return &Server{
 		broker: b, authorize: authorize, opts: opts, client: newInnerClient(),
-		sessions: make(map[string]*session), openContext: openContext,
+		sessions: make(map[string]*session), opening: make(map[string]*sessionOpen), openContext: openContext,
 		cancelOpens: cancelOpens, shutdownDone: make(chan struct{}),
 	}
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.Body != nil && r.Body != http.NoBody {
+		controller := http.NewResponseController(w)
+		if r.Method == http.MethodGet || r.Method == http.MethodHead {
+			// Prevent net/http from draining an ignored body before writing the response.
+			_ = controller.EnableFullDuplex()
+		}
+		if err := controller.SetReadDeadline(time.Now().Add(bodyReadTimeout)); err != nil && !errors.Is(err, http.ErrNotSupported) {
+			writeError(w, "invalid argument", "could not read request body")
+			return
+		}
+	}
 	path := r.URL.EscapedPath()
 	if strings.HasPrefix(path, "/wd/hub/") {
 		path = strings.TrimPrefix(path, "/wd/hub")
 	}
 	status := path == "/status" && r.Method == http.MethodGet
 
-	var caller Caller
-	authorized := false
-	if s.authorize != nil {
-		var err error
-		caller, err = s.authorize(r)
-		authorized = err == nil
-	}
-	if !authorized && !(s.opts.PublicStatus && status) {
-		w.Header().Add("WWW-Authenticate", `Bearer realm="Graftdeck"`)
-		w.Header().Add("WWW-Authenticate", `Basic realm="Graftdeck"`)
-		writeValue(w, http.StatusUnauthorized, errorValue{"unknown error", "authorization required", ""})
+	caller, ok := s.authorizeRequest(w, r, s.opts.PublicStatus && status)
+	if !ok {
 		return
 	}
 
@@ -117,10 +134,6 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeError(w, "unknown command", "unknown WebDriver route")
 		return
 	}
-	body, ok := s.requestBody(w, r)
-	if !ok {
-		return
-	}
 	if status {
 		s.mu.Lock()
 		ready := !s.stopping
@@ -131,23 +144,50 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
+	caller, body, ok := s.readAuthorizedBody(w, r, caller)
+	if !ok {
+		return
+	}
 	s.createSession(w, r, caller, body)
 }
 
-func (s *Server) requestBody(w http.ResponseWriter, r *http.Request) ([]byte, bool) {
-	if r.Body == nil {
+func (s *Server) authorizeRequest(w http.ResponseWriter, r *http.Request, public bool) (Caller, bool) {
+	if s.authorize != nil {
+		if caller, err := s.authorize(r); err == nil {
+			return caller, true
+		}
+	}
+	if public {
 		return nil, true
 	}
-	body, err := readBody(r.Body, r.ContentLength, s.opts.MaxBodyBytes)
-	switch err {
-	case nil:
-		return body, true
-	case errBodyTooLarge:
-		writeError(w, "invalid argument", "request body exceeds size limit")
-	default:
-		writeError(w, "invalid argument", "could not read request body")
-	}
+	w.Header().Add("WWW-Authenticate", `Bearer realm="Graftdeck"`)
+	w.Header().Add("WWW-Authenticate", `Basic realm="Graftdeck"`)
+	writeValue(w, http.StatusUnauthorized, errorValue{"unknown error", "authorization required", ""})
 	return nil, false
+}
+
+func (s *Server) readAuthorizedBody(w http.ResponseWriter, r *http.Request, caller Caller) (Caller, []byte, bool) {
+	if r.Method == http.MethodGet || r.Method == http.MethodHead || r.Body == nil || r.Body == http.NoBody {
+		return caller, nil, true
+	}
+	if r.ContentLength > s.opts.MaxBodyBytes {
+		writeError(w, "invalid argument", "request body exceeds size limit")
+		return nil, nil, false
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, s.opts.MaxBodyBytes)
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			writeError(w, "invalid argument", "request body exceeds size limit")
+		} else {
+			writeError(w, "invalid argument", "could not read request body")
+		}
+		return nil, nil, false
+	}
+	_ = http.NewResponseController(w).SetReadDeadline(time.Time{})
+	caller, ok := s.authorizeRequest(w, r, false)
+	return caller, body, ok
 }
 
 func (s *Server) serveSession(w http.ResponseWriter, r *http.Request, caller Caller, id, suffix string) {
@@ -160,18 +200,21 @@ func (s *Server) serveSession(w http.ResponseWriter, r *http.Request, caller Cal
 	s.mu.Lock()
 	d := s.sessions[id]
 	s.mu.Unlock()
-	if err := s.broker.Check(r.Context(), caller, id); err != nil || d == nil {
-		writeError(w, "invalid session id", "unknown WebDriver session")
-		return
-	}
 	commandPath, _ := url.PathUnescape(suffix)
 	if !validCommandPath(commandPath) {
 		writeError(w, "invalid argument", "invalid WebDriver command path")
 		return
 	}
 
-	body, ok := s.requestBody(w, r)
+	caller, body, ok := s.readAuthorizedBody(w, r, caller)
 	if !ok {
+		return
+	}
+	if err := s.broker.Check(r.Context(), caller, id); err != nil || d == nil {
+		if d != nil && errors.Is(err, ErrSessionNotReady) {
+			s.endStale(context.WithoutCancel(r.Context()), d)
+		}
+		writeError(w, "invalid session id", "unknown WebDriver session")
 		return
 	}
 	started := time.Now()
@@ -235,6 +278,10 @@ func validCommandPath(path string) bool {
 	if strings.ContainsRune(path, '\\') {
 		return false
 	}
+	lower := strings.ToLower(path)
+	if strings.Contains(lower, "%2e") || strings.Contains(lower, "%2f") || strings.Contains(lower, "%5c") {
+		return false
+	}
 	for _, part := range strings.Split(path, "/") {
 		if part == "." || part == ".." {
 			return false
@@ -246,7 +293,8 @@ func validCommandPath(path string) bool {
 func (s *Server) record(r *http.Request, caller Caller, id string, status int, started time.Time) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), cleanupTimeout)
 	defer cancel()
-	s.broker.Record(ctx, caller, id, r.Method, r.URL.Path, status, time.Since(started))
+	path := strings.ToValidUTF8(r.URL.Path[:min(len(r.URL.Path), maxRecordPathBytes)], "")
+	s.broker.Record(ctx, caller, id, r.Method, path, status, time.Since(started))
 }
 
 type errorValue struct {
@@ -255,9 +303,13 @@ type errorValue struct {
 	Stacktrace string `json:"stacktrace"`
 }
 
-func writeValue(w http.ResponseWriter, status int, value any) int {
+func setResponseHeaders(w http.ResponseWriter) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Cache-Control", "no-store")
+}
+
+func writeValue(w http.ResponseWriter, status int, value any) int {
+	setResponseHeaders(w)
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(struct {
 		Value any `json:"value"`

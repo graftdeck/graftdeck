@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"path"
 	"strings"
 	"time"
 )
@@ -65,19 +66,30 @@ var appiumRoutes = map[appiumRoute]string{
 }
 
 var appiumUnsupported = map[string]string{
-	"installApp":           "unsupported: upload the app with graftdeck:upload",
-	"installMultipleApks":  "unsupported: upload the app with graftdeck:upload",
-	"pushFile":             "pushing files to the device is not supported through the gateway",
-	"pullFile":             "pulling files from the device is not supported through the gateway",
-	"pullFolder":           "pulling folders from the device is not supported through the gateway",
-	"deleteFile":           "deleting device files is not supported through the gateway",
-	"startScreenRecording": "Appium screen recording is not supported through the gateway",
-	"stopScreenRecording":  "Appium screen recording is not supported through the gateway",
+	"installApp":                        "unsupported: upload the app with graftdeck:upload",
+	"installMultipleApks":               "unsupported: upload the app with graftdeck:upload",
+	"pushFile":                          "pushing files to the device is not supported through the gateway",
+	"pullFile":                          "pulling files from the device is not supported through the gateway",
+	"pullFolder":                        "pulling folders from the device is not supported through the gateway",
+	"deleteFile":                        "deleting device files is not supported through the gateway",
+	"startScreenRecording":              "Appium screen recording is not supported through the gateway",
+	"stopScreenRecording":               "Appium screen recording is not supported through the gateway",
+	"startXCTestScreenRecording":        "XCTest screen recording is not supported through the gateway",
+	"getXCTestScreenRecordingInfo":      "XCTest screen recording is not supported through the gateway",
+	"stopXCTestScreenRecording":         "XCTest screen recording is not supported through the gateway",
+	"startMediaProjectionRecording":     "Media Projection recording is not supported through the gateway",
+	"isMediaProjectionRecordingRunning": "Media Projection recording is not supported through the gateway",
+	"stopMediaProjectionRecording":      "Media Projection recording is not supported through the gateway",
+	"shell":                             "device shell commands are not supported through the gateway",
 }
 
-func (s *Server) appium(w http.ResponseWriter, r *http.Request, caller Caller, d *session, path string, body []byte) (int, bool) {
-	name := appiumRoutes[appiumRoute{r.Method, path}]
-	mobile := r.Method == http.MethodPost && (path == "/execute/sync" || path == "/execute")
+func (s *Server) appium(w http.ResponseWriter, r *http.Request, caller Caller, d *session, commandPath string, body []byte) (int, bool) {
+	route := path.Clean(commandPath)
+	if blockedInnerRoute(strings.ToLower(route)) {
+		return writeError(w, "unsupported operation", "device automation route is not supported through the gateway"), true
+	}
+	name := appiumRoutes[appiumRoute{r.Method, route}]
+	mobile := r.Method == http.MethodPost && (route == "/execute/sync" || route == "/execute")
 	var executeArgs json.RawMessage
 	if mobile {
 		// Read the script independently so malformed args for known methods
@@ -93,7 +105,7 @@ func (s *Server) appium(w http.ResponseWriter, r *http.Request, caller Caller, d
 		}
 		name = strings.TrimSpace(script)
 		executeArgs = execute["args"]
-	} else if r.Method == http.MethodPost && path == "/url" && d.driven.Platform == "android" {
+	} else if r.Method == http.MethodPost && strings.EqualFold(route, "/url") {
 		name = "deepLink"
 	}
 
@@ -157,6 +169,38 @@ func (s *Server) appium(w http.ResponseWriter, r *http.Request, caller Caller, d
 	return s.appiumProxy(w, r, d, action), true
 }
 
+func blockedInnerRoute(route string) bool {
+	switch route {
+	case "/wda/touch_id", "/wda/video", "/wda/video/start", "/wda/video/stop",
+		"/file", "/se/file", "/se/files", "/appium/device/delete_file",
+		"/shell", "/appium/device/shell", "/appium/device/execute_shell":
+		return true
+	}
+	return false
+}
+
+// appiumURL applies the Android open_url scheme policy to both platforms.
+func appiumURL(args map[string]any) (string, error) {
+	raw, err := stringArg(args, "url")
+	if err != nil {
+		return "", err
+	}
+	scheme, _, found := strings.Cut(raw, ":")
+	u, err := url.Parse(raw)
+	if !found || err != nil || u.Scheme == "" || strings.ContainsAny(raw, " \t\r\n") {
+		return "", errors.New("expected an HTTP(S) URL or app deep link")
+	}
+	switch strings.ToLower(scheme) {
+	case "http", "https":
+		if u.Hostname() == "" {
+			return "", errors.New("HTTP(S) URL needs a host")
+		}
+	case "file", "content", "data", "javascript", "intent", "android-app", "about", "blob":
+		return "", errors.New("only HTTP(S) URLs and app deep links are supported")
+	}
+	return raw, nil
+}
+
 func decodeAppiumArgs(body []byte, args *map[string]any) bool {
 	decoder := json.NewDecoder(bytes.NewReader(body))
 	decoder.UseNumber()
@@ -210,7 +254,7 @@ func (s *Server) appiumTool(w http.ResponseWriter, r *http.Request, caller Calle
 	var result struct {
 		IsError bool `json:"isError"`
 	}
-	if err != nil || int64(len(raw)) > s.opts.MaxBodyBytes || (len(raw) > 0 && !json.Valid(raw)) {
+	if err != nil || int64(len(raw)) > s.opts.MaxResponseBytes || (len(raw) > 0 && !json.Valid(raw)) {
 		return writeError(w, "unknown error", "device tool "+action.tool+" failed")
 	}
 	_ = json.Unmarshal(raw, &result)

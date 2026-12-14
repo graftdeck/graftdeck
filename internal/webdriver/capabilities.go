@@ -10,6 +10,7 @@ import (
 
 const defaultIdleTimeout = 300 * time.Second
 const maxIdleSeconds = 3600
+const maxFirstMatch = 16
 
 type sessionCandidate struct {
 	caps     Capabilities
@@ -39,6 +40,9 @@ func sessionCandidates(body []byte) ([]sessionCandidate, error) {
 		if raw, ok := w3c["firstMatch"]; ok {
 			if json.Unmarshal(raw, &first) != nil || len(first) == 0 {
 				return nil, errors.New("firstMatch must be a nonempty array of objects")
+			}
+			if len(first) > maxFirstMatch {
+				return nil, errors.New("firstMatch must have at most 16 candidates")
 			}
 		}
 	} else if raw, ok := request["desiredCapabilities"]; ok {

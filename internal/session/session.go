@@ -128,9 +128,28 @@ func (m *Manager) logger(s *store.Session, actor store.Actor) (*slog.Logger, fun
 // Note writes one entry in a session's timeline for work done outside the device tools (a WebDriver client's
 // command through the gateway), in the actor's name.
 func (m *Manager) Note(id string, actor store.Actor, msg string, attrs ...any) {
+	m.note(id, actor, false, msg, attrs...)
+}
+
+// NoteActivity records a command and refreshes a ready session's activity at most once a minute.
+func (m *Manager) NoteActivity(id string, actor store.Actor, msg string, attrs ...any) {
+	m.note(id, actor, true, msg, attrs...)
+}
+
+func (m *Manager) note(id string, actor store.Actor, activity bool, msg string, attrs ...any) {
 	s, err := m.Store.Get(id)
 	if err != nil {
 		return
+	}
+	if activity && s.State == store.Ready && time.Since(s.LastActive) >= time.Minute {
+		_, _ = m.Store.Update(id, func(x *store.Session) error {
+			now := time.Now().UTC()
+			if x.State != store.Ready || now.Sub(x.LastActive) < time.Minute {
+				return errStillInUse
+			}
+			x.LastActive = now
+			return nil
+		})
 	}
 	l, done := m.logger(s, actor)
 	defer done()
@@ -229,6 +248,15 @@ func (m *Manager) PrepareSource(actor store.Actor, name string, t backend.Target
 }
 
 func (m *Manager) prepareSource(actor store.Actor, name string, t backend.Target, savedState string, resolve func(reserve func() error) (string, *projects.Unpacked, error), source ...projects.Source) (*store.Session, *projects.Unpacked, error) {
+	return m.prepareSourceContext(context.Background(), actor, name, t, savedState, resolve, source...)
+}
+
+// PrepareSourceContext allows the caller to cancel a wait for a session reservation.
+func (m *Manager) PrepareSourceContext(ctx context.Context, actor store.Actor, name string, t backend.Target, resolve func(reserve func() error) (string, *projects.Unpacked, error), source ...projects.Source) (*store.Session, *projects.Unpacked, error) {
+	return m.prepareSourceContext(ctx, actor, name, t, "", resolve, source...)
+}
+
+func (m *Manager) prepareSourceContext(ctx context.Context, actor store.Actor, name string, t backend.Target, savedState string, resolve func(reserve func() error) (string, *projects.Unpacked, error), source ...projects.Source) (*store.Session, *projects.Unpacked, error) {
 	b, err := m.Backend(name)
 	if err != nil {
 		return nil, nil, err
@@ -236,14 +264,14 @@ func (m *Manager) prepareSource(actor store.Actor, name string, t backend.Target
 	var sess *store.Session
 	project, app, err := resolve(func() error {
 		var reserveErr error
-		sess, reserveErr = m.prepare(context.Background(), actor, name, t, "", savedState)
+		sess, reserveErr = m.prepare(ctx, actor, name, t, "", savedState)
 		return reserveErr
 	})
 	if err == nil {
 		err = m.sourceCompatible(b, project, app)
 	}
 	if err == nil && sess == nil {
-		sess, err = m.prepare(context.Background(), actor, name, t, project, savedState)
+		sess, err = m.prepare(ctx, actor, name, t, project, savedState)
 	}
 	sourceKey := ""
 	if len(source) != 0 {

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"strings"
 	"sync"
@@ -23,20 +24,19 @@ import (
 // UiAutomator2 on Android) started on it, and the gateway proxies the client's commands there. This file is its
 // Broker: who may do what, and the session work.
 
-// webdriverOpenTimeout bounds opening a device, building or installing the app and starting the automation server.
-const webdriverOpenTimeout = 30 * time.Minute
-
 type webdriverBroker struct {
-	s     *Server
-	mu    sync.Mutex
-	stops map[string]func(context.Context) error // session → its automation server's Stop
+	s        *Server
+	mu       sync.Mutex
+	stops    map[string]func(context.Context) error // session → its automation server's Stop
+	releases int
+	released chan struct{}
 }
 
 // webdriverHandler serves the gateway at /wd/hub and at the root paths Appium 2 clients use (/session, /status).
 func (s *Server) webdriverHandler() http.Handler {
 	if s.webdriver == nil {
 		s.webdriver = webdriver.New(&webdriverBroker{s: s, stops: map[string]func(context.Context) error{}},
-			s.webdriverAuthorize, webdriver.Options{Version: s.Version})
+			s.webdriverAuthorize, webdriver.Options{Version: s.Version, MaxBodyBytes: 4 << 20, MaxResponseBytes: 64 << 20})
 		if s.Manager != nil {
 			// a session closed from the panel, by its idle timeout or with its device lost stops its WebDriver session
 			// and automation server before the device goes back
@@ -113,7 +113,7 @@ func (b *webdriverBroker) engineFor(platform string) (string, backend.Backend, e
 	return "", nil, fmt.Errorf("no %s engine is enabled on this Graftdeck", platform)
 }
 
-func (b *webdriverBroker) Open(ctx context.Context, c webdriver.Caller, caps webdriver.Capabilities) (webdriver.Driven, error) {
+func (b *webdriverBroker) Open(ctx context.Context, c webdriver.Caller, caps webdriver.Capabilities, track func(webdriver.Driven) error) (webdriver.Driven, error) {
 	p, err := b.principal(c)
 	if err != nil {
 		return webdriver.Driven{}, err
@@ -123,8 +123,6 @@ func (b *webdriverBroker) Open(ctx context.Context, c webdriver.Caller, caps web
 	if platform != "ios" && platform != "android" {
 		return webdriver.Driven{}, errors.New("platformName must be iOS or Android")
 	}
-	ctx, cancel := context.WithTimeout(ctx, webdriverOpenTimeout)
-	defer cancel()
 	m := b.s.Manager
 	var x *store.Session
 	attached := false
@@ -161,7 +159,7 @@ func (b *webdriverBroker) Open(ctx context.Context, c webdriver.Caller, caps web
 		resolve := func(reserve func() error) (string, *projects.Unpacked, error) {
 			return b.s.Uploads.ResolveForSession(ctx, b.s.CheckoutsDir, who.Org, src, b.s.projectPath, reserve)
 		}
-		sess, built, err := m.PrepareSource(who, name, target, resolve, src)
+		sess, built, err := m.PrepareSourceContext(ctx, who, name, target, resolve, src)
 		if err != nil {
 			return webdriver.Driven{}, err
 		}
@@ -170,26 +168,28 @@ func (b *webdriverBroker) Open(ctx context.Context, c webdriver.Caller, caps web
 			_ = m.Down(context.WithoutCancel(ctx), who, sess.ID, "the WebDriver session could not open its device")
 			return webdriver.Driven{}, err
 		}
-		if x.Project != "" {
-			if _, err := m.Run(ctx, who, x.ID, capString(caps, "graftdeck:scheme"), nil); err != nil {
-				_ = m.Down(context.WithoutCancel(ctx), who, x.ID, "the WebDriver session's app did not build")
-				return webdriver.Driven{}, fmt.Errorf("build and install the app: %w", err)
-			}
-		}
 	}
-	closeOnFail := func(why string) {
+	driven := webdriver.Driven{Session: x.ID, Platform: platform, Attached: attached}
+	if err := track(driven); err != nil {
 		if !attached {
-			_ = m.Down(context.WithoutCancel(ctx), who, x.ID, why)
+			_ = m.Down(context.WithoutCancel(ctx), who, x.ID, "the WebDriver session could not be tracked")
+		}
+		return webdriver.Driven{}, err
+	}
+	if err := b.Check(ctx, c, x.ID); err != nil {
+		return webdriver.Driven{}, err
+	}
+	if !attached && x.Project != "" {
+		if _, err := m.Run(ctx, who, x.ID, capString(caps, "graftdeck:scheme"), nil); err != nil {
+			return webdriver.Driven{}, fmt.Errorf("build and install the app: %w", err)
 		}
 	}
 	be, err := m.Backend(x.Backend)
 	if err != nil {
-		closeOnFail("no engine")
 		return webdriver.Driven{}, err
 	}
 	auto, ok := be.(backend.AutomationServer)
 	if !ok {
-		closeOnFail("the engine has no automation server")
 		return webdriver.Driven{}, fmt.Errorf("the %s engine cannot run Appium's automation server", be.Name())
 	}
 	bundle := capString(caps, "appium:bundleId", "bundleId", "appium:appPackage", "appPackage")
@@ -205,24 +205,22 @@ func (b *webdriverBroker) Open(ctx context.Context, c webdriver.Caller, caps web
 	a, err := auto.StartAutomation(backend.WithLeaseSession(ctx, x.ID), backend.Device{ID: x.Endpoints["device"]},
 		backend.AutomationOptions{BundleID: bundle})
 	if err != nil {
-		closeOnFail("Appium's automation server did not start")
 		return webdriver.Driven{}, fmt.Errorf("start the automation server: %w", err)
-	}
-	if platform == "android" && bundle != "" {
-		// UiAutomator2's own session does not start the app (Appium's driver does it with adb): bring it to the front
-		if err := m.AppAction(ctx, who, x.ID, "launch", bundle); err != nil {
-			_ = a.Stop(context.WithoutCancel(ctx))
-			closeOnFail("the app did not launch")
-			return webdriver.Driven{}, fmt.Errorf("launch %s: %w", bundle, err)
-		}
 	}
 	b.mu.Lock()
 	b.stops[x.ID] = a.Stop
 	b.mu.Unlock()
+	if platform == "android" && bundle != "" {
+		// UiAutomator2's own session does not start the app (Appium's driver does it with adb): bring it to the front
+		if err := m.AppAction(ctx, who, x.ID, "launch", bundle); err != nil {
+			return webdriver.Driven{}, fmt.Errorf("launch %s: %w", bundle, err)
+		}
+	}
 	m.Note(x.ID, who, "WebDriver session started", "event", "webdriver.session", "platform", platform, "attached", attached)
-	return webdriver.Driven{Session: x.ID, Platform: platform, Inner: a.BaseURL, Attached: attached, App: bundle,
-		Extra: map[string]any{"deviceName": x.Device, "platformVersion": x.Runtime, "udid": x.Endpoints["device"],
-			"graftdeck:sessionUrl": strings.TrimRight(b.s.PublicURL, "/") + "/#/devices/" + x.ID}}, nil
+	driven.Inner, driven.App = a.BaseURL, bundle
+	driven.Extra = map[string]any{"deviceName": x.Device, "platformVersion": x.Runtime, "udid": x.Endpoints["device"],
+		"graftdeck:sessionUrl": strings.TrimRight(b.s.PublicURL, "/") + "/#/devices/" + x.ID}
+	return driven, nil
 }
 
 func (b *webdriverBroker) Close(ctx context.Context, c webdriver.Caller, d webdriver.Driven) error {
@@ -245,17 +243,48 @@ func (b *webdriverBroker) Close(ctx context.Context, c webdriver.Caller, d webdr
 		// on the Windows test PC, 15 Dec 00:53, DELETE answered 500 after 10 s while the release went on): the release keeps its own
 		// deadline (session.timeouts.release) and the Manager logs its outcome; the WebDriver session ends either way.
 		done := make(chan error, 1)
+		wait, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		b.mu.Lock()
+		if b.releases == 0 {
+			b.released = make(chan struct{})
+		}
+		b.releases++
+		b.mu.Unlock()
 		go func() {
 			done <- b.s.Manager.Down(context.WithoutCancel(ctx), who, d.Session, "its WebDriver session ended")
+			b.mu.Lock()
+			defer b.mu.Unlock()
+			b.releases--
+			if b.releases == 0 {
+				close(b.released)
+			}
 		}()
 		select {
 		case err := <-done:
 			errs = append(errs, err)
-		case <-ctx.Done():
+		case <-wait.Done():
 			logx.For("webdriver").Info("device release continues after the WebDriver session ended", "event", "webdriver.release_async", "session_id", d.Session)
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// Wait waits for device releases after the gateway has drained its broker calls.
+func (b *webdriverBroker) Wait(ctx context.Context) error {
+	b.mu.Lock()
+	if b.releases == 0 {
+		b.mu.Unlock()
+		return nil
+	}
+	done := b.released
+	b.mu.Unlock()
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // Check: the caller may drive the session (as the panel's own session actions are checked); someone else's session
@@ -266,8 +295,11 @@ func (b *webdriverBroker) Check(_ context.Context, c webdriver.Caller, id string
 		return err
 	}
 	x, err := b.s.Manager.Store.Get(id)
-	if err != nil || !p.CanSession(b.s.sessionOrg(x.Org), x.Owner, true) || x.State != store.Ready {
-		return errors.New("no such session") // a closed or lost session takes no more commands
+	if err != nil || x.State != store.Ready {
+		return webdriver.ErrSessionNotReady
+	}
+	if !p.CanSession(b.s.sessionOrg(x.Org), x.Owner, true) {
+		return errors.New("no such session")
 	}
 	return nil
 }
@@ -289,7 +321,7 @@ func (b *webdriverBroker) Tool(ctx context.Context, c webdriver.Caller, id, name
 	m := b.s.Manager
 	who := principalActor(p)
 	switch name {
-	case "app_launch", "app_terminate", "app_uninstall", "app_state":
+	case "app_launch", "app_terminate", "app_uninstall", "app_state", "app_clear_data":
 		x, err := m.Store.Get(id)
 		if err != nil {
 			return nil, err
@@ -298,14 +330,28 @@ func (b *webdriverBroker) Tool(ctx context.Context, c webdriver.Caller, id, name
 		if err != nil {
 			return nil, err
 		}
-		// Android exposes these operations through the session app API.
-		if engine.Name() == "android" {
-			bundle, _ := args["bundle_id"].(string)
+		android := engine.Name() == "android"
+		bundle, _ := args["bundle_id"].(string)
+		bundle = strings.TrimSpace(bundle)
+		if android {
+			if !projects.ValidAndroidPackage(bundle) {
+				return nil, errors.New("invalid Android package name")
+			}
+		} else if backend.ValidateBundleID(bundle) != nil || strings.HasPrefix(bundle, "-") || strings.HasPrefix(bundle, ".") {
+			return nil, errors.New("invalid iOS bundle ID")
+		}
+		// Android exposes most app operations through the session app API.
+		if android && name != "app_clear_data" {
 			if name == "app_state" {
 				return b.androidAppState(ctx, id, bundle)
 			}
 			return nil, m.AppAction(ctx, who, id, strings.TrimPrefix(name, "app_"), bundle)
 		}
+		args = maps.Clone(args)
+		args["bundle_id"] = bundle
+	case "sim_biometric", "open_url", "press", "sim_orientation", "sim_location":
+	default:
+		return nil, webdriver.ErrToolUnsupported
 	}
 	return m.CallDeviceTool(ctx, who, id, name, args)
 }
@@ -339,6 +385,6 @@ func (b *webdriverBroker) Record(_ context.Context, c webdriver.Caller, id, meth
 	if err != nil {
 		return
 	}
-	b.s.Manager.Note(id, principalActor(p), "WebDriver "+method+" "+path, "event", "webdriver.command",
+	b.s.Manager.NoteActivity(id, principalActor(p), "WebDriver "+method+" "+path, "event", "webdriver.command",
 		"status", status, "duration_ms", took.Milliseconds())
 }

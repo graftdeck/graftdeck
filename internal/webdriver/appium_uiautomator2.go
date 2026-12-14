@@ -27,6 +27,7 @@ var androidAppium = map[string]appiumCommand{
 	"getClipboard":       forwardAppium("POST", "/appium/device/get_clipboard"),                                      // uiautomator2 commands/clipboard.js: getClipboard (pre-API 29)
 	"setClipboard":       androidSetClipboard,                                                                        // uiautomator2 commands/clipboard.js: setClipboard
 	"pressKey":           androidPressKey,                                                                            // uiautomator2 commands/keyboard.js: mobilePressKey
+	"pressButton":        pressDeviceButton(true),                                                                    // Android HID button names
 	"getOrientation":     forwardAppium("GET", "/orientation"),                                                       // uiautomator2 commands/misc.js: getOrientation
 	"setOrientation":     deviceOrientation,                                                                          // uiautomator2 commands/misc.js: setOrientation (legacy device route)
 	"openNotifications":  forwardAppium("POST", "/appium/device/open_notifications"),                                 // uiautomator2 commands/misc.js: openNotifications
@@ -60,7 +61,7 @@ func androidRemoveApp(args map[string]any) (appiumAction, error) {
 }
 
 func androidOpenURL(args map[string]any) (appiumAction, error) {
-	value, err := stringArg(args, "url")
+	value, err := appiumURL(args)
 	if err != nil {
 		return appiumAction{}, err
 	}

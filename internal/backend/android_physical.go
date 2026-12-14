@@ -417,9 +417,8 @@ func (a *Android) releasePhone(ctx context.Context, d Device) error {
 	return a.writePhoneLeases(leases)
 }
 
-// cleanPhone uninstalls the session's apps (each one recorded as gone as soon as it is) and removes the scrcpy
-// server and the ADB forwards to it. It reaches the phone without the lease check, which the ending lease now fails,
-// and still checks that the transport is this phone.
+// cleanPhone uninstalls the session's apps, stops UiAutomator2, and removes the scrcpy server and automation forwards.
+// It reaches the phone without the lease check, which the ending lease now fails, and verifies the transport first.
 func (a *Android) cleanPhone(ctx context.Context, group string, lease phoneLease) error {
 	t, err := a.deviceTransport(ctx, group, lease.Serial)
 	if errors.Is(err, errADBOffline) && networkPhone(lease.Serial) {
@@ -448,24 +447,27 @@ func (a *Android) cleanPhone(ctx context.Context, group string, lease phoneLease
 			return err
 		}
 	}
-	// The live screen removes its forward once connected; one left by a start that was cut short still points at a
-	// scrcpy socket. Only this phone's forwards to scrcpy go: adb forward --remove-all is not limited to one device.
+	_, stopErr := a.output(ctx, "UiAutomator2 force-stop", a.stopApp(t, uia2Package))
+	// A cut-short startup can leave a scrcpy or UiAutomator2 forward behind. Scope removal to this phone's transport.
 	list, err := a.output(ctx, "list ADB forwards", "exec "+a.adbArgs("forward", "--list"))
 	if err != nil {
-		return err
+		return errors.Join(stopErr, err)
 	}
+	var forwardErr error
 	for line := range strings.SplitSeq(list, "\n") {
 		fields := strings.Fields(line)
-		if len(fields) == 3 && fields[0] == lease.Serial && strings.HasPrefix(fields[2], "localabstract:scrcpy_") &&
-			scrcpyValidPort(strings.TrimPrefix(fields[1], "tcp:")) {
-			if _, err := a.output(ctx, "remove scrcpy forward", a.scrcpyADB(t, "forward", "--remove", fields[1])); err != nil {
-				return err
-			}
+		if len(fields) != 3 || fields[0] != lease.Serial {
+			continue
+		}
+		port, tcp := strings.CutPrefix(fields[1], "tcp:")
+		if fields[2] == "tcp:6790" || (strings.HasPrefix(fields[2], "localabstract:scrcpy_") && tcp && scrcpyValidPort(port)) {
+			_, err := a.output(ctx, "remove automation forward", a.scrcpyADB(t, "forward", "--remove", fields[1]))
+			forwardErr = errors.Join(forwardErr, err)
 		}
 	}
 	// the verified server Graftdeck keeps on the phone and any per-run copy a cut-short start left
 	_, err = a.output(ctx, "remove scrcpy server", a.guest(t, "sh", "-c", `rm -f -- "$1" "$1".*.jar`, "sh", a.cfg.Scrcpy.DeviceServer))
-	return err
+	return errors.Join(stopErr, forwardErr, err)
 }
 
 // phoneHasPackage: pm's filter matches substrings, so the exact name is looked for in its list.

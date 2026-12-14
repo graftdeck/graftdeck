@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/graftdeck/graftdeck/internal/backend"
 	"github.com/graftdeck/graftdeck/internal/identity"
+	"github.com/graftdeck/graftdeck/internal/projects"
 	"github.com/graftdeck/graftdeck/internal/session"
 	"github.com/graftdeck/graftdeck/internal/store"
 	"github.com/graftdeck/graftdeck/internal/webdriver"
@@ -243,6 +245,42 @@ func TestWebDriverToolReachesDevice(t *testing.T) {
 	}
 }
 
+func TestWebDriverToolRejectsUnlistedTools(t *testing.T) {
+	f := &inspectFake{fake: &fake{}}
+	b, id := newWebDriverToolBroker(t, f)
+	if _, err := b.Tool(t.Context(), identity.Principal{Kind: "local"}, id, "unlisted_tool", nil); !errors.Is(err, webdriver.ErrToolUnsupported) {
+		t.Fatalf("unlisted tool: %v", err)
+	}
+	if len(f.calls) != 0 {
+		t.Fatalf("unlisted tool reached the device: %v", f.calls)
+	}
+}
+
+func TestWebDriverToolValidatesAppIdentifiers(t *testing.T) {
+	f := &inspectFake{fake: &fake{}}
+	b, id := newWebDriverToolBroker(t, f)
+	c := identity.Principal{Kind: "local"}
+	for _, invalid := range []string{"--flag", "../bad", "test app"} {
+		if _, err := b.Tool(t.Context(), c, id, "app_uninstall", map[string]any{"bundle_id": invalid}); err == nil {
+			t.Errorf("accepted invalid iOS ID %q", invalid)
+		}
+	}
+	if len(f.calls) != 0 {
+		t.Fatalf("invalid ID reached the device: %v", f.calls)
+	}
+	if _, err := b.Tool(t.Context(), c, id, "app_state", map[string]any{"bundle_id": " test.app \t"}); err != nil || f.last().args["bundle_id"] != "test.app" {
+		t.Fatalf("valid iOS ID did not reach the device trimmed: %v", err)
+	}
+	android := &webdriverAndroidToolFake{fake: &fake{}}
+	b, id = newWebDriverToolBroker(t, android)
+	if _, err := b.Tool(t.Context(), c, id, "app_uninstall", map[string]any{"bundle_id": "test.invalid-package"}); err == nil || android.uninstalled != "" {
+		t.Fatalf("invalid Android package reached the device: %q, %v", android.uninstalled, err)
+	}
+	if _, err := b.Tool(t.Context(), c, id, "app_uninstall", map[string]any{"bundle_id": " test.app "}); err != nil || android.uninstalled != "test.app" {
+		t.Fatalf("valid Android package did not reach the device trimmed: %q, %v", android.uninstalled, err)
+	}
+}
+
 func newWebDriverToolBroker(t *testing.T, be backend.Backend) (*webdriverBroker, string) {
 	t.Helper()
 	st, err := store.New(filepath.Join(t.TempDir(), "sessions"))
@@ -314,44 +352,142 @@ func jsonString(v any) string { b, _ := json.Marshal(v); return string(b) }
 
 // slowRelease is an engine whose device release takes longer than a WebDriver client's cleanup window.
 type slowRelease struct {
-	*automationFake
-	release chan struct{}
+	*fake
+	started, release chan struct{}
 }
 
 func (f *slowRelease) Release(ctx context.Context, d backend.Device) error {
-	<-f.release
-	return f.automationFake.Release(ctx, d)
+	close(f.started)
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-f.release:
+		return f.fake.Release(ctx, d)
+	}
 }
 
 // Ending the WebDriver session does not wait for, or fail on, a device release that outlasts the cleanup window: the
 // release goes on and closes the session.
-func TestWebDriverCloseDoesNotWaitForASlowRelease(t *testing.T) {
-	e := newEnv(t)
-	f := &slowRelease{automationFake: newAutomationFake(t), release: make(chan struct{})}
-	e.m.Backends["fake"] = f
-	caps := map[string]any{"capabilities": map[string]any{"alwaysMatch": map[string]any{"platformName": "iOS", "appium:bundleId": "dev.graftdeck.helloagent"}}}
-	code, out := e.wd(t, "POST", "/session", "Bearer "+token, caps)
-	id, _ := out["value"].(map[string]any)["sessionId"].(string)
-	if code != 200 || id == "" {
-		t.Fatalf("new session: %d %v", code, out)
-	}
-	b := &webdriverBroker{s: e.s, stops: map[string]func(context.Context) error{}}
-	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+func TestWebDriverShutdownWaitsForSlowRelease(t *testing.T) {
+	f := &slowRelease{fake: &fake{}, started: make(chan struct{}), release: make(chan struct{})}
+	b, id := newWebDriverToolBroker(t, f)
+	b.s.webdriver = webdriver.New(b, nil, webdriver.Options{})
+	var finish sync.Once
+	defer finish.Do(func() { close(f.release) })
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Millisecond)
 	defer cancel()
-	p := identity.Local(e.s.Identity.FirstOrg(), "setup-key")
+	p := identity.Principal{Kind: "local"}
 	if err := b.Close(ctx, p, webdriver.Driven{Session: id, Platform: "ios"}); err != nil {
 		t.Fatalf("Close failed on a release that is still going: %v", err)
 	}
-	close(f.release)
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		if x, _ := e.m.Store.Get(id); x.State == store.Closed {
-			break
+	select {
+	case <-f.started:
+	case <-time.After(time.Second):
+		t.Fatal("release did not start")
+	}
+	short, cancelShort := context.WithTimeout(t.Context(), 30*time.Millisecond)
+	defer cancelShort()
+	if err := b.s.Shutdown(short); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Shutdown returned while the release was still blocked: %v", err)
+	}
+	finish.Do(func() { close(f.release) })
+	long, cancelLong := context.WithTimeout(t.Context(), time.Second)
+	defer cancelLong()
+	if err := b.s.Shutdown(long); err != nil {
+		t.Fatalf("Shutdown after release unblocked: %v", err)
+	}
+	if x, err := b.s.Manager.Store.Get(id); err != nil || x.State != store.Closed {
+		t.Fatalf("release did not close the session: %+v, %v", x, err)
+	}
+}
+
+func TestWebDriverReservationWaitHonorsCancellation(t *testing.T) {
+	for _, reserveBeforeResolve := range []bool{false, true} {
+		b, _ := newWebDriverToolBroker(t, &fake{})
+		m := b.s.Manager
+		m.RoomWait = 2 * time.Second
+		unlock, busy, err := store.TryLockFile(filepath.Join(m.Store.Root, ".record.lock"))
+		if err != nil || busy {
+			t.Fatalf("could not hold the reservation lock: %v", err)
 		}
-		if time.Now().After(deadline) {
-			x, _ := e.m.Store.Get(id)
-			t.Fatalf("the release did not go on to close the session: %s", x.State)
+		ctx, cancel := context.WithCancel(t.Context())
+		resolving := make(chan struct{})
+		done := make(chan error, 1)
+		go func() {
+			_, _, err := m.PrepareSourceContext(ctx, store.Actor{}, "fake", backend.Target{}, func(reserve func() error) (string, *projects.Unpacked, error) {
+				close(resolving)
+				if reserveBeforeResolve {
+					return "", nil, reserve()
+				}
+				return "", nil, nil
+			})
+			done <- err
+		}()
+		select {
+		case <-resolving:
+		case <-time.After(time.Second):
+			unlock()
+			cancel()
+			t.Fatal("source resolution did not start")
 		}
-		time.Sleep(20 * time.Millisecond)
+		cancel()
+		select {
+		case err := <-done:
+			if !errors.Is(err, context.Canceled) {
+				t.Errorf("reserved under a cancelled context: %v", err)
+			}
+		case <-time.After(500 * time.Millisecond):
+			t.Error("reservation ignored the caller's cancellation")
+			unlock()
+			select {
+			case <-done:
+			case <-time.After(time.Second):
+				t.Error("reservation did not finish after the lock was released")
+			}
+			continue
+		}
+		unlock()
+	}
+}
+
+func TestWebDriverRecordRefreshesActivity(t *testing.T) {
+	b, id := newWebDriverToolBroker(t, &fake{})
+	m := b.s.Manager
+	old := time.Now().Add(-2 * time.Hour)
+	if _, err := m.Store.Update(id, func(x *store.Session) error { x.LastActive = old; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	caller := identity.Principal{Kind: "local"}
+	b.Record(t.Context(), caller, id, "GET", "/source", 200, time.Second)
+	first, err := m.Store.Get(id)
+	if err != nil || time.Since(first.LastActive) >= time.Minute {
+		t.Fatalf("command did not refresh activity: %+v, %v", first, err)
+	}
+	b.Record(t.Context(), caller, id, "GET", "/screenshot", 200, time.Second)
+	second, err := m.Store.Get(id)
+	if err != nil || !second.LastActive.Equal(first.LastActive) {
+		t.Fatalf("second command was not throttled: %+v, %v", second, err)
+	}
+}
+
+func TestWebDriverPanelLimitsRequestBodies(t *testing.T) {
+	b, _ := newWebDriverToolBroker(t, &fake{})
+	s := b.s
+	var err error
+	s.Identity, err = identity.Open(filepath.Join(t.TempDir(), "identity.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.SetupKey = "test-setup-key"
+	h := s.webdriverHandler()
+	for _, path := range []string{"/session", "/session/unknown/element"} {
+		r := httptest.NewRequest(http.MethodPost, path, strings.NewReader(strings.Repeat("x", (4<<20)+1)))
+		r.RemoteAddr = "127.0.0.1:12345"
+		r.Header.Set("Authorization", "Bearer "+s.SetupKey)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "request body exceeds size limit") {
+			t.Errorf("%s accepted an oversized body: %d %s", path, w.Code, w.Body)
+		}
 	}
 }

@@ -164,6 +164,7 @@ func TestAppiumToolMappings(t *testing.T) {
 		{"ios remove", iosRequest, "/appium/device/remove_app", `{"bundleId":"test.app"}`, "app_uninstall", `{"bundle_id":"test.app"}`, "", `true`},
 		{"ios installed", iosRequest, "/appium/device/app_installed", `{"appId":"test.app"}`, "app_state", `{"bundle_id":"test.app"}`, `{"structuredContent":{"apps":[{"installed":true}]}}`, `true`},
 		{"ios press", iosRequest, "/execute", mobileScript("pressButton", `[{"name":"volumeUp"}]`), "press", `{"button":"volup"}`, "", `null`},
+		{"android press", androidRequest, "/execute/sync", mobileScript("pressButton", `[{"name":" Back "}]`), "press", `{"button":"back"}`, "", `null`},
 		{"ios legacy GPS", iosRequest, "/location", `{"location":{"latitude":"41.2","longitude":29}}`, "sim_location", `{"action":"set","lat":41.2,"lon":29}`, "", `{"latitude":41.2,"longitude":29,"altitude":0}`},
 		{"ios orientation", iosRequest, "/appium/device/orientation", `{"orientation":"landscape"}`, "sim_orientation", `{"set":"landscapeLeft"}`, "", `null`},
 		{"android activate", androidRequest, "/appium/device/activate_app", `{"appId":"test.app"}`, "app_launch", `{"bundle_id":"test.app"}`, "", `null`},
@@ -341,8 +342,7 @@ func TestAppiumPassThrough(t *testing.T) {
 		}
 		if platform == iosRequest {
 			// Android's find bodies are translated for the UiAutomator2 server (TestUiAutomator2FindBodies).
-			tests = append(tests, struct{ method, uri, body string }{"POST", "/url", " { \"url\":\"example://here\" }\n"},
-				struct{ method, uri, body string }{"POST", "/element?foo=bar%2Bb", " { \"using\":\"accessibility id\", \"value\":\"test\" }\n"})
+			tests = append(tests, struct{ method, uri, body string }{"POST", "/element?foo=bar%2Bb", " { \"using\":\"accessibility id\", \"value\":\"test\" }\n"})
 		}
 		for i, tc := range tests {
 			path := "/session/" + id + tc.uri
@@ -354,6 +354,66 @@ func TestAppiumPassThrough(t *testing.T) {
 				t.Fatalf("%s %s changed to %s %s %q", tc.method, tc.uri, got.method, got.uri, got.body)
 			}
 		}
+	}
+}
+
+func TestAppiumRejectsUnknownButtons(t *testing.T) {
+	inner := startInner(t, nil)
+	b := inner.broker()
+	s := testServer(t, b, Options{})
+	ios := create(t, s, "/session", iosRequest)
+	android := create(t, s, "/session", androidRequest)
+	for _, tc := range []struct{ session, button string }{{ios, "arbitrary"}, {android, "arbitrary"}, {android, "siri"}, {ios, "recents"}} {
+		body := mobileScript("pressButton", fmt.Sprintf(`[{"name":%q}]`, tc.button))
+		assertError(t, call(s, http.MethodPost, "/session/"+tc.session+"/execute/sync", body, "Bearer alpha"), 400, "invalid argument")
+	}
+	if len(b.tools) != 0 || len(inner.requests()) != 2 {
+		t.Errorf("invalid buttons reached automation: tools=%v, inner requests=%d", b.tools, len(inner.requests()))
+	}
+}
+
+func TestAppiumURLSchemes(t *testing.T) {
+	inner := startInner(t, nil)
+	b := inner.broker()
+	s := testServer(t, b, Options{})
+	ios := create(t, s, "/session", iosRequest)
+	android := create(t, s, "/session", androidRequest)
+	for _, id := range []string{ios, android} {
+		for _, link := range []string{"FiLe:///example", "content://example", "data:text/plain,example", "noScheme", "https:///missing-host"} {
+			body := fmt.Sprintf(`{"url":%q}`, link)
+			assertError(t, call(s, http.MethodPost, "/session/"+id+"/url", body, "Bearer alpha"), 400, "invalid argument")
+			assertError(t, call(s, http.MethodPost, "/session/"+id+"/execute/sync", mobileScript("deepLink", "["+body+"]"), "Bearer alpha"), 400, "invalid argument")
+		}
+	}
+	if len(b.tools) != 0 || len(inner.requests()) != 2 {
+		t.Fatalf("invalid links reached automation: tools=%v, inner requests=%d", b.tools, len(inner.requests()))
+	}
+	w := call(s, http.MethodPost, "/session/"+ios+"/url", `{"url":"example://here","bundleId":"test.app","idleTimeoutMs":250}`, "Bearer alpha")
+	if w.Code != http.StatusOK {
+		t.Fatalf("valid deep link: %d %s", w.Code, w.Body)
+	}
+	assertJSON(t, inner.requests()[2].body, `{"url":"example://here","bundleId":"test.app","idleTimeoutMs":250}`)
+}
+
+func TestAppiumRefusesDirectDeviceRoutes(t *testing.T) {
+	inner := startInner(t, nil)
+	b := inner.broker()
+	s := testServer(t, b, Options{})
+	ios := create(t, s, "/session", iosRequest)
+	android := create(t, s, "/session", androidRequest)
+	for _, tc := range []struct{ id, method, path string }{
+		{ios, http.MethodPost, "/wda/touch_id"},
+		{ios, http.MethodPost, "/wda/video/start"},
+		{ios, http.MethodPost, "/wda/%76ideo/stop/"},
+		{ios, http.MethodGet, "/wda/video"},
+		{android, http.MethodPost, "/appium/device/shell"},
+		{android, http.MethodPost, "/appium/device/delete_file"},
+		{android, http.MethodPost, "/se/file"},
+	} {
+		assertError(t, call(s, tc.method, "/session/"+tc.id+tc.path, "", "Bearer alpha"), 500, "unsupported operation")
+	}
+	if len(inner.requests()) != 2 || len(b.biometrics) != 0 || len(b.tools) != 0 {
+		t.Error("refused routes reached automation")
 	}
 }
 

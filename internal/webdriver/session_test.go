@@ -91,6 +91,27 @@ func TestInnerCreateFailureTriesNextCandidate(t *testing.T) {
 	}
 }
 
+func TestCandidatesShareOpenDeadline(t *testing.T) {
+	inner := startInner(t, nil)
+	b := inner.broker()
+	var deadlines []time.Time
+	b.onOpen = func(ctx context.Context, caps Capabilities) error {
+		deadline, _ := ctx.Deadline()
+		deadlines = append(deadlines, deadline)
+		if caps["platformName"] == "iOS" {
+			return errors.New("first choice unavailable")
+		}
+		return nil
+	}
+	s := testServer(t, b, Options{})
+	started := time.Now()
+	create(t, s, "/session", `{"capabilities":{"firstMatch":[{"platformName":"iOS"},{"platformName":"Android"}]}}`)
+	if len(deadlines) != 2 || !deadlines[0].Equal(deadlines[1]) ||
+		deadlines[0].Before(started) || deadlines[0].After(time.Now().Add(30*time.Minute)) {
+		t.Fatalf("candidates did not share a bounded open deadline: %v", deadlines)
+	}
+}
+
 func TestReattachDuringFinishedBrokerCleanup(t *testing.T) {
 	inner := startInner(t, nil)
 	b := inner.broker()
@@ -419,7 +440,7 @@ func TestConcurrentSessions(t *testing.T) {
 		close(done)
 	}()
 	waitFor(t, done)
-	if len(b.closes) != count || len(b.checks) != count*2 || len(b.records) != count*2 || len(inner.requests()) != count*3 {
+	if len(b.closes) != count || len(b.checks) != count*3 || len(b.records) != count*2 || len(inner.requests()) != count*3 {
 		t.Errorf("closes = %d, checks = %d, records = %d, inner requests = %d",
 			len(b.closes), len(b.checks), len(b.records), len(inner.requests()))
 	}
@@ -445,5 +466,136 @@ func TestEndStopsTheAutomationOfAnEndingSession(t *testing.T) {
 	assertError(t, call(s, http.MethodGet, "/session/"+id+"/source", "", "Bearer alpha"), 404, "invalid session id")
 	if s.End(t.Context(), "unknown") {
 		t.Error("End of an unknown session answered true")
+	}
+}
+
+func TestEndCancelsAndWaitsForAnOpeningSession(t *testing.T) {
+	for _, stage := range []string{"broker", "inner"} {
+		t.Run(stage, func(t *testing.T) {
+			started, cancelled, cleaning := make(chan struct{}), make(chan struct{}), make(chan struct{})
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+			allowClose := make(chan struct{})
+			defer cancel()
+			pauseOpen := func(requestCtx context.Context) error {
+				close(started)
+				select {
+				case <-requestCtx.Done():
+					close(cancelled)
+					return requestCtx.Err()
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			}
+			inner := startInner(t, func(w http.ResponseWriter, r *http.Request) bool {
+				if stage != "inner" || r.URL.Path != "/session" {
+					return false
+				}
+				_ = pauseOpen(r.Context())
+				return true
+			})
+			b := inner.broker()
+			if stage == "broker" {
+				b.onOpening = pauseOpen
+			}
+			b.onClose = func(stopCtx context.Context, d Driven) error {
+				if !d.Attached {
+					t.Error("opening allocation tried to release the ending Graftdeck session")
+				}
+				if deadline, ok := stopCtx.Deadline(); !ok || time.Until(deadline) < 15*time.Second {
+					t.Error("broker close did not have time for automation cleanup")
+				}
+				close(cleaning)
+				select {
+				case <-allowClose:
+					return nil
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			}
+			s := testServer(t, b, Options{})
+			created := make(chan *httptest.ResponseRecorder, 1)
+			go func() { created <- call(s, http.MethodPost, "/session", iosRequest, "Bearer alpha") }()
+			waitFor(t, started)
+			ended := make(chan bool, 1)
+			go func() { ended <- s.End(ctx, "outer-1") }()
+			waitFor(t, cancelled)
+			waitFor(t, cleaning)
+			select {
+			case <-ended:
+				t.Error("End returned before the automation stopped")
+			default:
+			}
+			close(allowClose)
+			if !waitFor(t, ended) {
+				t.Error("End did not find the opening session")
+			}
+			assertError(t, waitFor(t, created), 500, "session not created")
+			if len(b.closes) != 1 {
+				t.Errorf("broker closes = %+v", b.closes)
+			}
+		})
+	}
+}
+
+func TestBrokerCloseCanReenterEnd(t *testing.T) {
+	for _, stage := range []string{"opening", "ready"} {
+		t.Run(stage, func(t *testing.T) {
+			inner := startInner(t, nil)
+			b := inner.broker()
+			s := testServer(t, b, Options{})
+			b.onClose = func(ctx context.Context, d Driven) error {
+				ctx, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
+				defer cancel()
+				if s.End(ctx, d.Session) {
+					t.Error("End joined its own cleanup")
+				}
+				return nil
+			}
+			if stage == "opening" {
+				b.onOpening = func(context.Context) error { return errors.New("could not start automation") }
+				assertError(t, call(s, http.MethodPost, "/session", iosRequest, "Bearer alpha"), 500, "session not created")
+			} else {
+				id := create(t, s, "/session", iosRequest)
+				w := call(s, http.MethodDelete, "/session/"+id, "", "Bearer alpha")
+				if w.Code != http.StatusOK {
+					t.Fatalf("DELETE = %d %s", w.Code, w.Body)
+				}
+			}
+			if len(b.closes) != 1 {
+				t.Fatalf("broker closed %d times", len(b.closes))
+			}
+		})
+	}
+}
+
+func TestOpeningRechecksReadinessBeforePublishing(t *testing.T) {
+	var b *fakeBroker
+	inner := startInner(t, func(w http.ResponseWriter, r *http.Request) bool {
+		if r.URL.Path == "/session" {
+			b.mu.Lock()
+			b.unready["outer-1"] = true
+			b.mu.Unlock()
+		}
+		return false
+	})
+	b = inner.broker()
+	s := testServer(t, b, Options{})
+	assertError(t, call(s, http.MethodPost, "/session", iosRequest, "Bearer alpha"), 500, "session not created")
+	if len(b.closes) != 1 || !b.closes[0].Attached || len(inner.requests()) != 1 {
+		t.Fatalf("failed publication cleanup: broker=%+v, inner=%+v", b.closes, inner.requests())
+	}
+}
+
+func TestUnreadyCommandEndsTheAutomationSession(t *testing.T) {
+	inner := startInner(t, nil)
+	b := inner.broker()
+	s := testServer(t, b, Options{})
+	id := create(t, s, "/session", iosRequest)
+	b.mu.Lock()
+	b.unready[id] = true
+	b.mu.Unlock()
+	assertError(t, call(s, http.MethodGet, "/session/"+id+"/source", "", "Bearer alpha"), 404, "invalid session id")
+	if len(b.closes) != 1 || !b.closes[0].Attached || len(inner.requests()) != 1 {
+		t.Fatalf("stale allocation cleanup: broker=%+v, inner=%+v", b.closes, inner.requests())
 	}
 }

@@ -45,22 +45,6 @@ func readBody(reader io.Reader, size, limit int64) ([]byte, error) {
 	return body, err
 }
 
-func cleanHeaders(source http.Header) http.Header {
-	headers := source.Clone()
-	for _, line := range headers.Values("Connection") {
-		for _, name := range strings.Split(line, ",") {
-			headers.Del(strings.TrimSpace(name))
-		}
-	}
-	for _, name := range []string{
-		"Connection", "Keep-Alive", "Proxy-Authenticate", "Proxy-Authorization",
-		"Proxy-Connection", "TE", "Trailer", "Transfer-Encoding", "Upgrade", "Content-Length",
-	} {
-		headers.Del(name)
-	}
-	return headers
-}
-
 func innerBase(raw string) (*url.URL, error) {
 	base, err := url.Parse(raw)
 	if err != nil || base.Host == "" || (base.Scheme != "http" && base.Scheme != "https") ||
@@ -79,10 +63,9 @@ func innerURL(base *url.URL, path, query string) string {
 }
 
 type innerResponse struct {
-	status  int
-	headers http.Header
-	body    []byte
-	object  map[string]any
+	status int
+	body   []byte
+	object map[string]any
 }
 
 func (s *Server) sendInner(ctx context.Context, method, target string, headers http.Header, body []byte) (innerResponse, error) {
@@ -90,14 +73,11 @@ func (s *Server) sendInner(ctx context.Context, method, target string, headers h
 	if err != nil {
 		return innerResponse{}, err
 	}
-	req.Header = cleanHeaders(headers)
-	if req.Header == nil {
-		req.Header = make(http.Header)
+	for _, name := range []string{"Content-Type", "Accept"} {
+		for _, value := range headers.Values(name) {
+			req.Header.Add(name, value)
+		}
 	}
-	// The bearer token or Basic password belongs to the gateway. Let the
-	// Transport negotiate compression so the limit applies after decompression.
-	req.Header.Del("Authorization")
-	req.Header.Del("Accept-Encoding")
 	if len(body) != 0 && req.Header.Get("Content-Type") == "" {
 		req.Header.Set("Content-Type", "application/json")
 	}
@@ -106,11 +86,11 @@ func (s *Server) sendInner(ctx context.Context, method, target string, headers h
 		return innerResponse{}, err
 	}
 	defer res.Body.Close()
-	payload, err := readBody(res.Body, res.ContentLength, s.opts.MaxBodyBytes)
+	payload, err := readBody(res.Body, res.ContentLength, s.opts.MaxResponseBytes)
 	if err != nil {
 		return innerResponse{}, err
 	}
-	reply := innerResponse{status: res.StatusCode, headers: cleanHeaders(res.Header), body: payload}
+	reply := innerResponse{status: res.StatusCode, body: payload}
 	if res.StatusCode == http.StatusNoContent && len(payload) == 0 {
 		reply.status = http.StatusOK
 		reply.body = []byte(`{"value":null}`)
@@ -185,28 +165,18 @@ func (s *Server) writeInner(w http.ResponseWriter, d *session, reply innerRespon
 		failure := reply.object["value"].(map[string]any)
 		if _, ok := failure["message"].(string); !ok {
 			failure["message"] = "device automation command failed"
-			changed = true
 		}
-		if _, ok := failure["stacktrace"].(string); !ok {
-			trace, _ := failure["traceback"].(string)
-			failure["stacktrace"] = trace
-			delete(failure, "traceback")
-			changed = true
-		}
+		failure["stacktrace"] = ""
+		delete(failure, "traceback")
+		changed = true
 	}
 	if changed {
 		reply.body, err = json.Marshal(reply.object)
-		if err != nil || int64(len(reply.body)) > s.opts.MaxBodyBytes {
+		if err != nil || int64(len(reply.body)) > s.opts.MaxResponseBytes {
 			return writeError(w, "unknown error", "could not translate device automation response")
 		}
-		reply.headers.Del("ETag")
-		reply.headers.Del("Digest")
-		reply.headers.Del("Content-Digest")
 	}
-	for name, values := range reply.headers {
-		w.Header()[name] = values
-	}
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	setResponseHeaders(w)
 	w.WriteHeader(reply.status)
 	_, _ = w.Write(reply.body)
 	return reply.status

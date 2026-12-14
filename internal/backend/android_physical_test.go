@@ -169,9 +169,10 @@ func TestPhysicalPhoneReleaseUninstallsOnlySessionApps(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeAndroidFile(t, apk, prebuilt, 0o600)
-	// a live screen start that was cut short left its forward; the other phone's forward is not this session's
+	// Interrupted automation can leave forwards behind. The other phone's forwards and unrelated forwards stay.
+	const keptForwards = "BBB2 tcp:40124 localabstract:scrcpy_5e6f7a8b\nBBB2 tcp:40127 tcp:6790\nAAA1 tcp:40128 tcp:8080\n"
 	writeAndroidFile(t, filepath.Join(root, "forwards"),
-		[]byte("AAA1 tcp:40123 localabstract:scrcpy_1a2b3c4d\nBBB2 tcp:40124 localabstract:scrcpy_5e6f7a8b\n"), 0o600)
+		[]byte("AAA1 tcp:40123 localabstract:scrcpy_1a2b3c4d\nAAA1 tcp:40125 tcp:6790\nAAA1 localabstract:automation tcp:6790\n"+keptForwards), 0o600)
 	ctx := WithLeaseSession(orgCtx(t, "o_a"), "s1")
 	d, err := a.Create(ctx, "s1", Target{Device: "Pixel 8"})
 	if err != nil {
@@ -195,11 +196,12 @@ func TestPhysicalPhoneReleaseUninstallsOnlySessionApps(t *testing.T) {
 	if b, _ := os.ReadFile(pkgs); string(b) != "com.owner.app\n" {
 		t.Fatalf("apps left on the phone: %q", b)
 	}
-	if b, _ := os.ReadFile(filepath.Join(root, "forwards")); string(b) != "BBB2 tcp:40124 localabstract:scrcpy_5e6f7a8b\n" {
+	if b, _ := os.ReadFile(filepath.Join(root, "forwards")); string(b) != keptForwards {
 		t.Fatalf("forwards after release: %q", b)
 	}
 	calls, _ := os.ReadFile(filepath.Join(root, "calls"))
 	for _, want := range []string{"adb -t 11 uninstall " + testPackage, "adb -t 11 forward --remove tcp:40123",
+		`adb -t 11 shell 'am' 'force-stop' 'io.appium.uiautomator2.server'`,
 		`adb -t 11 shell 'sh' '-c' 'rm -f -- "$1" "$1".*.jar' 'sh' '/data/local/tmp/graftdeck-scrcpy.jar'`} {
 		if !strings.Contains(string(calls), want+"\n") {
 			t.Fatalf("release did not run %q:\n%s", want, calls)

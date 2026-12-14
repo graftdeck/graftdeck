@@ -1,6 +1,7 @@
 package webdriver
 
 import (
+	"bufio"
 	"compress/gzip"
 	"context"
 	"encoding/json"
@@ -19,6 +20,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 type checkCall struct {
@@ -48,6 +50,7 @@ type fakeBroker struct {
 	mu         sync.Mutex
 	url        string
 	owners     map[string]Caller
+	unready    map[string]bool
 	opens      []Capabilities
 	checks     []checkCall
 	closes     []Driven
@@ -60,6 +63,7 @@ type fakeBroker struct {
 	extra      map[string]any
 	app        string
 	onOpen     func(context.Context, Capabilities) error
+	onOpening  func(context.Context) error
 	onClose    func(context.Context, Driven) error
 	afterClose func()
 	bioError   error
@@ -67,10 +71,10 @@ type fakeBroker struct {
 }
 
 func newFakeBroker(url string) *fakeBroker {
-	return &fakeBroker{url: url, owners: make(map[string]Caller)}
+	return &fakeBroker{url: url, owners: make(map[string]Caller), unready: make(map[string]bool)}
 }
 
-func (b *fakeBroker) Open(ctx context.Context, c Caller, caps Capabilities) (Driven, error) {
+func (b *fakeBroker) Open(ctx context.Context, c Caller, caps Capabilities, track func(Driven) error) (Driven, error) {
 	b.mu.Lock()
 	b.opens = append(b.opens, maps.Clone(caps))
 	seq := len(b.opens)
@@ -84,16 +88,25 @@ func (b *fakeBroker) Open(ctx context.Context, c Caller, caps Capabilities) (Dri
 	if !attached {
 		id = fmt.Sprintf("outer-%d", seq)
 	}
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if _, exists := b.owners[id]; exists {
-		return Driven{}, errors.New("already allocated")
-	}
-	b.owners[id] = c
-	return Driven{
+	d := Driven{
 		Session: id, Platform: strings.ToLower(caps["platformName"].(string)),
 		Inner: b.url, Attached: attached, Extra: b.extra, App: b.app,
-	}, nil
+	}
+	b.mu.Lock()
+	if _, exists := b.owners[id]; exists {
+		b.mu.Unlock()
+		return Driven{}, errors.New("already allocated")
+	}
+	if err := track(d); err != nil {
+		b.mu.Unlock()
+		return Driven{}, err
+	}
+	b.owners[id] = c
+	b.mu.Unlock()
+	if b.onOpening != nil {
+		return d, b.onOpening(ctx)
+	}
+	return d, nil
 }
 
 func (b *fakeBroker) Close(ctx context.Context, c Caller, d Driven) error {
@@ -117,6 +130,9 @@ func (b *fakeBroker) Check(_ context.Context, c Caller, id string) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.checks = append(b.checks, checkCall{c, id})
+	if b.unready[id] {
+		return ErrSessionNotReady
+	}
 	if b.owners[id] != c {
 		return errors.New("access denied")
 	}
@@ -529,13 +545,13 @@ func TestProxyAndRecord(t *testing.T) {
 	r.Header.Set("Proxy-Authorization", "Bearer private")
 	w := httptest.NewRecorder()
 	s.ServeHTTP(w, r)
-	if w.Code != 200 || w.Header().Get("X-Inner-Hop") != "" || w.Header().Get("X-Inner-End") != "kept" {
+	if w.Code != 200 || w.Header().Get("X-Inner-Hop") != "" || w.Header().Get("X-Inner-End") != "" {
 		t.Fatalf("find response %d, %v: %s", w.Code, w.Header(), w.Body)
 	}
 	assertJSON(t, w.Body.String(), `{"sessionId":"outer-1","value":{"element-6066-11e4-a52e-4f735466cecf":"inner-1","sessionId":"outer-1","nested":[{"sessionId":"outer-1"},{"sessionId":"unrelated"}],"text":"inner-1","number":9007199254740993}}`)
 	find := inner.requests()[1]
 	if find.method != http.MethodPost || find.uri != "/wda/session/inner-1/element?some=value" ||
-		find.body != findBody || find.headers.Get("X-Client-End") != "kept" {
+		find.body != findBody || find.headers.Get("X-Client-End") != "" {
 		t.Errorf("inner find: %+v", find)
 	}
 	for _, name := range []string{"Connection", "X-Client-Hop", "Authorization", "Proxy-Authorization"} {
@@ -556,7 +572,7 @@ func TestProxyAndRecord(t *testing.T) {
 	}
 	w = call(s, http.MethodGet, base+"/unknown", "", "Bearer alpha")
 	assertError(t, w, 404, "unknown command")
-	assertJSON(t, w.Body.String(), `{"value":{"error":"unknown command","message":"not implemented","stacktrace":"device trace"}}`)
+	assertJSON(t, w.Body.String(), `{"value":{"error":"unknown command","message":"not implemented","stacktrace":""}}`)
 	requests := inner.requests()
 	if len(requests) != 7 {
 		t.Fatalf("inner requests: %+v", requests)
@@ -568,7 +584,7 @@ func TestProxyAndRecord(t *testing.T) {
 	wantPaths := []string{"/element", "/element/opaque id/click", "/source", "/screenshot", "/execute/sync", "/unknown"}
 	wantMethods := []string{"POST", "POST", "GET", "GET", "POST", "GET"}
 	wantStatus := []int{200, 200, 200, 200, 200, 404}
-	if len(b.records) != len(wantPaths) || len(b.checks) != len(wantPaths) {
+	if len(b.records) != len(wantPaths) || len(b.checks) != 1+len(wantPaths) {
 		t.Fatalf("checks = %v, records = %v", b.checks, b.records)
 	}
 	for i, got := range b.records {
@@ -576,6 +592,70 @@ func TestProxyAndRecord(t *testing.T) {
 			got.path != base+wantPaths[i] || got.status != wantStatus[i] || got.took <= 0 {
 			t.Errorf("record %d: %+v", i, got)
 		}
+	}
+}
+
+func TestProxyResponseHeaders(t *testing.T) {
+	inner := startInner(t, func(w http.ResponseWriter, r *http.Request) bool {
+		if !strings.HasSuffix(r.URL.Path, "/source") {
+			return false
+		}
+		w.Header().Set("Set-Cookie", "device=value")
+		w.Header().Set("Clear-Site-Data", `"cookies"`)
+		w.Header().Set("Access-Control-Allow-Origin", "*")
+		w.Header().Set("X-Content-Type-Options", "device")
+		w.Header().Set("Cache-Control", "public")
+		w.Header().Set("Content-Type", "text/plain")
+		fmt.Fprint(w, `{"value":"source"}`)
+		return true
+	})
+	s := testServer(t, inner.broker(), Options{})
+	id := create(t, s, "/session", iosRequest)
+	r := httptest.NewRequest(http.MethodGet, "/session/"+id+"/source", nil)
+	r.Header.Set("Authorization", "Bearer alpha")
+	w := httptest.NewRecorder()
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	s.ServeHTTP(w, r)
+	assertJSON(t, w.Body.String(), `{"value":"source"}`)
+	want := http.Header{
+		"Content-Type":           {"application/json; charset=utf-8"},
+		"Cache-Control":          {"no-store"},
+		"X-Content-Type-Options": {"nosniff"},
+	}
+	if w.Code != http.StatusOK || !reflect.DeepEqual(w.Result().Header, want) {
+		t.Fatalf("proxy response %d headers = %v, want %v", w.Code, w.Result().Header, want)
+	}
+}
+
+func TestProxyRequestHeaders(t *testing.T) {
+	inner := startInner(t, nil)
+	s := testServer(t, inner.broker(), Options{})
+	id := create(t, s, "/session", iosRequest)
+	r := httptest.NewRequest(http.MethodPost, "/session/"+id+"/element", strings.NewReader(`{}`))
+	r.Header.Set("Authorization", "Bearer alpha")
+	r.Header.Set("Cookie", "panel=value")
+	r.Header.Set("Origin", "https://example.test")
+	r.Header.Set("X-Client-Custom", "client")
+	r.Header.Set("User-Agent", "client")
+	r.Header.Set("Accept-Encoding", "client")
+	r.Header.Set("Content-Type", "application/json; charset=utf-8")
+	r.Header.Add("Accept", "application/json")
+	r.Header.Add("Accept", "text/plain")
+	w := httptest.NewRecorder()
+	s.ServeHTTP(w, r)
+	if w.Code != http.StatusOK {
+		t.Fatalf("proxy response %d: %s", w.Code, w.Body)
+	}
+	headers := inner.requests()[1].headers
+	for _, name := range []string{"Cookie", "Authorization", "Origin", "X-Client-Custom"} {
+		if headers.Get(name) != "" {
+			t.Errorf("forwarded %s", name)
+		}
+	}
+	if headers.Get("User-Agent") == "client" || headers.Get("Accept-Encoding") == "client" ||
+		headers.Get("Content-Type") != "application/json; charset=utf-8" ||
+		!reflect.DeepEqual(headers.Values("Accept"), []string{"application/json", "text/plain"}) {
+		t.Errorf("inner headers = %v", headers)
 	}
 }
 
@@ -603,8 +683,8 @@ func TestAuthorization(t *testing.T) {
 	assertJSON(t, w.Body.String(), `{"value":{"ready":true,"message":"Graftdeck WebDriver gateway","build":{"version":"test-build"}}}`)
 	id := create(t, s, "/session", iosRequest)
 	assertError(t, call(s, http.MethodGet, "/session/"+id+"/source", "", ""), 401, "unknown error")
-	if got := authorized.Load(); got != 7 {
-		t.Errorf("authorize called %d times, want 7", got)
+	if got := authorized.Load(); got != 8 {
+		t.Errorf("authorize called %d times, want 8", got)
 	}
 	if len(inner.requests()) != 1 {
 		t.Errorf("unauthorized request was proxied: %+v", inner.requests())
@@ -616,8 +696,78 @@ func TestAuthorization(t *testing.T) {
 		t.Errorf("public status = %d: %s", w.Code, w.Body)
 	}
 	assertError(t, call(public, http.MethodPost, "/session", iosRequest, ""), 401, "unknown error")
-	if got := authorized.Load(); got != 9 {
-		t.Errorf("authorize called %d times with public status, want 9", got)
+	if got := authorized.Load(); got != 10 {
+		t.Errorf("authorize called %d times with public status, want 10", got)
+	}
+}
+
+type readFunc func([]byte) (int, error)
+
+func (read readFunc) Read(p []byte) (int, error) { return read(p) }
+
+type deadlineRecorder struct {
+	*httptest.ResponseRecorder
+	deadline time.Time
+}
+
+func (w *deadlineRecorder) SetReadDeadline(deadline time.Time) error {
+	w.deadline = deadline
+	return nil
+}
+
+func TestRequestChecksAfterBody(t *testing.T) {
+	for _, tc := range []struct {
+		name, method, suffix string
+		create, revoke       bool
+	}{
+		{"revoked create", http.MethodPost, "", true, true},
+		{"revoked command", http.MethodPost, "/element", false, true},
+		{"revoked delete", http.MethodDelete, "", false, true},
+		{"stale command", http.MethodPost, "/element", false, false},
+		{"stale delete", http.MethodDelete, "", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			inner := startInner(t, nil)
+			b := inner.broker()
+			s := testServer(t, b, Options{})
+			path, body, id, wantRequests := "/session", iosRequest, "", 0
+			if !tc.create {
+				id = create(t, s, path, body)
+				path, body, wantRequests = path+"/"+id+tc.suffix, `{}`, 1
+			}
+			revoked := false
+			s.authorize = func(r *http.Request) (Caller, error) {
+				if revoked {
+					return nil, errors.New("caller revoked")
+				}
+				return testAuthorize(r)
+			}
+			w := &deadlineRecorder{ResponseRecorder: httptest.NewRecorder()}
+			payload := strings.NewReader(body)
+			r := httptest.NewRequest(tc.method, path, readFunc(func(p []byte) (int, error) {
+				if !w.deadline.After(time.Now()) {
+					t.Error("reading without a deadline")
+				}
+				if tc.revoke {
+					revoked = true
+				} else {
+					b.mu.Lock()
+					delete(b.owners, id)
+					b.mu.Unlock()
+				}
+				return payload.Read(p)
+			}))
+			r.Header.Set("Authorization", "Bearer alpha")
+			s.ServeHTTP(w, r)
+			if tc.revoke {
+				assertError(t, w.ResponseRecorder, 401, "unknown error")
+			} else {
+				assertError(t, w.ResponseRecorder, 404, "invalid session id")
+			}
+			if !w.deadline.IsZero() || len(inner.requests()) != wantRequests || len(b.closes) != 0 || len(b.records) != 0 {
+				t.Errorf("deadline=%s, inner requests=%d, closes=%d, records=%d", w.deadline, len(inner.requests()), len(b.closes), len(b.records))
+			}
+		})
 	}
 }
 
@@ -629,7 +779,7 @@ func TestNonOwnerGetsInvalidSessionID(t *testing.T) {
 	assertError(t, call(s, http.MethodGet, "/session/"+id+"/source", "", "Bearer beta"), 404, "invalid session id")
 	assertError(t, call(s, http.MethodDelete, "/session/"+id, "", "Bearer beta"), 404, "invalid session id")
 	assertError(t, call(s, http.MethodGet, "/session/missing/source", "", "Bearer alpha"), 404, "invalid session id")
-	if !reflect.DeepEqual(b.checks, []checkCall{{"other", id}, {"other", id}, {"leader", "missing"}}) {
+	if !reflect.DeepEqual(b.checks, []checkCall{{"leader", id}, {"other", id}, {"other", id}, {"leader", "missing"}}) {
 		t.Errorf("checks = %+v", b.checks)
 	}
 	if len(inner.requests()) != 1 || len(b.closes) != 0 || len(b.records) != 0 {
@@ -724,16 +874,117 @@ func TestBodyLimits(t *testing.T) {
 	assertError(t, call(s, http.MethodGet, "/session/"+id+"/source", "", "Bearer alpha"), 500, "unknown error")
 }
 
+func TestReadOnlyRequestsIgnoreBodies(t *testing.T) {
+	inner := startInner(t, nil)
+	s := testServer(t, inner.broker(), Options{MaxBodyBytes: 512})
+	id := create(t, s, "/session", iosRequest)
+	for _, tc := range []struct{ method, path string }{
+		{http.MethodGet, "/status"},
+		{http.MethodGet, "/session/" + id + "/source"},
+		{http.MethodHead, "/session/" + id + "/source"},
+	} {
+		r := httptest.NewRequest(tc.method, tc.path, readFunc(func([]byte) (int, error) {
+			t.Errorf("%s %s read the request body", tc.method, tc.path)
+			return 0, io.EOF
+		}))
+		r.Header.Set("Authorization", "Bearer alpha")
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, r)
+		if tc.method == http.MethodGet && w.Code != http.StatusOK {
+			t.Errorf("%s %s returned %d", tc.method, tc.path, w.Code)
+		}
+	}
+	if requests := inner.requests(); len(requests) != 3 || requests[1].body != "" || requests[2].body != "" {
+		t.Fatalf("unexpected requests: %+v", requests)
+	}
+}
+
+func TestStatusDoesNotWaitForAnIgnoredBody(t *testing.T) {
+	gateway := testServer(t, newFakeBroker(""), Options{})
+	listener := &pipeListener{accept: make(chan net.Conn), closed: make(chan struct{})}
+	server := &httptest.Server{Listener: listener, Config: &http.Server{Handler: gateway}}
+	server.Start()
+	defer server.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	conn, err := listener.dial(ctx, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if err := conn.SetDeadline(time.Now().Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fmt.Fprint(conn, "GET /status HTTP/1.1\r\nHost: example.test\r\nAuthorization: Bearer alpha\r\nContent-Length: 2\r\n\r\n"); err != nil {
+		t.Fatal(err)
+	}
+	response, err := http.ReadResponse(bufio.NewReader(conn), &http.Request{Method: http.MethodGet})
+	if err != nil {
+		t.Fatalf("status waited for the ignored body: %v", err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("status with an ignored body = %d", response.StatusCode)
+	}
+}
+
+func TestFirstMatchLimit(t *testing.T) {
+	inner := startInner(t, nil)
+	b := inner.broker()
+	s := testServer(t, b, Options{})
+	request := func(count int) string {
+		return `{"capabilities":{"alwaysMatch":{"platformName":"iOS"},"firstMatch":[` + strings.Repeat(`{},`, count-1) + `{}]}}`
+	}
+	assertError(t, call(s, http.MethodPost, "/session", request(17), "Bearer alpha"), 400, "invalid argument")
+	if len(b.opens) != 0 {
+		t.Fatal("too many firstMatch candidates reached the broker")
+	}
+	create(t, s, "/session", request(16))
+}
+
+func TestProxyErrorOmitsDeviceTraces(t *testing.T) {
+	inner := startInner(t, func(w http.ResponseWriter, r *http.Request) bool {
+		if r.URL.Path == "/session" || r.Method == http.MethodDelete {
+			return false
+		}
+		w.WriteHeader(http.StatusBadRequest)
+		fmt.Fprint(w, `{"value":{"error":"invalid argument","message":"choose a valid value","stacktrace":"trace one","traceback":"trace two","data":{"kind":"example"}}}`)
+		return true
+	})
+	s := testServer(t, inner.broker(), Options{})
+	id := create(t, s, "/session", iosRequest)
+	w := call(s, http.MethodPost, "/session/"+id+"/element", `{}`, "Bearer alpha")
+	assertError(t, w, 400, "invalid argument")
+	assertJSON(t, w.Body.String(), `{"value":{"error":"invalid argument","message":"choose a valid value","stacktrace":"","data":{"kind":"example"}}}`)
+}
+
 func TestProxyRejectsTraversal(t *testing.T) {
 	inner := startInner(t, nil)
 	b := inner.broker()
 	s := testServer(t, b, Options{})
 	id := create(t, s, "/session", iosRequest)
-	for _, path := range []string{"/../another-id/source", "/%2e%2e/another-id/source", "/x%2f..%2f..%2fother/source"} {
+	for _, path := range []string{"/../another-id/source", "/%2e%2e/another-id/source", "/x%2f..%2f..%2fother/source",
+		"/element/id%252Ename", "/element/id%252fname", "/element/id%255Cname"} {
 		assertError(t, call(s, http.MethodGet, "/session/"+id+path, "", "Bearer alpha"), 400, "invalid argument")
 	}
 	if len(inner.requests()) != 1 {
 		t.Error("path traversal reached device")
+	}
+}
+
+func TestRecordCapsCommandPath(t *testing.T) {
+	inner := startInner(t, nil)
+	b := inner.broker()
+	s := testServer(t, b, Options{})
+	id := create(t, s, "/session", iosRequest)
+	prefix := "/session/" + id + "/" + strings.Repeat("p", 255-len("/session/"+id+"/"))
+	path := prefix + "é" + strings.Repeat("x", 300)
+	w := call(s, http.MethodGet, path, "", "Bearer alpha")
+	if w.Code != http.StatusOK || len(inner.requests()) != 2 || len(b.records) != 1 {
+		t.Fatalf("response %d, requests %d, records %d", w.Code, len(inner.requests()), len(b.records))
+	}
+	if got := b.records[0].path; got != prefix || len(got) > 256 || !utf8.ValidString(got) {
+		t.Errorf("recorded invalid or unbounded path of %d bytes", len(got))
 	}
 }
 

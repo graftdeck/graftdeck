@@ -25,7 +25,7 @@ var iosAppium = map[string]appiumCommand{
 	"isKeyboardShown":        wdaFindKeyboard,                                                                 // commands/keyboard.js: isKeyboardShown
 	"keys":                   wdaKeyboardInput,                                                                // commands/keyboard.js: mobileKeys
 	"deepLink":               wdaDeepLink,                                                                     // commands/navigation.js: mobileDeepLink
-	"pressButton":            pressDeviceButton,                                                               // commands/general.js: mobilePressButton (simulator HID)
+	"pressButton":            pressDeviceButton(false),                                                        // commands/general.js: mobilePressButton (simulator HID)
 	"getOrientation":         appiumNoBody("GET", "/orientation"),                                             // commands/orientation.js: getOrientation
 	"setOrientation":         deviceOrientation,                                                               // commands/orientation.js: setOrientation (legacy device route)
 	"setLocation":            wdaSetLocation,                                                                  // commands/location.js: setGeoLocation (simulator)
@@ -83,23 +83,42 @@ func wdaLaunch(args map[string]any) (appiumAction, error) {
 }
 
 func wdaDeepLink(args map[string]any) (appiumAction, error) {
-	if _, err := stringArg(args, "url"); err != nil {
+	if _, err := appiumURL(args); err != nil {
 		return appiumAction{}, err
 	}
-	return forwardAppium("POST", "/url", "url", "bundleId")(args)
+	return forwardAppium("POST", "/url", "url", "bundleId", "idleTimeoutMs")(args)
 }
 
-func pressDeviceButton(args map[string]any) (appiumAction, error) {
-	button, err := stringArg(args, "name")
-	switch strings.ToLower(button) {
-	case "volumeup":
-		button = "volup"
-	case "volumedown":
-		button = "voldown"
-	default:
-		button = strings.ToLower(button)
+func pressDeviceButton(android bool) appiumCommand {
+	return func(args map[string]any) (appiumAction, error) {
+		name, err := stringArg(args, "name")
+		if err != nil {
+			return appiumAction{}, err
+		}
+		button := strings.ToLower(strings.TrimSpace(name))
+		switch button {
+		case "volumeup":
+			button = "volup"
+		case "volumedown":
+			button = "voldown"
+		}
+		if !validDeviceButton(button, android) {
+			return appiumAction{}, errors.New("unsupported button name")
+		}
+		return appiumAction{tool: "press", args: map[string]any{"button": button}}, nil
 	}
-	return appiumAction{tool: "press", args: map[string]any{"button": button}}, err
+}
+
+func validDeviceButton(button string, android bool) bool {
+	switch button {
+	case "home", "volup", "voldown", "power", "lock", "side", "mute", "enter", "menu", "playpause", "select":
+		return true
+	case "back", "recents", "app_switch":
+		return android
+	case "action", "siri":
+		return !android
+	}
+	return false
 }
 
 func wdaHideKeyboard(legacy bool) appiumCommand {
