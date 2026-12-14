@@ -270,6 +270,9 @@ with guidance. Graftdeck is experimental: settings, the panel API and the MCP to
 - **Switching engines only stops this installation's devices.** Two controllers with the same state path and the same
   remote Cuttlefish account share a device name prefix; Graftdeck now records which groups it made (and recognises
   its own older ones by their spare record or live-link folder) and leaves the rest.
+- **A demo at the top of the README and the guide site.** 53 seconds recorded on the Windows test PC: a device opened
+  from the panel and used by touch, an app built, run and tapped over MCP on iPhone and Android with its live log,
+  XCTest and Maestro results, Platforms, Engines, connecting an agent and the team pages.
 - **A public guide site.** The step-by-step guides are on the web at <https://graftdeck.github.io/graftdeck/>, built
   with the panel's own renderer from the same `docs/guide` files on every change; the panel's Docs page links to it.
   Each deploy checks that the live site serves the commit it built.

@@ -26,6 +26,9 @@ main { max-width: 1120px; margin: 0 auto; padding: 32px 24px 48px; }
 .lead { font-size: 18px; color: var(--text-2); margin: 0 0 20px; }
 .btn { display: inline-flex; align-items: center; gap: 6px; padding: 8px 16px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg-2); color: var(--text); text-decoration: none; font: inherit; cursor: pointer; }
 .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
+.demo { margin: 28px 0 8px; text-align: center; }
+.demo video, .demo img { display: block; width: 100%; height: auto; border: 1px solid var(--line); border-radius: 12px; background: #0b0e13; }
+.demo p { margin: 8px 0 0; }
 .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 16px; margin: 32px 0; }
 .card { border: 1px solid var(--line); border-radius: 12px; padding: 16px 18px; background: var(--bg-2); }
 .card h3 { margin: 0 0 6px; font-size: 16px; }

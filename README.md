@@ -15,6 +15,10 @@
 
 [Quick start](#quick-start) · [Connect your agent](#connect-your-agent) · [Engines](#engines-and-requirements) · [Documentation](#documentation) · [Guide site](https://graftdeck.github.io/graftdeck/)
 
+<img src="docs/screens/demo.gif" alt="A 53-second run on one Windows 11 PC: an iPhone opened from the browser panel and used by touch, an app built, run and tapped over MCP on an iPhone and an Android with the app's live log, XCTest and Maestro results, Platforms, Engines, connecting an agent, and team CI sign-in and secrets" width="100%">
+
+<sub>Recorded on the Windows test PC, sped up where marked; the MCP calls come from a script with an agent token.</sub>
+
 </div>
 
 > [!WARNING]

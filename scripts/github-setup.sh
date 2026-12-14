@@ -48,6 +48,7 @@ fi
 call "merge and feature settings" api --method PATCH "repos/$REPO" --input - <<'EOF'
 {
   "description": "iOS and Android devices for teams and AI agents. No Mac required.",
+  "homepage": "https://graftdeck.github.io/graftdeck/",
   "has_issues": true, "has_discussions": true, "has_wiki": false, "has_projects": false,
   "allow_squash_merge": true, "allow_merge_commit": false, "allow_rebase_merge": false,
   "squash_merge_commit_title": "PR_TITLE", "squash_merge_commit_message": "PR_BODY",

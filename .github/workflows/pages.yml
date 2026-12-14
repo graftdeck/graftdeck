@@ -12,6 +12,7 @@ on:
     paths:
       - "docs/guide/**"
       - "docs/brand/**"
+      - "docs/screens/demo.*"
       - "site/**"
       - "internal/panel/web/js/docs.js"
       - "internal/panel/web/favicon.svg"

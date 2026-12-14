@@ -9,6 +9,8 @@ const allowed = () => false; // no panel pages here
 function page() {} // docs.js registers the panel page; this site routes itself
 
 const REPO = "https://github.com/graftdeck/graftdeck";
+// the README's demo (docs/screens/demo.gif); the site plays the same recording as a video
+const DEMO = "A 53-second run on one Windows 11 PC: an iPhone opened from the browser panel and used by touch, an app built, run and tapped over MCP on an iPhone and an Android with the app's live log, XCTest and Maestro results, Platforms, Engines, connecting an agent, and team CI sign-in and secrets";
 let guides = [], release = "";
 
 async function loadGuides() {
@@ -27,6 +29,10 @@ function overview() {
     <h1>iOS and Android devices for teams and AI agents</h1>
     <p class="lead">Self-hosted on a Linux server or a Windows PC. No Mac required.</p>
     <p class="cta"><a class="btn primary" href="#/docs/getting-started">Get started</a> <a class="btn" href="${REPO}/releases">Download</a></p>
+  </section>
+  <section class="demo">
+    <video src="demo.mp4" autoplay muted loop playsinline preload="auto" aria-label="${esc(DEMO)}"><img src="demo.gif" alt="${esc(DEMO)}"></video>
+    <p class="muted">Recorded on one Windows 11 PC, sped up where marked; the MCP calls come from a script with an agent token.</p>
   </section>
   <section class="cards">
     <div class="card"><h3>Ready devices</h3><p>iPhones through x86sim and Android devices through Google's Emulator or Cuttlefish wait in pools, so a session is ready in about two seconds.</p></div>

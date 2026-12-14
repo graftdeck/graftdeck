@@ -12,6 +12,8 @@ cp internal/panel/web/js/docs.js "$OUT/docs.js"
 cp internal/panel/web/favicon.svg "$OUT/favicon.svg"
 cp docs/brand/graftdeck-mark.svg "$OUT/mark.svg"
 cp docs/brand/graftdeck-mark-dark.svg "$OUT/mark-dark.svg"
+# the README's demo: the site plays the video and keeps the GIF for browsers without video
+cp docs/screens/demo.mp4 docs/screens/demo.gif "$OUT/"
 python3 -I - docs/guide "$OUT/guides" <<'PY'
 import json, os, re, shutil, sys
 src, out = sys.argv[1], sys.argv[2]

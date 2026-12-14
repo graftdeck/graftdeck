@@ -23,7 +23,7 @@ func TestSiteBuildPutsTheGuidesTogether(t *testing.T) {
 	if b, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("%v\n%s", err, b)
 	}
-	for _, f := range []string{"index.html", "site.js", "site.css", "docs.js", "favicon.svg", "mark.svg", "mark-dark.svg", ".nojekyll"} {
+	for _, f := range []string{"index.html", "site.js", "site.css", "docs.js", "favicon.svg", "mark.svg", "mark-dark.svg", ".nojekyll", "demo.mp4", "demo.gif"} {
 		if _, err := os.Stat(filepath.Join(out, f)); err != nil {
 			t.Errorf("missing %s: %v", f, err)
 		}
@@ -111,5 +111,10 @@ func TestSiteOverviewMatchesTheReadme(t *testing.T) {
 	tagline := regexp.MustCompile(`(?m)^\*\*(.+?)\. No Mac required\.\*\*$`).FindSubmatch(readme)
 	if tagline == nil || !strings.Contains(string(site), "<h1>"+string(tagline[1])+"</h1>") {
 		t.Errorf("the site's heading is not the README's tagline %q", tagline)
+	}
+	// the same demo on both: README shows docs/screens/demo.gif, the site plays demo.mp4 with the GIF inside
+	if !strings.Contains(string(readme), `<img src="docs/screens/demo.gif"`) || !strings.Contains(string(site), `<video src="demo.mp4"`) ||
+		!strings.Contains(string(site), `<img src="demo.gif"`) {
+		t.Error("README.md and the site do not both show the demo")
 	}
 }
