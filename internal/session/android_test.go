@@ -455,3 +455,42 @@ func TestIOSProjectCompatibilityIsReportedBeforeAndroidBuild(t *testing.T) {
 		t.Fatalf("iOS source on Android: %v", err)
 	}
 }
+
+// roomBootBackend refuses its first boots for lack of shared host memory, as x86sim does while an Android cold start
+// still holds its reservation.
+type roomBootBackend struct {
+	*fakeBackend
+	refusals int
+	waits    []string
+}
+
+func (r *roomBootBackend) BootWithRoom(_ context.Context, _ backend.Device, _ time.Time, report func(*store.RoomWaiting)) error {
+	r.add("boot-with-room")
+	if r.refusals > 0 {
+		r.refusals--
+		return backend.RoomError("x86sim host has 1000 MiB available; an iPhone needs 3200 MiB with 3584 MiB reserved for pending starts")
+	}
+	return nil
+}
+
+// An iPhone that is refused for shared memory waits within its room budget, shows why, and boots once there is room;
+// past the budget it fails with what was full.
+func TestIOSBootWaitsForSharedMemoryWithinTheRoomBudget(t *testing.T) {
+	b := &roomBootBackend{fakeBackend: &fakeBackend{}, refusals: 2}
+	m := newTestManager(t, b)
+	m.RoomWait = 10 * time.Second
+	budget := 5 * time.Second
+	s, err := m.Up(t.Context(), agent, "", backend.Target{RoomWait: &budget}, "")
+	if err != nil || s.State != store.Ready {
+		t.Fatalf("open after two refusals = %+v, %v", s, err)
+	}
+	if n := strings.Count(strings.Join(b.got(), ","), "boot-with-room"); n != 3 {
+		t.Fatalf("boot attempts = %d (%v), want 3", n, b.got())
+	}
+	b.refusals = 1000
+	short := 600 * time.Millisecond
+	_, err = m.Up(t.Context(), agent, "", backend.Target{RoomWait: &short}, "")
+	if err == nil || !strings.Contains(err.Error(), "iPhone needs 3200 MiB") {
+		t.Fatalf("open past the budget = %v", err)
+	}
+}

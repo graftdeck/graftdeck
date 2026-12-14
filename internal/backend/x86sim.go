@@ -44,6 +44,8 @@ type X86Sim struct {
 	BootWait          time.Duration
 	homeReadyTimeout  time.Duration
 	homeReadyPoll     time.Duration
+	coldStarts        hostStarts
+	coldDeviceMiB     int
 	// BootOffGrace: a device that was starting and is then off for this long has been given up by x86sim (its own
 	// watchdog stops a boot that stalls); Boot then fails at once instead of waiting out BootWait. 0 = no check.
 	BootOffGrace time.Duration
@@ -314,7 +316,63 @@ func (x *X86Sim) boot(ctx context.Context, d Device, checkIcons bool) error {
 	return x.bootDevice(ctx, d, checkIcons, time.Time{}, nil)
 }
 
-// BootWithRoom leaves host admission to x86sim and applies a separate deadline to that step.
+// ConfigureColdStarts uses the same installation state as Android even when
+// sessions live outside paths.home.
+func (x *X86Sim) ConfigureColdStarts(cfg config.Config) {
+	x.coldStarts = coldStartsAt(cfg.Paths.Home)
+	x.coldDeviceMiB = cfg.Panel.PoolMemory.IOSMiB
+}
+
+func (x *X86Sim) reserveColdStart(ctx context.Context, phone string, deadline time.Time) (func(), error) {
+	ledger, fallback := x.coldStarts, x.coldDeviceMiB
+	if x.pool == nil {
+		return func() {}, nil
+	}
+	if ledger == "" {
+		// The usual sessions directory is a direct child of the installation home.
+		if filepath.Base(x.pool.stateDir) != "sessions" {
+			return func() {}, nil
+		}
+		ledger = coldStartsAt(filepath.Dir(x.pool.stateDir))
+		fallback = config.Default().Panel.PoolMemory.IOSMiB
+	}
+	expires := time.Now().Add(x.BootWait)
+	if deadline.After(expires) {
+		expires = deadline
+	}
+	// start can return once admitted and launched. Keep the reservation through
+	// wait home, which confirms that the new phone is using the host.
+	return ledger.reserve(ctx, "iphone:"+phone, expires.Add(x.BootWait), func(pending uint64) (uint64, error) {
+		var limits struct {
+			Limits struct {
+				MinFreeMB uint64 `json:"min_free_mb"`
+			} `json:"limits"`
+			Usage struct {
+				AvailableMB *uint64 `json:"mem_available_mb"`
+			} `json:"usage"`
+		}
+		out, code, err := x.poolCommand(ctx, x.pool.quick, "limits", "--json")
+		if err != nil || code != 0 || json.Unmarshal([]byte(out), &limits) != nil || limits.Usage.AvailableMB == nil {
+			if pending != 0 && !deadline.IsZero() {
+				return 0, RoomError("x86sim could not verify host memory while other devices are starting")
+			}
+			return uint64(fallback), nil // x86sim still performs its own admission check
+		}
+		need := limits.Limits.MinFreeMB
+		if need == 0 {
+			need = uint64(fallback)
+		}
+		available := *limits.Usage.AvailableMB
+		// Without a room budget (session.room_wait "0") iOS keeps x86sim's own wait for memory: record the start for
+		// Android to see, but do not refuse it here.
+		if pending != 0 && memoryNeeded(available, need, pending) && !deadline.IsZero() {
+			return 0, RoomError(fmt.Sprintf("x86sim host has %d MiB available; an iPhone needs %d MiB with %d MiB reserved for pending starts", available, need, pending))
+		}
+		return need, nil
+	})
+}
+
+// BootWithRoom checks shared memory before entering x86sim's native admission queue.
 func (x *X86Sim) BootWithRoom(ctx context.Context, d Device, deadline time.Time, report func(*store.RoomWaiting)) error {
 	return x.bootDevice(ctx, d, true, deadline, report)
 }
@@ -337,6 +395,12 @@ func (x *X86Sim) bootDevice(ctx context.Context, d Device, checkIcons bool, dead
 	if err != nil {
 		return err
 	}
+	releaseStart, err := x.reserveColdStart(ctx, d.ID, deadline)
+	if err != nil {
+		return err
+	}
+	releaseStart = sync.OnceFunc(releaseStart)
+	defer releaseStart()
 	bin, id := shellQuote(x.shellBin()), shellQuote(d.ID)
 	logf := shellQuote(filepath.Join(ws, ".start-"+d.ID+".log"))
 	// Wait for the home screen before installing.
@@ -357,6 +421,7 @@ func (x *X86Sim) bootDevice(ctx context.Context, d Device, checkIcons bool, dead
 		go x.watchBoot(bctx, d.ID, grace, stop)
 	}
 	out, code, err := x.sh(bctx, cmd, nil, nil)
+	releaseStart()
 	var gave ErrBootGaveUp
 	if errors.As(context.Cause(bctx), &gave) {
 		// the stopped command never reached its `cat`: read what the boot wrote so far

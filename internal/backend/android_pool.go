@@ -190,7 +190,7 @@ func (a *Android) evictSpare(ctx context.Context, groups []androidVMGroup, spare
 			if !ok || s.Session != "" || rank(s) != pass || len(g.Instances) != 1 {
 				continue
 			}
-			if memory && (s.Parked || !s.Ready || !strings.EqualFold(g.Instances[0].Status, "running")) {
+			if memory && (s.Parked || (s.Ready && !strings.EqualFold(g.Instances[0].Status, "running"))) {
 				continue
 			}
 			remaining := append(slices.Clone(groups[:i]), groups[i+1:]...)
@@ -336,7 +336,9 @@ func (a *Android) poolTick(ctx context.Context) (string, error) {
 	switch {
 	case err != nil:
 	case restore:
-		if err = a.restoreSpare(ctx, d); err != nil {
+		err = a.restoreSpare(ctx, d)
+		a.hostStarts().forget("android:" + d.ID)
+		if err != nil {
 			note = "spare did not come back from its snapshot"
 		}
 	default:
@@ -409,18 +411,17 @@ func (a *Android) prepareSpare(ctx context.Context) (d Device, restore bool, not
 			return Device{}, false, "no free " + a.engineName() + " instance slot", nil
 		}
 	}
-	out, err := a.output(ctx, "Android host memory", a.meminfoCommand())
+	id := parked
+	if id == "" {
+		var random [10]byte
+		rand.Read(random[:])
+		id = fmt.Sprintf("%s%x", a.groupPrefix, random)
+		if _, exists := spares[id]; exists || findAndroidVM(groups, id) != nil {
+			return Device{}, false, "generated an existing spare ID", errors.New("Android spare ID collision")
+		}
+	}
+	releaseStart, err := a.reserveStart(ctx, id, true)
 	if err != nil {
-		return Device{}, false, "cannot read host MemAvailable", err
-	}
-	available, err := androidMemAvailableMB(out)
-	if err != nil {
-		return Device{}, false, "invalid host MemAvailable", err
-	}
-	if available < uint64(a.cfg.MemoryMB)+uint64(a.cfg.Pool.ReserveMB) {
-		return Device{}, false, "host memory would fall below the Android reserve", nil
-	}
-	if err := a.hostRoom(ctx, groups, spares); err != nil {
 		var room RoomError
 		var memory androidMemoryLimit
 		if errors.As(err, &room) || errors.As(err, &memory) {
@@ -428,6 +429,12 @@ func (a *Android) prepareSpare(ctx context.Context) (d Device, restore bool, not
 		}
 		return Device{}, false, "cannot check Android host capacity", err
 	}
+	keepStart := false
+	defer func() {
+		if !keepStart {
+			releaseStart()
+		}
+	}()
 	if err := a.vm().image(ctx); err != nil {
 		note := "Android image missing or inaccessible"
 		if !a.cfg.IsEmulator() {
@@ -446,13 +453,8 @@ func (a *Android) prepareSpare(ctx context.Context) (d Device, restore bool, not
 		if err := a.writeSpareRecords(spares); err != nil {
 			return Device{}, false, "cannot record spare reservation", err
 		}
+		keepStart = true
 		return Device{ID: parked, Name: s.Model, Runtime: s.Runtime, State: "stopped"}, true, "", nil
-	}
-	var random [10]byte
-	rand.Read(random[:])
-	id := fmt.Sprintf("%s%x", a.groupPrefix, random)
-	if _, exists := spares[id]; exists || findAndroidVM(groups, id) != nil {
-		return Device{}, false, "generated an existing spare ID", errors.New("Android spare ID collision")
 	}
 	model := a.cfg.PoolModel()
 	spares[id] = androidSpare{Model: model, Runtime: a.runtime()}
@@ -464,10 +466,11 @@ func (a *Android) prepareSpare(ctx context.Context) (d Device, restore bool, not
 		delete(spares, id)
 		return Device{}, false, note, errors.Join(err, a.writeSpareRecords(spares))
 	}
-	d, err = a.createGroup(ctx, id, model, num)
+	d, err = a.createGroup(ctx, id, model, num, a.runtime())
 	if err != nil {
 		return d, false, "cannot create Android spare", err
 	}
+	keepStart = true
 	return d, false, "", nil
 }
 

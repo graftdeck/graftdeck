@@ -306,6 +306,77 @@ func TestAndroidPoolEvictsSpareForAnotherModel(t *testing.T) {
 	}
 }
 
+func TestAndroidMemoryPressureEvictsOnlyUnleasedBootingSpare(t *testing.T) {
+	for _, leased := range []bool{false, true} {
+		t.Run(fmt.Sprintf("leased=%t", leased), func(t *testing.T) {
+			a, root := androidAutoFixture(t)
+			a.cfg.Pool.Size = 1
+			a.cfg.SnapshotReset = "off"
+			a.cfg.BootTimeout = "8s"
+			setAndroidMemAvailable(t, a, 16<<20)
+			probe := filepath.Join(root, "engine.sh")
+			writeAndroidFile(t, probe, []byte(`case "$1" in
+'nproc && exec cat /proc/loadavg') printf '4\n'; exec cat "$2" ;;
+`+shellQuote(a.meminfoCommand())+`)
+    if [ -f "${2%/*}/pressure-group" ] && [ -f "${2%/*}/group-$(cat "${2%/*}/pressure-group")" ]; then
+        printf 'MemAvailable: 1 kB\n'
+    else
+        exec sh -c "$1"
+    fi ;;
+*) exec sh -c "$1" ;;
+esac
+`), 0o600)
+			ctx, cancel := context.WithTimeout(t.Context(), 9*time.Second)
+			defer cancel()
+			var result chan error
+			if leased {
+				checkAndroidPool(t, a)
+				if d, err := a.Create(ctx, "owner", Target{}); err != nil || d.State != "running" {
+					t.Fatalf("leasing the ready spare: %+v, %v", d, err)
+				}
+			} else {
+				writeAndroidFile(t, filepath.Join(root, "never-boot"), nil, 0o600)
+				result = make(chan error, 1)
+				go func() { _, err := a.poolTick(ctx); result <- err }()
+				waitAndroid(t, "unleased spare using memory before Android is ready", func() bool {
+					calls, _ := os.ReadFile(filepath.Join(root, "calls"))
+					return strings.Contains(string(calls), "sys.boot_completed") && androidPoolStatus(t, a).Filling == 1
+				})
+			}
+			old := androidFleetIDs(t, a)
+			if len(old) != 1 {
+				t.Fatalf("expected one spare, got %v", old)
+			}
+			writeAndroidFile(t, filepath.Join(root, "pressure-group"), []byte(old[0]), 0o600)
+			d, err := a.Create(ctx, "tablet", Target{Device: "Tablet"})
+			if leased {
+				var room RoomError
+				if d.ID != "" || !errors.As(err, &room) {
+					t.Fatalf("expected memory refusal while the spare is leased: %+v, %v", d, err)
+				}
+				if ids := androidFleetIDs(t, a); len(ids) != 1 || ids[0] != old[0] || androidPoolStatus(t, a).Leased != 1 {
+					t.Fatalf("memory eviction touched the existing lease: %v", ids)
+				}
+				return
+			}
+			if err != nil || d.ID != a.group("tablet") {
+				t.Fatalf("memory eviction did not make room for the session: %+v, %v", d, err)
+			}
+			if ids := androidFleetIDs(t, a); len(ids) != 1 || ids[0] != d.ID {
+				t.Fatalf("evicted spare remained in the fleet: %v", ids)
+			}
+			select {
+			case err := <-result:
+				if err != nil {
+					t.Fatal(err)
+				}
+			case <-ctx.Done():
+				t.Fatal("evicted filler kept booting")
+			}
+		})
+	}
+}
+
 func TestAndroidPoolBacksOffAfterPartialCreate(t *testing.T) {
 	a, root := androidPoolFixture(t)
 	a.cfg.Pool.CheckEvery = "300ms"

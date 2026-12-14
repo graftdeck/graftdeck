@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path"
 	"path/filepath"
@@ -105,6 +106,8 @@ func (a *Android) tryLock(ctx context.Context, name string) (func(), bool, error
 	return store.TryLockFile(filepath.Join(a.state, name+".lock"))
 }
 
+const androidCreateLimit = 45 * time.Second
+
 type deviceLockDeadlineKey struct{}
 
 // WithDeviceLockDeadline bounds how long Create may wait for the engine's locks: a session that waits for room must not
@@ -116,7 +119,7 @@ func WithDeviceLockDeadline(ctx context.Context, deadline time.Time) context.Con
 
 func (a *Android) Create(ctx context.Context, sessionID string, t Target) (Device, error) {
 	lockDeadline, bounded := ctx.Value(deviceLockDeadlineKey{}).(time.Time)
-	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, androidCreateLimit)
 	defer cancel()
 	if t.Device == "" {
 		t.Device = a.DefaultDevice()
@@ -181,11 +184,12 @@ func (a *Android) Create(ctx context.Context, sessionID string, t Target) (Devic
 			return d, err
 		}
 	}
+	var releaseStart func()
 	for {
-		err := a.hostRoom(ctx, groups, spares)
+		releaseStart, err = a.reserveStart(ctx, id, false)
 		var memory androidMemoryLimit
 		if errors.As(err, &memory) {
-			// A ready pool device can be using the memory a different model or image needs.
+			// A spare can use the memory a different model or image needs before Android is ready.
 			num, evictErr := a.evictSpare(ctx, groups, spares, true)
 			if evictErr != nil {
 				return Device{}, evictErr
@@ -204,6 +208,12 @@ func (a *Android) Create(ctx context.Context, sessionID string, t Target) (Devic
 		}
 		break
 	}
+	keepStart := false
+	defer func() {
+		if !keepStart {
+			releaseStart()
+		}
+	}()
 	if image == a.runtime() {
 		d, retired, err := a.restoreParkedForSession(ctx, groups, spares, id, t.Device)
 		if d.ID != "" || err != nil {
@@ -230,70 +240,110 @@ func (a *Android) Create(ctx context.Context, sessionID string, t Target) (Devic
 	if num == 0 {
 		return Device{}, RoomError(fmt.Sprintf("android instance limit reached (%d slots); release a device or configure an available instance range", a.cfg.MaxInstances))
 	}
-	if image == a.runtime() {
-		return a.createGroup(ctx, id, t.Device, num)
-	}
-	// Return the ID on partial creation so the session can release the reservation.
-	d := Device{ID: id, Name: t.Device, Runtime: image, State: "stopped"}
-	return d, (emulatorVM{a}).createWithImage(ctx, id, t.Device, num, image)
+	d, err := a.createGroup(ctx, id, t.Device, num, image)
+	keepStart = err == nil // Boot or Release takes over the reservation now.
+	return d, err
 }
 
-// probeFailed: automatic capacity could not read the host's load or memory. The open goes on under the slot ceiling
-// (max_instances) as in fixed mode, rather than failing a session that has room to wait for (a review, 14 Dec 2026).
-func (a *Android) probeFailed(what string, err error) error {
+// An unavailable probe leaves session admission under the slot ceiling.
+func (a *Android) probeFailed(what string, err error) {
 	logx.For("android").Warn("automatic Android capacity could not read the host; using the slot ceiling",
 		"event", "android.capacity", "probe", what, "err", err.Error())
-	return nil
 }
 
 type androidMemoryLimit string
 
 func (e androidMemoryLimit) Error() string { return string(e) }
 
-func (a *Android) hostRoom(ctx context.Context, groups []androidVMGroup, spares androidSpares) error {
-	if a.cfg.Capacity != "auto" {
-		return nil
-	}
+func (a *Android) hostLoadRoom(ctx context.Context) error {
 	out, err := a.output(ctx, "Android host load", `nproc && exec cat /proc/loadavg`)
 	if err != nil {
-		return a.probeFailed("load", err)
+		return err
 	}
 	fields := strings.Fields(out)
 	if len(fields) < 2 {
-		return a.probeFailed("load", errors.New("missing CPU count or load average on the Android host"))
+		return errors.New("missing CPU count or load average on the Android host")
 	}
 	cpus, cpuErr := strconv.Atoi(fields[0])
 	load, loadErr := strconv.ParseFloat(fields[1], 64)
 	if cpuErr != nil || cpus < 1 || loadErr != nil || !(load >= 0) {
-		return a.probeFailed("load", errors.New("invalid CPU count or load average on the Android host"))
+		return errors.New("invalid CPU count or load average on the Android host")
 	}
 	if limit := 2 * float64(cpus); load >= limit {
 		return RoomError(fmt.Sprintf("Android host load %.2f must be below %.2f (%d CPUs)", load, limit, cpus))
 	}
-	out, err = a.output(ctx, "Android host memory", a.meminfoCommand())
-	if err != nil {
-		return a.probeFailed("memory", err)
+	return nil
+}
+
+func (a *Android) hostRoom(ctx context.Context, pending uint64, pool bool) error {
+	auto := a.cfg.Capacity == "auto"
+	if !auto && !pool {
+		return nil
 	}
-	available, err := androidMemAvailableMB(out)
-	if err != nil {
-		return a.probeFailed("memory", err)
-	}
-	need := uint64(a.deviceMiB) + uint64(a.cfg.ReserveMiB)
-	for _, g := range groups {
-		if a.owns(g.Name) && !spares[g.Name].Parked && len(g.Instances) == 1 && !strings.EqualFold(g.Instances[0].Status, "running") {
-			// A session can reserve its slot before starting the VM, while MemAvailable still includes its memory.
-			need += uint64(a.deviceMiB)
+	ctx, cancel := context.WithTimeout(ctx, a.probeTimeout())
+	defer cancel()
+	if auto {
+		if err := a.hostLoadRoom(ctx); err != nil {
+			var room RoomError
+			if errors.As(err, &room) {
+				return err
+			}
+			a.probeFailed("load", err)
+			if !pool {
+				return nil
+			}
+			auto = false
 		}
 	}
-	if available < need {
-		return androidMemoryLimit(fmt.Sprintf("Android host has %d MiB available; needs %d MiB including reserve and pending starts", available, need))
+	out, err := a.output(ctx, "Android host memory", a.meminfoCommand())
+	if err != nil && pool {
+		return fmt.Errorf("cannot read host MemAvailable: %w", err)
+	}
+	if err != nil {
+		a.probeFailed("memory", err)
+		return nil
+	}
+	available, err := androidMemAvailableMB(out)
+	if err != nil && pool {
+		return err
+	}
+	if err != nil {
+		a.probeFailed("memory", err)
+		return nil
+	}
+	need := uint64(0)
+	if auto {
+		need = uint64(a.deviceMiB) + uint64(a.cfg.ReserveMiB)
+	}
+	if pool {
+		need = max(need, uint64(a.cfg.MemoryMB)+uint64(a.cfg.Pool.ReserveMB))
+	}
+	if memoryNeeded(available, need, pending) {
+		return androidMemoryLimit(fmt.Sprintf("Android host memory has %d MiB available; needs %d MiB including reserve and pending starts", available, need+min(math.MaxUint64-need, pending)))
 	}
 	return nil
 }
 
-func (a *Android) createGroup(ctx context.Context, id, model string, num int) (Device, error) {
-	d := Device{ID: id, Name: model, Runtime: a.runtime(), State: "stopped"}
-	err := a.vm().create(ctx, id, model, num)
+func (a *Android) hostStarts() hostStarts { return coldStartsAt(filepath.Dir(a.state)) }
+
+func (a *Android) reserveStart(ctx context.Context, id string, pool bool) (func(), error) {
+	expires := time.Now().Add(a.bootTimeout()).Add(androidCreateLimit)
+	return a.hostStarts().reserve(ctx, "android:"+id, expires, func(pending uint64) (uint64, error) {
+		return uint64(a.deviceMiB), a.hostRoom(ctx, pending, pool)
+	})
+}
+
+func (a *Android) createGroup(ctx context.Context, id, model string, num int, image string) (Device, error) {
+	d := Device{ID: id, Name: model, Runtime: image, State: "stopped"}
+	var err error
+	if image == a.runtime() {
+		err = a.vm().create(ctx, id, model, num)
+	} else {
+		err = (emulatorVM{a}).createWithImage(ctx, id, model, num, image)
+	}
+	if err == nil {
+		err = a.recordGroupOwner(id)
+	}
 	// The caller records this ID even on failure, so a partial create can be released.
 	return d, err
 }
@@ -346,6 +396,9 @@ func (a *Android) boot(ctx context.Context, d Device, extra string) error {
 	if err := a.checkLease(ctx, d.ID); err != nil {
 		return err
 	}
+	ledger, key := a.hostStarts(), "android:"+d.ID
+	releaseStart := sync.OnceFunc(func() { ledger.forget(key) })
+	defer releaseStart()
 	groups, err := a.fleet(ctx)
 	if err != nil {
 		return err
@@ -362,6 +415,16 @@ func (a *Android) boot(ctx context.Context, d Device, extra string) error {
 	}
 	started := !strings.EqualFold(inst.Status, "running")
 	if started {
+		deadline, _ := ctx.Deadline()
+		if !ledger.covers(key, deadline) {
+			if _, err := a.reserveStart(ctx, d.ID, false); err != nil {
+				var memory androidMemoryLimit
+				if errors.As(err, &memory) {
+					return RoomError(memory.Error())
+				}
+				return err
+			}
+		}
 		model := a.model(inst)
 		if _, ok := a.cfg.Models[model]; !ok {
 			return fmt.Errorf("Android device model for %s is missing from configuration", d.ID)
@@ -380,6 +443,7 @@ func (a *Android) boot(ctx context.Context, d Device, extra string) error {
 		var transport string
 		transport, last = a.bootedTransport(ctx, d.ID, serial)
 		if last == nil {
+			releaseStart()
 			a.addresses.Store(d.ID, serial)
 			if a.cfg.KeepAwake && needsAwake {
 				a.keepAwake(ctx, d, transport)
@@ -531,6 +595,8 @@ func (a *Android) releaseGroup(ctx context.Context, d Device) error {
 	if err := vm.remove(ctx, d.ID, g != nil); err != nil {
 		return err
 	}
+	a.hostStarts().forget("android:" + d.ID)
+	ownerErr := a.forgetGroupOwner(d.ID)
 	remove := a.workspacePath(d.ID)
 	if g != nil && !a.cfg.IsEmulator() {
 		// A snapshot is bound to its group (a removed group's snapshot could not open the group's home), so the slot's
@@ -539,10 +605,10 @@ func (a *Android) releaseGroup(ctx context.Context, d Device) error {
 	}
 	_, err = a.output(ctx, "remove Android workspace", "rm -rf -- "+remove)
 	if err != nil {
-		return err
+		return errors.Join(err, ownerErr)
 	}
 	a.addresses.Delete(d.ID)
-	return os.RemoveAll(a.linksDir(d.ID))
+	return errors.Join(os.RemoveAll(a.linksDir(d.ID)), ownerErr)
 }
 
 func (a *Android) Devices(ctx context.Context) ([]DeviceState, error) {
@@ -754,8 +820,63 @@ func (a *Android) otherEngines() []*Android {
 	return out
 }
 
+func (a *Android) groupOwnerPath(group string) string {
+	return filepath.Join(a.state, group+".owned")
+}
+
+// Record ownership only after the engine confirms creation. Two controllers can
+// have the same state path, and therefore the same prefix, on separate machines.
+func (a *Android) recordGroupOwner(group string) error {
+	f, err := os.OpenFile(a.groupOwnerPath(group), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return fmt.Errorf("record ownership of Android group: %w", err)
+	}
+	return f.Close()
+}
+
+func (a *Android) forgetGroupOwner(group string) error {
+	err := os.Remove(a.groupOwnerPath(group))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return err
+}
+
 // retire stops and removes one of this engine's device groups, if it is still there.
+func (a *Android) legacyOwned(group string) bool {
+	if spares, err := a.readSpareRecords(); err == nil {
+		if _, ok := spares[group]; ok {
+			return true
+		}
+	}
+	info, err := os.Lstat(a.linksDir(group))
+	return err == nil && info.IsDir()
+}
+
 func (a *Android) retire(ctx context.Context, group string) error {
+	ctx, cancel := context.WithTimeout(ctx, a.bootTimeout())
+	defer cancel()
+	unlock, err := a.lock(ctx, group, true)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	owner, err := os.Lstat(a.groupOwnerPath(group))
+	if errors.Is(err, os.ErrNotExist) || (err == nil && !owner.Mode().IsRegular()) {
+		// Groups made before ownership records existed: this installation's own spare record or live-link folder for
+		// the group is local proof enough. Without one the group may be another controller's, so it stays.
+		if !a.legacyOwned(group) {
+			logx.For("android").Info("leaving a matching group without a local ownership record",
+				"event", "android.retire.unowned", "device", group, "engine", a.cfg.Engine)
+			return nil
+		}
+		logx.For("android").Info("retiring a group this installation made before ownership records",
+			"event", "android.retire.legacy", "device", group, "engine", a.cfg.Engine)
+		err = nil
+	}
+	if err != nil {
+		return fmt.Errorf("verify ownership of Android group: %w", err)
+	}
 	groups, err := a.fleet(ctx)
 	if err != nil {
 		return fmt.Errorf("listing the previous Android engine's devices: %w", err)
@@ -764,15 +885,20 @@ func (a *Android) retire(ctx context.Context, group string) error {
 		if g.Name != group {
 			continue
 		}
-		vm := a.vm()
-		for _, inst := range g.Instances {
-			if err := vm.stop(ctx, g.Name, inst); err != nil && !a.stoppedAnyway(ctx, g.Name) {
-				return err
-			}
+		if len(g.Instances) != 1 {
+			return errors.New("refusing to retire an Android group with multiple instances")
 		}
-		return vm.remove(ctx, g.Name, true)
+		vm := a.vm()
+		if err := vm.stop(ctx, group, g.Instances[0]); err != nil && !a.stoppedAnyway(ctx, group) {
+			return err
+		}
+		if err := vm.remove(ctx, group, true); err != nil {
+			return err
+		}
+		break
 	}
-	return nil
+	a.hostStarts().forget("android:" + group)
+	return a.forgetGroupOwner(group)
 }
 
 // stoppedAnyway reads the fleet again after a stop that failed: cvd 1.57.15 stopped the device and then aborted writing
@@ -816,7 +942,7 @@ func (a *Android) retireOtherEngines(ctx context.Context) {
 			if err != nil {
 				level = logx.For("android").Warn
 			}
-			level("stopped a device of the previous Android engine", "event", "android.retire", "device", g.Name,
+			level("checked a device of the previous Android engine", "event", "android.retire", "device", g.Name,
 				"engine", o.cfg.Engine, "ok", err == nil, "err", fmt.Sprint(err))
 		}
 	}

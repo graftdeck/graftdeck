@@ -46,7 +46,8 @@ func androidFixture(t *testing.T) (*Android, string) {
 	return NewAndroid(cfg, filepath.Join(root, "local"), false, 4096), root
 }
 
-func TestAndroidAutoCapacityReadsTheEngineHost(t *testing.T) {
+func androidAutoFixture(t *testing.T) (*Android, string) {
+	t.Helper()
 	a, root := androidFixture(t)
 	a.cfg.Capacity = "auto"
 	a.cfg.Pool.MeminfoPath = filepath.Join(root, "meminfo")
@@ -58,8 +59,14 @@ func TestAndroidAutoCapacityReadsTheEngineHost(t *testing.T) {
 esac
 `), 0o700)
 	a.cfg.Shell = []string{"sh", "-c", `exec sh "$0" "$2" "$1"`, engineShell, loadPath}
-	setAndroidMemAvailable(t, a, (3584+2048)*1024-1)
 	writeAndroidFile(t, loadPath, []byte("0.10 1.00 2.00 1/100 200\n"), 0o600)
+	return a, root
+}
+
+func TestAndroidAutoCapacityReadsTheEngineHost(t *testing.T) {
+	a, root := androidAutoFixture(t)
+	loadPath := filepath.Join(root, "loadavg")
+	setAndroidMemAvailable(t, a, (3584+2048)*1024-1)
 	refuse := func(reason string) {
 		t.Helper()
 		d, err := a.Create(t.Context(), "one", Target{})
@@ -133,6 +140,9 @@ func TestAndroidReleasesDevicesOfThePreviousEngine(t *testing.T) {
 	a, root := androidFixture(t)
 	d1 := startFakeAndroid(t, a, "before-switch", "")
 	d2 := startFakeAndroid(t, a, "spare-before-switch", "")
+	foreign := NewAndroid(a.cfg, filepath.Join(root, "other-installation", "local"), false, 0)
+	foreign.groupPrefix = a.groupPrefix // identical paths on separate controllers hash to the same prefix
+	d3 := startFakeAndroid(t, foreign, "other-installation-session", "")
 	switched := a.cfg
 	switched.Engine = config.AndroidEmulatorEngine
 	e := NewAndroid(switched, a.state, a.syncGit, a.inspectBytes)
@@ -157,9 +167,20 @@ func TestAndroidReleasesDevicesOfThePreviousEngine(t *testing.T) {
 	}
 	// the new engine's pool start stops what the previous one left running, also when cvd aborts after stopping it
 	writeAndroidFile(t, filepath.Join(root, "stop-aborts"), nil, 0o600)
+	// d2 stands for a device made before ownership records: its own live-link folder here is the local proof.
+	if err := os.Remove(a.groupOwnerPath(d2.ID)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(a.linksDir(d2.ID), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	e.retireOtherEngines(ctx)
 	if _, err := os.Stat(filepath.Join(root, "group-"+d2.ID)); !os.IsNotExist(err) {
 		t.Fatalf("the previous engine's other device is still there: %v", err)
+	}
+	groups, err := a.fleet(ctx)
+	if g := findAndroidVM(groups, d3.ID); err != nil || g == nil || !strings.EqualFold(g.Instances[0].Status, "running") {
+		t.Fatalf("sweep touched another installation's live device: %+v, %v", g, err)
 	}
 	// a device of no engine of this installation is still refused
 	if err := e.Release(ctx, Device{ID: "gd000000000000" + strings.Repeat("a", 20)}); err == nil {

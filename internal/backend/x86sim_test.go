@@ -321,6 +321,7 @@ func TestX86SimColdBootReadinessTimeout(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			cfg.Paths.Home, cfg.Paths.Sessions = dir, filepath.Join(dir, "sessions")
 			x := NewX86Sim([]string{bin}, []string{"sh", "-c"}, dir, time.Minute)
 			x.ShellBin, x.MCPEventBytes = bin, 1024
 			x.ConfigurePool(cfg)

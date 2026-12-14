@@ -163,11 +163,37 @@ func (m *Manager) setWaitingContext(ctx context.Context, id string, waiting *sto
 	return err
 }
 
+// roomBooter is an engine that boots through its own admission queue and reports the wait (x86sim).
+type roomBooter interface {
+	BootWithRoom(ctx context.Context, d backend.Device, deadline time.Time, report func(*store.RoomWaiting)) error
+}
+
 func (m *Manager) bootWithRoom(ctx context.Context, b backend.Backend, x *store.Session, d backend.Device, deadline time.Time) error {
-	if ios, ok := b.(*backend.X86Sim); ok && x.RoomWait > 0 {
-		return ios.BootWithRoom(ctx, d, deadline, func(waiting *store.RoomWaiting) {
-			_ = m.setWaiting(x.ID, waiting)
-		})
+	ios, ok := b.(roomBooter)
+	if !ok || x.RoomWait <= 0 {
+		return b.Boot(ctx, d)
 	}
-	return b.Boot(ctx, d)
+	report := func(waiting *store.RoomWaiting) { _ = m.setWaiting(x.ID, waiting) }
+	since := time.Now().UTC()
+	var waiting *store.RoomWaiting
+	for {
+		err := ios.BootWithRoom(ctx, d, deadline, report)
+		var room backend.RoomError
+		// Host memory shared with Android cold starts can be short for a moment: wait for it like any other room,
+		// within the same deadline, and show why.
+		if !errors.As(err, &room) || ctx.Err() != nil {
+			return err
+		}
+		if !time.Now().Before(deadline) {
+			return roomTimeout("iphone", room.Error(), since)
+		}
+		if waiting == nil || waiting.Reason != room.Error() {
+			ahead := 0
+			waiting = &store.RoomWaiting{For: "iphone", Ahead: &ahead, Since: since, Reason: room.Error()}
+			report(waiting)
+		}
+		wait, cancel := context.WithDeadline(ctx, deadline)
+		_ = pauseForRoom(wait)
+		cancel()
+	}
 }

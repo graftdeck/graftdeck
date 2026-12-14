@@ -58,7 +58,8 @@ func newBackend(cfg config.Config, kind string) (backend.Backend, error) {
 		if x.Serve.URL != "" {
 			b.Serve = &backend.X86SimServe{URL: x.Serve.URL, Listen: x.Serve.Listen, TokensFile: x.Serve.TokensFile, LogFile: x.Serve.LogFile}
 		}
-		b.ConfigurePool(cfg) // backend.x86sim.pool: ready devices through x86sim's own pool (serve runs StartPool)
+		b.ConfigurePool(cfg)       // backend.x86sim.pool: ready devices through x86sim's own pool (serve runs StartPool)
+		b.ConfigureColdStarts(cfg) // cold starts share one host-memory ledger with Android
 		return b, nil
 	}
 	return nil, fmt.Errorf("backend %q is not known (xnulinux, x86sim, android)", kind)
