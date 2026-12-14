@@ -353,3 +353,21 @@ func TestAndroidTypingIntoAnUnseenFieldStaysOutOfTheRecording(t *testing.T) {
 		}
 	}
 }
+
+// Text typed after a tap on a field is replayed into that field by its id, so a replay right after a launch waits for
+// the field's focus instead of typing into nothing.
+func TestTypedTextNamesTheTappedField(t *testing.T) {
+	m, f, id := newToolManager(t)
+	f.answers["tap"] = "tapped @e9 textfield \"Username\" at (201,504)\nscreen"
+	callTool(t, t.Context(), m, id, "tap", map[string]any{"target": "id:username"})
+	f.answers["type"] = "typed \"okan\" into SwiftUI.UIKitTextField \"Username\" (now \"okan\")"
+	callTool(t, t.Context(), m, id, "type", map[string]any{"text": "okan"})
+	sc, err := m.TestScript(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sc.Steps) != 2 || sc.Steps[1].Action != "type" || sc.Steps[1].Args["target"] != "id:username" || sc.Steps[1].Args["text"] != "okan" {
+		b, _ := json.Marshal(sc.Steps)
+		t.Fatalf("steps: %s", b)
+	}
+}

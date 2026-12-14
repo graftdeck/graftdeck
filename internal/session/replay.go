@@ -242,6 +242,12 @@ func (m *Manager) record(ctx context.Context, id, tool string, args map[string]a
 		if step == nil {
 			step = &replay.Step{Action: act, Args: replay.KeepArgs(act, shown)}
 		}
+		// Typed text names its field: replayed right after a launch, a tap can land before the field takes the focus
+		// (HelloWorld on x86sim, 14 Dec 2026: "cannot type: no focused text field"); a type with a target taps the
+		// field and waits for its focus (x86sim's type_into, Android's type).
+		if act == "type" && step.Args["target"] == nil && typedInto != nil && typedInto.ID != "" {
+			step.Args["target"] = "id:" + typedInto.ID
+		}
 		x.resolve(step, answer)
 		if act == "open_url" {
 			hideURL(step)

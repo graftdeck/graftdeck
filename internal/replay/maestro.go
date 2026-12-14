@@ -43,14 +43,25 @@ func Maestro(s Script) ([]byte, error) {
 	}
 	var body strings.Builder
 	var notes []string
+	lastTap := "" // the tapOn the previous step wrote, when it was a tap
 	for i, st := range s.Steps {
 		var b strings.Builder
 		note, written := (&flow{b: &b}).step(s.AppID, st)
 		if written && expression(b.String(), st.Vars) >= 0 {
 			note, written = `it holds "${", which Maestro would run as JavaScript`, false
 		}
+		out := b.String()
+		// a type that names the field the previous step tapped (the recorder adds it so a replay waits for the focus)
+		// needs no second tapOn in a flow
+		if written && st.Action == "type" && lastTap != "" && strings.HasPrefix(out, lastTap) {
+			out = strings.TrimPrefix(out, lastTap)
+		}
+		lastTap = ""
+		if written && st.Action == "tap" {
+			lastTap = out
+		}
 		if written {
-			body.WriteString(b.String())
+			body.WriteString(out)
 		}
 		if note == "" {
 			continue
