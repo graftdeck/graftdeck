@@ -15,6 +15,20 @@ with guidance. Graftdeck is experimental: settings, the panel API and the MCP to
 
 ### Added
 
+- **Graftdeck as an Appium server and device farm.** Appium and W3C WebDriver clients point at the panel (`/wd/hub`,
+  or `/` for Appium 2+) with a token. Each new session opens a pool device, builds or installs the app, starts
+  Appium's own on-device server (WebDriverAgent on iPhones, built with x86sim; the UiAutomator2 server on Android,
+  both downloaded at pinned versions and digests) and proxies the test's commands to it. Each command lands in the
+  session's activity. See docs/guide/automation.md.
+- **Inspect tab.** For whoever controls the session, the device page shows the screen's elements over a screenshot
+  with their attributes, page source and ready locators for Appium, XCUITest, Espresso, UiAutomator and Maestro; taps
+  and typing from it go through the device tools, and the session exports as a Maestro or Graftdeck test. Graftdeck's
+  snapshot and Inspect also work on Android while an Appium session runs there.
+- **Face ID, Touch ID and fingerprints.** A Biometrics menu on the device page, the `device_sim_biometric` tool (now
+  also on Google's Android Emulator: it enrolls a fingerprint through Settings and touches the emulator's sensor) and
+  Appium's `mobile: enrollBiometric`, `mobile: sendBiometricMatch` and `mobile: fingerprint`.
+- **HelloAgent example.** The same small app for iPhone and Android with a tap counter, a biometric unlock, XCTest,
+  a Maestro flow and Appium tests (Python and WebdriverIO) in examples/HelloAgent.
 - **Choose an Android version when opening a device.** Google's Emulator discovers installed SDK images and keeps the
   configured default in the ready pool. Installation admins can install or remove additional images through Platforms
   or MCP, with SDK licence acceptance handled by the operator on the engine host.

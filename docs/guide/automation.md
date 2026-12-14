@@ -1,0 +1,400 @@
+# Test automation: Appium, the Inspect tab and biometrics
+
+Graftdeck runs UI tests on iOS simulators (`x86sim`) and Android devices (Google's Android Emulator, Cuttlefish, and experimental physical phones). You can run Appium and W3C WebDriver suites against Graftdeck, inspect screens and copy locators in the panel, and drive Face ID, Touch ID, and fingerprint prompts from the panel, an AI agent, or a test.
+
+## What works with what
+
+
+| Tool | Status | How to use it with Graftdeck |
+| --- | --- | --- |
+| Appium / W3C WebDriver clients | Works through Graftdeck's WebDriver gateway on iOS and Android (tested with the Python client); other languages' clients speak the same protocol but are not tried yet | Point the client at `https://<panel>/wd/hub` or `https://<panel>` with a Graftdeck token. On Android you can also run your own Appium server over `graftdeck adb`. |
+| WebdriverIO | Works through Graftdeck's WebDriver gateway (tested with WebdriverIO 9); on Android also through your own Appium server | Set `hostname`, `port`, `path` (`/wd/hub` or `/`) and `headers: { Authorization: 'Bearer <token>' }` in `wdio.conf.js`. |
+| Robot Framework (`AppiumLibrary`) | Not tried yet; it uses the Python client, which works through the gateway | Pass `https://graftdeck:<token>@<panel>/wd/hub` as `remote_url` to `Open Application`. |
+| Appium Inspector | Not tried yet; it speaks the same protocol as the clients above | Set Remote Host to `<panel>`, Remote Path to `/wd/hub` or `/`, and add header `Authorization: Bearer <token>`. For quick inspection without installing Appium Inspector, use Graftdeck's built-in **Inspect** tab. |
+| Selenium Grid relay | Not tried yet | Point a Grid node's `relay` config at Graftdeck's WebDriver gateway URL with a Graftdeck token. |
+| Maestro | Works on Android; not supported on iOS | Run flows on the engine with `session_test {session, flow: "..."}` (needs `backend.android.maestro` and `backend.android.source_builds`), or from your machine over `graftdeck adb`. You can still export a Maestro flow from an iOS or Android session. |
+| XCTest / XCUITest | Works on iOS | Run from the session's **Tests** tab, MCP `session_test`, or the included GitHub Action. Runs on one simulator (xcodebuild parallel testing is kept off on `x86sim`). |
+| Android instrumentation (Espresso, UiAutomator) | Works on Android | Run from the session's **Tests** tab, MCP `session_test`, or the GitHub Action, from a Gradle source project or a zip with the app and test APKs. |
+| Graftdeck's own MCP agent tools | Works on iOS and Android | Connect an MCP client to `/mcp` ([Connecting AI agents](agents.md)). Use `session_export_test` and `session_replay` to replay recorded sessions without a model. |
+| Detox | Not tried yet | On Android, Detox drives emulators over `adb`, so `graftdeck adb` against an open session is the path to try. On iOS, Detox expects macOS `xcrun simctl` and is not supported on `x86sim`. |
+| Flutter integration tests / Patrol | Not tried yet | Flutter apps build and run on Graftdeck. On Android, `flutter test integration_test` and `patrol test` use `adb` (`graftdeck adb` is the path to try). On iOS, their CLIs expect macOS `xcodebuild`/`simctl`; prebuilt XCTest/XCUITest bundles can still run via `session_test`. |
+
+## Graftdeck as an Appium server
+
+
+Graftdeck exposes a W3C WebDriver and Appium-compatible gateway on the panel. When a client creates a session, Graftdeck opens a pool device (or attaches to an open session), builds or installs the app, starts Appium's own on-device automation server, and proxies the client's commands to it:
+
+- **iOS**: WebDriverAgent (`appium-webdriveragent` `17.1.11`), built once per WDA and `x86sim` version and cached.
+- **Android**: UiAutomator2 server (`appium-uiautomator2-server` `11.6.1`), installed on the device and forwarded over `adb`.
+
+Both servers are downloaded at runtime and checked against pinned SHA-512 digests before use. Because Graftdeck proxies to Appium's own on-device servers, Appium locators and commands behave as they do with Appium itself. Every command appears in the session's activity timeline.
+
+### Server URL and authentication
+
+Point any Appium or WebDriver client at either URL:
+
+- **Appium 1 style**: `https://<panel>/wd/hub`
+- **Appium 2+ style (base path `/`)**: `https://<panel>`
+
+On your own PC, use `http://127.0.0.1:7390/wd/hub` or `http://127.0.0.1:7390`.
+
+Authenticate with a personal or agent token (`developer` or `admin` role) created under **Agents > Connect an agent** in either of two ways:
+
+- **Bearer header**: `Authorization: Bearer <token>`
+- **HTTP Basic**: any username (for example `graftdeck`) and the token as the password (for example `https://graftdeck:<token>@<panel>/wd/hub`, or the Python client's `AppiumClientConfig(username=..., password=...)`).
+
+### Capabilities
+
+Pass standard W3C / Appium capabilities and optional `graftdeck:*` capabilities when creating a session:
+
+| Capability | Required | Meaning |
+| --- | --- | --- |
+| `platformName` | Yes | `"iOS"` or `"Android"`. |
+| `appium:automationName` | No | `"XCUITest"` (iOS) or `"UiAutomator2"` (Android). Accepted by the gateway. |
+| `appium:deviceName` | No | Device model, such as `"iPhone 17 Pro"` or `"Phone"`. |
+| `appium:platformVersion` | No | OS version, such as `"27.2"` or `"16"`. |
+| `appium:app` | No | A Graftdeck upload ID (from `POST /api/uploads` or MCP `upload_start`). |
+| `graftdeck:project` | No | A project folder on the engine machine (for example `HelloAgent/ios`). |
+| `graftdeck:git` | No | An `https://` Git repository URL to clone and build. |
+| `graftdeck:session` | No | An existing Graftdeck session ID. Drives that open session instead of opening a new one. |
+| `appium:bundleId` | No | iOS app bundle ID (for example `dev.graftdeck.helloagent`). |
+| `appium:appPackage` | No | Android app package name (for example `dev.graftdeck.helloagent`). |
+| `appium:appActivity` | No | Android launch activity (for example `.MainActivity`). |
+| `appium:newCommandTimeout` | No | Idle seconds before Graftdeck deletes the WebDriver session. Default `300`, at most `3600`; `0` means `3600` (a shared farm never holds a device forever). |
+
+The created session's response capabilities include:
+
+- `graftdeck:session`: the Graftdeck session ID (also the outer WebDriver session ID).
+- `graftdeck:sessionUrl`: the panel URL where teammates can watch the test run live.
+
+Deleting the WebDriver session (`driver.quit()` / `DELETE /session/{id}`) closes the Graftdeck session and returns its device to the pool. Sessions attached with `graftdeck:session` stay open after the WebDriver session ends. `graftdeck:session` attaches only an open session of the same platform that you may drive. When the Graftdeck session ends from elsewhere (closed in the panel, its idle timeout, a lost device), its WebDriver session ends with it.
+
+### Appium commands
+
+Element commands, W3C actions, screenshots, page source and settings go to Appium's own on-device server unchanged.
+Appium's drivers do some work themselves rather than on that server; the gateway does the same for these:
+
+| Command | iOS | Android |
+| --- | --- | --- |
+| Activate, launch, terminate an app | WebDriverAgent's app routes | Graftdeck's app launch and terminate |
+| Remove an app, is it installed | Graftdeck's device tools | Graftdeck's device tools |
+| App state (`query_app_state`) | WebDriverAgent | `4` in the foreground, `0` when not installed; other states answer unsupported |
+| Install an app from a path | Unsupported: upload it and pass the upload ID as `appium:app` | Same |
+| Hide the keyboard, is it shown | WebDriverAgent | Unsupported |
+| Deep links (`mobile: deepLink`, `driver.get(url)`) | WebDriverAgent's `/url` | Graftdeck's `open_url` |
+| Gestures (`mobile: swipe`, `scroll`, `tap`, `pinch`, `dragFromToForDuration`, `…Gesture`) | WebDriverAgent's gesture routes | The UiAutomator2 server's gesture routes |
+| Clipboard | WebDriverAgent | The UiAutomator2 server |
+| Location, orientation | Graftdeck's `sim_location`, `sim_orientation` | Same (location on Google's Android Emulator) |
+| Hardware buttons (`mobile: pressButton`, `pressKey`) | Graftdeck's `press` | The UiAutomator2 server's key codes |
+| Biometrics | See [Face ID, Touch ID and fingerprint](#face-id-touch-id-and-fingerprint) | Same |
+| Contexts | `NATIVE_APP` only; web views are not reachable through the gateway yet | Same |
+| Files (push, pull), Appium screen recording | Unsupported | Unsupported |
+
+An unsupported command answers W3C `unsupported operation` with the reason.
+
+### Python (`Appium-Python-Client` 5)
+
+```python
+import os
+from appium import webdriver
+from appium.options.ios import XCUITestOptions
+from appium.webdriver.client_config import AppiumClientConfig
+from appium.webdriver.common.appiumby import AppiumBy
+
+url = os.environ["GRAFTDECK_URL"].rstrip("/") + "/wd/hub"
+token = os.environ["GRAFTDECK_TOKEN"]
+
+options = XCUITestOptions()
+options.platform_name = "iOS"
+options.automation_name = "XCUITest"
+options.device_name = "iPhone 17 Pro"
+options.bundle_id = "dev.graftdeck.helloagent"
+options.new_command_timeout = 300
+options.set_capability("graftdeck:project", "HelloAgent/ios")
+
+client_config = AppiumClientConfig(
+    remote_server_addr=url,
+    username="graftdeck",
+    password=token,
+    timeout=300,
+)
+
+driver = webdriver.Remote(command_executor=url, options=options, client_config=client_config)
+try:
+    print("Watch live:", driver.capabilities.get("graftdeck:sessionUrl"))
+    button = driver.find_element(AppiumBy.ACCESSIBILITY_ID, "tap")
+    for _ in range(3):
+        button.click()
+    assert driver.find_element(AppiumBy.ACCESSIBILITY_ID, "status").text == "Tapped 3 times"
+finally:
+    driver.quit()
+```
+
+A full cross-platform script (iOS and Android, including biometrics) lives in `examples/HelloAgent/appium/test_hello.py`.
+
+### Java (`io.appium:java-client`)
+
+```java
+import io.appium.java_client.AppiumBy;
+import io.appium.java_client.AppiumClientConfig;
+import io.appium.java_client.ios.IOSDriver;
+import io.appium.java_client.ios.options.XCUITestOptions;
+import java.net.URI;
+import java.time.Duration;
+import org.openqa.selenium.UsernameAndPassword;
+
+String url = System.getenv("GRAFTDECK_URL").replaceAll("/+$", "") + "/wd/hub";
+String token = System.getenv("GRAFTDECK_TOKEN");
+
+XCUITestOptions options = new XCUITestOptions()
+    .setPlatformName("iOS")
+    .setAutomationName("XCUITest")
+    .setDeviceName("iPhone 17 Pro")
+    .setBundleId("dev.graftdeck.helloagent")
+    .setNewCommandTimeout(Duration.ofSeconds(300));
+options.setCapability("graftdeck:project", "HelloAgent/ios");
+
+AppiumClientConfig clientConfig = AppiumClientConfig.defaultConfig()
+    .baseUri(URI.create(url))
+    .authenticateAs(new UsernameAndPassword("graftdeck", token))
+    .readTimeout(Duration.ofMinutes(5));
+
+IOSDriver driver = new IOSDriver(clientConfig, options);
+try {
+    System.out.println("Watch live: " + driver.getCapabilities().getCapability("graftdeck:sessionUrl"));
+    for (int i = 0; i < 3; i++) {
+        driver.findElement(AppiumBy.accessibilityId("tap")).click();
+    }
+    String status = driver.findElement(AppiumBy.accessibilityId("status")).getText();
+    if (!"Tapped 3 times".equals(status)) {
+        throw new AssertionError("Expected Tapped 3 times, got " + status);
+    }
+} finally {
+    driver.quit();
+}
+```
+
+### WebdriverIO 9
+
+Send your token as a bearer header with `headers` in `wdio.conf.js`. (WebdriverIO's `user` and `key` reach only the request that opens the session, so later commands would be refused.)
+
+```javascript
+const panel = new URL(process.env.GRAFTDECK_URL);
+
+export const config = {
+  protocol: panel.protocol.replace(':', ''),
+  hostname: panel.hostname,
+  port: panel.port ? Number(panel.port) : (panel.protocol === 'https:' ? 443 : 80),
+  path: '/wd/hub',
+  headers: { Authorization: `Bearer ${process.env.GRAFTDECK_TOKEN}` },
+  specs: ['./test/hello.spec.js'],
+  maxInstances: 1,
+  connectionRetryTimeout: 300000,
+  capabilities: [
+    {
+      platformName: 'iOS',
+      'appium:automationName': 'XCUITest',
+      'appium:bundleId': 'dev.graftdeck.helloagent',
+      'appium:newCommandTimeout': 300,
+      'graftdeck:project': 'HelloAgent/ios',
+    },
+  ],
+  framework: 'mocha',
+  reporters: ['spec'],
+  mochaOpts: { ui: 'bdd', timeout: 300000 },
+};
+```
+
+A working WebdriverIO 9 project for both iOS and Android is in `examples/HelloAgent/appium/wdio/`.
+
+### Robot Framework (`AppiumLibrary`)
+
+```robotframework
+*** Settings ***
+Library    AppiumLibrary
+
+*** Variables ***
+${PANEL_HOST}    panel.example.com
+
+*** Test Cases ***
+Tap Counter Increments Three Times
+    Open Application
+    ...    https://graftdeck:%{GRAFTDECK_TOKEN}@${PANEL_HOST}/wd/hub
+    ...    platformName=iOS
+    ...    appium:automationName=XCUITest
+    ...    appium:deviceName=iPhone 17 Pro
+    ...    appium:bundleId=dev.graftdeck.helloagent
+    ...    appium:newCommandTimeout=300
+    ...    graftdeck:project=HelloAgent/ios
+    Click Element    accessibility_id=tap
+    Click Element    accessibility_id=tap
+    Click Element    accessibility_id=tap
+    Element Text Should Be    accessibility_id=status    Tapped 3 times
+    [Teardown]    Close Application
+```
+
+## Running in parallel (a farm)
+
+
+Graftdeck acts as a device farm when several test workers connect at once:
+
+1. **Ready pools first**: each `POST /session` takes a booted device from the ready pool when one is free (sub-second startup on a warmed host).
+2. **Queued when full**: when the engine or organization reaches its live-session limit, incoming `POST /session` requests wait for room in arrival order (`session.room_wait`, 10 minutes by default) instead of failing right away.
+3. **Set a generous client timeout**: give your WebDriver client at least a 5-minute HTTP read / session-creation timeout (`timeout=300` in Python, `readTimeout(Duration.ofMinutes(5))` in Java, `connectionRetryTimeout: 300000` in WebdriverIO). Queuing, a cold simulator boot, or the first WebDriverAgent build can exceed a client's default 60–120 second timeout.
+4. **Always close sessions**: call `driver.quit()` in a `finally` or teardown block. An abandoned session holds its device slot until `appium:newCommandTimeout` expires (300 seconds by default).
+5. **Size the host for concurrency**: allow roughly 3.5 GB of RAM per running iPhone or Android device plus about 6 GB for the host, and set ready pool sizes under **Engines**.
+6. **Watch live runs**: log `graftdeck:sessionUrl` from each session's capabilities in CI so anyone investigating a failure can open the live screen or its saved activity timeline.
+
+## Android with your own Appium server
+
+You can run your own local Appium server against any open Graftdeck Android session today over `graftdeck adb`. This path was verified on Windows 11 / WSL2 with Appium `4.0.2` and `uiautomator2` driver `10.4.1` running a Python test (find by `id`, `UiSelector`, and `xpath`, click, page source, and screenshot).
+
+1. Open an Android session in Graftdeck (from the panel, `graftdeck up -backend android`, or MCP `session_open`) and note its `SESSION_ID`.
+2. On the machine running Appium, start the ADB tunnel with a token that can drive the session:
+
+```bash
+export GRAFTDECK_TOKEN="<token>"
+graftdeck adb SESSION_ID -url https://<panel>
+```
+
+   Pass `-listen 127.0.0.1:PORT` to choose a fixed port, `-token-file <file>` to read the token from a file, or `-insecure` only if connecting over plain HTTP on a trusted private network.
+3. In another terminal, connect local `adb` to the address `graftdeck adb` printed:
+
+```bash
+adb connect 127.0.0.1:PORT
+adb devices
+```
+
+4. Install the `uiautomator2` driver if needed and start your Appium server:
+
+```bash
+appium driver install uiautomator2
+appium
+```
+
+5. Point your Appium test at your local server (`http://127.0.0.1:4723`) with `appium:udid` set to `127.0.0.1:PORT` and your app's `appium:appPackage` and `appium:appActivity` (or `appium:app`):
+
+```python
+from appium import webdriver
+from appium.options.android import UiAutomator2Options
+from appium.webdriver.common.appiumby import AppiumBy
+
+options = UiAutomator2Options()
+options.platform_name = "Android"
+options.automation_name = "UiAutomator2"
+options.udid = "127.0.0.1:PORT"
+options.app_package = "dev.graftdeck.helloagent"
+options.app_activity = ".MainActivity"
+
+driver = webdriver.Remote("http://127.0.0.1:4723", options=options)
+try:
+    driver.find_element(AppiumBy.ID, "dev.graftdeck.helloagent:id/tap").click()
+    print(driver.find_element(AppiumBy.ID, "dev.graftdeck.helloagent:id/status").text)
+finally:
+    driver.quit()
+```
+
+6. Stop the tunnel with `Ctrl-C`. The tunnel also closes on its own when the session ends or the token expires or is revoked.
+
+`graftdeck adb` requires the Android engine to run on the panel machine (not reached over `ssh`).
+
+## The Inspect tab
+
+Open any live device in the panel and select the **Inspect** tab to examine the current UI without installing Appium Inspector. Inspect reads the device's UI tree, so it needs control of the session (its owner, or an organization admin); viewers see a note instead. It also works on Android while an Appium session runs on the device (Graftdeck then reads the tree from that session's UiAutomator2 server).
+
+- **Screen overlay and tree**: click any element on the screenshot or in the hierarchy tree to highlight it on both sides.
+- **Attributes**: inspect the element's type or Android class, `name`, `label`, `text`, `value`, accessibility ID or `resource-id`, bounds, and state flags (`enabled`, `visible`, `clickable`, `selected`, `focused`, `checked`). Password and secure fields never expose their text or value.
+- **Locators**: copy ready-to-paste locators verified to match only that element on the current screen:
+  - **Appium**: `accessibility id`, `id`, `-ios predicate string`, `-ios class chain`, `-android uiautomator`, and `xpath`
+  - **XCUITest** (Swift, such as `app.buttons["tap"]`)
+  - **Espresso** (such as `onView(withId(R.id.tap))`)
+  - **UiAutomator** (such as `By.res("dev.graftdeck.helloagent", "tap")`)
+  - **Maestro** (such as `tapOn:` by `id:` or text)
+- **Page source**: inspect or copy the full XML page source (WebDriverAgent format on iOS, UiAutomator2 format on Android).
+- **Tap and Type**: trigger **Tap** or **Type** on the selected element right from the inspector. Actions go through Graftdeck's device tools, so they appear in the session's activity timeline and are captured for test export.
+- **Export as test**: click **Export as test** and choose **Maestro** (YAML flow) or **Graftdeck replay** (JSON script for `session_replay`). Stored secrets and text typed into password fields are replaced with `${VAR}` placeholders.
+
+## Face ID, Touch ID and fingerprint
+
+Graftdeck simulates biometric enrollment and authentication on supported engines:
+
+| Engine | Supported biometrics | Details |
+| --- | --- | --- |
+| iOS (`x86sim`) | Face ID (`face`), Touch ID (`touch`), Optic ID (`optic`) | Tested with `LAContext`: enroll, tap **Unlock**, match → `"Unlocked"`; nomatch → `"Face Not Recognized"` / `"Try Face ID Again"`. |
+| Android (Google's Android Emulator) | Fingerprint (`touch` or empty `kind`) | `enroll` sets a Graftdeck-owned PIN (`1111`), walks the Pixel Imprint wizard, and touches the emulator's sensor. `match` touches finger `1`, `nomatch` touches finger `2`, and `unenroll` clears the PIN. Tested with `BiometricPrompt` → `"Unlocked"` on match. |
+| Android face unlock | Not supported | Not simulated by the emulator. |
+| Android Cuttlefish and physical phones | Not supported | Biometric calls return unsupported (`501`). |
+
+### In the panel
+
+1. Open the device's page in the panel.
+2. Open the **Biometrics** menu.
+3. Choose **Enroll** (on iOS, pick Face ID, Touch ID, or Optic ID).
+4. Trigger the app's biometric prompt (for example, tap **Unlock** in `HelloAgent`).
+5. Choose **Match** to succeed or **No match** to test the failure path.
+6. Choose **Unenroll** to remove the enrollment (and clear PIN `1111` on Android).
+
+### Through an AI agent (MCP)
+
+Use the `device_sim_biometric` tool with `session`, `action` (`enroll`, `unenroll`, `match`, or `nomatch`), and `kind` (`face`, `touch`, or `optic` on iOS; `touch` or omitted on Android):
+
+```text
+device_sim_biometric {session, action: "enroll", kind: "face"}
+device_tap           {session, target: "id:unlock"}
+device_sim_biometric {session, action: "match", kind: "face"}
+device_snapshot      {session}
+```
+
+To test a failed attempt on iOS, pass `action: "nomatch"` instead of `"match"`. As on Apple's simulator, a match answers a prompt that is on screen: one sent before the app asked is dropped, so send it again if the app is still locked.
+
+### In Appium and WebDriver tests
+
+
+The WebDriver gateway maps Appium's biometric `execute_script` commands to `device_sim_biometric`:
+
+**iOS** (`mobile: enrollBiometric` and `mobile: sendBiometricMatch`):
+
+```python
+driver.execute_script("mobile: enrollBiometric", {"isEnabled": True})
+driver.find_element(AppiumBy.ACCESSIBILITY_ID, "unlock").click()
+driver.execute_script("mobile: sendBiometricMatch", {"type": "faceId", "match": True})
+```
+
+Pass `"type": "touchId"` for Touch ID, `"match": False` for a non-matching attempt, and `{"isEnabled": False}` to unenroll.
+
+**Android** (`mobile: enrollBiometric` and `mobile: fingerprint`):
+
+```python
+driver.execute_script("mobile: enrollBiometric", {"isEnabled": True})
+driver.find_element(AppiumBy.ID, "dev.graftdeck.helloagent:id/unlock").click()
+driver.execute_script("mobile: fingerprint", {"fingerprintId": 1})
+```
+
+`fingerprintId: 1` matches the enrolled finger; any other ID (such as `2`) triggers a non-matching touch.
+
+## Limits
+
+- **WebDriver gateway**: downloads pinned `appium-webdriveragent` (`17.1.11`) on iOS and `appium-uiautomator2-server` (`11.6.1`) on Android on first use and checks their SHA-512 digests before running. The first WebDriverAgent build on `x86sim` takes roughly 1–2 minutes before being cached.
+- **Biometrics**: Android fingerprint works on Google's Android Emulator only (not Cuttlefish, not physical phones). Android face unlock is not simulated. Enrolling a fingerprint on Android sets PIN `1111` until unenrolled.
+- **Maestro**: server-side `session_test` flows run on Android only and need `backend.android.maestro` and `backend.android.source_builds`. Running Maestro on iOS is not supported yet.
+- **XCTest / XCUITest**: runs on one simulator; xcodebuild parallel testing is kept off on `x86sim`.
+- **Android Espresso on Cuttlefish Android 17**: suites built with an older Espresso fail with `NoSuchMethodException: android.hardware.input.InputManager.getInstance`. Run them on Google's Android Emulator (API 35) instead.
+- **Own Appium server (`graftdeck adb`)**: Android only, and the Android engine must run on the panel host (not over `ssh`).
+- **Timeouts**: idle WebDriver sessions close after `appium:newCommandTimeout` (default `300` s, max `3600` s). Graftdeck sessions are also bounded by `session.idle_timeout` and `session.max_lifetime`.
+- **Screen recording**: `session_record` and `session_test {record: true}` work on `x86sim` only; Android does not support screen recording yet.
+- **Large screens in Inspect**: a screen with more than 5,000 elements, or an Android tree deeper than 256 levels, is refused with an error; page source is cut at 2 MiB.
+- **Passwords in Inspect and exports**: secure and password fields never include their text or value in Inspect or page source dumps, and exported tests replace typed secrets with `${VAR}` variables.
+
+## Ask your agent
+
+Paste this prompt to test biometric unlock on a running `HelloAgent` session and export the flow as a Maestro test:
+
+```text
+For Graftdeck session "<SESSION_ID>", enroll biometrics with `device_sim_biometric` (`action: "enroll"`, `kind: "face"` on iOS or `"touch"` on Android), take a `device_snapshot`, tap the Unlock button (`id:unlock`), send a matching biometric (`action: "match"`), and take another `device_snapshot` to verify the lock status reads "Unlocked". Then call `session_export_test` with `format: "maestro"` and show me the exported flow. Never print tokens, passwords, or secrets, and ask me before accepting any licence on my behalf.
+```
+
+Paste this prompt to run native tests on a session and inspect any failures:
+
+```text
+For Graftdeck session "<SESSION_ID>", run the project's tests with `session_test` (pass `scheme` on iOS or `flow` for an Android Maestro flow if needed). Report passed, failed, and skipped counts; if any test fails, read the test log with `session_log` using `grep: "error:"` and include the exact failing lines and log URL. Never print tokens, passwords, or secrets, and ask me before accepting any licence on my behalf.
+```
