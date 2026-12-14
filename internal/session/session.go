@@ -304,7 +304,8 @@ func (m *Manager) Start(ctx context.Context, actor store.Actor, id string) (*sto
 		}
 		d, createErr = restored.RestoreState(ctx, s.Org, state, s.ID, t)
 	} else {
-		if ios, ok := b.(*backend.X86Sim); ok {
+		// room_wait "0" leaves iOS as it was: x86sim's own pool and boot waits, not a budget of nothing
+		if ios, ok := b.(*backend.X86Sim); ok && s.RoomWait > 0 {
 			d, roomBudget, createErr = ios.CreateWithRoom(ctx, s.ID, t, roomBudget, func(waiting *store.RoomWaiting) {
 				_ = m.setWaiting(s.ID, waiting)
 			})

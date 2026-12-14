@@ -77,7 +77,9 @@ snapshot_take)
 stop)
     file="$root/group-$group"
     read -r id model state num < "$file"
-    printf '%s %s Stopped %s\n' "$id" "$model" "$num" > "$file";;
+    printf '%s %s Stopped %s\n' "$id" "$model" "$num" > "$file"
+    # stop-aborts: the device stops, then cvd aborts writing its log (cvd 1.57.15 on the Windows test PC, 14 Dec 2026)
+    if [ -f "$root/stop-aborts" ]; then echo "tee_logging.cpp:201] Failed to create log file: OK" >&2; exit 134; fi;;
 remove)
     if [ -f "$root/fail-remove" ]; then echo "remove failed" >&2; exit 1; fi
     rm "$root/group-$group";;

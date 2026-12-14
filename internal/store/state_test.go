@@ -175,6 +175,28 @@ func TestStaleLetsAQueuedSessionUseItsRoomDeadline(t *testing.T) {
 	}
 }
 
+// A queued session whose process died before it recorded itself (killed between Prepare and Start) leaves the queue
+// once its own room deadline is past: housekeeping reaps it and later opens do not count it ahead of them. It held the
+// head until the idle timeout, two hours by default.
+func TestAQueuedSessionWithoutAWorkerLeavesAfterItsDeadline(t *testing.T) {
+	st := newTestStore(t)
+	long := time.Now().Add(-5 * time.Minute)
+	createTestSession(t, st, Session{ID: "orphan", State: Preparing, AdmissionPending: true, LastActive: long,
+		RoomWait: time.Minute, Waiting: &RoomWaiting{Since: long}})
+	recent := time.Now().Add(-10 * time.Second)
+	createTestSession(t, st, Session{ID: "early", State: Preparing, AdmissionPending: true, LastActive: recent,
+		RoomWait: 10 * time.Minute, Waiting: &RoomWaiting{Since: recent}})
+	got, err := st.Stale(2 * time.Hour)
+	if ids := sessionIDs(got); err != nil || !slices.Equal(ids, []string{"orphan"}) {
+		t.Fatalf("stale sessions = %v, %v", ids, err)
+	}
+	now := time.Now()
+	late := &Session{ID: "late", State: Preparing, AdmissionPending: true, RoomWait: 10 * time.Minute, Waiting: &RoomWaiting{Since: now}}
+	if _, ahead, err := st.admissionRoom(late, 1, nil); err != nil || ahead != 1 {
+		t.Fatalf("ahead of a new open: %d (%v), want 1: the orphan past its deadline does not count, the early one does", ahead, err)
+	}
+}
+
 func TestReleaseLockIsSeparateFromOperationsAndRecordUpdates(t *testing.T) {
 	st := newTestStore(t)
 	const id = "session"

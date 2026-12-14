@@ -148,7 +148,7 @@ func (m *Manager) setWaiting(id string, waiting *store.RoomWaiting) error {
 }
 
 func (m *Manager) bootWithRoom(ctx context.Context, b backend.Backend, x *store.Session, d backend.Device, deadline time.Time) error {
-	if ios, ok := b.(*backend.X86Sim); ok {
+	if ios, ok := b.(*backend.X86Sim); ok && x.RoomWait > 0 {
 		return ios.BootWithRoom(ctx, d, deadline, func(waiting *store.RoomWaiting) {
 			_ = m.setWaiting(x.ID, waiting)
 		})

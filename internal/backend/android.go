@@ -212,6 +212,14 @@ func (a *Android) Create(ctx context.Context, sessionID string, t Target) (Devic
 	return d, (emulatorVM{a}).createWithImage(ctx, id, t.Device, num, image)
 }
 
+// probeFailed: automatic capacity could not read the host's load or memory. The open goes on under the slot ceiling
+// (max_instances) as in fixed mode, rather than failing a session that has room to wait for (a review, 14 Dec 2026).
+func (a *Android) probeFailed(what string, err error) error {
+	logx.For("android").Warn("automatic Android capacity could not read the host; using the slot ceiling",
+		"event", "android.capacity", "probe", what, "err", err.Error())
+	return nil
+}
+
 type androidMemoryLimit string
 
 func (e androidMemoryLimit) Error() string { return string(e) }
@@ -222,27 +230,27 @@ func (a *Android) hostRoom(ctx context.Context, groups []androidVMGroup, spares 
 	}
 	out, err := a.output(ctx, "Android host load", `nproc && exec cat /proc/loadavg`)
 	if err != nil {
-		return err
+		return a.probeFailed("load", err)
 	}
 	fields := strings.Fields(out)
 	if len(fields) < 2 {
-		return errors.New("missing CPU count or load average on the Android host")
+		return a.probeFailed("load", errors.New("missing CPU count or load average on the Android host"))
 	}
 	cpus, cpuErr := strconv.Atoi(fields[0])
 	load, loadErr := strconv.ParseFloat(fields[1], 64)
 	if cpuErr != nil || cpus < 1 || loadErr != nil || !(load >= 0) {
-		return errors.New("invalid CPU count or load average on the Android host")
+		return a.probeFailed("load", errors.New("invalid CPU count or load average on the Android host"))
 	}
 	if limit := 2 * float64(cpus); load >= limit {
 		return RoomError(fmt.Sprintf("Android host load %.2f must be below %.2f (%d CPUs)", load, limit, cpus))
 	}
 	out, err = a.output(ctx, "Android host memory", a.meminfoCommand())
 	if err != nil {
-		return err
+		return a.probeFailed("memory", err)
 	}
 	available, err := androidMemAvailableMB(out)
 	if err != nil {
-		return err
+		return a.probeFailed("memory", err)
 	}
 	need := uint64(a.deviceMiB) + uint64(a.cfg.ReserveMiB)
 	for _, g := range groups {
@@ -732,13 +740,34 @@ func (a *Android) retire(ctx context.Context, group string) error {
 		}
 		vm := a.vm()
 		for _, inst := range g.Instances {
-			if err := vm.stop(ctx, g.Name, inst); err != nil {
+			if err := vm.stop(ctx, g.Name, inst); err != nil && !a.stoppedAnyway(ctx, g.Name) {
 				return err
 			}
 		}
 		return vm.remove(ctx, g.Name, true)
 	}
 	return nil
+}
+
+// stoppedAnyway reads the fleet again after a stop that failed: cvd 1.57.15 stopped the device and then aborted writing
+// its log ("Failed to create log file", core dumped; the Windows test PC, 14 Dec 2026), which says nothing of the
+// device. A group that is gone or no longer running counts as stopped.
+func (a *Android) stoppedAnyway(ctx context.Context, group string) bool {
+	groups, err := a.fleet(ctx)
+	if err != nil {
+		return false
+	}
+	for _, g := range groups {
+		if g.Name != group {
+			continue
+		}
+		for _, inst := range g.Instances {
+			if !strings.EqualFold(inst.Status, "stopped") {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // retireOtherEngines stops every device the installation's other Android engine left running: its ready spares and

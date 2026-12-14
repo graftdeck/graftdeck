@@ -282,7 +282,7 @@ func (s *Store) admissionRoom(x *Session, max int, admit func(Actor) error) (str
 	ahead := 0
 	for _, other := range all {
 		if !other.AdmissionPending || other.Waiting == nil || other.State != Preparing || other.ID == x.ID || WorkerGone(other.Worker) ||
-			x.Waiting != nil && !other.Waiting.Since.Before(x.Waiting.Since) {
+			other.pastRoomDeadline() || x.Waiting != nil && !other.Waiting.Since.Before(x.Waiting.Since) {
 			continue
 		}
 		// An older request in another organization only competes for the installation's slots if it can pass its own limit.
@@ -373,7 +373,14 @@ func (s *Store) Stale(maxAge time.Duration) ([]*Session, error) {
 			out = append(out, x)
 			continue
 		}
-		if x.Waiting != nil && time.Since(x.Waiting.Since) < x.RoomWait {
+		if x.Waiting != nil {
+			if !x.pastRoomDeadline() {
+				continue
+			}
+			// Past its own room deadline: a live worker would have failed it by now. One whose process died before it
+			// recorded itself (an empty worker, killed between Prepare and Start) held the queue's head until the idle
+			// timeout, two hours by default (a review of the room queue, 14 Dec 2026).
+			out = append(out, x)
 			continue
 		}
 		if time.Since(x.LastActive) > maxAge {
@@ -381,6 +388,12 @@ func (s *Store) Stale(maxAge time.Duration) ([]*Session, error) {
 		}
 	}
 	return out, nil
+}
+
+// pastRoomDeadline: the session waited for room longer than it may (with a minute's grace for the worker's own
+// deadline to fire first).
+func (x *Session) pastRoomDeadline() bool {
+	return x.Waiting != nil && time.Since(x.Waiting.Since) > x.RoomWait+time.Minute
 }
 
 // ThisWorker names the current process as a session's worker.

@@ -83,6 +83,15 @@ esac
 	if _, err := a.Create(t.Context(), "two", Target{}); err == nil || !strings.Contains(err.Error(), "needs 9216 MiB") {
 		t.Fatalf("pending reservation did not count against memory: %v", err)
 	}
+	// a host whose load or memory cannot be read: the open goes on under the slot ceiling rather than failing
+	_ = os.Remove(a.cfg.Pool.MeminfoPath)
+	unreadable, err := a.Create(t.Context(), "unreadable", Target{})
+	if unreadable.ID == "" || err != nil {
+		t.Fatalf("create with an unreadable meminfo: %+v, %v", unreadable, err)
+	}
+	if err := a.Release(t.Context(), unreadable); err != nil {
+		t.Fatal(err)
+	}
 	a.cfg.Capacity = "fixed"
 	a.cfg.MaxInstances = 2
 	setAndroidMemAvailable(t, a, 0)
@@ -146,7 +155,8 @@ func TestAndroidReleasesDevicesOfThePreviousEngine(t *testing.T) {
 	if err := e.Release(ctx, d1); err != nil {
 		t.Fatalf("a repeated release: %v", err)
 	}
-	// the new engine's pool start stops what the previous one left running
+	// the new engine's pool start stops what the previous one left running, also when cvd aborts after stopping it
+	writeAndroidFile(t, filepath.Join(root, "stop-aborts"), nil, 0o600)
 	e.retireOtherEngines(ctx)
 	if _, err := os.Stat(filepath.Join(root, "group-"+d2.ID)); !os.IsNotExist(err) {
 		t.Fatalf("the previous engine's other device is still there: %v", err)
