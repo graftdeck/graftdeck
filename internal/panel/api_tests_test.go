@@ -19,11 +19,19 @@ import (
 )
 
 const panelJUnit = `<testsuite time="0.2"><testcase classname="LoginTests" name="testLogin"><failure message="Bad login" file="Login.swift" line="16"/></testcase></testsuite>`
+const panelTestVideo = "test video bytes"
 
 type panelTestBackend struct {
 	fake
 	started chan struct{}
 	finish  chan struct{}
+}
+
+func (*panelTestBackend) RecordStart(context.Context, backend.Device, int) error { return nil }
+
+func (*panelTestBackend) RecordStop(_ context.Context, _ backend.Device, w io.Writer) error {
+	_, err := io.WriteString(w, panelTestVideo)
+	return err
 }
 
 func (b *panelTestBackend) Test(ctx context.Context, d backend.Device, req backend.TestRequest, out io.Writer) (backend.TestOutput, error) {
@@ -84,6 +92,10 @@ func TestSessionTestAPIStreamsAndProtectsArtifacts(t *testing.T) {
 			req.Header.Set("Authorization", "Bearer "+token)
 		}
 		w := httptest.NewRecorder()
+		if strings.HasSuffix(path, "/video.mp4") {
+			// Verify the handler supplies the media type even with a generic binary default.
+			w.Header().Set("Content-Type", "application/octet-stream")
+		}
 		handler.ServeHTTP(w, req)
 		if w.Code != want {
 			t.Fatalf("%s %s: got %d, want %d (%s)", method, path, w.Code, want, w.Body)
@@ -95,7 +107,7 @@ func TestSessionTestAPIStreamsAndProtectsArtifacts(t *testing.T) {
 	call(foreign, http.MethodGet, path, "", http.StatusNotFound)
 	call(viewer, http.MethodPost, path, "{}", http.StatusForbidden)
 	call(owner, http.MethodPost, path, "{", http.StatusBadRequest)
-	reply := call(owner, http.MethodPost, path, `{"scheme":"CI"}`, http.StatusAccepted)
+	reply := call(owner, http.MethodPost, path, `{"scheme":"CI","record":true}`, http.StatusAccepted)
 	var started job
 	if err := json.Unmarshal(reply.Body.Bytes(), &started); err != nil || started.Kind != "test" {
 		t.Fatalf("test job: %s, %v", reply.Body, err)
@@ -118,7 +130,7 @@ func TestSessionTestAPIStreamsAndProtectsArtifacts(t *testing.T) {
 		Result session.TestResult
 	}
 	if err := json.Unmarshal(completed.Body.Bytes(), &finished); err != nil || finished.State != "done" || finished.Result.Failed != 1 ||
-		finished.Result.Failures[0].Line != 16 {
+		finished.Result.Failures[0].Line != 16 || finished.Result.Video != "video.mp4" {
 		t.Fatalf("test verdict: %s, %v", completed.Body, err)
 	}
 	if err := m.Down(t.Context(), store.Actor{Org: org.ID, Owner: subject}, x.ID, "done"); err != nil {
@@ -135,5 +147,11 @@ func TestSessionTestAPIStreamsAndProtectsArtifacts(t *testing.T) {
 	if xml.Body.String() != panelJUnit || xml.Header().Get("Content-Type") != "application/xml" ||
 		!strings.HasPrefix(xml.Header().Get("Content-Disposition"), "attachment;") {
 		t.Fatalf("JUnit download: %v, %s", xml.Header(), xml.Body)
+	}
+	videoPath := path + "/" + finished.Result.ID + "/" + finished.Result.Video
+	call(foreign, http.MethodGet, videoPath, "", http.StatusNotFound)
+	video := call(viewer, http.MethodGet, videoPath, "", http.StatusOK)
+	if video.Body.String() != panelTestVideo || video.Header().Get("Content-Type") != "video/mp4" {
+		t.Fatalf("video download: %v, %q", video.Header(), video.Body)
 	}
 }

@@ -63,6 +63,8 @@ func (s *Server) testArtifact(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "image/png")
 	case ".jpeg":
 		w.Header().Set("Content-Type", "image/jpeg")
+	case ".mp4":
+		w.Header().Set("Content-Type", "video/mp4")
 	case ".xml":
 		w.Header().Set("Content-Type", "application/xml")
 		w.Header().Set("Content-Disposition", "attachment; filename="+strconv.Quote(name))

@@ -32,6 +32,7 @@ type TestOptions struct {
 	App        string `json:"app"`
 	TestBundle string `json:"test_bundle"`
 	Component  string `json:"component"`
+	Record     bool   `json:"record"`
 	// RetryFailed runs each test that failed up to this many times more (at most maxTestRetries), alone; one that
 	// passes on a retry counts as passed and is listed in Flaky.
 	RetryFailed int `json:"retry_failed"`
@@ -80,6 +81,10 @@ type TestResult struct {
 	Screenshots  []string      `json:"screenshots,omitempty"`
 	Log          string        `json:"log"`
 	LogTruncated bool          `json:"log_truncated,omitempty"`
+
+	Video         string `json:"video,omitempty"`
+	RecordingNote string `json:"recording_note,omitempty"`
+
 	// Partial: the run stopped before it finished (its call was closed, its deadline passed, its engine died), so the
 	// counts and failures are the tests that had finished: from the engine's report when it gave one when stopped
 	// (Android), else read from the run's output.
@@ -93,6 +98,10 @@ type TestResult struct {
 const testDir = "tests"
 const testJUnit = "junit.xml"
 const testSummary = "summary.json"
+const testVideo = "video.mp4"
+
+const testRecordingMaxSeconds = 300
+const testRecordingStopTimeout = 25 * time.Second
 
 // A test run shares the source build budget. Always bound tests, including on
 // installations that disabled the build deadline.
@@ -112,6 +121,13 @@ func (m *Manager) Test(ctx context.Context, actor store.Actor, id string, option
 	runner, ok := op.b.(backend.TestRunner)
 	if !ok {
 		return nil, ErrNotSupported{op.b.Name(), "test runs"}
+	}
+	var recorder backend.Recorder
+	if options.Record {
+		recorder, ok = op.b.(backend.Recorder)
+		if !ok {
+			return nil, ErrNotSupported{op.b.Name(), "screen recording"}
+		}
 	}
 	if op.s.Project == "" {
 		return nil, errors.New("open a session with a project or app/test bundle first")
@@ -158,7 +174,15 @@ func (m *Manager) Test(ctx context.Context, actor store.Actor, id string, option
 	progress := &testProgress{}
 	m.touch(id, nil)
 	op.l.Info("tests started", "event", "test.start", "run", run, "log", result.Log)
-	engine, runErr := m.runTests(ctx, op, runner, req, io.MultiWriter(errs, progress, capped))
+	var beforeTest, stopRecording func()
+	if recorder != nil {
+		if op.s.Stats["recording"] != nil {
+			result.RecordingNote = "The test was not recorded because a session recording is already active."
+		} else {
+			beforeTest = func() { stopRecording = m.startTestRecording(ctx, op, recorder, runDir, result) }
+		}
+	}
+	engine, runErr := m.runTests(ctx, op, runner, req, io.MultiWriter(errs, progress, capped), beforeTest)
 	runErr = errors.Join(runErr, capped.finish())
 	if out != nil {
 		fmt.Fprintln(out) // show the engine's last line even when it had no newline
@@ -213,6 +237,9 @@ func (m *Manager) Test(ctx context.Context, actor store.Actor, id string, option
 		if result.Failed == 0 {
 			runErr = nil
 		}
+	}
+	if stopRecording != nil {
+		stopRecording()
 	}
 	if result.Partial {
 		runErr = fmt.Errorf("the run stopped after %d finished tests (%d passed, %d failed, %d skipped): %w",
@@ -301,7 +328,7 @@ func (m *Manager) testRequest(op *op, options TestOptions, limit int64) (backend
 	return req, nil
 }
 
-func (m *Manager) runTests(ctx context.Context, op *op, runner backend.TestRunner, req backend.TestRequest, log io.Writer) (backend.TestOutput, error) {
+func (m *Manager) runTests(ctx context.Context, op *op, runner backend.TestRunner, req backend.TestRequest, log io.Writer, beforeTest func()) (backend.TestOutput, error) {
 	workspace, err := m.takeProject(op.s, op.b, op.l)
 	if err != nil {
 		return backend.TestOutput{}, err
@@ -319,7 +346,63 @@ func (m *Manager) runTests(ctx context.Context, op *op, runner backend.TestRunne
 		return backend.TestOutput{}, err
 	}
 	req.Workspace = op.s.Endpoints["workspace"]
+	if beforeTest != nil {
+		beforeTest()
+	}
 	return runner.Test(ctx, op.d, req, log)
+}
+
+func (m *Manager) startTestRecording(ctx context.Context, op *op, recorder backend.Recorder, dir string, result *TestResult) func() {
+	id := op.s.ID
+	done := make(chan struct{})
+	m.testRecordings.Store(id, done)
+	finish := func() {
+		close(done)
+		m.testRecordings.Delete(id)
+	}
+	if _, err := m.live(id); err != nil || ctx.Err() != nil {
+		finish()
+		result.RecordingNote = "The test stopped before recording could start."
+		return nil
+	}
+	f, err := os.CreateTemp(dir, ".video-")
+	if err != nil {
+		finish()
+		result.RecordingNote = fmt.Sprintf("Could not create the test video: %v", err)
+		return nil
+	}
+	if err := recorder.RecordStart(ctx, op.d, testRecordingMaxSeconds); err != nil {
+		f.Close()
+		os.Remove(f.Name())
+		finish()
+		result.RecordingNote = fmt.Sprintf("Could not start test recording: %v", err)
+		return nil
+	}
+	started := time.Now()
+	return func() {
+		defer finish()
+		defer os.Remove(f.Name())
+		limited := time.Since(started) >= testRecordingMaxSeconds*time.Second
+		stop, cancel := context.WithTimeout(context.WithoutCancel(ctx), testRecordingStopTimeout)
+		defer cancel()
+		stopErr := recorder.RecordStop(stop, op.d, f)
+		info, statErr := f.Stat()
+		err := errors.Join(stopErr, statErr, f.Close())
+		if err == nil && info.Size() == 0 {
+			err = errors.New("the recording is empty")
+		}
+		if err == nil {
+			err = os.Rename(f.Name(), filepath.Join(dir, testVideo))
+		}
+		if err != nil {
+			result.RecordingNote = fmt.Sprintf("Could not save the test video: %v", err)
+			return
+		}
+		result.Video = testVideo
+		if limited {
+			result.RecordingNote = fmt.Sprintf("The test exceeded the %d-second recording limit. The video covers only the start of the run.", testRecordingMaxSeconds)
+		}
+	}
 }
 
 // testLog keeps a test run's output within limit bytes. Up to the limit it is written as it comes, to the log file
@@ -477,7 +560,7 @@ func (m *Manager) LatestTest(id string) (*TestResult, error) {
 
 func (m *Manager) TestArtifact(id, run, name string) (*os.File, error) {
 	if !store.ValidID(run) || !strings.HasPrefix(run, "test-") ||
-		(name != testJUnit && name != testSummary && !testScreenshotName(name)) {
+		(name != testJUnit && name != testSummary && name != testVideo && !testScreenshotName(name)) {
 		return nil, fs.ErrNotExist
 	}
 	root, err := os.OpenRoot(filepath.Join(m.Store.Dir(id), testDir))
@@ -570,7 +653,7 @@ func (m *Manager) retryFailedTests(ctx context.Context, op *op, runner backend.T
 			fmt.Fprintf(log, "\n== retry %d of %s\n", retry.Attempts, target)
 			one := req
 			one.Target = target
-			engine, err := m.runTests(ctx, op, runner, one, log)
+			engine, err := m.runTests(ctx, op, runner, one, log, nil)
 			var verdict backend.TestVerdictExit
 			if err != nil && !errors.As(err, &verdict) || len(engine.JUnit) == 0 || int64(len(engine.JUnit)) > limit {
 				continue

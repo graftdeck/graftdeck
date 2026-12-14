@@ -54,6 +54,7 @@ type Manager struct {
 	IdleTimeout, MaxLifetime time.Duration
 	tunnels                  adbTunnels
 	ops                      opCancels
+	testRecordings           sync.Map // session ID to completion channel for an active test recording
 	// LaunchCheck: how long after a launch Run asks the backend whether the app still runs (session.launch_check).
 	// An app that closed by then is reported as a crash with its reason, not as running. 0: no check.
 	LaunchCheck     time.Duration
@@ -1129,6 +1130,17 @@ func (m *Manager) releasePendingAs(ctx context.Context, actor store.Actor, id st
 	}
 	if n := m.cancelOps(id); n > 0 {
 		logx.For("session").Info("running operations stopped before the release", "event", "session.ops_cancelled", "session_id", id, "count", n)
+	}
+	if done, ok := m.testRecordings.Load(id); ok {
+		// Give the cancelled test time to collect its recording before the device is reset or deleted.
+		timer := time.NewTimer(testRecordingStopTimeout)
+		defer timer.Stop()
+		select {
+		case <-done.(chan struct{}):
+		case <-timer.C:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
 	}
 	if x.PendingDevice != "" {
 		b, err := m.Backend(x.Backend)

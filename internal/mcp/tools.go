@@ -445,6 +445,7 @@ func Register(s *Server, d Deps) {
 			"app":          P("string", "optional app path inside a prebuilt upload"),
 			"test_bundle":  P("string", "test APK, XCUITest runner app, or logic XCTest bundle path inside a prebuilt upload"),
 			"component":    P("string", "Android test package/runner, if the test APK has multiple runners"),
+			"record":       P("boolean", "record the screen during the run and keep the video with the results"),
 			"retry_failed": P("integer", "run each failed test again, alone, up to this many times (0-3); one that passes on a retry counts as passed and is listed under flaky"),
 			"flow":         P("string", "Android: a Maestro flow file or folder inside the upload or project, run with maestro test instead of instrumentation tests (needs backend.android.maestro); app installs that APK first"),
 			"env":          map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string"}, "description": "a Maestro flow's variables (${NAME}), such as a password; their values never reach the test log"},
@@ -457,7 +458,7 @@ func Register(s *Server, d Deps) {
 			result, err := m.Test(ctx, who(c), id, session.TestOptions{
 				Scheme: Str(a, "scheme"), Target: Str(a, "target"), App: Str(a, "app"),
 				TestBundle: Str(a, "test_bundle"), Component: Str(a, "component"), RetryFailed: Int(a, "retry_failed", 0),
-				Flow: Str(a, "flow"), Env: flowEnv(a),
+				Flow: Str(a, "flow"), Env: flowEnv(a), Record: Bool(a, "record"),
 			}, nil)
 			if result == nil {
 				return nil, err
