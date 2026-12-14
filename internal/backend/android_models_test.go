@@ -21,8 +21,13 @@ func TestAndroidModelsLeadWithTheFastestScreenAndSayTheirSize(t *testing.T) {
 	a.cfg.Engine = config.AndroidEmulatorEngine
 	a.cfg.Emulator.Profiles = map[string]config.AndroidEmulatorProfile{"Phone": {DeviceName: "pixel_7", Width: 1080, Height: 2400, Density: 420}}
 	a.cfg.Models = map[string]string{"Phone": ""}
-	if got := a.ModelNotes()["Phone"]; got != "1080 × 2400 · 420 dpi" {
-		t.Fatalf("an Emulator model takes its size from its AVD profile, got %q", got)
+	if got := a.ModelNotes()["Phone"]; got != "Pixel 7 · 1080 × 2400 · 420 dpi" {
+		t.Fatalf("an Emulator model is named by its AVD profile and takes its size from it, got %q", got)
+	}
+	for id, want := range map[string]string{"pixel_fold": "Pixel Fold", "pixel_9_pro_fold": "Pixel 9 Pro Fold", "pixel_3_xl": "Pixel 3 XL", "": ""} {
+		if got := emulatorDeviceLabel(id); got != want {
+			t.Errorf("emulatorDeviceLabel(%q) = %q, want %q", id, got, want)
+		}
 	}
 }
 

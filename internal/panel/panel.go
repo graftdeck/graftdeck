@@ -236,6 +236,8 @@ func (s *Server) Handler() http.Handler {
 	h("DELETE /api/admin/orgs/{oid}", identity.PermInstance, s.adminDeleteOrg)
 
 	h("GET /api/info", identity.PermView, s.info)
+	h("GET /api/docs", identity.PermView, s.docs)
+	h("GET /api/docs/{name}", identity.PermView, s.doc)
 	h("GET /api/options", identity.PermView, s.options)
 	h("GET /api/jobs", identity.PermView, s.listJobs)
 

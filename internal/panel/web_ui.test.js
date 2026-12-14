@@ -309,6 +309,17 @@ test("new device matches APKs and iOS apps to compatible engines", () => {
   const ready = ui.runtimeField({...android, runtime_missing: false, runtime_note: "Android 17 · security patch 2026-12-05"}, true);
   assert.match(ready, /value="Android 17 · security patch 2026-12-05"/);
   assert.match(ready, /Every Android device runs this one image/);
+  // where another version comes from: an admin gets the engine page, everyone the guide
+  assert.match(ready, /href="#\/engines\/android">Switch the Android engine/);
+  assert.match(ready, /href="#\/docs\/android">/);
+  const member = ui.runtimeField({...android, runtime_missing: false, runtime_note: "Android 17"}, false);
+  assert.doesNotMatch(member, /#\/engines/);
+  assert.match(member, /href="#\/docs\/android">/);
+  const ios = {name: "x86sim", runtimes: [{name: "iOS 27.2 (24B8117)", build: "24B8117"}]};
+  assert.match(ui.runtimeField(ios, true), /href="#\/versions\/x86sim">Add an iOS version<\/a> · <a href="#\/docs\/ios-versions">Which iOS versions work<\/a>/);
+  const iosMember = ui.runtimeField(ios, false);
+  assert.doesNotMatch(iosMember, /#\/versions/);
+  assert.match(iosMember, /href="#\/docs\/ios-versions">Which iOS versions work and how an admin adds one/);
 });
 
 test("Android-only onboarding links to the Android platform", async () => {

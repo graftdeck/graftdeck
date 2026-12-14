@@ -45,6 +45,7 @@ const ICONS = {
   bot: '<rect x="4" y="7" width="16" height="12" rx="3"/><path d="M12 3v4M9 12h.01M15 12h.01M9 16h6"/>',
   team: '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c1-3.5 3.5-5.5 6.5-5.5s5.5 2 6.5 5.5"/><circle cx="17" cy="9" r="2.5"/><path d="M16 14.5c2.6 0 4.6 1.8 5.5 4.5"/>',
   layers: '<path d="M12 3l9 5-9 5-9-5z"/><path d="M3 13l9 5 9-5"/>',
+  book: '<path d="M4 5a2 2 0 0 1 2-2h13v16H6a2 2 0 0 0-2 2z"/><path d="M4 21V5M8 7h7"/>',
   server: '<rect x="3" y="3" width="18" height="7" rx="2"/><rect x="3" y="14" width="18" height="7" rx="2"/><path d="M7 6.5h.01M7 17.5h.01"/>',
   gear: '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1"/>',
   user: '<circle cx="12" cy="8" r="4"/><path d="M4 21c1.5-4 4.5-6 8-6s6.5 2 8 6"/>',
@@ -221,7 +222,7 @@ setTheme(theme());
 // The menu: everyone sees what their role allows; the installation's admins also see Admin.
 const PAGES = {};
 const page = (name, def) => { PAGES[name] = def; };
-const NAV = [["devices", "phone"], ["apps", "box"], ["agents", "bot"], ["team", "team"], ["-", "Admin"], ["versions", "layers"], ["engines", "server"], ["settings", "gear"]];
+const NAV = [["devices", "phone"], ["apps", "box"], ["agents", "bot"], ["team", "team"], ["docs", "book"], ["-", "Admin"], ["versions", "layers"], ["engines", "server"], ["settings", "gear"]];
 // addresses of the earlier panel keep working
 const MOVED = {home: "devices", sessions: "devices", xcodes: "versions", backends: "engines", simulators: "devices", users: "settings/people", logs: "settings/logs"};
 const MOVED_TAB = {live: "", timeline: "activity", media: "files", details: "info", console: "info"};

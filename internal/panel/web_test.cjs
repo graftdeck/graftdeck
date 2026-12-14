@@ -11,7 +11,7 @@ function panel(globals = {}) {
     esc: s => String(s ?? "").replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll('"', "&quot;"),
     ...globals,
   });
-  for (const file of ["engines", "simulators", "versions", "agents", "apps"]) {
+  for (const file of ["engines", "simulators", "versions", "agents", "apps", "docs"]) {
     vm.runInContext(fs.readFileSync(path.join(__dirname, "web/js", file + ".js"), "utf8"), context, {filename: file + ".js"});
   }
   return expression => vm.runInContext(expression, context);
@@ -721,4 +721,81 @@ test("A failed build's activity row names its first error before the log tail", 
   // an error that already starts with it is not repeated
   assert.equal(run("activityDetail(" + JSON.stringify({first_error: first, err: "the build failed: " + first}) + ")"), first);
   assert.equal(run("activityDetail(" + JSON.stringify({err: "boot failed", reason: "lost"}) + ")"), "boot failed · lost");
+});
+
+// core.js's esc, which the Docs renderer relies on for every character it lets through
+const coreEsc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;"}[c]));
+
+test("a guide renders as safe HTML: no markup, script or other scheme gets through", () => {
+  const run = panel({esc: coreEsc, allowed: () => true});
+  globalThis.__md = [
+    "# Title <script>alert(1)</script>",
+    "Text with <img src=x onerror=alert(1)> and **bold** and `code <b>`.",
+    "[click](javascript:alert(1)) [data](data:text/html,x) [ok](https://example.com/a?b=1&c=2)",
+    "<!-- CHECK: an editor's note never shows -->",
+    "```text",
+    "Ask: run <this> & 'that'",
+    "```",
+  ].join("\n");
+  const html = run(`renderGuide(${JSON.stringify(globalThis.__md)})`);
+  // no tag but the renderer's own, and no link to another scheme (escaped text may still say "onerror=")
+  assert.deepEqual([...new Set(html.match(/<\/?([a-z0-9]+)/g).map(t => t.replace(/[<\/]/g, "")))].sort(),
+    ["a", "b", "button", "code", "div", "h2", "p", "pre", "span"]);
+  assert.doesNotMatch(html, /href="(?!https:|#)/);
+  assert.match(html, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
+  assert.match(html, /<b>bold<\/b>/);
+  assert.match(html, /<code>code &lt;b&gt;<\/code>/);
+  assert.match(html, /<span class="doc-nolink"[^>]*>click<\/span>/);
+  assert.match(html, /<a href="https:\/\/example.com\/a\?b=1&amp;c=2" target="_blank" rel="noopener noreferrer">ok<\/a>/);
+  assert.doesNotMatch(html, /CHECK|editor/);
+  // a prompt block is copyable as it is written
+  assert.match(html, /<pre><code>Ask: run &lt;this&gt; &amp; &#39;that&#39;<\/code><\/pre><button class="btn sm" type="button" data-copy="Ask: run &lt;this&gt; &amp; &#39;that&#39;"/);
+});
+
+test("guide links open guides here, repository files on GitHub, and panel pages only for a role that opens them", () => {
+  const run = panel({esc: coreEsc, allowed: page => page === "devices"});
+  const html = run(`renderGuide(${JSON.stringify([
+    "See [Xcode](xcode.md), [a part](./android.md#licence), [install](../INSTALL.md#requirements), [security](../../SECURITY.md#release-signatures).",
+    "Open [Devices](#/devices) or [Platforms](#/versions/x86sim), [below](#ask-your-agent), [nothing](mailto:x@y.z), [out](../../../etc/passwd).",
+  ].join("\n"))})`);
+  assert.match(html, /<a href="#\/docs\/xcode">Xcode<\/a>/);
+  assert.match(html, /<a href="#\/docs\/android">a part<\/a>/);
+  assert.match(html, /<a href="https:\/\/github.com\/graftdeck\/graftdeck\/blob\/main\/docs\/INSTALL.md#requirements" target="_blank"/);
+  assert.match(html, /<a href="https:\/\/github.com\/graftdeck\/graftdeck\/blob\/main\/SECURITY.md#release-signatures" target="_blank"/);
+  assert.match(html, /<a href="#\/devices">Devices<\/a>/);
+  assert.match(html, /<span class="doc-nolink"[^>]*>Platforms<\/span>/);
+  assert.match(html, /<a href="#ask-your-agent">below<\/a>/);
+  assert.match(html, /<span class="doc-nolink"[^>]*>nothing<\/span>/);
+  assert.match(html, /<span class="doc-nolink"[^>]*>out<\/span>/);
+});
+
+test("a guide's headings, lists and tables keep their structure", () => {
+  const run = panel({esc: coreEsc, allowed: () => true});
+  const html = run(`renderGuide(${JSON.stringify([
+    "## Ask your agent", "", "1. First step", "   continued", "2. Second", "", "- a", "- b", "", "| A | B |", "|---|---|", "| 1 | `x` |", "", "> a note",
+  ].join("\n"))})`);
+  assert.match(html, /<h3 id="ask-your-agent">Ask your agent<\/h3>/);
+  assert.match(html, /<ol><li>First step continued<\/li><li>Second<\/li><\/ol>/);
+  assert.match(html, /<ul><li>a<\/li><li>b<\/li><\/ul>/);
+  assert.match(html, /<th>A<\/th><th>B<\/th><\/tr><\/thead><tbody><tr><td>1<\/td><td><code>x<\/code><\/td>/);
+  assert.match(html, /<blockquote>a note<\/blockquote>/);
+});
+
+test("Platforms offers a guide's Ask-your-agent prompts, copyable as written, with the guide's link", async () => {
+  const md = "# Installing Xcode\n\n```bash\nnot a prompt\n```\n\n## Ask your agent\n\nPaste this:\n\n```text\nInstall <the newest> Xcode & tell me\n```\n\nOr:\n\n```text\nSecond prompt\n```\n\n## Later\n\n```text\nnot this either\n```\n";
+  const box = {isConnected: true, innerHTML: ""};
+  const run = panel({esc: coreEsc, allowed: () => true, box, api: async url => {
+    assert.equal(url, "/api/docs/xcode");
+    return {name: "xcode", title: "Installing Xcode", markdown: md};
+  }});
+  assert.deepEqual(JSON.parse(run(`JSON.stringify(guidePrompts(${JSON.stringify(md)}))`)), ["Install <the newest> Xcode & tell me", "Second prompt"]);
+  await run(`agentHelp(box, ["xcode"])`);
+  assert.match(box.innerHTML, /<a href="#\/docs\/xcode">Read the guide<\/a>/);
+  assert.match(box.innerHTML, /data-copy="Install &lt;the newest&gt; Xcode &amp; tell me"/);
+  assert.match(box.innerHTML, /data-copy="Second prompt"/);
+  assert.doesNotMatch(box.innerHTML, /not a prompt|not this either/);
+  // a guide that cannot be read leaves the page as it was
+  const quiet = {isConnected: true, innerHTML: "before"};
+  await panel({esc: coreEsc, box: quiet, api: async () => { throw new Error("offline"); }})(`agentHelp(box, ["xcode"])`);
+  assert.equal(quiet.innerHTML, "before");
 });

@@ -233,7 +233,8 @@ page("versions", {title: PLATFORMS_TITLE, perm: "instance", async render(parts) 
     return name;
   };
   $("#page").innerHTML = `<div class="page"><div id="vHead"></div><div id="vJobs"></div>${cur === "android" ?
-    `<div id="vAndroid">${skel(3)}</div>` : '<div id="vXcode"></div><div id="vRt"></div><div id="vFiles"></div>'}</div>`;
+    `<div id="vAndroid">${skel(3)}</div>` : '<div id="vXcode"></div><div id="vRt"></div><div id="vFiles"></div>'}<div id="vAgent"></div></div>`;
+  if (typeof agentHelp === "function") agentHelp($("#vAgent"), cur === "android" ? ["android"] : cur === "x86sim" ? ["xcode", "ios-versions"] : []);
   const head = $("#vHead");
   let shownKind;
   const showTabs = kind => {

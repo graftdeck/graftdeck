@@ -47,17 +47,27 @@ async function thumb(id) {
 }
 const DEVICE_BUILD ="Built for a real iPhone. It may not start in a simulator: build it for the simulator, or add the project instead.";
 
+// Where another version comes from: an admin goes to the page that adds it, anyone else reads how (and asks an admin
+// or their agent); both get the guide, whose "Ask your agent" prompts do it for them.
+function versionHelp(engine, admin) {
+  if (engine.name === "android") {
+    return `${admin ? '<a href="#/engines/android">Switch the Android engine</a> · ' : ""}<a href="#/docs/android">Google's Emulator, Cuttlefish and other Android versions</a>`;
+  }
+  if (engine.name !== "x86sim") return "";
+  return `${admin ? `<a href="#/versions/${esc(encodeURIComponent(engine.name))}">Add an iOS version</a> · ` : ""}<a href="#/docs/ios-versions">Which iOS versions work${admin ? "" : " and how an admin adds one"}</a>`;
+}
+
 function runtimeField(engine, admin) {
   if (engine.name === "android") {
     const label = engine.runtime_note || (engine.runtime_checking ? "Checking…" : "Android image required");
     const hint = engine.runtime_missing && admin ? '<a href="#/versions/android">Open Platforms › Android</a>' :
-      engine.runtime_error ? esc(engine.runtime_error) : "Every Android device runs this one image. The screen size comes from the model.";
+      engine.runtime_error ? esc(engine.runtime_error) : "Every Android device runs this one image. The screen size comes from the model. " + versionHelp(engine, admin);
     return field("Android version", `<input class="input" value="${esc(label)}" readonly>`, hint);
   }
   if (engine.runtimes?.length) {
     return field("iOS version", `<select class="input" name="runtime"><option value="">Engine default</option>${engine.runtimes.map(r =>
       // x86sim's names carry the build already ("iOS 27.2 (24B8117)")
-      `<option value="${esc(r.build)}">${esc(r.name)}${String(r.name).includes(r.build) ? "" : ` (${esc(r.build)})`}</option>`).join("")}</select>`);
+      `<option value="${esc(r.build)}">${esc(r.name)}${String(r.name).includes(r.build) ? "" : ` (${esc(r.build)})`}</option>`).join("")}</select>`, versionHelp(engine, admin));
   }
   const label = engine.runtime_missing ? "Download an iOS runtime" : engine.runtime_note ||
     (engine.runtime_checking ? "Checking…" : "Could not read installed runtimes");

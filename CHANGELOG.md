@@ -15,6 +15,13 @@ with guidance. Graftdeck is experimental: settings, the panel API and the MCP to
 
 ### Added
 
+- **Docs in the panel.** A Docs page in the menu shows step-by-step guides (docs/guide, the same files GitHub shows):
+  getting started, running on a server, Xcode, iOS versions, Android, agents and logs. Each ends with prompts to copy
+  into an agent ("Ask your agent"), and Platforms offers those prompts beside the work they do. New device links to
+  where another iOS or Android version comes from: an admin to the page that adds it, anyone to the guide.
+- **Sound from iOS devices.** The device viewer has a Sound button where the engine plays sound (x86sim 0.13: Opus
+  through WebCodecs over HTTPS, PCM otherwise); watch-only links get it too. It is off until clicked, as browsers
+  require.
 - **The Logs pane follows the app in front.** Whichever app is in front, opened by Graftdeck, an agent or a tap on its
   icon, has its log followed by itself, every level (debug included); a line says when another app comes to the front
   or the same app starts again (a new process), and its earlier lines come first. Agents get the same:
@@ -211,6 +218,12 @@ with guidance. Graftdeck is experimental: settings, the panel API and the MCP to
 
 ### Fixed
 
+- **An Xcode installed from Platforms › iOS can run tests.** The panel's install set up the SDK, Swift Build and
+  XcodeGen but not XCTest's platform files, which the installers copy after their Xcode step, so every test run on that
+  SDK stopped with "no XCTest frameworks for iPhoneSimulator" while Engines' fix said to install Xcode there. The
+  install now copies them (`x86sim test fetch-platform ios`) from the SDK it registered.
+- **New device names Google's Emulator models.** An Emulator model shows its device ("Pixel 7 · 1080 × 2400 · 420
+  dpi") instead of a size beside "Phone".
 - **The installer no longer waits out its deadline for one late library.** After x86sim's pre-translation run
   finished, the pool's phones loaded one more library (a 0.1 MB watch-face bundle), which x86sim then listed as
   missing; the v0.9.0-rc.7 installer waited for it until "Readiness wait made no progress" although both iPhones were

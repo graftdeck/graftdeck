@@ -122,6 +122,21 @@ func (x *X86Sim) InstallXcode(ctx context.Context, xip string, w io.Writer) erro
 			return fmt.Errorf("the SDK is ready but %s is not: %w", tool, err)
 		}
 	}
+	// XCTest's platform files, as the installers copy them after their Xcode step (scripts/install.sh xctest_platform):
+	// an Xcode installed here did not get them, and every test run on its SDK stopped with "no XCTest frameworks for
+	// iPhoneSimulator" until someone ran fetch-platform by hand, while Engines' fix said to install Xcode here. After a new
+	// SDK the copy is renewed from the Darwin SDK dev setup sdk registered (where SwiftPM keeps it), or tests would load an
+	// older Xcode's XCTest; without one, x86sim looks for the files itself.
+	fmt.Fprintln(w, "copying XCTest's platform files for iPhoneSimulator (x86sim test fetch-platform ios)…")
+	bin := shellQuote(x.shellBin())
+	script := `for r in ${XDG_CONFIG_HOME:+"$XDG_CONFIG_HOME/swiftpm"} "$HOME/.swiftpm" "$HOME/.config/swiftpm"; do ` +
+		`p="$r/swift-sdks/darwin.artifactbundle/Developer/Platforms"; ` +
+		`if [ -d "$p/iPhoneSimulator.platform/Developer/Library/Frameworks/XCTest.framework" ]; then ` +
+		`X86SIM_XCTEST_PLATFORMS="$p" exec ` + bin + ` test fetch-platform ios; fi; done; exec ` + bin + ` test fetch-platform ios`
+	if _, code, err := x.sh(ctx, script, nil, w); err != nil || code != 0 {
+		return fmt.Errorf("the SDK is ready but XCTest's platform files are not, so tests cannot run yet (exit %d: %v); run in the engine: "+
+			"X86SIM_XCTEST_PLATFORMS=<the Xcode SDK>/Developer/Platforms x86sim test fetch-platform ios", code, err)
+	}
 	return nil
 }
 

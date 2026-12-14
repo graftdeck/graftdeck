@@ -82,11 +82,36 @@ func (a *Android) ModelNotes() map[string]string {
 	notes := make(map[string]string, len(a.cfg.Models))
 	for name := range a.cfg.Models {
 		notes[name] = a.screen(name).String()
+		if a.cfg.IsEmulator() {
+			// the Emulator's device profile names the phone people know: "Pixel 7 · 1080 × 2400 · 420 dpi" instead of a
+			// size alone beside "Phone" (New device listed four Android models nobody could tell apart, 14 Dec 2026)
+			if p := emulatorDeviceLabel(a.cfg.Emulator.Profiles[name].DeviceName); p != "" {
+				notes[name] = p + " · " + notes[name]
+			}
+		}
 		if a.cfg.IsPhysical() {
 			notes[name] = "a physical phone"
 		}
 	}
 	return notes
+}
+
+// emulatorDeviceLabel names an AVD device profile as its maker does: "pixel_7" is "Pixel 7", "pixel_9_pro_fold" is
+// "Pixel 9 Pro Fold". Anything else keeps its id, empty stays empty.
+func emulatorDeviceLabel(id string) string {
+	if id == "" {
+		return ""
+	}
+	words := strings.Split(id, "_")
+	for i, w := range words {
+		switch {
+		case w == "xl", w == "xxl":
+			words[i] = strings.ToUpper(w)
+		case w != "":
+			words[i] = strings.ToUpper(w[:1]) + w[1:]
+		}
+	}
+	return strings.Join(words, " ")
 }
 
 var androidAPILevel = regexp.MustCompile(`^android-(\d+)`)
