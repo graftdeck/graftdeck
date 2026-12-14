@@ -24,13 +24,14 @@ import (
 // of the local adb becomes one tunnel request, authorized like any device input of that session.
 func cmdADB(cfg config.Config, args []string) error {
 	if len(args) < 1 || strings.HasPrefix(args[0], "-") {
-		return errors.New("usage: adb SESSION [-url PANEL] [-token-file FILE] [-listen 127.0.0.1:PORT]")
+		return errors.New("usage: adb SESSION [-url PANEL] [-token-file FILE] [-listen 127.0.0.1:PORT] [-insecure]")
 	}
 	id := args[0]
 	fs := flag.NewFlagSet("adb", flag.ContinueOnError)
 	panelURL := fs.String("url", firstNonEmpty(os.Getenv("GRAFTDECK_URL"), cfg.Panel.PublicURL), "the panel's address (GRAFTDECK_URL)")
 	tokenFile := fs.String("token-file", "", "a file holding an agent or personal token (default: GRAFTDECK_TOKEN)")
 	listen := fs.String("listen", "127.0.0.1:0", "local address for adb to connect to")
+	insecure := fs.Bool("insecure", false, "allow http to another machine (the token and the device's traffic cross the network unencrypted)")
 	if err := fs.Parse(args[1:]); err != nil {
 		return err
 	}
@@ -45,7 +46,7 @@ func cmdADB(cfg config.Config, args []string) error {
 	if token == "" {
 		return errors.New("a token is needed: set GRAFTDECK_TOKEN or pass -token-file (make one on the panel's AI agents page)")
 	}
-	tunnel, err := adbTunnelURL(*panelURL, id)
+	tunnel, err := adbTunnelURL(*panelURL, id, *insecure)
 	if err != nil {
 		return err
 	}
@@ -98,14 +99,14 @@ func cmdADB(cfg config.Config, args []string) error {
 	}
 }
 
-func adbTunnelURL(base, id string) (string, error) {
+func adbTunnelURL(base, id string, insecure bool) (string, error) {
 	u, err := url.Parse(strings.TrimRight(base, "/"))
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		return "", fmt.Errorf("the panel's address %q is not an http(s) URL: pass -url or set GRAFTDECK_URL", base)
 	}
-	if u.Scheme == "http" {
+	if u.Scheme == "http" && !insecure {
 		if host := u.Hostname(); host != "127.0.0.1" && host != "localhost" && host != "::1" {
-			return "", errors.New("the tunnel carries a token and the device: use the panel's https address (or this machine's)")
+			return "", errors.New("the tunnel carries a token and the device: use the panel's https address (or this machine's), or -insecure on a network you trust")
 		}
 	}
 	return u.String() + "/api/sessions/" + url.PathEscape(id) + "/adb", nil

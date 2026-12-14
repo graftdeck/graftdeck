@@ -15,14 +15,18 @@ import (
 )
 
 func TestADBTunnelURL(t *testing.T) {
-	for _, tc := range []struct{ base, want, err string }{
-		{"https://panel.example/", "https://panel.example/api/sessions/s%2F1/adb", ""},
-		{"http://127.0.0.1:7390", "http://127.0.0.1:7390/api/sessions/s%2F1/adb", ""},
-		{"http://panel.example", "", "https"},
-		{"ftp://panel.example", "", "not an http(s) URL"},
-		{"", "", "not an http(s) URL"},
+	for _, tc := range []struct {
+		base, want, err string
+		insecure        bool
+	}{
+		{"https://panel.example/", "https://panel.example/api/sessions/s%2F1/adb", "", false},
+		{"http://127.0.0.1:7390", "http://127.0.0.1:7390/api/sessions/s%2F1/adb", "", false},
+		{"http://panel.example", "", "https", false},
+		{"http://panel.example", "http://panel.example/api/sessions/s%2F1/adb", "", true},
+		{"ftp://panel.example", "", "not an http(s) URL", true},
+		{"", "", "not an http(s) URL", false},
 	} {
-		got, err := adbTunnelURL(tc.base, "s/1")
+		got, err := adbTunnelURL(tc.base, "s/1", tc.insecure)
 		if got != tc.want || (tc.err == "") != (err == nil) || err != nil && !strings.Contains(err.Error(), tc.err) {
 			t.Errorf("%q: %q, %v", tc.base, got, err)
 		}
@@ -136,7 +140,7 @@ func TestOpenADBTunnelOverTLS(t *testing.T) {
 	tr.TLSClientConfig = srv.Client().Transport.(*http.Transport).TLSClientConfig
 	adbTunnelClient = &http.Client{Transport: tr}
 	t.Cleanup(func() { adbTunnelClient = old })
-	url, err := adbTunnelURL(srv.URL, "s1")
+	url, err := adbTunnelURL(srv.URL, "s1", false)
 	if err != nil || !strings.HasPrefix(url, "https://") {
 		t.Fatalf("%q, %v", url, err)
 	}

@@ -112,6 +112,13 @@ func (m *Manager) TrackADBTunnel(id string, c io.Closer) (untrack func(), err er
 	return untrack, nil
 }
 
+// hasADBTunnel: a developer's adb is connected to the session's device through this process.
+func (m *Manager) hasADBTunnel(id string) bool {
+	m.tunnels.mu.Lock()
+	defer m.tunnels.mu.Unlock()
+	return len(m.tunnels.open[id]) > 0
+}
+
 // closeADBTunnels ends every tunnel of a session that is being released.
 func (m *Manager) closeADBTunnels(id string) int {
 	m.tunnels.mu.Lock()
@@ -122,4 +129,48 @@ func (m *Manager) closeADBTunnels(id string) int {
 		_ = (*c).Close()
 	}
 	return len(open)
+}
+
+// opCancels are the running operations (runs and test runs) of each session in this process. A release cancels them
+// before the engine resets or frees the device: a Maestro flow is addressed by the device's adb serial, which answers
+// again for the next session once the device is restored, and a build's install would land there too.
+type opCancels struct {
+	mu      sync.Mutex
+	running map[string]map[*context.CancelFunc]struct{}
+}
+
+// endsWithSession returns a context that ends when the session is released (and the func that ends its tracking).
+func (m *Manager) endsWithSession(ctx context.Context, id string) (context.Context, func()) {
+	ctx, cancel := context.WithCancel(ctx)
+	key := &cancel
+	m.ops.mu.Lock()
+	if m.ops.running == nil {
+		m.ops.running = map[string]map[*context.CancelFunc]struct{}{}
+	}
+	if m.ops.running[id] == nil {
+		m.ops.running[id] = map[*context.CancelFunc]struct{}{}
+	}
+	m.ops.running[id][key] = struct{}{}
+	m.ops.mu.Unlock()
+	return ctx, func() {
+		m.ops.mu.Lock()
+		delete(m.ops.running[id], key)
+		if len(m.ops.running[id]) == 0 {
+			delete(m.ops.running, id)
+		}
+		m.ops.mu.Unlock()
+		cancel()
+	}
+}
+
+// cancelOps stops the session's running operations.
+func (m *Manager) cancelOps(id string) int {
+	m.ops.mu.Lock()
+	running := m.ops.running[id]
+	delete(m.ops.running, id)
+	m.ops.mu.Unlock()
+	for c := range running {
+		(*c)()
+	}
+	return len(running)
 }

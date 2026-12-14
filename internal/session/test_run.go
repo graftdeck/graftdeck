@@ -118,6 +118,8 @@ func (m *Manager) Test(ctx context.Context, actor store.Actor, id string, option
 	}
 	ctx, cancel := context.WithTimeout(backend.WithLeaseSession(ctx, id), m.TestTimeout())
 	defer cancel()
+	ctx, endOp := m.endsWithSession(ctx, id)
+	defer endOp()
 	limit := m.InspectBytes
 	if limit <= 0 {
 		limit = config.DefaultInspectBytes

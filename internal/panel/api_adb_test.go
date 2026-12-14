@@ -45,9 +45,9 @@ func TestADBTunnel(t *testing.T) {
 			go func() { defer c.Close(); _, _ = io.Copy(c, c) }()
 		}
 	}()
-	check := adbTunnelCheck
-	adbTunnelCheck = 20 * time.Millisecond
-	t.Cleanup(func() { adbTunnelCheck = check })
+	check, creds := adbTunnelCheck, adbCredentialCheck
+	adbTunnelCheck, adbCredentialCheck = 20*time.Millisecond, 50*time.Millisecond
+	t.Cleanup(func() { adbTunnelCheck, adbCredentialCheck = check, creds })
 
 	dir := t.TempDir()
 	st, err := store.New(filepath.Join(dir, "sessions"))

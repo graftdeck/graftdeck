@@ -250,7 +250,7 @@ panel, so Android Studio, `adb reverse`, an Appium or Maestro suite or any other
 plugged in. Set `GRAFTDECK_URL` (or `-url`) to the panel's address and `GRAFTDECK_TOKEN` (or `-token-file`) to a token from
 the **AI agents** page whose role may drive the session, run the `adb connect` line it prints, and stop it with Ctrl-C. The
 tunnel ends when the session closes (before its device is reset or replaced for anyone else), and when the token is
-revoked or expires. It needs the Android engine on the panel's machine (not reached through `ssh`).
+revoked or expires. It needs the Android engine on the panel's machine (not reached through `ssh`). The panel address must be https, or http on this machine; `-insecure` accepts http to another machine on a network you trust.
 
 ## Reuse a prepared device
 

@@ -20,10 +20,14 @@ const adbUpgrade = "graftdeck-adb"
 // releasing before its device is reset (13-16 s for a Cuttlefish snapshot restore), so the tunnel ends first.
 var adbTunnelCheck = time.Second
 
+// adbCredentialCheck is how often an open tunnel authenticates its request again: resolving a browser sign-in renews
+// it in identity.json, which is too much once a second for every tunnel.
+var adbCredentialCheck = 15 * time.Second
+
 // adbTunnel relays one adb connection to the session's device (`graftdeck adb SESSION` opens one per connection of the
 // developer's adb). It needs the right to drive the session, like device input, and keeps needing it: the tunnel ends
-// when the caller's token or sign-in is revoked or expires, when its role may no longer drive the session, and before
-// the session's device is released.
+// within adbCredentialCheck when the caller's token or sign-in is revoked or expires or its role may no longer drive the
+// session, and before the session's device is released.
 func (s *Server) adbTunnel(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if !strings.EqualFold(r.Header.Get("Upgrade"), adbUpgrade) {
@@ -64,7 +68,17 @@ func (s *Server) adbTunnel(w http.ResponseWriter, r *http.Request) {
 		t.Close()
 		return
 	}
-	relayADB(t, rw.Reader, func() bool { return s.Manager.ADBTunnelOpen(id) && s.mayStillDrive(r, id) })
+	var checked time.Time
+	allowed := true
+	relayADB(t, rw.Reader, func() bool {
+		if !s.Manager.ADBTunnelOpen(id) {
+			return false
+		}
+		if time.Since(checked) >= adbCredentialCheck {
+			checked, allowed = time.Now(), s.mayStillDrive(r, id)
+		}
+		return allowed
+	})
 }
 
 // mayStillDrive authenticates the tunnel's request again: a revoked or expired token or sign-in, a role that lost

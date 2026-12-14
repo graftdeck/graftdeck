@@ -53,6 +53,7 @@ type Manager struct {
 	// IdleTimeout closes a ready session nobody used for this long, and MaxLifetime one open longer than this (0: never).
 	IdleTimeout, MaxLifetime time.Duration
 	tunnels                  adbTunnels
+	ops                      opCancels
 	// LaunchCheck: how long after a launch Run asks the backend whether the app still runs (session.launch_check).
 	// An app that closed by then is reported as a crash with its reason, not as running. 0: no check.
 	LaunchCheck     time.Duration
@@ -537,7 +538,8 @@ func (m *Manager) RunSource(ctx context.Context, actor store.Actor, id, scheme s
 		}
 	}
 	s, l := o.s, o.l
-	ctx = backend.WithLeaseSession(ctx, id)
+	ctx, endOp := m.endsWithSession(backend.WithLeaseSession(ctx, id), id)
+	defer endOp()
 	if rel, _ := s.Stats[StatPrebuiltApp].(string); rel != "" { // a device build on an engine that cannot install one
 		if scheme != "" {
 			return RunResult{}, errors.New("prebuilt apps have no build scheme; leave scheme empty")
@@ -1125,6 +1127,9 @@ func (m *Manager) releasePendingAs(ctx context.Context, actor store.Actor, id st
 	if n := m.closeADBTunnels(id); n > 0 {
 		logx.For("session").Info("adb tunnels closed before the release", "event", "adb.tunnel_closed", "session_id", id, "count", n)
 	}
+	if n := m.cancelOps(id); n > 0 {
+		logx.For("session").Info("running operations stopped before the release", "event", "session.ops_cancelled", "session_id", id, "count", n)
+	}
 	if x.PendingDevice != "" {
 		b, err := m.Backend(x.Backend)
 		if err != nil {
@@ -1252,6 +1257,8 @@ func (m *Manager) closeIdle(ctx context.Context) (int, []error) {
 		}
 		var why string
 		switch {
+		case m.hasADBTunnel(s.ID) && (m.MaxLifetime <= 0 || now.Sub(s.Created) <= m.MaxLifetime):
+			continue // a developer's adb is using the device
 		case m.MaxLifetime > 0 && now.Sub(s.Created) > m.MaxLifetime:
 			why = fmt.Sprintf("closed: open longer than session.max_lifetime (%s)", m.MaxLifetime)
 		case m.IdleTimeout > 0 && now.Sub(s.LastActive) > m.IdleTimeout:

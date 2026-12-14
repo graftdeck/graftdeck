@@ -166,3 +166,55 @@ func TestConfirmADBEndpointNoticesAMove(t *testing.T) {
 		t.Fatalf("moved device: %v", err)
 	}
 }
+
+// Closing a session stops its running test run before the device is released (a Maestro flow addresses the device
+// by its adb serial, which answers again for the next session).
+func TestReleaseStopsARunningTest(t *testing.T) {
+	st, err := store.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	runner := &fakeTestRunner{started: make(chan backend.TestRequest, 1), release: make(chan struct{})}
+	m := &Manager{Store: st, Backends: map[string]backend.Backend{"fake": runner}, Default: "fake", InspectBytes: 2048, Timeouts: Timeouts{Build: time.Minute}}
+	s, err := m.Up(t.Context(), store.Actor{}, "", backend.Target{}, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := m.Test(context.Background(), store.Actor{}, s.ID, TestOptions{}, nil)
+		done <- err
+	}()
+	<-runner.started
+	if err := m.Down(context.Background(), agent, s.ID, "closed while testing"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		close(runner.release)
+		t.Fatal("the test run went on after its session was released")
+	}
+}
+
+// A session a developer's adb is connected to is not closed as unused.
+func TestIdleCloseKeepsASessionWithAnADBTunnel(t *testing.T) {
+	fb := &fakeBackend{}
+	m := newTestManager(t, fb)
+	s := up(t, m)
+	if _, err := m.Store.Update(s.ID, func(x *store.Session) error { x.LastActive = time.Now().Add(-3 * time.Hour).UTC(); return nil }); err != nil {
+		t.Fatal(err)
+	}
+	untrack, err := m.TrackADBTunnel(s.ID, &closeRecorder{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.IdleTimeout = 2 * time.Hour
+	if n, _ := m.Reap(context.Background(), time.Hour); n != 0 {
+		t.Fatal("a session with an open adb tunnel was closed as unused")
+	}
+	untrack()
+	if n, _ := m.Reap(context.Background(), time.Hour); n != 1 {
+		t.Fatal("the session stayed open after its tunnel ended")
+	}
+}

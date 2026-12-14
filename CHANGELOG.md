@@ -97,7 +97,8 @@ with guidance. Graftdeck is experimental: settings, the panel API and the MCP to
   `session_export_test` (and `GET /api/sessions/{id}/test-export?format=graftdeck|maestro`) exports the session as a
   Graftdeck replay script or a Maestro flow; `session_replay` runs a replay script on a session's device through the
   device tools, waits up to `wait_s` for each step's element and answers every step's result, the first failure and a
-  screenshot of it.
+  screenshot of it. On the Windows test PC an Android session's export replayed on a new session (launch, scroll, back);
+  not yet tried on x86sim.
 - **Android snapshots mark password fields** (`password`), as uiautomator reports them.
 - **Android device tools match iOS.** Android sessions gain `device_long_press`, `device_scroll`, `device_scroll_to`,
   `device_wait_for`, `device_expect`, `device_wait`, `device_batch`, `device_press` (home, back, recents, power, volume,
@@ -114,7 +115,8 @@ with guidance. Graftdeck is experimental: settings, the panel API and the MCP to
 - **Long calls as tasks.** A 2026-07-28 client that supports the tasks extension gets `session_run`, `session_test`,
   `session_wait` and `state_save` back at once as a task and polls `tasks/get` for the result; the work goes on if the
   connection drops, `tasks/cancel` stops it, and a finished task's result is kept for an hour, readable only by the
-  token that started it.
+  token that started it. Tested with a local client; Claude Code 2.1.319 and Codex 0.177.1 did not ask for tasks in the
+  live check.
 - **Cancelling a call over stdio.** `notifications/cancelled` now stops the call it names (a test run keeps the tests
   that finished) instead of being ignored.
 - **CI sign-in without a stored token.** An organization admin trusts a GitHub repository (optionally one ref,
@@ -123,14 +125,15 @@ with guidance. Graftdeck is experimental: settings, the panel API and the MCP to
   a GitHub Actions job of that repository exchanges its OIDC ID token at `POST /oauth/ci/github` for a short-lived agent
   token of that organization. Graftdeck checks the token itself (RS256 against GitHub's published keys, issuer,
   audience, expiry). The GitHub Action signs in this way when `agent-token` is empty and the job has
-  `permissions: id-token: write`.
+  `permissions: id-token: write`. Tested against a local OIDC issuer; not yet run from a real GitHub Actions job.
 - **Pull request previews.** The GitHub Action's `preview: true` builds and launches the pull request's app, makes an
   expiring live link to its screen (watch only by default, `preview-access: touch` for touch and keys) and posts or
-  updates one comment on the pull request with the link and its expiry.
+  updates one comment on the pull request with the link and its expiry. Not yet run on a real pull request.
 - **Secrets for agents.** Organization admins store named secrets (passwords, API keys) in an encrypted vault (`PUT
   /api/org/secrets/{name}`); agents type them into a device with `device_type_secret {session, name, target?}` (only
   into a password field: iOS `securefield`, Android `password`) and list their names with `secrets_list`. Agents never
-  see a value: the answer and the timeline say "typed secret NAME".
+  see a value: the answer and the timeline say "typed secret NAME". Tested against the fake engines; not yet typed into
+  a real device.
 - **Maestro flows on Android.** `session_test {flow, env, app}` runs a Maestro flow file or folder of the upload or
   project with `maestro test` against the session's device, with the flow's variables kept out of the test log, and
   reads its JUnit report and screenshots. It needs `backend.android.maestro` and the source-build permission (a flow's
@@ -145,9 +148,9 @@ with guidance. Graftdeck is experimental: settings, the panel API and the MCP to
   the Windows test PC (Cuttlefish, 14 Dec 2026) a separate adb connected through it and ran `shell`, `screencap` and
   `adb reverse` while Graftdeck's own tools kept working, and the device went offline when the session closed. Not yet
   tried with Google's Emulator engine.
-- **Flaky tests are retried and reported.** `session_test` and `POST /api/sessions/{id}/test` take `retry_failed`
-  (0–3), and the GitHub Action `retry-failed`: each failed test runs again alone, and one that passes on a retry
-  counts as passed and is listed under `retries` and `flaky`.
+- **Flaky tests are retried and reported.** `session_test` and `POST /api/sessions/{id}/test` take `retry_failed` (0–3),
+  and the GitHub Action `retry-failed`: each failed test runs again alone, and one that passes on a retry counts as
+  passed and is listed under `retries` and `flaky`. Tested with a scripted test runner; not yet with a real flaky test.
 
 ### Changed
 
