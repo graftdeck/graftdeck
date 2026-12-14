@@ -814,7 +814,7 @@ test("the Docs list says where to read the same guides without Graftdeck install
   });
   await pages.docs.render([]);
   assert.match(els["#docBody"].innerHTML, /href="#\/docs\/getting-started"/);
-  assert.match(els["#docBody"].innerHTML, /<a href="https:\/\/github.com\/graftdeck\/graftdeck\/blob\/main\/docs\/guide\/README.md" target="_blank" rel="noopener noreferrer">on GitHub<\/a>/);
+  assert.match(els["#docBody"].innerHTML, /<a href="https:\/\/graftdeck.github.io\/graftdeck\/" target="_blank" rel="noopener noreferrer">graftdeck.github.io\/graftdeck<\/a>/);
 });
 
 test("numbered steps split by code blocks keep their numbers, and <https://...> becomes a link", () => {

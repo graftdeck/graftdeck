@@ -18,7 +18,7 @@ func TestSiteBuildPutsTheGuidesTogether(t *testing.T) {
 	}
 	out := filepath.Join(t.TempDir(), "site")
 	cmd := exec.Command("bash", "site-build.sh", out)
-	cmd.Env = append(os.Environ(), "SITE_RELEASE=v9.9.9-rc.1")
+	cmd.Env = append(os.Environ(), "SITE_RELEASE=v9.9.9-rc.1", "SITE_COMMIT=0123abc")
 	if b, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("%v\n%s", err, b)
 	}
@@ -65,5 +65,8 @@ func TestSiteBuildPutsTheGuidesTogether(t *testing.T) {
 	}
 	if b, err := os.ReadFile(filepath.Join(out, "release.json")); err != nil || strings.TrimSpace(string(b)) != `{"tag":"v9.9.9-rc.1"}` {
 		t.Errorf("release.json = %s, %v", b, err)
+	}
+	if b, err := os.ReadFile(filepath.Join(out, "build.json")); err != nil || strings.TrimSpace(string(b)) != `{"commit":"0123abc"}` {
+		t.Errorf("build.json = %s, %v", b, err)
 	}
 }

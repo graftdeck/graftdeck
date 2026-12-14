@@ -270,8 +270,9 @@ with guidance. Graftdeck is experimental: settings, the panel API and the MCP to
 - **Switching engines only stops this installation's devices.** Two controllers with the same state path and the same
   remote Cuttlefish account share a device name prefix; Graftdeck now records which groups it made (and recognises
   its own older ones by their spare record or live-link folder) and leaves the rest.
-- **A public guide site.** `site/` and `scripts/site-build.sh` build the step-by-step guides into a static site with
-  the panel's own renderer, for GitHub Pages.
+- **A public guide site.** The step-by-step guides are on the web at <https://graftdeck.github.io/graftdeck/>, built
+  with the panel's own renderer from the same `docs/guide` files on every change; the panel's Docs page links to it.
+  Each deploy checks that the live site serves the commit it built.
 - **Docs pages number steps across code blocks and link `<https://...>` addresses.** The guides are also linked from
   the README and from the panel's Docs page to GitHub, so they can be read before installing.
 - **The Windows installer's tests run.** They only run on Windows and the test package did not build there, so they

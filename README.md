@@ -13,7 +13,7 @@
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 ![Go 1.27.5+](https://img.shields.io/badge/go-1.27.5%2B-00ADD8.svg)
 
-[Quick start](#quick-start) · [Connect your agent](#connect-your-agent) · [Engines](#engines-and-requirements) · [Documentation](#documentation)
+[Quick start](#quick-start) · [Connect your agent](#connect-your-agent) · [Engines](#engines-and-requirements) · [Documentation](#documentation) · [Guide site](https://graftdeck.github.io/graftdeck/)
 
 </div>
 
@@ -266,7 +266,7 @@ Bring your own Xcode and review the terms that apply to your host. The operator 
 
 | Guide | Covers |
 | --- | --- |
-| [Step-by-step guides](docs/guide/README.md) | Getting started, running on a server, Xcode, iOS versions, Android, connecting agents, logs; the panel's **Docs** page shows the same guides |
+| [Step-by-step guides](docs/guide/README.md) | Getting started, running on a server, Xcode, iOS versions, Android, connecting agents, logs; the panel's **Docs** page and the [guide site](https://graftdeck.github.io/graftdeck/) show the same guides, built from these files |
 | [Installation](docs/INSTALL.md) | Host setup, engine configuration, remote access, updates, and backups |
 | [Agent guide](docs/AGENTS.md) | MCP clients, authorization, tools, and test workflows |
 | [Panel API](docs/API.md) | HTTP endpoints, permissions, sessions, and test results |

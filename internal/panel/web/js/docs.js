@@ -6,6 +6,8 @@
 // on GitHub.
 
 const DOCS_REPO = "https://github.com/graftdeck/graftdeck/blob/main/docs/";
+// The public guide site, built from the same docs/guide files on every change (.github/workflows/pages.yml).
+const DOCS_SITE = "https://graftdeck.github.io/graftdeck/";
 
 // docLink turns a guide's link target into [href, external], or null when it is dropped (any scheme but http(s)).
 function docLink(href) {
@@ -135,9 +137,9 @@ page("docs", {title: "Docs", perm: "view", async render(parts) {
   const body = $("#docBody");
   const {guides} = await api("/api/docs");
   if (!name) {
-    // the same guides are on GitHub, where someone who has not installed Graftdeck yet (or a colleague) can read them
+    // the same guides are on the guide site, where someone who has not installed Graftdeck yet (or a colleague) can read them
     body.innerHTML = (guides.length ? `<div class="list">${guides.map(g => `<a class="row" style="--cols:minmax(0,1fr) auto" href="#/docs/${esc(encodeURIComponent(g.name))}"><div class="main"><div class="t"><b>${esc(g.title)}</b></div></div><div class="act">${ic("book")}</div></a>`).join("")}</div>` : empty("No guides")) +
-      `<p class="muted doc-public">These guides are also <a href="${esc(DOCS_REPO + "guide/README.md")}" target="_blank" rel="noopener noreferrer">on GitHub</a>, for anyone who has not installed Graftdeck yet.</p>`;
+      `<p class="muted doc-public">These guides are also on the web at <a href="${esc(DOCS_SITE)}" target="_blank" rel="noopener noreferrer">graftdeck.github.io/graftdeck</a>, for anyone who has not installed Graftdeck yet.</p>`;
     return;
   }
   const g = await api("/api/docs/" + encodeURIComponent(name));

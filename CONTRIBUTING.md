@@ -52,7 +52,9 @@ on real devices, install Graftdeck on a host as [docs/INSTALL.md](docs/INSTALL.m
    - **No third-party secrets or software.** Do not commit SDKs, Xcode parts, device images, tokens, keys or logs with
      secrets. Graftdeck ships no Apple software; users bring their own Xcode.
    - **Documentation.** Update `README.md`, `docs/` and the example configuration when behaviour, settings, API or MCP
-     tools change. Add a line under `## [Unreleased]` in [CHANGELOG.md](CHANGELOG.md) for anything users or agents
+     tools change. The guides live only in `docs/guide/`: the panel's **Docs** page embeds them and the
+     [guide site](https://graftdeck.github.io/graftdeck/) is rebuilt from them on every push to `main`, so edit them
+     there and nowhere else; a new guide also needs its line in `docs/guide/README.md`. Add a line under `## [Unreleased]` in [CHANGELOG.md](CHANGELOG.md) for anything users or agents
      will notice.
 4. Run every check before you push:
 
