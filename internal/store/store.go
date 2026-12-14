@@ -10,6 +10,7 @@
 package store
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -74,6 +75,7 @@ type Session struct {
 	Closed           *time.Time        `json:"closed,omitempty"`
 	Stats            map[string]any    `json:"stats,omitempty"` // peak cpu/mem, builds, tool calls...
 	RoomWait         time.Duration     `json:"room_wait_ns,omitempty"`
+	RoomWaitUsed     time.Duration     `json:"room_wait_used_ns,omitempty"` // time spent reserving an immediately admitted session
 	AdmissionPending bool              `json:"admission_pending,omitempty"`
 	DeviceQueued     *time.Time        `json:"device_queued,omitempty"`
 	Waiting          *RoomWaiting      `json:"waiting,omitempty"`
@@ -136,6 +138,10 @@ func (s *Store) Dir(id string) string {
 
 // Create makes the session directory and writes the first record.
 func (s *Store) Create(x *Session) error {
+	return s.create(context.Background(), x)
+}
+
+func (s *Store) create(ctx context.Context, x *Session) error {
 	if !ValidID(x.ID) {
 		return fmt.Errorf("session id %q: not a valid id", x.ID)
 	}
@@ -151,6 +157,9 @@ func (s *Store) Create(x *Session) error {
 		}
 	}
 	for {
+		if err := contextError(ctx); err != nil {
+			return err
+		}
 		dst := s.Dir(x.ID)
 		if _, err := os.Lstat(dst); err == nil {
 			x.ID = NewID()
@@ -158,7 +167,10 @@ func (s *Store) Create(x *Session) error {
 		} else if !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
-		if err := saveRecord(d, x); err != nil {
+		if err := saveRecord(ctx, d, x); err != nil {
+			return err
+		}
+		if err := contextError(ctx); err != nil {
 			return err
 		}
 		if err := os.Rename(d, dst); err != nil {
@@ -178,12 +190,13 @@ func (e LimitError) Error() string { return string(e) }
 
 // Reserve counts and creates under one lock across the panel, CLI and MCP.
 func (s *Store) Reserve(x *Session, max int, admit func(Actor) error) error {
-	return s.ReserveWaiting(x, max, admit, false)
+	return s.ReserveWaiting(context.Background(), x, max, admit, false)
 }
 
 // ReserveWaiting records a limit-blocked session without counting it as admitted.
-func (s *Store) ReserveWaiting(x *Session, max int, admit func(Actor) error, wait bool) error {
-	unlock, err := lockFile(filepath.Join(s.Root, ".record.lock"), true)
+func (s *Store) ReserveWaiting(ctx context.Context, x *Session, max int, admit func(Actor) error, wait bool) error {
+	started := time.Now()
+	unlock, err := lockFileContext(ctx, filepath.Join(s.Root, ".record.lock"))
 	if err != nil {
 		return err
 	}
@@ -197,23 +210,26 @@ func (s *Store) ReserveWaiting(x *Session, max int, admit func(Actor) error, wai
 			return LimitError(why)
 		}
 		x.AdmissionPending = true
-		x.Waiting = &RoomWaiting{For: "organization limit", Ahead: &ahead, Since: time.Now().UTC(), Reason: why}
+		x.Waiting = &RoomWaiting{For: "organization limit", Ahead: &ahead, Since: started.UTC(), Reason: why}
 	}
 	if err := s.hostedStopping(x.Backend); err != nil {
 		return err
 	}
-	return s.Create(x)
+	if why == "" && wait {
+		x.RoomWaitUsed = time.Since(started)
+	}
+	return s.create(ctx, x)
 }
 
 // Promote retries admission in queue order and claims a slot atomically with other callers' reservations.
-func (s *Store) Promote(id string, max int, admit func(Actor) error) (*Session, error) {
-	unlock, err := lockFile(filepath.Join(s.Root, ".record.lock"), true)
+func (s *Store) Promote(ctx context.Context, id string, max int, admit func(Actor) error) (*Session, error) {
+	unlock, err := lockFileContext(ctx, filepath.Join(s.Root, ".record.lock"))
 	if err != nil {
 		return nil, err
 	}
 	defer unlock()
 	var blocked LimitError
-	x, err := s.Update(id, func(x *Session) error {
+	x, err := s.UpdateContext(ctx, id, func(x *Session) error {
 		if x.State != Preparing || !x.AdmissionPending || x.Waiting == nil {
 			return fmt.Errorf("session no longer queued for admission")
 		}
@@ -233,6 +249,11 @@ func (s *Store) Promote(id string, max int, admit func(Actor) error) (*Session, 
 			return nil
 		}
 		x.AdmissionPending, x.Waiting = false, nil
+		if x.Backend == "android" {
+			// A later promotion must see this waiter even if its worker pauses before trying the engine.
+			now := time.Now().UTC()
+			x.DeviceQueued = &now
+		}
 		return nil
 	})
 	if err == nil && blocked != "" {
@@ -242,20 +263,30 @@ func (s *Store) Promote(id string, max int, admit func(Actor) error) (*Session, 
 }
 
 // EnqueueDevice orders device requests across the server and CLI before either probes the engine.
-func (s *Store) EnqueueDevice(id string) (*Session, error) {
-	unlock, err := lockFile(filepath.Join(s.Root, ".record.lock"), true)
+func (s *Store) EnqueueDevice(ctx context.Context, id string) (*Session, error) {
+	unlock, err := lockFileContext(ctx, filepath.Join(s.Root, ".record.lock"))
 	if err != nil {
 		return nil, err
 	}
 	defer unlock()
-	return s.Update(id, func(x *Session) error {
-		if x.State != Preparing {
-			return fmt.Errorf("session no longer preparing")
+	return s.UpdateContext(ctx, id, func(x *Session) error {
+		if x.State != Preparing || x.AdmissionPending {
+			return fmt.Errorf("session is no longer preparing for a device")
 		}
-		now := time.Now().UTC()
-		x.DeviceQueued = &now
+		if x.DeviceQueued == nil {
+			now := time.Now().UTC()
+			x.DeviceQueued = &now
+		}
 		return nil
 	})
+}
+
+// ArrivedBefore gives both room queues the same order when more than one request can proceed.
+func (x *Session) ArrivedBefore(other *Session) bool {
+	if x.Created.Equal(other.Created) {
+		return x.ID < other.ID
+	}
+	return x.Created.Before(other.Created)
 }
 
 func (s *Store) admissionRoom(x *Session, max int, admit func(Actor) error) (string, int, error) {
@@ -282,7 +313,7 @@ func (s *Store) admissionRoom(x *Session, max int, admit func(Actor) error) (str
 	ahead := 0
 	for _, other := range all {
 		if !other.AdmissionPending || other.Waiting == nil || other.State != Preparing || other.ID == x.ID || WorkerGone(other.Worker) ||
-			other.pastRoomDeadline() || x.Waiting != nil && !other.Waiting.Since.Before(x.Waiting.Since) {
+			other.pastRoomDeadline() || !other.ArrivedBefore(x) {
 			continue
 		}
 		// An older request in another organization only competes for the installation's slots if it can pass its own limit.
@@ -303,13 +334,20 @@ func (s *Store) admissionRoom(x *Session, max int, admit func(Actor) error) (str
 
 // Save writes session.json atomically (temp file + rename).
 func (s *Store) Save(x *Session) error {
+	return s.save(context.Background(), x)
+}
+
+func (s *Store) save(ctx context.Context, x *Session) error {
 	if !ValidID(x.ID) {
 		return fmt.Errorf("session id %q: not a valid id", x.ID)
 	}
-	return saveRecord(s.Dir(x.ID), x)
+	return saveRecord(ctx, s.Dir(x.ID), x)
 }
 
-func saveRecord(dir string, x *Session) error {
+func saveRecord(ctx context.Context, dir string, x *Session) error {
+	if err := contextError(ctx); err != nil {
+		return err
+	}
 	b, err := json.MarshalIndent(x, "", "  ")
 	if err != nil {
 		return err
@@ -317,6 +355,10 @@ func saveRecord(dir string, x *Session) error {
 	p := filepath.Join(dir, "session.json")
 	tmp := p + ".tmp"
 	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+		return err
+	}
+	if err := contextError(ctx); err != nil {
+		_ = os.Remove(tmp)
 		return err
 	}
 	return os.Rename(tmp, p)
@@ -475,10 +517,15 @@ func (s *Store) Prune(maxAge time.Duration) (int, error) {
 // Update re-reads the session, applies fn and saves it, all under the session's record lock, so two processes (the
 // panel and an agent's CLI) changing the same session never write over each other's change.
 func (s *Store) Update(id string, fn func(*Session) error) (*Session, error) {
+	return s.UpdateContext(context.Background(), id, fn)
+}
+
+// UpdateContext bounds lock acquisition and checks the context before publishing a record.
+func (s *Store) UpdateContext(ctx context.Context, id string, fn func(*Session) error) (*Session, error) {
 	if !ValidID(id) {
 		return nil, errNoSession(id)
 	}
-	unlock, err := lockFile(filepath.Join(s.Dir(id), ".record.lock"), true)
+	unlock, err := lockFileContext(ctx, filepath.Join(s.Dir(id), ".record.lock"))
 	if err != nil {
 		return nil, err
 	}
@@ -490,7 +537,7 @@ func (s *Store) Update(id string, fn func(*Session) error) (*Session, error) {
 	if err := fn(x); err != nil {
 		return x, err
 	}
-	return x, s.Save(x)
+	return x, s.save(ctx, x)
 }
 
 // ErrBusy says another operation holds the session (its name and since when are in the message).
@@ -537,4 +584,57 @@ func TryLockFile(path string) (unlock func(), busy bool, err error) {
 		return nil, true, nil
 	}
 	return unlock, false, err
+}
+
+// RoomPoll is the retry interval when another request holds room or its record lock.
+const RoomPoll = 250 * time.Millisecond
+
+func lockFileContext(ctx context.Context, path string) (func(), error) {
+	if ctx.Done() == nil {
+		return lockFile(path, true)
+	}
+	var retry *time.Timer
+	for {
+		if err := contextError(ctx); err != nil {
+			return nil, err
+		}
+		unlock, busy, err := TryLockFile(path)
+		if err != nil {
+			return nil, err
+		}
+		if !busy {
+			if err := contextError(ctx); err != nil {
+				unlock()
+				return nil, err
+			}
+			return unlock, nil
+		}
+		interval := RoomPoll
+		if deadline, ok := ctx.Deadline(); ok {
+			// Leave time to retry even when the entire remaining budget is shorter than the usual poll interval.
+			interval = min(interval, time.Until(deadline)/2)
+		}
+		if retry == nil {
+			retry = time.NewTimer(interval)
+			defer retry.Stop()
+		} else {
+			retry.Reset(interval)
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-retry.C:
+		}
+	}
+}
+
+// The deadline can pass before the context's timer goroutine gets to cancel it.
+func contextError(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if deadline, ok := ctx.Deadline(); ok && !time.Now().Before(deadline) {
+		return context.DeadlineExceeded
+	}
+	return nil
 }

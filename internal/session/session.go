@@ -140,7 +140,7 @@ func stepErr(ctx context.Context, name string, d time.Duration, err error) error
 
 // Up opens a session and waits until its device is booted (Prepare, then Start).
 func (m *Manager) Up(ctx context.Context, actor store.Actor, backendName string, t backend.Target, project string) (*store.Session, error) {
-	s, err := m.Prepare(actor, backendName, t, project)
+	s, err := m.prepare(ctx, actor, backendName, t, project, "")
 	if err != nil {
 		return s, err
 	}
@@ -156,10 +156,10 @@ func (e AdmissionError) Unwrap() error { return e.Err }
 // Prepare checks the request and records a new session (state preparing) without touching the backend, so a caller
 // (the panel, an agent's MCP call) has its id at once and can follow Start.
 func (m *Manager) Prepare(actor store.Actor, backendName string, t backend.Target, project string) (*store.Session, error) {
-	return m.prepare(actor, backendName, t, project, "")
+	return m.prepare(context.Background(), actor, backendName, t, project, "")
 }
 
-func (m *Manager) prepare(actor store.Actor, backendName string, t backend.Target, project, savedState string) (*store.Session, error) {
+func (m *Manager) prepare(ctx context.Context, actor store.Actor, backendName string, t backend.Target, project, savedState string) (*store.Session, error) {
 	b, err := m.Backend(backendName)
 	if err != nil {
 		return nil, err
@@ -188,7 +188,19 @@ func (m *Manager) prepare(actor store.Actor, backendName string, t backend.Targe
 	if t.NoPool {
 		s.Stats[statNoPool] = true
 	}
-	if err := m.Store.ReserveWaiting(s, m.MaxConcurrent, m.Admit, s.RoomWait > 0); err != nil {
+	reserveCtx := ctx
+	if s.RoomWait > 0 {
+		var cancel context.CancelFunc
+		reserveCtx, cancel = context.WithDeadline(ctx, now.Add(s.RoomWait))
+		defer cancel()
+	}
+	if err := m.Store.ReserveWaiting(reserveCtx, s, m.MaxConcurrent, m.Admit, s.RoomWait > 0); err != nil {
+		if ctx.Err() != nil {
+			return nil, AdmissionError{ctx.Err()}
+		}
+		if s.RoomWait > 0 && errors.Is(err, context.DeadlineExceeded) {
+			err = roomTimeout("session admission", "session records are busy", now)
+		}
 		return nil, AdmissionError{err}
 	}
 	l, done := m.logger(s, actor)
@@ -210,14 +222,14 @@ func (m *Manager) prepareSource(actor store.Actor, name string, t backend.Target
 	var sess *store.Session
 	project, app, err := resolve(func() error {
 		var reserveErr error
-		sess, reserveErr = m.prepare(actor, name, t, "", savedState)
+		sess, reserveErr = m.prepare(context.Background(), actor, name, t, "", savedState)
 		return reserveErr
 	})
 	if err == nil {
 		err = m.sourceCompatible(b, project, app)
 	}
 	if err == nil && sess == nil {
-		sess, err = m.prepare(actor, name, t, project, savedState)
+		sess, err = m.prepare(context.Background(), actor, name, t, project, savedState)
 	}
 	sourceKey := ""
 	if len(source) != 0 {
@@ -271,22 +283,25 @@ func (m *Manager) Start(ctx context.Context, actor store.Actor, id string) (*sto
 			return errors.New("session no longer waiting to start")
 		}
 		x.Worker = store.ThisWorker()
+		if x.Backend == "android" && !x.AdmissionPending && x.DeviceQueued == nil {
+			// Join when opening starts so preparing a project cannot hold a place in the device queue.
+			queued := time.Now().UTC()
+			x.DeviceQueued = &queued
+		}
 		return nil
 	}); err != nil {
 		return s, err
 	}
 	ctx, stop := m.openingContext(ctx, id)
 	defer stop()
-	roomStart := time.Now()
-	roomBudget := s.RoomWait
+	roomStart := time.Now().Add(-s.RoomWaitUsed)
 	if s.AdmissionPending {
 		roomStart = s.Waiting.Since
-		room := s.Waiting.Since.Add(roomBudget)
-		if err := m.waitForAdmission(ctx, s, room); err != nil {
+		if err := m.waitForAdmission(ctx, s, roomStart.Add(s.RoomWait)); err != nil {
 			return s, m.fail(s, l, "room", err)
 		}
-		roomBudget = max(0, time.Until(room))
 	}
+	roomBudget := max(0, time.Until(roomStart.Add(s.RoomWait)))
 	noPool, _ := s.Stats[statNoPool].(bool)
 	t := backend.Target{Xcode: s.Xcode, Runtime: s.Runtime, Device: s.Device, NoPool: noPool}
 	start := time.Now()
@@ -310,7 +325,7 @@ func (m *Manager) Start(ctx context.Context, actor store.Actor, id string) (*sto
 				_ = m.setWaiting(s.ID, waiting)
 			})
 		} else if s.Backend == "android" {
-			d, createErr = m.createAndroid(ctx, b, s, t, roomBudget)
+			d, createErr = m.createAndroid(ctx, b, s, t, roomStart)
 		} else {
 			d, createErr = b.Create(ctx, s.ID, t)
 		}

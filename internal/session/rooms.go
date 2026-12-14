@@ -10,8 +10,6 @@ import (
 	"github.com/graftdeck/graftdeck/internal/store"
 )
 
-const roomPoll = 250 * time.Millisecond
-
 func (m *Manager) openingContext(parent context.Context, id string) (context.Context, func()) {
 	ctx, cancel := context.WithCancel(parent)
 	m.starting.Store(id, cancel)
@@ -24,7 +22,7 @@ func (m *Manager) openingContext(parent context.Context, id string) (context.Con
 	}
 	// A close from another process updates the same record but cannot reach this process's cancel function.
 	go func() {
-		t := time.NewTicker(roomPoll)
+		t := time.NewTicker(store.RoomPoll)
 		defer t.Stop()
 		for {
 			select {
@@ -46,7 +44,7 @@ func roomTimeout(resource, reason string, since time.Time) error {
 }
 
 func pauseForRoom(ctx context.Context) error {
-	timer := time.NewTimer(roomPoll)
+	timer := time.NewTimer(store.RoomPoll)
 	defer timer.Stop()
 	select {
 	case <-ctx.Done():
@@ -61,7 +59,10 @@ func (m *Manager) waitForAdmission(parent context.Context, x *store.Session, dea
 	defer cancel()
 	waiting := x.Waiting
 	for ctx.Err() == nil {
-		x, err := m.Store.Promote(x.ID, m.MaxConcurrent, m.Admit)
+		x, err := m.Store.Promote(ctx, x.ID, m.MaxConcurrent, m.Admit)
+		if err != nil && (ctx.Err() != nil || errors.Is(err, context.DeadlineExceeded) && !time.Now().Before(deadline)) {
+			break
+		}
 		var limit store.LimitError
 		if !errors.As(err, &limit) {
 			return err
@@ -82,62 +83,77 @@ func (m *Manager) androidAhead(x *store.Session) (int, error) {
 	}
 	ahead := 0
 	for _, other := range all {
-		if other.Backend == x.Backend && other.State == store.Preparing && other.DeviceQueued != nil &&
-			other.DeviceQueued.Before(*x.DeviceQueued) && !store.WorkerGone(other.Worker) {
+		if other.Backend == x.Backend && other.State == store.Preparing && !other.AdmissionPending &&
+			other.DeviceQueued != nil && other.ArrivedBefore(x) && !store.WorkerGone(other.Worker) {
 			ahead++
 		}
 	}
 	return ahead, nil
 }
 
-func (m *Manager) createAndroid(parent context.Context, b backend.Backend, x *store.Session, target backend.Target, budget time.Duration) (backend.Device, error) {
-	x, err := m.Store.EnqueueDevice(x.ID)
-	if err != nil {
-		return backend.Device{}, err
+func (m *Manager) createAndroid(parent context.Context, b backend.Backend, x *store.Session, target backend.Target, since time.Time) (backend.Device, error) {
+	const resource = "android device"
+	ctx, attempt := parent, parent
+	wait := x.RoomWait > 0
+	deadline := since.Add(x.RoomWait)
+	if wait {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadline(parent, deadline)
+		defer cancel()
+		attempt = backend.WithDeviceLockDeadline(parent, deadline)
 	}
-	ctx, cancel := context.WithTimeout(parent, budget)
-	defer cancel()
+	roomErr := func(err error, reason string) error {
+		if parent.Err() != nil {
+			return parent.Err()
+		}
+		if wait && errors.Is(err, context.DeadlineExceeded) && !time.Now().Before(deadline) {
+			return roomTimeout(resource, reason, since)
+		}
+		return err
+	}
+	x, err := m.Store.EnqueueDevice(ctx, x.ID)
+	if err != nil {
+		return backend.Device{}, roomErr(err, "session records are busy")
+	}
 	var waiting *store.RoomWaiting
-	for parent.Err() == nil {
+	for ctx.Err() == nil {
 		ahead, err := m.androidAhead(x)
 		if err != nil {
 			return backend.Device{}, err
 		}
 		reason := backend.RoomError("earlier sessions are waiting for an Android device")
 		if ahead == 0 {
-			attempt := parent
-			if waiting != nil {
-				attempt = ctx
-			}
 			d, err := b.Create(attempt, x.ID, target)
 			if !errors.As(err, &reason) || d.ID != "" {
-				if waiting != nil && parent.Err() == nil && ctx.Err() != nil && errors.Is(err, context.DeadlineExceeded) {
-					return d, roomTimeout(waiting.For, waiting.Reason, waiting.Since)
-				}
 				return d, err
 			}
 		}
-		if budget == 0 {
+		if !wait {
 			return backend.Device{}, reason
 		}
+		if ctx.Err() != nil {
+			return backend.Device{}, roomErr(ctx.Err(), reason.Error())
+		}
 		if waiting == nil || waiting.Reason != reason.Error() || *waiting.Ahead != ahead {
-			waiting = &store.RoomWaiting{For: "android device", Ahead: &ahead, Since: *x.DeviceQueued, Reason: reason.Error()}
-			if err := m.setWaiting(x.ID, waiting); err != nil {
-				return backend.Device{}, err
+			waiting = &store.RoomWaiting{For: resource, Ahead: &ahead, Since: since, Reason: reason.Error()}
+			if err := m.setWaitingContext(ctx, x.ID, waiting); err != nil {
+				return backend.Device{}, roomErr(err, waiting.Reason)
 			}
 		}
-		if pauseForRoom(ctx) != nil {
-			if parent.Err() != nil {
-				return backend.Device{}, parent.Err()
-			}
-			return backend.Device{}, roomTimeout(waiting.For, waiting.Reason, waiting.Since)
-		}
+		_ = pauseForRoom(ctx)
 	}
-	return backend.Device{}, parent.Err()
+	if waiting != nil {
+		return backend.Device{}, roomErr(ctx.Err(), waiting.Reason)
+	}
+	return backend.Device{}, roomErr(ctx.Err(), "the Android device queue is busy")
 }
 
 func (m *Manager) setWaiting(id string, waiting *store.RoomWaiting) error {
-	_, err := m.Store.Update(id, func(x *store.Session) error {
+	return m.setWaitingContext(context.Background(), id, waiting)
+}
+
+func (m *Manager) setWaitingContext(ctx context.Context, id string, waiting *store.RoomWaiting) error {
+	_, err := m.Store.UpdateContext(ctx, id, func(x *store.Session) error {
 		if x.State != store.Preparing {
 			return fmt.Errorf("session no longer preparing")
 		}

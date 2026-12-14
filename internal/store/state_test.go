@@ -1,11 +1,13 @@
 package store
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 )
@@ -271,4 +273,122 @@ func TestTryLockFileReportsBusyAndCanBeReacquired(t *testing.T) {
 		t.Fatalf("reacquisition: busy=%v, error=%v", busy, err)
 	}
 	again()
+}
+
+func holdRecordLock(t *testing.T, dir string) func() {
+	t.Helper()
+	unlock, busy, err := TryLockFile(filepath.Join(dir, ".record.lock"))
+	if err != nil || busy {
+		t.Fatalf("could not hold record lock: %v, busy=%v", err, busy)
+	}
+	unlock = sync.OnceFunc(unlock)
+	t.Cleanup(unlock)
+	return unlock
+}
+
+func TestRoomOperationsStopWaitingForRecordLocksAtDeadline(t *testing.T) {
+	for _, operation := range []string{"reserve", "promote", "enqueue"} {
+		for _, perSession := range []bool{false, true} {
+			if perSession && operation == "reserve" {
+				continue
+			}
+			name := operation + "/store lock"
+			if perSession {
+				name = operation + "/session lock"
+			}
+			t.Run(name, func(t *testing.T) {
+				st := newTestStore(t)
+				now := time.Now()
+				x := &Session{ID: "waiting", State: Preparing, Backend: "android", Created: now}
+				if operation == "promote" {
+					x.AdmissionPending, x.Waiting = true, &RoomWaiting{Since: now}
+				}
+				if operation != "reserve" {
+					createTestSession(t, st, *x)
+				}
+				dir := st.Root
+				if perSession {
+					dir = st.Dir(x.ID)
+				}
+				unlock := holdRecordLock(t, dir)
+				ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+				defer cancel()
+				result := make(chan error, 1)
+				go func() {
+					var err error
+					switch operation {
+					case "reserve":
+						err = st.ReserveWaiting(ctx, x, 1, nil, true)
+					case "promote":
+						_, err = st.Promote(ctx, x.ID, 1, nil)
+					case "enqueue":
+						_, err = st.EnqueueDevice(ctx, x.ID)
+					}
+					result <- err
+				}()
+				select {
+				case err := <-result:
+					if !errors.Is(err, context.DeadlineExceeded) {
+						t.Fatalf("contended operation returned %v", err)
+					}
+				case <-time.After(700 * time.Millisecond):
+					unlock()
+					select {
+					case <-result:
+					case <-time.After(time.Second):
+						t.Fatal("operation did not finish after unlocking")
+					}
+					t.Fatal("operation waited for the lock after its deadline")
+				}
+				live, err := st.List(true)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if operation == "reserve" {
+					if len(live) != 0 {
+						t.Fatalf("reservation published after timeout: %v", sessionIDs(live))
+					}
+				} else if len(live) != 1 || live[0].AdmissionPending != x.AdmissionPending || live[0].DeviceQueued != nil {
+					t.Fatalf("operation changed session after timeout: %+v", live)
+				}
+			})
+		}
+	}
+}
+
+func TestPromoteAdmitsWhenRecordLockIsFreedBeforeDeadline(t *testing.T) {
+	st := newTestStore(t)
+	now := time.Now()
+	createTestSession(t, st, Session{ID: "waiting", State: Preparing, Created: now, AdmissionPending: true, Waiting: &RoomWaiting{Since: now}})
+	unlock := holdRecordLock(t, st.Root)
+	timer := time.AfterFunc(50*time.Millisecond, unlock)
+	defer timer.Stop()
+	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+	defer cancel()
+	if _, err := st.Promote(ctx, "waiting", 1, nil); err != nil {
+		t.Fatal(err)
+	}
+	x, err := st.Get("waiting")
+	if err != nil || x.AdmissionPending || x.Waiting != nil {
+		t.Fatalf("promotion did not claim the slot: %+v, %v", x, err)
+	}
+}
+
+func TestPromoteDoesNotCommitWhenAdmissionCheckOutlastsDeadline(t *testing.T) {
+	st := newTestStore(t)
+	now := time.Now()
+	createTestSession(t, st, Session{ID: "waiting", State: Preparing, Created: now, AdmissionPending: true, Waiting: &RoomWaiting{Since: now}})
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	_, err := st.Promote(ctx, "waiting", 1, func(Actor) error {
+		<-ctx.Done()
+		return nil
+	})
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("promotion returned %v", err)
+	}
+	x, err := st.Get("waiting")
+	if err != nil || !x.AdmissionPending || x.Waiting == nil {
+		t.Fatalf("promotion granted an expired session a slot: %+v, %v", x, err)
+	}
 }

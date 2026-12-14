@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -21,6 +22,12 @@ type namedBackend struct {
 }
 
 func androidRoomManager(t *testing.T) *Manager {
+	t.Helper()
+	m, _ := androidRoomFixture(t)
+	return m
+}
+
+func androidRoomFixture(t *testing.T, cvdWrapper ...string) (*Manager, string) {
 	t.Helper()
 	root := t.TempDir()
 	cfg := config.Default().Backend.Android
@@ -41,11 +48,11 @@ func androidRoomManager(t *testing.T) *Manager {
 		t.Fatal(err)
 	}
 	adb := filepath.Join(filepath.Dir(cvd), "adb.sh")
-	cfg.CVD = []string{"sh", cvd, root}
+	cfg.CVD = append(cvdWrapper, "sh", cvd, root)
 	cfg.ADB = []string{"sh", adb, root}
 	m := newTestManager(t, backend.NewAndroid(cfg, filepath.Join(root, "backend"), false, 4096))
 	m.MaxConcurrent, m.RoomWait = 8, 6*time.Second
-	return m
+	return m, root
 }
 
 func occupyAndroidRoom(t *testing.T, m *Manager) *store.Session {
@@ -119,6 +126,207 @@ func TestAndroidSessionRoomIsFIFOAndClosingFreesIt(t *testing.T) {
 	ready, err := m.Store.Get(second.ID)
 	if err != nil || ready.State != store.Ready || ready.Waiting != nil || ready.Endpoints["device"] == "" {
 		t.Fatalf("second session: %+v, %v", ready, err)
+	}
+}
+
+func TestAndroidSessionRoomKeepsArrivalOrderAcrossPromotion(t *testing.T) {
+	for _, reverse := range []bool{false, true} {
+		name := "earlier session promotes first"
+		if reverse {
+			name = "earlier organization frees a slot last"
+		}
+		t.Run(name, func(t *testing.T) {
+			m := androidRoomManager(t)
+			m.MaxConcurrent = 2
+			firstActor, secondActor := agent, agent
+			firstActor.Org, secondActor.Org = "first", "second"
+			if reverse {
+				m.Admit = func(a store.Actor) error {
+					if a.Org == firstActor.Org {
+						return store.LimitError("organization limit")
+					}
+					return nil
+				}
+			}
+			for _, id := range []string{"occupied-1", "occupied-2"} {
+				if err := m.Store.Create(&store.Session{ID: id, State: store.Ready}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			prepare := func(a store.Actor) *store.Session {
+				t.Helper()
+				x, err := m.Prepare(a, "", backend.Target{}, "")
+				if err != nil || !x.AdmissionPending {
+					t.Fatalf("session did not enter admission queue: %+v, %v", x, err)
+				}
+				return x
+			}
+			first, second := prepare(firstActor), prepare(secondActor)
+			for _, id := range []string{"occupied-1", "occupied-2"} {
+				if _, err := m.Store.Update(id, func(x *store.Session) error { x.State = store.Closed; return nil }); err != nil {
+					t.Fatal(err)
+				}
+			}
+			promote := func(x *store.Session) {
+				t.Helper()
+				if err := m.waitForAdmission(t.Context(), x, x.Waiting.Since.Add(x.RoomWait)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if reverse {
+				promote(second)
+				m.Admit = nil
+				promote(first)
+			} else {
+				promote(first)
+				promote(second)
+			}
+			// Open B while A is paused between promotion and its first engine attempt.
+			done := make(chan error, 1)
+			go func() { _, err := m.Start(t.Context(), secondActor, second.ID); done <- err }()
+			waitForAndroidPosition(t, m, second, 1)
+			ready, err := m.Start(t.Context(), firstActor, first.ID)
+			if err != nil || ready.State != store.Ready || ready.Endpoints["device"] == "" {
+				t.Fatalf("first session did not get the device: %+v, %v", ready, err)
+			}
+			if err := m.Down(t.Context(), firstActor, first.ID, "free device for second session"); err != nil {
+				t.Fatal(err)
+			}
+			if err := queuedAndroidResult(t, done); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestAndroidSessionRoomSkipsBlockedAdmissionFromAnotherOrg(t *testing.T) {
+	m := androidRoomManager(t)
+	m.Admit = func(a store.Actor) error {
+		if a.Org == "full" {
+			return store.LimitError("organization limit")
+		}
+		return nil
+	}
+	first, err := m.Prepare(store.Actor{Org: "full"}, "", backend.Target{}, "")
+	if err != nil || !first.AdmissionPending {
+		t.Fatalf("first session did not enter admission queue: %+v, %v", first, err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	ready, err := m.Up(ctx, store.Actor{Org: "other"}, "", backend.Target{}, "")
+	if err != nil || ready.State != store.Ready || ready.Endpoints["device"] == "" {
+		t.Fatalf("other organization did not get the free device: %+v, %v", ready, err)
+	}
+	first, err = m.Store.Get(first.ID)
+	if err != nil || !first.AdmissionPending || first.State != store.Preparing || first.Endpoints["device"] != "" {
+		t.Fatalf("blocked session changed: %+v, %v", first, err)
+	}
+}
+
+func TestAndroidFirstCreateLockWaitHonorsRoomDeadline(t *testing.T) {
+	for _, check := range []struct {
+		name, lock string
+		reserve    bool
+	}{
+		{"engine", "engine", false},
+		{"session-create", "session-create", false},
+		{"after reservation waits", "engine", true},
+	} {
+		t.Run(check.name, func(t *testing.T) {
+			m, root := androidRoomFixture(t)
+			state := filepath.Join(root, "backend")
+			if err := os.MkdirAll(state, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			unlock, busy, err := store.TryLockFile(filepath.Join(state, check.lock+".lock"))
+			if err != nil || busy {
+				t.Fatalf("could not hold %s lock: %v, busy=%v", check.lock, err, busy)
+			}
+			defer unlock()
+			maxElapsed := 2 * time.Second
+			if check.reserve {
+				release, busy, err := store.TryLockFile(filepath.Join(m.Store.Root, ".record.lock"))
+				if err != nil || busy {
+					t.Fatalf("could not hold reservation lock: %v, busy=%v", err, busy)
+				}
+				release = sync.OnceFunc(release)
+				defer release()
+				timer := time.AfterFunc(450*time.Millisecond, release)
+				defer timer.Stop()
+				maxElapsed = 1400 * time.Millisecond
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+			defer cancel()
+			budget := time.Second
+			start := time.Now()
+			x, err := m.Up(ctx, agent, "", backend.Target{RoomWait: &budget}, "")
+			elapsed := time.Since(start)
+			if err == nil || !strings.Contains(err.Error(), "for android device: Android engine is reserving") || elapsed < budget || elapsed > maxElapsed {
+				t.Fatalf("open with %s held took %s and returned %v, want room timeout near %s", check.lock, elapsed, err, budget)
+			}
+			failed, err := m.Store.Get(x.ID)
+			if err != nil || failed.State != store.Failed || failed.Endpoints["device"] != "" || failed.DeviceQueued != nil {
+				t.Fatalf("timed-out open did not leave the device queue: %+v, %v", failed, err)
+			}
+		})
+	}
+}
+
+func TestAndroidColdCreateAndBootCanOutlastRoomDeadline(t *testing.T) {
+	m, root := androidRoomFixture(t, "sh", "-c", `
+		for arg do
+			case "$arg" in create|start) sleep 1.25; break;; esac
+		done
+		exec "$@"
+	`, "slow-cvd")
+	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+	defer cancel()
+	budget := time.Second
+	start := time.Now()
+	ready, err := m.Up(ctx, agent, "", backend.Target{RoomWait: &budget}, "")
+	if err != nil || ready.State != store.Ready || ready.Endpoints["device"] == "" || time.Since(start) < 2*budget {
+		t.Fatalf("cold open took %s and returned %+v, %v", time.Since(start), ready, err)
+	}
+	calls, err := os.ReadFile(filepath.Join(root, "calls"))
+	if err != nil || !strings.Contains(string(calls), " create ") || !strings.Contains(string(calls), " start ") {
+		t.Fatalf("cold engine calls: %s, %v", calls, err)
+	}
+}
+
+func TestAdmissionRoomDeadlineWhileRecordLockHeld(t *testing.T) {
+	b := &fakeBackend{}
+	m := newTestManager(t, b)
+	m.RoomWait, m.MaxConcurrent = 400*time.Millisecond, 1
+	current := up(t, m)
+	x, err := m.Prepare(agent, "", backend.Target{}, "")
+	if err != nil || !x.AdmissionPending {
+		t.Fatalf("session did not enter admission queue: %+v, %v", x, err)
+	}
+	if err := m.Down(t.Context(), agent, current.ID, "free admission"); err != nil {
+		t.Fatal(err)
+	}
+	before := len(b.got())
+	unlock, busy, err := store.TryLockFile(filepath.Join(m.Store.Root, ".record.lock"))
+	if err != nil || busy {
+		t.Fatalf("could not hold record lock: %v, busy=%v", err, busy)
+	}
+	unlock = sync.OnceFunc(unlock)
+	defer unlock()
+	done := make(chan error, 1)
+	go func() { _, err := m.Start(t.Context(), agent, x.ID); done <- err }()
+	select {
+	case err = <-done:
+	case <-time.After(2 * time.Second):
+		unlock()
+		_ = queuedAndroidResult(t, done)
+		t.Fatal("admission waited for the lock after the room deadline")
+	}
+	if err == nil || !strings.Contains(err.Error(), "for organization limit") || !strings.Contains(err.Error(), "timed out waiting") {
+		t.Fatalf("expected admission room timeout, got %v", err)
+	}
+	x, err = m.Store.Get(x.ID)
+	if err != nil || x.State != store.Failed || x.Endpoints["device"] != "" || len(b.got()) != before {
+		t.Fatalf("timed-out session was admitted: %+v, %v", x, err)
 	}
 }
 

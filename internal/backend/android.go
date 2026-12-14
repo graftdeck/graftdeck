@@ -105,7 +105,17 @@ func (a *Android) tryLock(ctx context.Context, name string) (func(), bool, error
 	return store.TryLockFile(filepath.Join(a.state, name+".lock"))
 }
 
+type deviceLockDeadlineKey struct{}
+
+// WithDeviceLockDeadline bounds how long Create may wait for the engine's locks: a session that waits for room must not
+// hold up later opens past its own deadline, while the device creation and boot after the locks keep ctx's limits. A
+// context value, so wrappers between the session manager and the engine keep it.
+func WithDeviceLockDeadline(ctx context.Context, deadline time.Time) context.Context {
+	return context.WithValue(ctx, deviceLockDeadlineKey{}, deadline)
+}
+
 func (a *Android) Create(ctx context.Context, sessionID string, t Target) (Device, error) {
+	lockDeadline, bounded := ctx.Value(deviceLockDeadlineKey{}).(time.Time)
 	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
 	if t.Device == "" {
@@ -127,13 +137,29 @@ func (a *Android) Create(ctx context.Context, sessionID string, t Target) (Devic
 		}
 		image = t.Runtime
 	}
+	lockCtx := ctx
+	if bounded {
+		var cancelLocks context.CancelFunc
+		lockCtx, cancelLocks = context.WithDeadline(ctx, lockDeadline)
+		defer cancelLocks()
+	}
+	takeLock := func(name string) (func(), error) {
+		unlock, err := a.lock(lockCtx, name, true)
+		if bounded && ctx.Err() == nil && !time.Now().Before(lockDeadline) && (err == nil || errors.Is(err, context.DeadlineExceeded)) {
+			if unlock != nil {
+				unlock()
+			}
+			return nil, RoomError("Android engine is reserving a device or fetching an image")
+		}
+		return unlock, err
+	}
 	// Tell the pool a session is waiting even if this Create came from a separate CLI process.
-	sessionUnlock, err := a.lock(ctx, "session-create", true)
+	sessionUnlock, err := takeLock("session-create")
 	if err != nil {
 		return Device{}, err
 	}
 	defer sessionUnlock()
-	unlock, err := a.lock(ctx, "engine", true)
+	unlock, err := takeLock("engine")
 	if err != nil {
 		return Device{}, err
 	}
