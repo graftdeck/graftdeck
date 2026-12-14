@@ -45,30 +45,28 @@ type androidUITreeNode struct {
 var androidUITreeBounds = regexp.MustCompile(`^\[(-?[0-9]+),(-?[0-9]+)\]\[(-?[0-9]+),(-?[0-9]+)\]$`)
 
 func (t *androidUITree) addNode(token xml.StartElement, n androidUINode, parent int) int {
-	pkg := nodeAttr(token, "package")
 	if t.Package == "" {
-		t.Package = pkg
+		t.Package = n.pkg
 	}
 	sibling, _ := strconv.Atoi(nodeAttr(token, "index"))
 	bounds, valid := androidBoundsCoords(androidUITreeBounds, nodeAttr(token, "bounds"))
 	if valid && bounds[0] < bounds[2] && bounds[1] < bounds[3] {
 		t.area = t.area.Union(image.Rect(bounds[0], bounds[1], bounds[2], bounds[3]))
 	}
-	// Keep the text snapshot's formatting independent of JSON password redaction.
 	value := n.text
 	if n.password {
 		value = ""
 	}
 	index := len(t.Nodes)
 	t.Nodes = append(t.Nodes, androidUITreeNode{
-		Index: index, Parent: parent, Ref: n.ref, Class: nodeAttr(token, "class"), Package: pkg,
+		Index: index, Parent: parent, Ref: n.ref, Class: nodeAttr(token, "class"), Package: n.pkg,
 		Text: value, Desc: n.desc, ID: n.id, Bounds: bounds,
 		Clickable: n.clickable, LongClickable: nodeAttr(token, "long-clickable") == "true",
 		Checkable: n.checkable, Checked: n.checked, Enabled: !n.disabled,
 		Focusable: nodeAttr(token, "focusable") == "true", Focused: n.focused,
 		Scrollable: n.scrollable, Selected: n.selected, Password: n.password,
 		// uiautomator omits the attribute on dumps that already filter to visible nodes.
-		Displayed: nodeAttr(token, "displayed") != "false", Sibling: sibling,
+		Displayed: n.displayed, Sibling: sibling,
 	})
 	return index
 }

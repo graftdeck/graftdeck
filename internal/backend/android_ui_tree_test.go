@@ -64,7 +64,7 @@ func TestAndroidSnapshotJSON(t *testing.T) {
 	}
 	button, password, gotText := textLines(withJSON)
 	wantText := `Button text="Go & see" content-desc="Open" resource-id="app:id/open" clickable checkable checked selected focused scrollable bounds=[10,20][50,60]` +
-		"\n" + `EditText text="secret pin" enabled=false editable password bounds=invalid`
+		"\n" + `EditText enabled=false editable password bounds=invalid`
 	if gotText != wantText || gotText != legacyText {
 		t.Fatalf("snapshot text = %q, legacy = %q, want %q", gotText, legacyText, wantText)
 	}

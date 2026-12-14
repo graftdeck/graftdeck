@@ -27,12 +27,12 @@ import (
 // (id:..., label text, a ref) is matched against.
 type androidUINode struct {
 	ref                                    string
-	class, text, desc, id                  string
+	class, pkg, text, desc, id             string
 	bounds                                 image.Rectangle
 	onScreen                               bool // bounds parsed and not empty: it can be touched
 	clickable, checkable, checked, focused bool
 	editable, scrollable, selected         bool
-	disabled, password                     bool
+	disabled, password, displayed          bool
 	line                                   string // the snapshot line without the ref
 }
 
@@ -42,9 +42,10 @@ func (n androidUINode) center() (int, int) {
 
 // androidUIScreen is one parsed UI dump: the snapshot text and its elements (those that got a ref), in document order.
 type androidUIScreen struct {
-	text  string
-	nodes []androidUINode
-	area  image.Rectangle // the union of every node's bounds, plain layouts too: the window the dump shows
+	text     string
+	nodes    []androidUINode
+	area     image.Rectangle     // the union of every node's bounds, plain layouts too: the window the dump shows
+	packages map[string]struct{} // displayed packages, including plain layouts and nodes beyond the ref limit
 }
 
 var (
@@ -157,6 +158,39 @@ func (a *Android) readUIOnce(ctx context.Context, d Device, tree *androidUITree)
 	if err != nil {
 		return androidUIScreen{}, androidUICommandError("connect to the device", err)
 	}
+	var data []byte
+	var dumpSaid string
+	server, running := androidUIA2Servers.Load(uia2DeviceKey{a.state, d.ID})
+	if running {
+		data, err = a.readUIA2Hierarchy(ctx, server.(uia2Server))
+	} else {
+		data, dumpSaid, err = a.dumpAndroidHierarchy(ctx, t)
+	}
+	if err != nil {
+		return androidUIScreen{}, err
+	}
+	screen, err := parseAndroidHierarchy(ctx, data, a.cfg.SnapshotRefs, tree)
+	if err != nil {
+		trimmed := bytes.TrimSpace(data)
+		// A short, non-XML answer from uiautomator is the dump command's own diagnostic.
+		var said string
+		if !running && len(trimmed) <= 200 && !bytes.ContainsRune(trimmed, '<') {
+			said = strings.ToValidUTF8(string(trimmed), "?")
+		}
+		logx.For("android").Warn("UI dump was not a hierarchy", "event", "android.ui_dump_invalid", "device", d.ID,
+			"bytes", len(data), "xml_header", bytes.HasPrefix(trimmed, []byte("<?xml")),
+			"has_root", bytes.Contains(data, []byte("<hierarchy")), "closed", bytes.HasSuffix(trimmed, []byte("</hierarchy>")),
+			"said", said, "dump_said", dumpSaid)
+		return androidUIScreen{}, err
+	}
+	if tree != nil {
+		tree.screenSize(ctx, a, t)
+	}
+	a.rememberUIRefs(d.ID, screen.nodes)
+	return screen, nil
+}
+
+func (a *Android) dumpAndroidHierarchy(ctx context.Context, t string) ([]byte, string, error) {
 	file := path.Join(a.cfg.SnapshotDir, "graftdeck-ui-"+rand.Text()+".xml")
 	var dumpSaid bytes.Buffer
 	dumpErr := a.runCommand(ctx, "dump UI hierarchy", a.uiDumpCommand(t, file), nil, &dumpSaid, androidCommandBytes)
@@ -175,28 +209,10 @@ func (a *Android) readUIOnce(ctx context.Context, d Device, tree *androidUITree)
 		androidUICommandError("read the UI hierarchy", readErr),
 		androidUICommandError("remove the temporary UI hierarchy", rmErr),
 	); err != nil {
-		return androidUIScreen{}, err
+		return nil, "", err
 	}
-	screen, err := parseAndroidHierarchy(ctx, data, a.cfg.SnapshotRefs, tree)
-	if err != nil {
-		trimmed := bytes.TrimSpace(data)
-		// Screen text only appears inside the XML's attributes, so a short answer without any '<' is uiautomator's
-		// own message (14 Dec 2026: 92 bytes, no XML, right after an app's first launch) and is logged as it is.
-		var said string
-		if len(trimmed) <= 200 && !bytes.ContainsRune(trimmed, '<') {
-			said = strings.ToValidUTF8(string(trimmed), "?")
-		}
-		logx.For("android").Warn("UI dump was not a hierarchy", "event", "android.ui_dump_invalid", "device", d.ID,
-			"bytes", len(data), "xml_header", bytes.HasPrefix(trimmed, []byte("<?xml")),
-			"has_root", bytes.Contains(data, []byte("<hierarchy")), "closed", bytes.HasSuffix(trimmed, []byte("</hierarchy>")),
-			"said", said, "dump_said", strings.ToValidUTF8(string(bytes.TrimSpace(dumpSaid.Bytes()[:min(dumpSaid.Len(), 200)])), "?"))
-		return androidUIScreen{}, err
-	}
-	if tree != nil {
-		tree.screenSize(ctx, a, t)
-	}
-	a.rememberUIRefs(d.ID, screen.nodes)
-	return screen, nil
+	diagnostic := strings.ToValidUTF8(string(bytes.TrimSpace(dumpSaid.Bytes()[:min(dumpSaid.Len(), 200)])), "?")
+	return data, diagnostic, nil
 }
 
 func androidUICommandError(action string, err error) error {
@@ -220,7 +236,7 @@ func androidUICommandError(action string, err error) error {
 
 func parseAndroidHierarchy(ctx context.Context, data []byte, maxRefs int, tree *androidUITree) (androidUIScreen, error) {
 	dec := xml.NewDecoder(bytes.NewReader(data))
-	var screen androidUIScreen
+	screen := androidUIScreen{packages: make(map[string]struct{})}
 	var out strings.Builder
 	depth := 0
 	root, limited := false, false
@@ -253,11 +269,11 @@ func parseAndroidHierarchy(ctx context.Context, data []byte, maxRefs int, tree *
 					tree.Rot = rotation * 90
 				}
 			}
-			depth++
-			var node androidUINode
-			if token.Name.Local == "node" {
-				var ok bool
-				node, ok = androidNode(token)
+			if depth > 0 {
+				node, ok := androidNode(token)
+				if node.displayed && node.pkg != "" {
+					screen.packages[node.pkg] = struct{}{}
+				}
 				if r, valid := androidBounds(nodeAttr(token, "bounds")); valid {
 					screen.area = screen.area.Union(r)
 				}
@@ -268,17 +284,15 @@ func parseAndroidHierarchy(ctx context.Context, data []byte, maxRefs int, tree *
 					fmt.Fprintf(&out, "%s %s\n", node.ref, node.line)
 					screen.nodes = append(screen.nodes, node)
 				}
-			}
-			if tree != nil {
-				parent := ancestors[len(ancestors)-1]
-				if token.Name.Local == "node" {
-					parent = tree.addNode(token, node, parent)
+				if tree != nil {
+					parent := ancestors[len(ancestors)-1]
+					ancestors = append(ancestors, tree.addNode(token, node, parent))
 				}
-				ancestors = append(ancestors, parent)
 			}
+			depth++
 		case xml.EndElement:
 			depth--
-			if tree != nil {
+			if tree != nil && depth > 0 {
 				ancestors = ancestors[:len(ancestors)-1]
 			}
 		case xml.CharData:
@@ -308,14 +322,17 @@ func nodeAttr(token xml.StartElement, name string) string {
 	return ""
 }
 
-// androidNode reads one uiautomator node; ok is false for a node with nothing to show or act on (a plain layout).
+// androidNode reads one UI element. A plain layout has no line or ref.
 func androidNode(token xml.StartElement) (androidUINode, bool) {
-	var n androidUINode
+	// ADB dumps omit displayed because they already filter to visible nodes.
+	n := androidUINode{displayed: true}
 	var bounds, enabled string
 	for _, attr := range token.Attr {
 		switch attr.Name.Local {
 		case "class":
 			n.class = attr.Value[strings.LastIndexByte(attr.Value, '.')+1:]
+		case "package":
+			n.pkg = attr.Value
 		case "text":
 			n.text = attr.Value
 		case "content-desc":
@@ -344,6 +361,8 @@ func androidNode(token xml.StartElement) (androidUINode, bool) {
 			n.password = attr.Value == "true"
 		case "selected":
 			n.selected = attr.Value == "true"
+		case "displayed":
+			n.displayed = attr.Value != "false"
 		}
 	}
 	// Standard uiautomator dumps may omit the editable attribute for Android text fields.
@@ -360,7 +379,11 @@ func androidNode(token xml.StartElement) (androidUINode, bool) {
 	}
 	var line strings.Builder
 	line.WriteString(class)
-	for _, field := range []struct{ label, value string }{{"text", n.text}, {"content-desc", n.desc}, {"resource-id", n.id}} {
+	text := n.text
+	if n.password {
+		text = ""
+	}
+	for _, field := range []struct{ label, value string }{{"text", text}, {"content-desc", n.desc}, {"resource-id", n.id}} {
 		if field.value != "" {
 			fmt.Fprintf(&line, " %s=%s", field.label, strconv.Quote(field.value))
 		}

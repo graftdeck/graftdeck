@@ -13,6 +13,7 @@ import (
 
 const (
 	androidFingerprintPIN         = "1111"
+	androidFingerprintSettings    = "com.android.settings"
 	androidFingerprintWizardSteps = 12
 	androidFingerprintMaxTouches  = 20
 )
@@ -91,23 +92,32 @@ func androidCredentialMismatch(out string) bool {
 		strings.Contains(out, "Credential can't be null or empty") || strings.Contains(out, "Profile uses unified challenge")
 }
 
-func (a *Android) ensureAndroidFingerprintPIN(ctx context.Context, d Device, t string) error {
-	logger := logx.For("android")
+func (a *Android) verifyAndroidFingerprintPIN(ctx context.Context, d Device, t string) (bool, error) {
+	out, err := a.output(ctx, "verify fingerprint PIN", a.guest(t, "locksettings", "verify", "--old", androidFingerprintPIN)+" 2>&1")
+	switch {
+	case err == nil && strings.Contains(out, "Lock credential verified successfully"):
+		a.biometricPINs.Store(d.ID, true)
+		logx.For("android").Info("verified the Android fingerprint PIN", "event", "android.biometric.pin_verified", "device", d.ID)
+		return true, nil
+	case strings.Contains(out, "user has no password"):
+		a.biometricPINs.Delete(d.ID)
+		return false, nil
+	case androidCredentialMismatch(out):
+		a.biometricPINs.Delete(d.ID)
+		return false, errAndroidForeignCredential
+	case err != nil:
+		return false, androidUICommandError("verify the fingerprint PIN", err)
+	default:
+		return false, errors.New("Android did not confirm the fingerprint PIN")
+	}
+}
+
+// ensureAndroidFingerprintPIN reports whether this call created the credential.
+func (a *Android) ensureAndroidFingerprintPIN(ctx context.Context, d Device, t string) (bool, error) {
 	if _, owned := a.biometricPINs.Load(d.ID); owned {
-		out, err := a.output(ctx, "verify fingerprint PIN", a.guest(t, "locksettings", "verify", "--old", androidFingerprintPIN)+" 2>&1")
-		switch {
-		case err == nil && strings.Contains(out, "Lock credential verified successfully"):
-			logger.Info("verified the Android fingerprint PIN", "event", "android.biometric.pin_verified", "device", d.ID)
-			return nil
-		case androidCredentialMismatch(out):
-			a.biometricPINs.Delete(d.ID)
-			return errAndroidForeignCredential
-		case strings.Contains(out, "user has no password"):
-			a.biometricPINs.Delete(d.ID)
-		case err != nil:
-			return androidUICommandError("verify the fingerprint PIN", err)
-		default:
-			return errors.New("Android did not confirm the fingerprint PIN")
+		verified, err := a.verifyAndroidFingerprintPIN(ctx, d, t)
+		if verified || err != nil {
+			return false, err
 		}
 	}
 	// locksettings refuses set-pin without --old when a credential already exists.
@@ -115,28 +125,32 @@ func (a *Android) ensureAndroidFingerprintPIN(ctx context.Context, d Device, t s
 	out, err := a.output(ctx, "set fingerprint PIN", a.guest(t, "locksettings", "set-pin", androidFingerprintPIN)+" 2>&1")
 	if androidCredentialMismatch(out) {
 		// Ownership lives in memory: after a restart Graftdeck's own PIN looks foreign until it verifies.
-		check, verr := a.output(ctx, "verify fingerprint PIN", a.guest(t, "locksettings", "verify", "--old", androidFingerprintPIN)+" 2>&1")
-		if verr == nil && strings.Contains(check, "Lock credential verified successfully") {
-			a.biometricPINs.Store(d.ID, true)
-			logger.Info("found the Android fingerprint PIN Graftdeck set before", "event", "android.biometric.pin_verified", "device", d.ID)
-			return nil
+		verified, err := a.verifyAndroidFingerprintPIN(ctx, d, t)
+		if verified || err != nil {
+			return false, err
 		}
-		return errAndroidForeignCredential
+		return false, errors.New("Android's fingerprint PIN changed while checking it")
+	}
+	if out == "Pin set to '"+androidFingerprintPIN+"'" {
+		a.biometricPINs.Store(d.ID, true)
+		logx.For("android").Info("set the Android fingerprint PIN", "event", "android.biometric.pin_set", "device", d.ID)
+		return true, androidUICommandError("set the fingerprint PIN", err)
 	}
 	if err != nil {
-		return androidUICommandError("set the fingerprint PIN", err)
+		return false, androidUICommandError("set the fingerprint PIN", err)
 	}
-	if out != "Pin set to '"+androidFingerprintPIN+"'" {
-		return errors.New("Android did not confirm setting the fingerprint PIN")
-	}
-	a.biometricPINs.Store(d.ID, true)
-	logger.Info("set the Android fingerprint PIN", "event", "android.biometric.pin_set", "device", d.ID)
-	return nil
+	return false, errors.New("Android did not confirm setting the fingerprint PIN")
 }
 
 func (a *Android) clearAndroidFingerprintPIN(ctx context.Context, d Device, t string) error {
 	if _, owned := a.biometricPINs.Load(d.ID); !owned {
-		return errors.New("no Graftdeck-owned lock credential on this device")
+		verified, err := a.verifyAndroidFingerprintPIN(ctx, d, t)
+		if err != nil {
+			return err
+		}
+		if !verified {
+			return errors.New("no Graftdeck-owned lock credential on this device")
+		}
 	}
 	a.forgetUIRefs(d.ID)
 	out, err := a.output(ctx, "clear fingerprint PIN", a.guest(t, "locksettings", "clear", "--old", androidFingerprintPIN)+" 2>&1")
@@ -186,7 +200,7 @@ func (a *Android) androidFingerprintEnrolled(ctx context.Context, t string) (boo
 	return false, nil
 }
 
-func (a *Android) enrollAndroidFingerprint(ctx context.Context, d Device, t string) (string, error) {
+func (a *Android) enrollAndroidFingerprint(ctx context.Context, d Device, t string) (message string, err error) {
 	enrolled, err := a.androidFingerprintEnrolled(ctx, t)
 	if err != nil {
 		return "", err
@@ -195,11 +209,26 @@ func (a *Android) enrollAndroidFingerprint(ctx context.Context, d Device, t stri
 		logx.For("android").Info("Android fingerprint is already enrolled", "event", "android.biometric.already_enrolled", "device", d.ID)
 		return "fingerprint already enrolled", nil
 	}
-	if err := a.ensureAndroidFingerprintPIN(ctx, d, t); err != nil {
+	pinSet, err := a.ensureAndroidFingerprintPIN(ctx, d, t)
+	defer func() {
+		if !pinSet || err == nil {
+			return
+		}
+		clean, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		transport, cleanupErr := a.transport(clean, d)
+		if cleanupErr == nil {
+			cleanupErr = a.clearAndroidFingerprintPIN(clean, d, transport)
+		}
+		if cleanupErr != nil {
+			err = errors.Join(err, fmt.Errorf("rolling back the Android fingerprint PIN: %w", cleanupErr))
+		}
+	}()
+	if err != nil {
 		return "", err
 	}
 	a.forgetUIRefs(d.ID)
-	out, err := a.output(ctx, "open fingerprint enrollment", a.guest(t, "am", "start", "-a", "android.settings.FINGERPRINT_ENROLL")+" 2>&1")
+	out, err := a.output(ctx, "open fingerprint enrollment", a.guest(t, "am", "start", "-a", "android.settings.FINGERPRINT_ENROLL", "-p", androidFingerprintSettings)+" 2>&1")
 	if err != nil {
 		return "", androidUICommandError("open fingerprint enrollment", err)
 	}
@@ -221,6 +250,9 @@ func (a *Android) advanceAndroidFingerprintWizard(ctx context.Context, d Device)
 	for range androidFingerprintWizardSteps {
 		screen, err := a.readUI(ctx, d)
 		if err != nil {
+			return err
+		}
+		if err := androidFingerprintWizardPackage(screen); err != nil {
 			return err
 		}
 		switch {
@@ -252,9 +284,22 @@ func (a *Android) advanceAndroidFingerprintWizard(ctx context.Context, d Device)
 	return errors.New("Android fingerprint enrollment wizard did not reach Touch the sensor")
 }
 
+func androidFingerprintWizardPackage(screen androidUIScreen) error {
+	for pkg := range screen.packages {
+		if pkg != androidFingerprintSettings {
+			return fmt.Errorf("Android fingerprint enrollment expected Settings in front, found package %q", pkg)
+		}
+	}
+	if _, ok := screen.packages[androidFingerprintSettings]; !ok {
+		return errors.New("Android fingerprint enrollment could not confirm Settings is in front")
+	}
+	return nil
+}
+
 func androidFingerprintPrompt(screen androidUIScreen, prompt string) bool {
 	for _, node := range screen.nodes {
-		if strings.Contains(strings.ToLower(node.text), prompt) || strings.Contains(strings.ToLower(node.desc), prompt) {
+		if node.pkg == androidFingerprintSettings && node.displayed &&
+			(strings.Contains(strings.ToLower(node.text), prompt) || strings.Contains(strings.ToLower(node.desc), prompt)) {
 			return true
 		}
 	}
@@ -264,8 +309,8 @@ func androidFingerprintPrompt(screen androidUIScreen, prompt string) bool {
 func androidFingerprintButton(screen androidUIScreen, labels ...string) (androidUINode, string) {
 	for _, label := range labels {
 		for _, node := range screen.nodes {
-			if node.onScreen && node.clickable && !node.disabled && (strings.EqualFold(strings.TrimSpace(node.text), label) ||
-				strings.EqualFold(strings.TrimSpace(node.desc), label)) {
+			if node.pkg == androidFingerprintSettings && node.displayed && node.onScreen && node.clickable && !node.disabled &&
+				(strings.EqualFold(strings.TrimSpace(node.text), label) || strings.EqualFold(strings.TrimSpace(node.desc), label)) {
 				return node, label
 			}
 		}
@@ -292,25 +337,31 @@ func (a *Android) enrollAndroidFingerprintTouches(ctx context.Context, d Device,
 		if err != nil {
 			return err
 		}
-		added := androidFingerprintPrompt(screen, "fingerprint added")
-		if !added {
-			added, err = a.androidFingerprintEnrolled(ctx, t)
-			if err != nil {
-				if ctx.Err() != nil {
-					return ctx.Err()
-				}
-				logx.For("android").Warn("could not read fingerprint count during enrollment", "event", "android.biometric.count_failed",
-					"device", d.ID, "err", err.Error())
+		if err := androidFingerprintWizardPackage(screen); err != nil {
+			return err
+		}
+		added, err := a.androidFingerprintEnrolled(ctx, t)
+		if err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
 			}
+			logx.For("android").Warn("could not read fingerprint count during enrollment", "event", "android.biometric.count_failed",
+				"device", d.ID, "err", err.Error())
 		}
 		if added {
 			button, label := androidFingerprintButton(screen, "DONE")
 			if label == "" {
-				_, found, err := a.androidPoll(ctx, d, 5*time.Second, func(screen androidUIScreen) bool {
+				final, found, err := a.androidPoll(ctx, d, 5*time.Second, func(screen androidUIScreen) bool {
+					if androidFingerprintWizardPackage(screen) != nil {
+						return true
+					}
 					button, label = androidFingerprintButton(screen, "DONE")
 					return label != ""
 				})
 				if err != nil {
+					return err
+				}
+				if err := androidFingerprintWizardPackage(final); err != nil {
 					return err
 				}
 				if !found {
