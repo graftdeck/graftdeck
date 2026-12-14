@@ -93,9 +93,7 @@ func (j *Jobs) Start(kind, sessionID, title string, limit time.Duration, fn func
 	j.n++
 	jb := &Job{ID: fmt.Sprintf("j%d-%d", time.Now().Unix(), j.n), Kind: kind, Session: sessionID, Title: title, State: "running", Started: time.Now().UTC(), completed: make(chan struct{})}
 	j.list = append(j.list, jb)
-	if len(j.list) > 200 {
-		j.list = j.list[len(j.list)-200:]
-	}
+	j.trim()
 	first := *jb
 	j.mu.Unlock()
 	go func() {
@@ -116,6 +114,33 @@ func (j *Jobs) Start(kind, sessionID, title string, limit time.Duration, fn func
 		}
 	}()
 	return first
+}
+
+// maxFinishedJobs is how many finished jobs are kept. A running job is never dropped: an agent that starts many jobs
+// (a review found that repeated previews could push a running install out of the list) must not hide one still going.
+const maxFinishedJobs = 200
+
+// trim drops the oldest finished jobs beyond maxFinishedJobs. Callers hold j.mu.
+func (j *Jobs) trim() {
+	finished := 0
+	for _, x := range j.list {
+		if x.State != "running" {
+			finished++
+		}
+	}
+	if finished <= maxFinishedJobs {
+		return
+	}
+	drop := finished - maxFinishedJobs
+	kept := j.list[:0]
+	for _, x := range j.list {
+		if drop > 0 && x.State != "running" {
+			drop--
+			continue
+		}
+		kept = append(kept, x)
+	}
+	j.list = kept
 }
 
 func (j *Jobs) Snapshot(sessionID string) []Job {
@@ -176,6 +201,10 @@ func (s *Service) JobDetail(r Request) Result {
 		}
 		if latest, ok := s.Jobs.Get(jb.ID); ok {
 			jb = latest
+		}
+		// Seen again after the wait: a caller who lost the session (or its organization) meanwhile gets nothing.
+		if len(s.VisibleJobs(r.Principal, []Job{jb})) == 0 {
+			return problem(http.StatusNotFound, "no such job")
 		}
 	}
 	return success(jb)

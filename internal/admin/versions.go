@@ -2,6 +2,7 @@ package admin
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -140,6 +141,22 @@ func download(ctx context.Context, hc *http.Client, rawURL, dst string, max int6
 	if hc == nil {
 		hc = http.DefaultClient
 	}
+	// The address must be https, and so must every redirect: a redirect to http would fetch the .xip in the clear.
+	httpsOnly := *hc
+	next := hc.CheckRedirect
+	httpsOnly.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if req.URL.Scheme != "https" {
+			return fmt.Errorf("refused a redirect to %s: Xcode downloads stay on https", req.URL.Redacted())
+		}
+		if next != nil {
+			return next(req, via)
+		}
+		if len(via) >= 10 {
+			return errors.New("stopped after 10 redirects")
+		}
+		return nil
+	}
+	hc = &httpsOnly
 	tmp := dst + ".part"
 	var have int64
 	if fi, err := os.Stat(tmp); err == nil {

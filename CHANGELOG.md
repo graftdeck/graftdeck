@@ -231,6 +231,10 @@ with guidance. Graftdeck is experimental: settings, the panel API and the MCP to
 
 ### Fixed
 
+- **A running job is never dropped from the job list.** The list kept the newest 200 jobs of any state, so many short
+  jobs (an agent previewing runtime deletions, say) could push a running install out of sight; it now keeps 200
+  finished jobs and every running one. An Xcode download by URL refuses a redirect to http, and a job read with
+  `wait` is checked again after the wait (found in a review of the admin tools).
 - **An Xcode installed from Platforms › iOS can run tests.** The panel's install set up the SDK, Swift Build and
   XcodeGen but not XCTest's platform files, which the installers copy after their Xcode step, so every test run on that
   SDK stopped with "no XCTest frameworks for iPhoneSimulator" while Engines' fix said to install Xcode there. The

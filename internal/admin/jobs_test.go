@@ -1,0 +1,81 @@
+package admin
+
+import (
+	"bytes"
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+// The list keeps 200 finished jobs, but never drops one still running, however many others start after it.
+func TestJobsNeverDropARunningJob(t *testing.T) {
+	j := &Jobs{}
+	release := make(chan struct{})
+	long := j.Start("xcode.install", "", "Install Xcode", time.Minute, func(ctx context.Context, _ *Job) (any, error) {
+		<-release
+		return nil, nil
+	})
+	for i := range maxFinishedJobs + 50 {
+		_ = j.Start("runtime.check", "", "Preview", time.Minute, func(context.Context, *Job) (any, error) { return i, nil })
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		finished := 0
+		for _, x := range j.Snapshot("") {
+			if x.State != "running" {
+				finished++
+			}
+		}
+		if finished >= maxFinishedJobs {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("only %d jobs finished", finished)
+		}
+		time.Sleep(time.Millisecond)
+	}
+	_ = j.Start("runtime.check", "", "One more", time.Minute, func(context.Context, *Job) (any, error) { return nil, nil })
+	if got, ok := j.Get(long.ID); !ok || got.State != "running" {
+		t.Fatalf("the running job was dropped (%v %+v)", ok, got)
+	}
+	j.mu.Lock()
+	finished := 0
+	for _, x := range j.list {
+		if x.State != "running" {
+			finished++
+		}
+	}
+	j.mu.Unlock()
+	if finished > maxFinishedJobs {
+		t.Fatalf("%d finished jobs kept, at most %d", finished, maxFinishedJobs)
+	}
+	close(release)
+}
+
+// An Xcode download stays on https: a redirect to http is refused before anything is fetched over it.
+func TestXcodeDownloadRefusesARedirectToHTTP(t *testing.T) {
+	plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		t.Error("the http server was reached")
+	}))
+	defer plain.Close()
+	tls := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/ok" {
+			_, _ = w.Write([]byte("xip bytes"))
+			return
+		}
+		http.Redirect(w, r, plain.URL+"/Xcode_27.2.xip", http.StatusFound)
+	}))
+	defer tls.Close()
+	dir := t.TempDir()
+	err := download(t.Context(), tls.Client(), tls.URL+"/Xcode_27.2.xip", filepath.Join(dir, "a.xip"), 1<<20, &bytes.Buffer{})
+	if err == nil || !strings.Contains(err.Error(), "refused a redirect") {
+		t.Fatalf("redirect to http: %v", err)
+	}
+	if err := download(t.Context(), tls.Client(), tls.URL+"/ok", filepath.Join(dir, "b.xip"), 1<<20, &bytes.Buffer{}); err != nil {
+		t.Fatalf("a plain https download: %v", err)
+	}
+}
