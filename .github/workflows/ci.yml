@@ -87,7 +87,7 @@ jobs:
         id: jstest
         continue-on-error: true
         run: >-
-          node --test
+          node --test --test-timeout=60000
           --test-reporter=spec --test-reporter-destination=stdout
           --test-reporter=tap --test-reporter-destination=node.tap
           internal/panel/web_test.cjs internal/panel/web_ui.test.js

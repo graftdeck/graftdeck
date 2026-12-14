@@ -142,7 +142,13 @@ export async function startGraftdeckMock(): Promise<GraftdeckMock> {
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   mock.url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-  mock.close = () => new Promise((resolve) => server.close(() => resolve()));
+  // close() alone waits for every open connection to end; a client's keep-alive or a held event stream kept a test
+  // file running in CI (14 Dec 2026, Node 22: the run stopped after interactor.test.ts's last test until cancelled).
+  mock.close = () =>
+    new Promise((resolve) => {
+      server.close(() => resolve());
+      server.closeAllConnections();
+    });
   return mock;
 }
 
