@@ -33,7 +33,14 @@ export type GraftdeckMock = {
   me: Record<string, unknown>;
   tools: Record<string, ToolHandler>;
   /** Next sessions: how many reads until ready, and whether they fail. */
-  open: { readyAfter: number; failWith?: string; status?: number; closeAfter?: number };
+  open: {
+    readyAfter: number;
+    failWith?: string;
+    status?: number;
+    closeAfter?: number;
+    /** The session exists from the request on, but its 202 answer leaves this many ms later. */
+    answerDelayMs?: number;
+  };
   /** Answer MCP calls as an event stream with a progress event first, as mcp.go does once it sends progress. */
   sse: boolean;
   uploadChunk: number;
@@ -92,7 +99,9 @@ export async function startGraftdeckMock(): Promise<GraftdeckMock> {
         ...(mock.open.failWith ? { failWith: mock.open.failWith } : {}),
         ...(mock.open.closeAfter === undefined ? {} : { closeAfter: mock.open.closeAfter }),
       });
-      return json(res, 202, { id: `job-${sessionCount}`, kind: 'up', session_id: id, title: 'Open', state: 'running' });
+      const job = { id: `job-${sessionCount}`, kind: 'up', session_id: id, title: 'Open', state: 'running' };
+      if (mock.open.answerDelayMs) await new Promise((r) => setTimeout(r, mock.open.answerDelayMs));
+      return json(res, 202, job);
     }
     if ((m = /^GET \/api\/sessions\/([^/]+)$/.exec(route))) {
       const s = mock.sessions.get(m[1]!);

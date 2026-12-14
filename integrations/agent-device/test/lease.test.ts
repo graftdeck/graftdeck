@@ -26,6 +26,15 @@ function lease(backend = 'ios-instance', leaseId = 'lease-1', leaseProvider = 'g
 const opens = (mock: GraftdeckMock) => mock.requests.filter((r) => r.method === 'POST' && r.path === '/api/sessions');
 const downs = (mock: GraftdeckMock) => mock.requests.filter((r) => r.path.endsWith('/down'));
 
+/** Waits for `done`, failing after `ms` instead of holding the test file until its timeout. */
+async function until(done: () => boolean, ms = 5_000): Promise<void> {
+  const end = Date.now() + ms;
+  while (!done()) {
+    if (Date.now() > end) throw new Error(`condition not met within ${ms} ms`);
+    await new Promise((r) => setTimeout(r, 2));
+  }
+}
+
 test('allocate opens a Graftdeck session with the lease’s device and runtime and waits for ready', async () => {
   const { mock, leases } = await setup();
   mock.open.readyAfter = 2;
@@ -111,12 +120,16 @@ test('a device not ready by the deadline fails typed and its session is closed',
 test('a caller that cancels stops the wait and the session it opened is closed (ADR 0007)', async () => {
   const { mock, leases } = await setup();
   mock.open.readyAfter = 1_000_000;
+  mock.open.answerDelayMs = 30;
   const controller = new AbortController();
   const pending = leases.allocate(lease(), { signal: controller.signal });
-  while (mock.sessions.size === 0) await new Promise((r) => setTimeout(r, 2));
+  // Cancel once the adapter waits for the device: its first read of the session comes after the open's answer.
+  // The mock holds the session from the request on, so waiting for that alone could cancel the open itself, a
+  // different case (an open Graftdeck may have made, kept as unconfirmed for the release).
+  await until(() => mock.requests.some((r) => r.method === 'GET' && r.path.startsWith('/api/sessions/')));
   controller.abort(new Error('client went away'));
   await assert.rejects(pending, /client went away/);
-  while (downs(mock).length === 0) await new Promise((r) => setTimeout(r, 2));
+  await until(() => downs(mock).length > 0);
   assert.equal([...mock.sessions.values()][0]!.state, 'closed');
 });
 
