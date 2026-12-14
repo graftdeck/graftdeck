@@ -7,6 +7,7 @@ package scripts_test
 import (
 	"archive/tar"
 	"compress/gzip"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -382,17 +383,7 @@ func TestInstallerPoolFlags(t *testing.T) {
 }
 
 func TestWindowsInstallerPoolFlags(t *testing.T) {
-	if runtime.GOOS != "windows" {
-		t.Skip("the PowerShell installer's dry run uses Windows paths and registry")
-	}
-	powershell, err := exec.LookPath("powershell.exe")
-	if err != nil {
-		t.Skip("Windows PowerShell not installed")
-	}
-	dir := t.TempDir()
-	binary, xip := filepath.Join(dir, "graftdeck"), filepath.Join(dir, "Xcode.xip")
-	must(t, os.WriteFile(binary, nil, 0o600))
-	must(t, os.WriteFile(xip, nil, 0o600))
+	run := windowsInstallerDryRun(t)
 	t.Setenv("GRAFTDECK_POOLS", "ios=2,android=1")
 	t.Setenv("GRAFTDECK_READY_TIMEOUT_SECONDS", "60")
 	for _, tc := range []struct {
@@ -404,13 +395,93 @@ func TestWindowsInstallerPoolFlags(t *testing.T) {
 		{[]string{"-Pools", "off", "-ReadyTimeoutSeconds", "0"}, "Device pools: off (engine-host MemTotal in auto mode). Readiness timeout: 0s.", false},
 		{[]string{"-Pools", "invalid"}, "Use -Pools", true},
 	} {
-		args := []string{"-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "install.ps1", "-DryRun", "-From", binary, "-Xcode", xip}
-		cmd := exec.CommandContext(t.Context(), powershell, append(args, tc.args...)...)
-		cmd.Env = append(os.Environ(), "LOCALAPPDATA="+dir) // every run writes its transcript there
-		out, err := cmd.CombinedOutput()
-		if (err != nil) != tc.fail || !strings.Contains(string(out), tc.want) {
+		out, err := run(tc.args...)
+		if (err != nil) != tc.fail || !strings.Contains(out, tc.want) {
 			t.Errorf("flags %v: %v\n%s", tc.args, err, out)
 		}
+	}
+}
+
+func windowsInstallerDryRun(t *testing.T) func(...string) (string, error) {
+	t.Helper()
+	if runtime.GOOS != "windows" {
+		t.Skip("the PowerShell installer's dry run uses Windows paths and registry")
+	}
+	powershell, err := exec.LookPath("powershell.exe")
+	if err != nil {
+		t.Skip("Windows PowerShell not installed")
+	}
+	dir := t.TempDir()
+	binary, xip := filepath.Join(dir, "graftdeck"), filepath.Join(dir, "Xcode.xip")
+	must(t, os.WriteFile(binary, nil, 0o600))
+	must(t, os.WriteFile(xip, nil, 0o600))
+	return func(flags ...string) (string, error) {
+		args := []string{"-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", "install.ps1", "-DryRun", "-From", binary, "-Xcode", xip}
+		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, powershell, append(args, flags...)...)
+		cmd.Env = append(os.Environ(), "LOCALAPPDATA="+dir) // every run writes its transcript there
+		out, err := cmd.CombinedOutput()
+		return string(out), err
+	}
+}
+
+func TestWindowsInstallerAndroidDryRun(t *testing.T) {
+	run := windowsInstallerDryRun(t)
+	for _, tc := range []struct {
+		name string
+		args []string
+		want []string
+		fail bool
+	}{
+		{"emulator", []string{"-Android", "emulator", "-AcceptAndroidSdkLicense"},
+			[]string{"this PC's WSL distro", "sdkmanager --licenses", "backend.android.engine=emulator", "ready-device pool"}, false},
+		{"cuttlefish", []string{"-Android", "cuttlefish"}, []string{"backend.android.engine=cuttlefish", "rerunning the installer"}, false},
+		{"no", []string{"-Android", "no"}, []string{"Skip Android installation"}, false},
+		{"yes", []string{"-Android", "yes"}, []string{"No Android SDK licence prompt", "backend.android.engine=cuttlefish"}, false},
+		{"ask", []string{"-Android", "ask"}, []string{"Skip Android installation"}, false},
+		{"auto", []string{"-Android", "auto"}, []string{"backend.android.engine=cuttlefish"}, false},
+		{"refused", []string{"-Android", "emulator"},
+			[]string{"requires -AcceptAndroidSdkLicense", "https://developer.android.com/studio/terms"}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out, err := run(tc.args...)
+			if (err != nil) != tc.fail {
+				t.Fatalf("%v\n%s", err, out)
+			}
+			for _, want := range tc.want {
+				if !strings.Contains(out, want) {
+					t.Errorf("missing %q in\n%s", want, out)
+				}
+			}
+			if tc.name != "emulator" && strings.Contains(out, "sdkmanager --licenses") {
+				t.Errorf("plans licence acceptance without consent:\n%s", out)
+			}
+		})
+	}
+}
+
+func TestWindowsInstallerWiresAndroidConsentToWSL(t *testing.T) {
+	raw, err := os.ReadFile("install.ps1")
+	must(t, err)
+	script := string(raw)
+	for _, want := range []string{
+		"[switch]$AcceptAndroidSdkLicense",
+		"$settings.AcceptAndroidSdkLicense = [bool]$AcceptAndroidSdkLicense",
+		"if ($Android -eq 'emulator' -and -not $androidInteractive -and -not $AcceptAndroidSdkLicense)",
+		`if ((Read-Host "Accept Google's Android SDK licence and install the Emulator? [y/N]") -match '^\s*(y|yes|e|evet)\s*$') { return 'emulator' }`,
+		"$argsSh += @('--android', $androidEngine)",
+		"if ($androidEngine -eq 'emulator') { $argsSh += '--accept-android-sdk-license' }",
+		"if ($androidEngine -eq 'emulator') { $androidHostArgs += '--emulator' }",
+	} {
+		if !strings.Contains(script, want) {
+			t.Errorf("missing %q in PowerShell installer", want)
+		}
+	}
+	licence := strings.Index(script, "Full agreement: $androidSdkTerms")
+	prompt := strings.Index(script, "Read-Host \"Accept Google's Android SDK licence")
+	if strings.Count(script, "'--accept-android-sdk-license'") != 1 || licence < 0 || prompt <= licence {
+		t.Fatal("PowerShell must show the licence before asking and pass consent to WSL only for the resolved Emulator choice")
 	}
 }
 
@@ -1029,7 +1100,7 @@ esac`)
 		    grep -qx 'Environment=GRAFTDECK_BACKEND_X86SIM_POOL_SIZE=0' "$POOL_HOLD" &&
 		    grep -qx 'Environment=GRAFTDECK_BACKEND_ANDROID_POOL_SIZE=0' "$POOL_HOLD" &&
 		    grep -qx 'Environment=GRAFTDECK_SESSION_WARM_POOL=0' "$POOL_HOLD" || exit 1
-		    grep -q '"size":2' "$HOME/graftdeck.json" || exit 1
+		    grep -Eq '"size":[[:space:]]*2' "$HOME/graftdeck.json" || exit 1
 		    echo start >> "$DEVICE_ACTIONS" ;;
 		  '--user restart graftdeck.service')
 		    [ ! -e "$POOL_HOLD" ] && grep -q '"size": 1' "$HOME/graftdeck.json" || exit 1
@@ -1423,6 +1494,195 @@ func mustAbs(t *testing.T, p string) string {
 	return a
 }
 
+func TestInstallerAndroidDryRun(t *testing.T) {
+	fakeEngineHost(t)
+	defaultImage := config.Default().Backend.Android.Emulator.SystemImage
+	for _, tc := range []struct {
+		name string
+		args []string
+		want []string
+		fail bool
+	}{
+		{"emulator", []string{"--android", "emulator", "--accept-android-sdk-license"},
+			[]string{"on this engine host", "sdkmanager --licenses", defaultImage, "backend.android.engine=emulator", "ready-device pool"}, false},
+		{"cuttlefish", []string{"--android", "cuttlefish"},
+			[]string{"on this engine host", "backend.android.engine=cuttlefish", "rerunning the installer"}, false},
+		{"no", []string{"--android", "no"}, []string{"Skip Android installation"}, false},
+		{"legacy", []string{"--android"}, []string{"No Android SDK licence prompt", "backend.android.engine=cuttlefish"}, false},
+		{"missing consent", []string{"--android", "emulator"},
+			[]string{"--android emulator requires --accept-android-sdk-license", "https://developer.android.com/studio/terms"}, true},
+		{"invalid", []string{"--android", "other"}, []string{"requires emulator, cuttlefish, no"}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			in := runInstall(t, append([]string{"--backend", "none", "--dry-run"}, tc.args...)...)
+			if (in.err != nil) != tc.fail {
+				t.Fatalf("%v\n%s", in.err, in.out)
+			}
+			for _, want := range tc.want {
+				if !strings.Contains(in.out, want) {
+					t.Errorf("missing %q in\n%s", want, in.out)
+				}
+			}
+			if tc.name != "emulator" && strings.Contains(in.out, "sdkmanager --licenses") {
+				t.Errorf("plans licence acceptance without consent:\n%s", in.out)
+			}
+			if _, err := os.Stat(in.cfg); !os.IsNotExist(err) {
+				t.Errorf("dry run changed the configuration: %v", err)
+			}
+		})
+	}
+}
+
+func TestInstallerInstallsEmulatorOnlyAfterConsent(t *testing.T) {
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skip("no python3")
+	}
+	for _, tc := range []struct {
+		name, answer, engine, events, message string
+		flags                                 []string
+		fresh, badChecksum, badLicence, fail  bool
+	}{
+		{name: "flag", engine: "emulator", flags: []string{"emulator", "--accept-android-sdk-license"},
+			fresh: true, events: "download\nlicenses\ninstall\n"},
+		{name: "interactive yes", answer: "yes", engine: "emulator", flags: []string{"yes"}, events: "download\nlicenses\ninstall\n", message: "Accept Google's Android SDK licence"},
+		{name: "interactive decline", answer: "no", engine: "cuttlefish", flags: []string{"emulator"}, message: "Android SDK licence declined"},
+		{name: "noninteractive refusal", flags: []string{"emulator"}, fail: true, message: "--android emulator requires --accept-android-sdk-license"},
+		{name: "cuttlefish with licence flag", engine: "cuttlefish", flags: []string{"cuttlefish", "--accept-android-sdk-license"}},
+		{name: "skip", flags: []string{"no"}},
+		{name: "bad command-line tools checksum", flags: []string{"emulator", "--accept-android-sdk-license"},
+			badChecksum: true, fail: true, events: "download\n", message: "Checksum mismatch"},
+		{name: "sdkmanager licences fail", flags: []string{"emulator", "--accept-android-sdk-license"},
+			badLicence: true, fail: true, events: "download\nlicenses\n", message: "sdkmanager --licenses failed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := fakeEngineHost(t)
+			t.Setenv("CI", "")
+			t.Setenv("SSH_CONNECTION", "")
+			t.Setenv("SSH_TTY", "")
+			t.Setenv("JAVA_HOME", "")
+			t.Setenv("ANDROID_SDK_ROOT", "")
+			t.Setenv("ANDROID_HOME", "")
+			t.Setenv("GRAFTDECK_POOLS", "")
+			meminfo := filepath.Join(dir, "meminfo")
+			must(t, os.WriteFile(meminfo, []byte("MemTotal: 10485760 kB\n"), 0o600))
+			t.Setenv("GRAFTDECK_POOL_MEMINFO_PATH", meminfo)
+			bashEnv := filepath.Join(dir, "bash-env")
+			must(t, os.WriteFile(bashEnv, []byte(`function [ {
+  case "$*" in "-c /dev/kvm ]"|"-r /dev/kvm ]"|"-w /dev/kvm ]") return 0 ;; esac
+  builtin [ "$@"
+}
+`), 0o600))
+			t.Setenv("BASH_ENV", bashEnv)
+			fakeCommand(t, dir, "java", `echo 'openjdk version "17.0.21"' >&2`)
+			fakeCommand(t, dir, "timeout", `case "$1" in --kill-after=*) shift ;; esac; shift; exec "$@"`)
+			fakeCommand(t, dir, "flock", "exit 0")
+			fakeCommand(t, dir, "curl", `
+case "$*" in *https://dl.google.com/android/repository/commandlinetools-linux-*_latest.zip) ;; *) exit 1 ;; esac
+echo download >> "$HOME/actions"
+while [ "$#" -gt 0 ]; do
+  if [ "$1" = -o ]; then printf archive > "$2"; break; fi
+  shift
+done`)
+			t.Setenv("BAD_SDK_CHECKSUM", fmt.Sprint(tc.badChecksum))
+			t.Setenv("BAD_SDK_LICENCE", fmt.Sprint(tc.badLicence))
+			fakeCommand(t, dir, "sha256sum", `
+if [ "$BAD_SDK_CHECKSUM" = true ]; then echo wrong; exit; fi
+[ "$(cat "$1")" = archive ] || exit 1
+echo '4e4c464f145a7512b57d088ac6c278c03c9eea610886b35a5e0804e74eedf583  archive.zip'`)
+			fakeCommand(t, dir, "unzip", `
+mkdir -p "$4/cmdline-tools/bin" && cp "$HOME/fake-sdkmanager" "$4/cmdline-tools/bin/sdkmanager"`)
+			fakeCommand(t, dir, "fake-sdkmanager", `
+set -eu
+sdk="${1#--sdk_root=}"
+[ "$sdk" = "$HOME/Android/Sdk" ]
+shift
+case "$1" in
+  --licenses)
+    [ "$#" = 1 ] && read -r reply && [ "$reply" = y ] || exit 1
+    echo licenses >> "$HOME/actions"
+    if [ "$BAD_SDK_LICENCE" = true ]; then exit 42; fi
+    mkdir -p "$sdk/licenses"
+    touch "$sdk/licenses/android-sdk-license" ;;
+  --install)
+    [ "$#" = 4 ] && [ "$2" = emulator ] && [ "$3" = platform-tools ] && [ "$4" = "$DEFAULT_IMAGE" ] || exit 1
+    [ -f "$sdk/licenses/android-sdk-license" ]
+    image=$(printf '%s' "$4" | tr ';' /)
+    mkdir -p "$sdk/emulator" "$sdk/platform-tools" "$sdk/$image"
+    printf image > "$sdk/$image/system.img"
+    printf ramdisk > "$sdk/$image/ramdisk.img"
+    touch "$sdk/emulator/emulator" "$sdk/platform-tools/adb"
+    chmod +x "$sdk/emulator/emulator" "$sdk/platform-tools/adb"
+    echo install >> "$HOME/actions" ;;
+  *) exit 1 ;;
+esac`)
+			cfg := config.Default()
+			cfg.Backend.Android.Scrcpy.Enabled = "off"
+			t.Setenv("DEFAULT_IMAGE", cfg.Backend.Android.Emulator.SystemImage)
+			effective, err := json.Marshal(cfg)
+			must(t, err)
+			must(t, os.WriteFile(filepath.Join(dir, "effective.json"), effective, 0o600))
+			fakeCommand(t, dir, "graftdeck-build", `cat "$HOME/effective.json"`)
+			configFile := filepath.Join(dir, "graftdeck.json")
+			const old = `{"backend":{"kind":"x86sim","enabled":["x86sim"],"android":{"pool":{"size":0}}}}`
+			if !tc.fresh {
+				must(t, os.WriteFile(configFile, []byte(old), 0o600))
+			}
+			args := append([]string{"bash", "install.sh", "--from", filepath.Join(dir, "graftdeck-build"), "--backend", "none",
+				"--home", dir, "--prefix", filepath.Join(dir, "bin"), "--no-check", "--no-service", "--skip-ios-ready", "--android"}, tc.flags...)
+			// Give interactive runs a real terminal on stdin. The unattended run gets an affirmative pipe instead.
+			var cmd *exec.Cmd
+			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+			defer cancel()
+			if tc.answer != "" {
+				const terminal = `
+import os, pty, subprocess, sys
+master, slave = pty.openpty()
+os.write(master, (sys.argv[1] + "\n").encode())
+child = subprocess.Popen(sys.argv[2:], stdin=slave)
+os.close(slave)
+sys.exit(child.wait(timeout=25))
+`
+				cmd = exec.CommandContext(ctx, "python3", append([]string{"-c", terminal, tc.answer}, args...)...)
+			} else {
+				cmd = exec.CommandContext(ctx, args[0], args[1:]...)
+				cmd.Stdin = strings.NewReader("yes\n")
+			}
+			cmd.Env = append(os.Environ(), "HOME="+dir)
+			out, err := cmd.CombinedOutput()
+			if (err != nil) != tc.fail || !strings.Contains(string(out), tc.message) {
+				t.Fatalf("%v\n%s", err, out)
+			}
+			if tc.answer != "" && !strings.Contains(string(out), "https://developer.android.com/studio/terms") {
+				t.Errorf("interactive prompt omitted the licence link:\n%s", out)
+			}
+			events, err := os.ReadFile(filepath.Join(dir, "actions"))
+			if err != nil && (tc.events != "" || !os.IsNotExist(err)) {
+				t.Fatal(err)
+			}
+			if string(events) != tc.events {
+				t.Fatalf("SDK actions = %q, want %q\n%s", events, tc.events, out)
+			}
+			raw, err := os.ReadFile(configFile)
+			must(t, err)
+			if tc.engine == "" {
+				if string(raw) != old {
+					t.Fatalf("Android was skipped or failed but changed config:\n%s", raw)
+				}
+				return
+			}
+			saved, err := config.Parse(raw)
+			must(t, err)
+			if saved.Backend.Android.Engine != tc.engine || !slices.Contains(saved.Backend.Enabled, "android") {
+				t.Fatalf("Android was not configured as %s:\n%s", tc.engine, raw)
+			}
+			if tc.engine == "emulator" && (saved.Backend.Android.Emulator.SDKRoot != filepath.Join(dir, "Android", "Sdk") ||
+				saved.Backend.Android.Pool.Size != 1) {
+				t.Fatalf("SDK and ready-device pool were not configured:\n%s", raw)
+			}
+		})
+	}
+}
+
 // The Android helper changes nothing unless it runs as root for an existing user.
 func TestAndroidHelperNeedsRoot(t *testing.T) {
 	if os.Geteuid() == 0 {
@@ -1431,6 +1691,40 @@ func TestAndroidHelperNeedsRoot(t *testing.T) {
 	out, err := exec.CommandContext(t.Context(), "bash", "install-android.sh", "nobody").CombinedOutput()
 	if err == nil || !strings.Contains(string(out), "run it as root") {
 		t.Fatalf("%v\n%s", err, out)
+	}
+}
+
+func TestAndroidHelperInstallsEmulatorHostPackages(t *testing.T) {
+	dir := fakeEngineHost(t)
+	events := filepath.Join(dir, "events")
+	t.Setenv("HOST_ACTIONS", events)
+	bashEnv := filepath.Join(dir, "bash-env")
+	must(t, os.WriteFile(bashEnv, []byte(`function [ {
+  case "$*" in "-c /dev/kvm ]") return 0 ;; esac
+  builtin [ "$@"
+}
+`), 0o600))
+	t.Setenv("BASH_ENV", bashEnv)
+	fakeCommand(t, dir, "id", `case "$*" in -u) echo 0 ;; "-nG graft") echo graft kvm ;; graft) exit 0 ;; *) exit 1 ;; esac`)
+	fakeCommand(t, dir, "apt-cache", `[ "$*" = "show openjdk-17-jre-headless" ]`)
+	fakeCommand(t, dir, "apt-get", `printf 'apt %s\n' "$*" >> "$HOST_ACTIONS"`)
+	for _, command := range []string{"groupadd", "usermod", "runuser"} {
+		fakeCommand(t, dir, command, fmt.Sprintf(`printf '%s %%s\n' "$*" >> "$HOST_ACTIONS"`, command))
+	}
+	fakeCommand(t, dir, "stat", `echo "kvm 660"`)
+	cmd := exec.CommandContext(t.Context(), "bash", "install-android.sh", "graft", "--emulator")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	raw, err := os.ReadFile(events)
+	must(t, err)
+	got := strings.Split(strings.TrimSpace(string(raw)), "\n")
+	if len(got) != 5 || !strings.HasSuffix(got[0], " update -qq") ||
+		!strings.Contains(got[1], " install -y -qq ca-certificates curl unzip util-linux openjdk-17-jre-headless ") ||
+		!slices.Equal(got[2:], []string{"groupadd -f kvm", "usermod -aG kvm graft",
+			"runuser -u graft -- sh -c test -r /dev/kvm && test -w /dev/kvm"}) {
+		t.Fatalf("unexpected root actions:\n%s", raw)
 	}
 }
 

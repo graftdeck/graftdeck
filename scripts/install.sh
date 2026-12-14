@@ -7,7 +7,8 @@
 #                   [--x86sim-from FILE | --x86sim-url BASE | --x86sim-repo OWNER/NAME [--x86sim-version latest|vX.Y.Z]]
 #                   [--listen ADDR] [--device-listen ADDR] [--x86sim-serve-port PORT] [--update-ports]
 #                   [--xcode PATH [--rebuild-xcode]]
-#                   [--android] [--pools auto|off|ios=N,android=M] [--ready-timeout-seconds SECONDS]
+#                   [--android [emulator|cuttlefish|no]] [--accept-android-sdk-license]
+#                   [--pools auto|off|ios=N,android=M] [--ready-timeout-seconds SECONDS]
 #                   [--pool-reserve-mib MIB] [--pool-ios-mib MIB] [--pool-android-mib MIB]
 #                   [--no-service] [--no-browser] [--no-check] [--dry-run]
 #   bash install.sh --wait-ready [--prefix DIR] [--home DIR] [--ready-timeout-seconds SECONDS]
@@ -27,9 +28,10 @@
 #      the computer, installs Darling and downloads iOS from Apple) is left to the owner: x86sim's page at
 #      http://127.0.0.1:7380/ in a browser on this machine (or through SSH port forwarding), or `x86sim aot setup`.
 #      xnulinux is not installed (a kernel module, a reboot and a macOS disk made on a Mac): its host checks are shown.
-#   4. writes a configuration for the backend this host can run; --android (or GRAFTDECK_ANDROID=1) also enables the
-#      android engine (Cuttlefish), in a kept configuration too, and checks what it needs: cvd, adb and /dev/kvm,
-#      which scripts/install-android.sh installs as root (the exact command is printed when something is missing). --update-ports also updates the three listen settings
+#   4. writes a configuration for the backend this host can run; --android (or GRAFTDECK_ANDROID=1) asks for
+#      Google's Android SDK licence, installs the Emulator after consent, and otherwise selects Cuttlefish.
+#      In unattended runs the bare --android selects Cuttlefish; --android emulator needs --accept-android-sdk-license.
+#      Android installs on this engine host. Both engines need /dev/kvm. --update-ports also updates the three listen settings
 #      and x86sim's serve URL in an existing x86sim configuration, saving the old file as .bak.
 #   5. prepares the requested Xcode archive (and the XCTest files `x86sim test` needs from it) and the Android image, then
 #      starts the device pools and waits for readiness (25 minutes by default).
@@ -41,7 +43,7 @@
 # The service gets the PATH of the shell that ran the installer (launchd and systemd start services with a bare PATH,
 # and a backend's command may be a tool such as limactl or nerdctl).
 # Xcode and simulator runtimes are the user's own downloads (see Platforms › iOS in the panel).
-# It never runs sudo; steps that need root are printed for the user.
+# For the Emulator, it can run the Android root helper via sudo to install missing host prerequisites.
 set -euo pipefail
 
 FROM="" URL="${GRAFTDECK_BASE_URL:-}" PREFIX="$HOME/.local/bin" HOME_DIR="${GRAFTDECK_HOME:-$HOME/.graftdeck}"
@@ -69,6 +71,10 @@ X86SIM_VERSION="${GRAFTDECK_X86SIM_VERSION:-$X86SIM_TESTED}" X86SIM_DIR="${GRAFT
 X86SIM_PACKAGES="${GRAFTDECK_X86SIM_PACKAGES:-binutils git unzip gnupg2 build-essential libcurl4-openssl-dev libedit2 libpython3-dev libsqlite3-0 libxml2-dev libncurses-dev libz3-dev pkg-config tzdata zlib1g-dev libncurses6 libssl-dev liblzma-dev zip poppler-utils libheif-examples libheif-plugin-libde265 librsvg2-bin python3-venv python3-pip libbz2-dev libsqlite3-dev libusb-1.0-0-dev uuid-dev ffmpeg ninja-build}"
 BACKEND=auto LISTEN="127.0.0.1:7390" DEVICE_LISTEN="127.0.0.1:7391" X86SIM_SERVE_PORT=7380
 SERVICE=1 DRY=0 BROWSER=1 CHECK=1 UPDATE_PORTS=0 ANDROID="${GRAFTDECK_ANDROID:-0}"
+ACCEPT_ANDROID_SDK_LICENSE=0 ANDROID_SDK="" ANDROID_IMAGE=""
+ANDROID_SDK_TERMS=https://developer.android.com/studio/terms
+# Match the Android Emulator default in internal/config/android_emulator.go for the dry-run plan.
+ANDROID_DEFAULT_IMAGE='system-images;android-36;google_apis_playstore;x86_64'
 POOLS=${GRAFTDECK_POOLS:-} WAIT_ONLY=0 SKIP_IOS_READY=0
 XCODE="" REBUILD_XCODE=0 XCODE_STATUS=0 XCTEST="" POOL_PHASE=""
 # The Graftdeck release key (internal/release/release.pub, the key `graftdeck update` trusts too). scripts/release.sh
@@ -99,7 +105,10 @@ while [ $# -gt 0 ]; do
     --device-listen) DEVICE_LISTEN=$2; shift ;;
     --x86sim-serve-port) X86SIM_SERVE_PORT=$2; shift ;;
     --update-ports) UPDATE_PORTS=1 ;;
-    --android) ANDROID=1 ;;
+    --android)
+      ANDROID=yes
+      if [ $# -ge 2 ] && [[ $2 != -* ]]; then ANDROID=$2; shift; fi ;;
+    --accept-android-sdk-license) ACCEPT_ANDROID_SDK_LICENSE=1 ;;
     --xcode) [ $# -ge 2 ] && [ -n "$2" ] || { echo "--xcode requires a path" >&2; exit 2; }; XCODE=$2; shift ;;
     --rebuild-xcode) REBUILD_XCODE=1 ;;
     --xcode-status) XCODE_STATUS=1 ;; # Shared status probe for the Windows installer.
@@ -146,7 +155,12 @@ done
 for n in "$POOL_IOS_MIB" "$POOL_ANDROID_MIB" "$READY_POLL" "$READY_PROBE" "$READY_STALL"; do
   [[ $n =~ ^[1-9][0-9]{0,8}$ ]] || die "per-device memory in MiB and readiness intervals in seconds must be positive integers"
 done
-case "$ANDROID" in 1|yes) ANDROID=1 ;; 0|no) ANDROID=0 ;; *) die "GRAFTDECK_ANDROID must be 1 (yes) or 0 (no)" ;; esac
+case "$ANDROID" in
+  1) ANDROID=yes ;;
+  0) ANDROID=no ;;
+  yes|ask|emulator|cuttlefish|no) ;;
+  *) die "--android (or GRAFTDECK_ANDROID) requires emulator, cuttlefish, no, yes or ask" ;;
+esac
 case "$XCTEST" in ''|missing|always) ;; *) die "--xctest-platform requires missing or always" ;; esac
 
 BIN="$PREFIX/graftdeck" CFG="$HOME_DIR/graftdeck.json"
@@ -634,6 +648,38 @@ if [ "$WAIT_ONLY" = 1 ]; then
   exit 0
 fi
 
+# Consent is resolved before downloads or changes to the installed binary and configuration.
+ANDROID_INTERACTIVE=0
+if [ "$DRY" = 0 ] && [ -t 0 ] && [ -z "${CI:-}${SSH_CONNECTION:-}${SSH_TTY:-}" ]; then
+  ANDROID_INTERACTIVE=1
+fi
+if [ "$ANDROID" = ask ]; then
+  ANDROID=no
+  if [ "$ANDROID_INTERACTIVE" = 1 ]; then
+    read -r -p 'Install Android on this engine host? [y/N] ' answer || answer=""
+    case "$answer" in [yY]|[yY][eE][sS]) ANDROID=yes ;; esac
+  fi
+fi
+if [ "$ANDROID" = yes ] || [ "$ANDROID" = emulator ]; then
+  if [ "$ANDROID" = emulator ] && [ "$ACCEPT_ANDROID_SDK_LICENSE" = 1 ]; then
+    say "Android SDK License Agreement accepted via --accept-android-sdk-license ($ANDROID_SDK_TERMS)."
+    ANDROID=emulator
+  elif [ "$ANDROID_INTERACTIVE" = 1 ]; then
+    say "Android SDK License Agreement. Google grants limited use of the SDK to develop for compatible Android devices. It restricts redistribution and requires compliance with applicable law."
+    say "Full agreement: $ANDROID_SDK_TERMS"
+    read -r -p "Accept Google's Android SDK licence and install the Emulator? [y/N] " answer || answer=""
+    case "$answer" in
+      [yY]|[yY][eE][sS]) ACCEPT_ANDROID_SDK_LICENSE=1; ANDROID=emulator ;;
+      *) say "Android SDK licence declined."; ANDROID=cuttlefish ;;
+    esac
+  elif [ "$ANDROID" = emulator ]; then
+    die "--android emulator requires --accept-android-sdk-license when running without a prompt. Review $ANDROID_SDK_TERMS"
+  else
+    say "No Android SDK licence prompt in this run. Selecting Cuttlefish. To install the Emulator unattended, use --android emulator --accept-android-sdk-license after reviewing $ANDROID_SDK_TERMS."
+    ANDROID=cuttlefish
+  fi
+fi
+
 # which backend this host can run (x86sim: x86-64 Linux; xnulinux: arm64 Linux with pointer authentication)
 detect_backend() {
   if [ "$OS" = linux ] && [ "$ARCH" = amd64 ]; then echo x86sim; return; fi
@@ -687,8 +733,119 @@ vmapple_checks() {
 }
 [ "$BACKEND" = xnulinux ] && xnulinux_checks
 
+android_helper() {
+  local source=${BASH_SOURCE[0]:-}
+  if [ -f "$source" ]; then
+    printf '%s/install-android.sh\n' "$(cd "$(dirname "$source")" && pwd)"
+  fi
+}
+
+emulator_prerequisites() {
+  local helper expected release=${URL:-} user
+  local -a root=()
+  [ -c /dev/kvm ] || die "Android needs /dev/kvm on the engine host. Enable hardware virtualization (nested virtualization under WSL2 or a VM)."
+  if [ -x /usr/lib/jvm/java-17-openjdk-amd64/bin/java ]; then
+    export JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64
+  elif [ -x /usr/lib/jvm/java-21-openjdk-amd64/bin/java ]; then
+    export JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64
+  fi
+  if [ -r /dev/kvm ] && [ -w /dev/kvm ] && command -v curl >/dev/null && command -v unzip >/dev/null &&
+    command -v flock >/dev/null &&
+    "${JAVA_HOME:+$JAVA_HOME/bin/}java" -version 2>&1 | awk -F'"' '/version "/ { split($2, v, /[.]/); found = v[1]+0 >= 17 } END { exit !found }'; then
+    return
+  fi
+  user=$(id -un)
+  if [ "$(id -u)" != 0 ]; then
+    root=(sudo)
+    [ "$ANDROID_INTERACTIVE" = 1 ] || root+=(-n)
+  fi
+  helper=$(android_helper)
+  if [ ! -f "$helper" ]; then
+    [ -n "$release" ] || { [ -z "$REPO" ] || release=$(release_base "$REPO" "$VERSION"); }
+    [ -n "$release" ] || die "Put install-android.sh beside install.sh to install the Emulator's host prerequisites."
+    if [ ! -f "$TMP/SHA256SUMS" ]; then
+      fetch "$release/SHA256SUMS" "$TMP/SHA256SUMS"
+      fetch "$release/SHA256SUMS.sig" "$TMP/SHA256SUMS.sig"
+      check_signature "$TMP/SHA256SUMS" "$TMP/SHA256SUMS.sig"
+    fi
+    helper="$TMP/install-android.sh"
+    expected=$(awk '$2 == "install-android.sh" || $2 == "*install-android.sh" { print $1; exit }' "$TMP/SHA256SUMS")
+    [ -n "$expected" ] || die "$release/SHA256SUMS does not list install-android.sh"
+    fetch "$release/install-android.sh" "$helper"
+    [ "$(sha256_of "$helper")" = "$expected" ] || die "Checksum mismatch for $release/install-android.sh"
+  fi
+  say "Installing the Emulator's host prerequisites (including Java 17)."
+  "${root[@]}" timeout --kill-after=15s 1800s bash "$helper" "$user" --emulator ||
+    die "The Android root helper failed. Run sudo bash install-android.sh $user --emulator on the engine host, then rerun the installer."
+  [ -r /dev/kvm ] && [ -w /dev/kvm ] ||
+    die "$user needs read/write /dev/kvm. Log out and back in (on WSL, run wsl --shutdown) so the shell and user service pick up the kvm group, then rerun the installer."
+  if [ -x /usr/lib/jvm/java-17-openjdk-amd64/bin/java ]; then
+    export JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64
+  else
+    export JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64
+  fi
+}
+
+install_emulator_sdk() (
+  # Google's Linux command-line tools 22.0 and published SHA-256 (developer.android.com/studio).
+  local archive=commandlinetools-linux-15859902_latest.zip
+  local checksum=4e4c464f145a7512b57d088ac6c278c03c9eea610886b35a5e0804e74eedf583
+  local tools="$ANDROID_SDK/cmdline-tools" sdkmanager staged image_dir
+  sdkmanager="$tools/latest/bin/sdkmanager"
+  image_dir="$ANDROID_SDK/${ANDROID_IMAGE//;//}"
+  mkdir -p "$tools"
+  exec 9>"$ANDROID_SDK/.graftdeck-install.lock"
+  flock -w 60 9 || die "Another installer is using $ANDROID_SDK. Try again after it finishes."
+  if [ ! -x "$sdkmanager" ]; then
+    [ ! -e "$tools/latest" ] && [ ! -L "$tools/latest" ] ||
+      die "The existing $tools/latest has no executable sdkmanager. Repair it and rerun the installer."
+    staged=$(mktemp -d "$tools/.graftdeck.XXXXXX")
+    trap 'rm -rf -- "$staged"' EXIT
+    say "Downloading Google's Android SDK command-line tools."
+    curl -q -fL --proto =https --proto-redir =https --connect-timeout 30 --max-time 600 \
+      -o "$staged/$archive" "https://dl.google.com/android/repository/$archive"
+    [ "$(sha256_of "$staged/$archive")" = "$checksum" ] || die "Checksum mismatch for Google's $archive"
+    unzip -q "$staged/$archive" -d "$staged"
+    [ -x "$staged/cmdline-tools/bin/sdkmanager" ] || die "Could not find sdkmanager in Google's command-line tools archive"
+    mv "$staged/cmdline-tools" "$tools/latest"
+  fi
+  say "Recording the accepted Android SDK licences with sdkmanager --licenses."
+  # sdkmanager closes its input when it has all its answers. Keep sdkmanager's status, even if yes gets SIGPIPE.
+  (set +o pipefail; yes | timeout --kill-after=15s 600s "$sdkmanager" --sdk_root="$ANDROID_SDK" --licenses) ||
+    die "sdkmanager --licenses failed. See its output above."
+  say "Installing Android Emulator, platform-tools and $ANDROID_IMAGE."
+  timeout --kill-after=15s 1800s "$sdkmanager" --sdk_root="$ANDROID_SDK" \
+    --install emulator platform-tools "$ANDROID_IMAGE" </dev/null || die "sdkmanager package installation failed. See its output above."
+  [ -x "$ANDROID_SDK/emulator/emulator" ] && [ -x "$ANDROID_SDK/platform-tools/adb" ] &&
+    [ -s "$image_dir/system.img" ] && [ -s "$image_dir/ramdisk.img" ] ||
+    die "sdkmanager did not install the Emulator, adb and system image in $ANDROID_SDK. See its output above."
+)
+
+prepare_emulator() {
+  local settings
+  [ "$ACCEPT_ANDROID_SDK_LICENSE" = 1 ] || die "Android SDK licence consent is required ($ANDROID_SDK_TERMS)."
+  if [ "$DRY" = 1 ]; then
+    say "[dry-run] Install Java 17 and Android Emulator host prerequisites if needed, and check /dev/kvm."
+    say "[dry-run] Install Google's Android SDK command-line tools, run sdkmanager --licenses, then install emulator, platform-tools and $ANDROID_DEFAULT_IMAGE."
+    say "[dry-run] Set backend.android.engine=emulator and configure the ready-device pool in $CFG."
+    return
+  fi
+  emulator_prerequisites
+  settings=$(graftdeck config | python3 -c '
+import json, os, sys
+a = json.load(sys.stdin)["backend"]["android"]
+e = a["emulator"]
+print(os.path.expanduser(e["sdk_root"] or a["sdk_dir"] or os.environ.get("ANDROID_SDK_ROOT")
+                         or os.environ.get("ANDROID_HOME") or "~/Android/Sdk"))
+print(e["system_image"])
+') || die "Could not read the Android Emulator settings from $CFG"
+  ANDROID_SDK=${settings%$'\n'*}
+  ANDROID_IMAGE=${settings##*$'\n'}
+  install_emulator_sdk
+}
+
 configure_install() {
-  if [ "$1" = base ] && [ "$ANDROID" = 0 ] && [ "$UPDATE_PORTS" = 0 ]; then return 0; fi
+  if [ "$1" = base ] && [ "$ANDROID" = no ] && [ "$UPDATE_PORTS" = 0 ]; then return 0; fi
   if [ "$OS/$ARCH" = linux/amd64 ] || [ -n "$POOLS" ] || [ "$UPDATE_PORTS" = 1 ]; then
     size_ios=0 size_android=0
     if [ "$OS/$ARCH" = linux/amd64 ]; then
@@ -697,8 +854,8 @@ configure_install() {
     fi
     if [ "$DRY" = 1 ]; then
       [ "$1" = base ] || say "[dry-run] pools: ${POOLS:-auto}; size from engine-host MemTotal in auto mode. Readiness timeout: ${READY_TIMEOUT}s"
-    elif [ "$ANDROID" = 1 ] || [ "$size_ios" = 1 ] || [ "$KEPT" = 1 ] || [ -n "$POOLS" ] || [ "$UPDATE_PORTS" = 1 ]; then
-      GRAFTDECK_HOME="$HOME_DIR" python3 - "$1" "$CFG" "$BIN" "$ANDROID" "$size_ios" "$size_android" "$POOLS" \
+    elif [ "$ANDROID" != no ] || [ "$size_ios" = 1 ] || [ "$KEPT" = 1 ] || [ -n "$POOLS" ] || [ "$UPDATE_PORTS" = 1 ]; then
+      GRAFTDECK_HOME="$HOME_DIR" python3 - "$1" "$CFG" "$BIN" "$ANDROID" "$ANDROID_SDK" "$size_ios" "$size_android" "$POOLS" \
         "$POOL_RESERVE_MIB" "$POOL_IOS_MIB" "$POOL_ANDROID_MIB" "$KEPT" "$UPDATE_PORTS" \
         "$LISTEN" "$DEVICE_LISTEN" "$X86SIM_LISTEN" <<'PY'
 import json
@@ -709,7 +866,7 @@ import subprocess
 import sys
 from tempfile import NamedTemporaryFile
 
-phase, file, binary, android, local_ios, local_android, mode, reserve, ios_mib, android_mib, kept, ports, listen, device, serve = sys.argv[1:]
+phase, file, binary, android_engine, sdk, local_ios, local_android, mode, reserve, ios_mib, android_mib, kept, ports, listen, device, serve = sys.argv[1:]
 path = Path(file).resolve()
 lines = path.read_text(encoding='utf-8').splitlines()
 comments = [line for line in lines if line.lstrip().startswith('//')]
@@ -721,8 +878,16 @@ if update_ports:
     cfg.setdefault('panel', {}).update(listen=listen, device_listen=device)
     backend.setdefault('x86sim', {}).setdefault('serve', {}).update(listen=serve, url='http://' + serve)
 enabled = backend.get('enabled') or [backend.get('kind', 'x86sim')]
-if phase != 'pools' and android == '1' and 'android' not in enabled:
-    enabled = backend['enabled'] = enabled + ['android']
+if phase == 'base' and android_engine != 'no':
+    android = backend.setdefault('android', {})
+    if android_engine == 'emulator':
+        # Let auto sizing restore a spare after switching from a drained engine.
+        if ('android' not in enabled or android.get('engine') != 'emulator') and android.get('pool', {}).get('size') == 0:
+            android['pool'].pop('size')
+        android.setdefault('emulator', {})['sdk_root'] = sdk
+    android['engine'] = android_engine
+    if 'android' not in enabled:
+        enabled = backend['enabled'] = enabled + ['android']
 ios_on = local_ios == '1' and 'x86sim' in enabled
 android_on = local_android == '1' and 'android' in enabled
 session = cfg.get('session', {})
@@ -1005,26 +1170,36 @@ if [ "$HOME_DIR" != "$HOME/.graftdeck" ] || [ "$CFG" != "$HOME_DIR/graftdeck.jso
 fi
 START="${ENVP}$(printf '%q' "$BIN") serve"
 
-# 4b. the android engine (Cuttlefish): enabled in the configuration, its system parts checked
-ANDROID_LOCAL=0
-if [ "$ANDROID" = 1 ]; then
-  [ "$OS/$ARCH" = linux/amd64 ] || die "--android: Cuttlefish's phone runs on x86-64 Linux (this is $OS/$ARCH)"
-  say "enabling the android engine in $CFG"
+# 4b. Android is provisioned on the engine host before enabling the selected engine.
+CUTTLEFISH_LOCAL=0
+if [ "$ANDROID" != no ]; then
+  [ "$OS/$ARCH" = linux/amd64 ] || die "--android: the default Android images run on x86-64 Linux (this is $OS/$ARCH)"
+  say "Installing Android ($ANDROID) on this engine host$([ "$WSL" = 1 ] && echo ' inside WSL on the Windows PC'). The browser connects to its devices."
+fi
+if [ "$ANDROID" = emulator ]; then
+  prepare_emulator
+elif [ "$ANDROID" = cuttlefish ]; then
+  say "You can switch to Google's Emulator later in Engines › Android in the panel or by rerunning the installer."
   missing=""
   for t in cvd adb; do command -v "$t" >/dev/null 2>&1 || missing="$missing $t"; done
   { [ -r /dev/kvm ] && [ -w /dev/kvm ]; } || missing="$missing /dev/kvm-access"
-  if [ -n "$missing" ]; then
-    helper="$(cd "$(dirname "$0")" 2>/dev/null && pwd)/install-android.sh"
+  say "The Cuttlefish image comes from Google (ci.android.com). Using it means agreeing to the Google Terms of Service (https://policies.google.com/terms)."
+  if [ "$DRY" = 1 ]; then
+    say "[dry-run] Check cvd, adb and /dev/kvm, then fetch the Cuttlefish image when the service starts."
+    say "[dry-run] Set backend.android.engine=cuttlefish and configure the ready-device pool in $CFG."
+  elif [ -n "$missing" ]; then
+    helper=$(android_helper)
     if [ ! -f "$helper" ]; then
       helper=install-android.sh
       [ -n "$REPO" ] && helper="<(curl -fsSL https://github.com/$REPO/releases/latest/download/install-android.sh)"
     fi
     warn "android engine: missing$missing; as root, then log in again (WSL: wsl --shutdown): sudo bash $helper $(id -un)"
   else
-    ANDROID_LOCAL=1
+    CUTTLEFISH_LOCAL=1
     say "android engine: cvd, adb and /dev/kvm are ready"
-    say "the image comes from Google (ci.android.com); Google says that using this Android Virtual Device means agreeing to the Google Terms of Service (https://policies.google.com/terms)"
   fi
+elif [ "$DRY" = 1 ]; then
+  say "[dry-run] Skip Android installation."
 fi
 
 configure_install base
@@ -1032,7 +1207,7 @@ configure_install base
 # 5. service
 SERVICE_STARTED=0
 PREPARE_PANEL=0
-if [ "$POOL_PHASE" = defer-pools ] || { [ "$CHECK" = 1 ] && [ "$ANDROID_LOCAL" = 1 ]; } || [ -n "$XCODE" ]; then
+if [ "$POOL_PHASE" = defer-pools ] || { [ "$CHECK" = 1 ] && [ "$CUTTLEFISH_LOCAL" = 1 ]; } || [ -n "$XCODE" ]; then
   PREPARE_PANEL=1
 fi
 if [ "$SERVICE" = 1 ] && [ "$OS" = darwin ]; then
@@ -1103,7 +1278,7 @@ EOF
   fi
 fi
 
-if [ "$ANDROID" = 1 ] || { [ "$OS/$ARCH" = linux/amd64 ] && [ "$KEPT" = 1 ]; }; then
+if [ "$ANDROID" != no ] || { [ "$OS/$ARCH" = linux/amd64 ] && [ "$KEPT" = 1 ]; }; then
   run install_devices scrcpy || warn "scrcpy is still pending. Retry with graftdeck android-image fetch or in the panel."
 fi
 
@@ -1122,7 +1297,7 @@ if [ "$OS/$ARCH" = linux/amd64 ] && [ "$X86SIM" != no ]; then
     warn "XcodeGen has no default build settings, so an app from a project.yml without PRODUCT_NAME builds with no name and fails. To fetch them, run: $XCODEGEN_PRESETS"
 fi
 PREPARATION_PENDING=0
-if [ "$DRY" = 0 ] && [ "$CHECK" = 1 ] && [ "$SERVICE_STARTED" = 1 ] && [ "$ANDROID_LOCAL" = 1 ]; then
+if [ "$DRY" = 0 ] && [ "$CHECK" = 1 ] && [ "$SERVICE_STARTED" = 1 ] && [ "$CUTTLEFISH_LOCAL" = 1 ]; then
   if ! install_devices image; then
     PREPARATION_PENDING=1
     warn "Device pools remain paused. Rerun the installer after the Android image is ready."
@@ -1135,7 +1310,7 @@ fi
 # 6. check and tell
 if [ "$DRY" = 0 ] && [ "$CHECK" = 1 ]; then
   if [ "$PREPARATION_PENDING" = 0 ] && [ "$SERVICE_STARTED" = 1 ] && [ "$OS/$ARCH" = linux/amd64 ]; then
-    if [ "$BACKEND" = x86sim ] || [ "$ANDROID" = 1 ] || [ "$KEPT" = 1 ]; then
+    if [ "$BACKEND" = x86sim ] || [ "$ANDROID" != no ] || [ "$KEPT" = 1 ]; then
       install_devices wait || warn "Could not check readiness. Follow progress in the panel under Engines."
     fi
   fi

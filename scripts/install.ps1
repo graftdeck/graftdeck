@@ -23,6 +23,7 @@ param(
   [switch]$RebuildXcode,
   [string]$IOS = "latest",
   [string]$Android = "ask",
+  [switch]$AcceptAndroidSdkLicense,
   [string]$Pools = "",
   [int]$PoolReserveMiB = 6144,
   [int]$PoolIOSMiB = 3584,
@@ -78,6 +79,7 @@ foreach ($name in $envNames.Keys) {
   }
   $settings[$name] = $value
 }
+$settings.AcceptAndroidSdkLicense = [bool]$AcceptAndroidSdkLicense
 $settings.PoolsSpecified = $PSBoundParameters.ContainsKey('Pools')
 $settings.DistroSpecified = $PSBoundParameters.ContainsKey('Distro') -or [bool]$env:GRAFTDECK_DISTRO
 
@@ -210,7 +212,52 @@ if ($Uninstall) {
 if ($Repo -and $Repo -notmatch '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$') { throw 'Use -Repo OWNER/NAME.' }
 if ($Version -notmatch '^[A-Za-z0-9][A-Za-z0-9._+-]*$') { throw 'Use -Version latest or a release tag.' }
 if ($X86Sim -notin @('auto', 'yes', 'no')) { throw 'Use -X86Sim auto, yes or no.' }
-if ($Android -notin @('ask', 'auto', 'yes', 'no')) { throw 'Use -Android ask, auto, yes or no.' }
+if ($Android -notin @('emulator', 'cuttlefish', 'no', 'ask', 'auto', 'yes')) {
+  throw 'Use -Android emulator, cuttlefish, no, ask, auto or yes.'
+}
+$androidSdkTerms = 'https://developer.android.com/studio/terms'
+$androidInteractive = (-not $DryRun -and [Environment]::UserInteractive -and -not [Console]::IsInputRedirected -and
+  -not ($env:SSH_CONNECTION -or $env:SSH_TTY -or $env:CI) -and
+  -not ([Environment]::GetCommandLineArgs() -match '^[-/]noni(?:nteractive)?$'))
+if ($Android -eq 'emulator' -and -not $androidInteractive -and -not $AcceptAndroidSdkLicense) {
+  throw "-Android emulator requires -AcceptAndroidSdkLicense when running without a prompt. Review $androidSdkTerms"
+}
+function Resolve-Android {
+  $choice = $Android.ToLowerInvariant()
+  if ($choice -eq 'ask') {
+    if (-not $androidInteractive) {
+      Say 'Android skipped. To add it, run again with -Android emulator -AcceptAndroidSdkLicense or -Android cuttlefish.'
+      return 'no'
+    }
+    if ((Read-Host "Install Android in this PC's WSL distro? [y/N]") -notmatch '^\s*(y|yes|e|evet)\s*$') { return 'no' }
+    $choice = 'yes'
+  }
+  if ($choice -eq 'auto') { return 'cuttlefish' }
+  if ($choice -eq 'emulator' -and $AcceptAndroidSdkLicense) {
+    Say "Android SDK License Agreement accepted via -AcceptAndroidSdkLicense ($androidSdkTerms)."
+    return 'emulator'
+  }
+  if ($choice -in @('yes', 'emulator')) {
+    if (-not $androidInteractive) {
+      Say "No Android SDK licence prompt in this run. Selecting Cuttlefish. To install the Emulator unattended, use -Android emulator -AcceptAndroidSdkLicense after reviewing $androidSdkTerms."
+      return 'cuttlefish'
+    }
+    Say 'Android SDK License Agreement. Google grants limited use of the SDK to develop for compatible Android devices. It restricts redistribution and requires compliance with applicable law.'
+    Say "Full agreement: $androidSdkTerms"
+    if ((Read-Host "Accept Google's Android SDK licence and install the Emulator? [y/N]") -match '^\s*(y|yes|e|evet)\s*$') { return 'emulator' }
+    Say 'Android SDK licence declined.'
+    return 'cuttlefish'
+  }
+  return $choice
+}
+function Describe-Android([string]$engine) {
+  if ($engine -eq 'no') { Say 'Skip Android installation.'; return }
+  Say "Installing Android ($engine) on the engine host inside this PC's WSL distro. The browser connects to its devices."
+  if ($engine -eq 'cuttlefish') {
+    Say 'The Cuttlefish image comes from Google (ci.android.com). Using it means agreeing to the Google Terms of Service (https://policies.google.com/terms).'
+    Say "You can switch to Google's Emulator later in Engines $([char]0x203A) Android in the panel or by rerunning the installer."
+  }
+}
 if ($Ksm -notin @('auto', 'on', 'off')) { throw 'Use -Ksm auto, on or off.' }
 if ($NoKsm) {
   if ($Ksm -eq 'on') { throw 'Use -Ksm on or -NoKsm, not both.' }
@@ -279,7 +326,15 @@ if ($DryRun) {
   Step 2 'Linux service'; Say "Configure systemd, linger and WSL idle timeouts (unless skipped)."
   Say "WSL memory limit: -WslMemoryGB $WslMemoryGB (-1: all but 8 GB of this PC's $hostMemoryGB GB when 24 GB or more and no limit is set)."
   Step 3 'Linux packages'; Say 'Install the selected packages and build libimobiledevice 1.4 if needed (unless skipped).'
-  Say "Android: $Android (ask: a yes/no question with Google's terms; yes or auto: Cuttlefish and adb when WSL has /dev/kvm)."
+  $androidEngine = Resolve-Android
+  Describe-Android $androidEngine
+  if ($androidEngine -eq 'emulator') {
+    Say 'Check /dev/kvm, install Java 17 and the SDK command-line tools, run sdkmanager --licenses, and install emulator, platform-tools and the Android 16 (API 36) Google Play image.'
+    Say 'Set backend.android.engine=emulator and configure the Android ready-device pool.'
+  } elseif ($androidEngine -eq 'cuttlefish') {
+    Say 'Check /dev/kvm, install Cuttlefish and adb, and fetch the Cuttlefish image.'
+    Say 'Set backend.android.engine=cuttlefish and configure the Android ready-device pool.'
+  }
   Say "Shared device memory (KSM): $Ksm (auto: on unless an earlier choice turned it off; its pages are shared between organizations)."
   Step 4 'Graftdeck'; Say 'Find three unused ports, install Graftdeck and x86sim, and verify the service.'
   Step 5 'Xcode'; Say "Archive: $Xcode. Force rebuild: $RebuildXcode."
@@ -668,34 +723,21 @@ try {
     }
   }
 
-  # Android (Cuttlefish) needs KVM inside WSL: Windows 11 gives it with nested virtualization on.
-  $androidOn = $false
-  $terms = 'Android images come from Google (ci.android.com). Google says: by using this Android Virtual Device you agree to the Google Terms of Service (https://policies.google.com/terms).'
-  $wantAndroid = $Android
-  if ($wantAndroid -eq 'ask') {
-    # Downloading the image means agreeing to Google's terms, so the person installing says yes to it: here, or
-    # with -Android yes (auto: whenever WSL has KVM). Without a desktop to ask on (SSH), Android is left out.
-    if (-not [Environment]::UserInteractive -or $env:SSH_CONNECTION -or $env:SSH_TTY) {
-      Say "Android is not installed: $terms To install it, run again with -Android yes (or `$env:GRAFTDECK_ANDROID = 'yes')."
-      $wantAndroid = 'no'
-    } else {
-      Say $terms
-      $answer = Read-Host 'Install Android (Cuttlefish) too? It downloads about 3 GB. [y/N]'
-      $wantAndroid = if ($answer -match '^\s*(y|yes|e|evet)\s*$') { 'auto' } else { 'no' }
-      if ($wantAndroid -eq 'no') { Say 'Android skipped. Run again with -Android yes to add it later.' }
-    }
-  }
-  if ($wantAndroid -ne 'no') {
+  # Both Android engines need KVM inside WSL.
+  $androidEngine = Resolve-Android
+  if ($androidEngine -ne 'no') {
     $kvm = Wsl @('test', '-c', '/dev/kvm')
     if ($kvm.Code -ne 0) {
       $note = 'Android needs /dev/kvm in WSL (nested virtualization: Windows 11 and virtualization on in the firmware).'
-      if ($wantAndroid -eq 'yes') { throw $note }
+      if ($Android -notin @('ask', 'auto') -or $androidEngine -eq 'emulator') { throw $note }
       Say "$note Android skipped."
+      $androidEngine = 'no'
     } else {
-      Say 'Installing Android (Cuttlefish and adb from Google''s apt repository).'
-      if ($Android -ne 'ask') { Say $terms }
+      Describe-Android $androidEngine
       $helper = StageScript 'install-android.sh'
-      Require (Wsl @('timeout', '--kill-after=15s', '1800s', 'bash', $helper, $user) -Root -Live) 'Installing Android' | Out-Null
+      $androidHostArgs = @('timeout', '--kill-after=15s', '1800s', 'bash', $helper, $user)
+      if ($androidEngine -eq 'emulator') { $androidHostArgs += '--emulator' }
+      Require (Wsl $androidHostArgs -Root -Live) 'Installing Android host prerequisites' | Out-Null
       # a running user manager keeps the groups it started with, and the service gets them from it (seen on a Windows 11 test PC,
       # 12 Dec 2026: /dev/kvm denied to the service until user@UID restarted)
       $fresh = Wsl @('sh', '-c', 'pid=$(systemctl show -p MainPID --value user@$1.service) && kvm=$(getent group kvm | cut -d: -f3) && grep ^Groups: /proc/$pid/status | grep -qw $kvm', 'sh', $uid) -Root
@@ -712,7 +754,6 @@ try {
         # The enabled service can start again when the user manager comes back.
         Pause-InstalledService
       }
-      $androidOn = $true
     }
   }
 
@@ -805,11 +846,13 @@ try {
     $panelUrl = "http://$listen"
     $serveUrl = "http://$serveListen"
     $argsSh += @('--listen', $listen, '--device-listen', $deviceListen, '--x86sim-serve-port', $ports[2])
-    if ($androidOn) { $argsSh += '--android' }
+    $argsSh += @('--android', $androidEngine)
+    if ($androidEngine -eq 'emulator') { $argsSh += '--accept-android-sdk-license' }
     if ($existing -and ($existing.panel.listen -ne $listen -or $existing.panel.device_listen -ne $deviceListen -or
         $existing.backend.x86sim.serve.listen -ne $serveListen -or $existing.backend.x86sim.serve.url -ne $serveUrl)) { $argsSh += '--update-ports' }
     Say "Panel $listen, live screens $deviceListen, x86sim $serveListen."
-    Require (UserWsl (@('timeout', '--kill-after=15s', '1800s', 'env', 'GRAFTDECK_ANDROID=0', "GRAFTDECK_X86SIM_PACKAGES=$Packages", 'bash', $installer) + $argsSh) -Live) 'Installing Graftdeck in WSL' | Out-Null
+    $installLimit = if ($androidEngine -eq 'emulator') { '5400s' } else { '1800s' }
+    Require (UserWsl (@('timeout', '--kill-after=15s', $installLimit, 'env', 'GRAFTDECK_ANDROID=0', "GRAFTDECK_X86SIM_PACKAGES=$Packages", 'bash', $installer) + $argsSh) -Live) 'Installing Graftdeck in WSL' | Out-Null
   } catch {
     if ($oldService.Code -eq 0 -and $oldService.Out -eq 'loaded') {
       $r = UserWsl @('timeout', '30s', 'systemctl', '--user', 'start', 'graftdeck.service')
@@ -852,6 +895,10 @@ try {
     if ($effective.panel.listen -ne $listen -or $effective.panel.device_listen -ne $deviceListen -or
         $effective.backend.x86sim.serve.listen -ne $serveListen -or $effective.backend.x86sim.serve.url -ne $serveUrl) {
       throw 'The running service has different listen settings. Check for GRAFTDECK_* overrides in the Linux user service.'
+    }
+    if ($androidEngine -ne 'no' -and
+        ($effective.backend.enabled -notcontains 'android' -or $effective.backend.android.engine -ne $androidEngine)) {
+      throw "The running service did not enable Android ($androidEngine). Check for GRAFTDECK_* overrides in the Linux user service."
     }
     if ($Preparing -and ($effective.backend.x86sim.pool.size -or $effective.backend.android.pool.size -or $effective.session.warm_pool)) {
       throw 'The running service enabled a device pool during preparation. Check its systemd environment overrides.'
@@ -1039,8 +1086,8 @@ try {
     if ($job.id -notmatch '^j[0-9]+-[0-9]+$') { throw 'The panel did not return an iOS download job.' }
     return Wait-PanelJob $job.id 'iOS download' $iosPanelPage "$($selected.name) is installed."
   }
-  $androidReady = $false
-  if ($androidOn) {
+  $androidReady = $androidEngine -eq 'emulator'
+  if ($androidEngine -eq 'cuttlefish') {
     try { $androidReady = Install-AndroidImage }
     catch { Write-Warning "$($_.Exception.Message) Use $androidPanelPage in the panel to retry." }
   }
@@ -1075,7 +1122,7 @@ try {
     if (-not $setupReady) { Say "Open $serveUrl/ for x86sim Setup details." }
   }
 
-  if (($androidOn -and -not $androidReady) -or ($IOS -ne 'none' -and $X86Sim -ne 'no' -and -not $runtimeReady)) {
+  if (($androidEngine -ne 'no' -and -not $androidReady) -or ($IOS -ne 'none' -and $X86Sim -ne 'no' -and -not $runtimeReady)) {
     Write-Warning 'Device pools remain paused. Rerun the installer after the runtime and image jobs finish.'
   } else {
     # The image or runtime job may keep running after a timeout, so only restart with pools once both are ready.
@@ -1121,7 +1168,7 @@ try {
   elseif ($IOS -eq 'none' -and $X86Sim -ne 'no') { Say "The iOS download was skipped. Choose an iOS runtime in $iosPanelPage." }
   elseif ($IOS -ne 'none' -and $X86Sim -ne 'no') { Say "Check the iOS runtime status in $iosPanelPage." }
   if ($androidReady) { Say 'Android is ready: choose New simulator > android in the panel.' }
-  elseif ($androidOn) { Say "Android is installed; fetch its image in $androidPanelPage." }
+  elseif ($androidEngine -ne 'no') { Say "Android is installed; fetch its image in $androidPanelPage." }
   if ($code) {
     if ($opened) { Say 'The browser opened with the setup code filled in. Create your owner account and team.' }
     else { Say "On your first visit, create the owner account and team with this setup code: $code" }

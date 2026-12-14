@@ -1,8 +1,8 @@
 # Installing Graftdeck
 
-Graftdeck is a self-hosted control panel and MCP server over x86sim (which runs Apple's iOS simulator on x86-64 Linux), Android's Cuttlefish (AOSP's virtual device, with KVM) and the experimental xnulinux engine. Graftdeck itself is one Go binary (`graftdeck`) with no dependencies.
+Graftdeck is a self-hosted control panel and MCP server over x86sim (which runs Apple's iOS simulator on x86-64 Linux), Google's Android Emulator, AOSP's Cuttlefish and the experimental xnulinux engine. Graftdeck itself is one Go binary (`graftdeck`) with no dependencies.
 
-The installer puts `graftdeck` and x86sim in place, writes a configuration, starts Graftdeck as a user service, and prints the panel address and a setup code. On Linux it never runs `sudo` and installs no Apple software: any step that needs root is printed for you. On Windows it installs into its own WSL distro and runs the root steps there itself.
+The installer puts `graftdeck` and x86sim in place, writes a configuration, starts Graftdeck as a user service, and prints the panel address and a setup code. On Linux it can use `sudo` to install missing Android Emulator host prerequisites. It prints the other root steps for you. On Windows it installs into its own WSL distro and runs the root steps there itself.
 
 ## 1. Pick a host
 
@@ -89,14 +89,17 @@ Download your own `Xcode_<version>.xip` from [Apple Developer Downloads](https:/
 Both installers skip an already complete matching Xcode version. Use `-Xcode PATH -RebuildXcode` on Windows or `--xcode PATH --rebuild-xcode` on x86-64 Linux to rebuild it.
 After the Xcode step, both installers copy Xcode's XCTest files for the iPhone simulator into x86sim's own `sdks/` folder (`x86sim test fetch-platform ios`), where `x86sim test` looks for them. Without them every test run stops with "no XCTest frameworks for iPhoneSimulator". They copy again after a new SDK and otherwise only when the files are missing. If the copy fails, the installer goes on and prints the command to run, for example `X86SIM_XCTEST_PLATFORMS=~/.swiftpm/swift-sdks/darwin.artifactbundle/Developer/Platforms x86sim test fetch-platform ios` (inside the distro on Windows).
 
-**Android.** By default (`-Android ask`) the installer shows Google's terms for the Android image (from
-ci.android.com: using the Android Virtual Device means agreeing to the Google Terms of Service) and asks whether to
-install Android. Over SSH, where it cannot ask, it leaves Android out and says how to add it. `-Android yes` (or
-`$env:GRAFTDECK_ANDROID = 'yes'`) answers in advance and stops with the reason when WSL has no `/dev/kvm`; `-Android
-auto` installs it whenever KVM is there; `-Android no` never does. Installing it runs `install-android.sh` as root in
-the distro (Cuttlefish from Google's apt repository, adb, the `kvm`, `cvdnetwork` and `render` groups), restarts the
-Linux user's service manager so the service gets those groups, enables the android engine and downloads the phone
-image (about 3 GB) through the panel. It also fetches and checks the configured scrcpy server independently of the image.
+**Android.** `-Android ask` (the default) asks whether to add Android. If you say yes, it summarizes and links to
+Google's Android SDK License Agreement. Accept to install Google's Android Emulator with an Android 16 (API 36)
+Google Play image and Pixel profiles. Decline to install Cuttlefish with its AOSP image. `-Android yes` goes directly
+to the licence question in an interactive run. Without a prompt, `ask` skips Android, `yes` selects Cuttlefish and
+the legacy `auto` selects Cuttlefish whenever WSL has KVM.
+
+For SSH or automation, use `-Android emulator -AcceptAndroidSdkLicense` after reviewing the agreement, or choose
+`-Android cuttlefish` or `-Android no`. The installer runs the root helper inside this PC's WSL distro and refreshes
+the Linux user service manager if it needs the new `kvm` group. The SDK, images and devices live in that distro.
+Any browser that can reach the panel can use the devices. See [Android Emulator](#android-emulator-optional-engine)
+for the licence, SDK and switching instructions.
 
 The installer fetches the newest stable iOS runtime (about 8 GB) by default. `-IOS BUILD` selects a specific iOS build, and `-IOS none` skips the download. Follow an ongoing download in **Platforms › iOS**. Once Setup, the runtime and the Apple components are ready, choose **Devices › New device** in the panel.
 
@@ -139,7 +142,7 @@ more than one organization shares the devices while it is on.
 | `-From`, `-Url`, `-Repo`, `-Version` | `GRAFTDECK_FROM`, `GRAFTDECK_BASE_URL`, `GRAFTDECK_REPO`, `GRAFTDECK_VERSION` |
 | `-X86Sim`, `-X86SimFrom`, `-X86SimUrl`, `-X86SimRepo`, `-X86SimVersion`, `-X86SimDir` | `GRAFTDECK_X86SIM`, `GRAFTDECK_X86SIM_FROM`, `GRAFTDECK_X86SIM_URL`, `GRAFTDECK_X86SIM_REPO`, `GRAFTDECK_X86SIM_VERSION`, `GRAFTDECK_X86SIM_DIR` |
 | `-Xcode`, `-IOS`, `-IOSWaitSeconds`, `-XcodeTimeoutSeconds` | `GRAFTDECK_XCODE`, `GRAFTDECK_IOS`, `GRAFTDECK_IOS_WAIT_SECONDS`, `GRAFTDECK_XCODE_TIMEOUT_SECONDS` |
-| `-Android` | `GRAFTDECK_ANDROID` (`ask`, `auto`, `yes` or `no`) |
+| `-Android` | `GRAFTDECK_ANDROID` (`emulator`, `cuttlefish`, `no`, `ask`, `yes` or `auto`) |
 | `-Pools`, `-PoolReserveMiB`, `-PoolIOSMiB`, `-PoolAndroidMiB` | `GRAFTDECK_POOLS`, `GRAFTDECK_POOL_RESERVE_MIB`, `GRAFTDECK_POOL_IOS_MIB`, `GRAFTDECK_POOL_ANDROID_MIB` |
 | `-WslMemoryGB` | `GRAFTDECK_WSL_MEMORY_GB` (`-1` automatic, `0` leave `.wslconfig` memory alone, or a number of GB) |
 | `-ReadyTimeoutSeconds`, `-ReadyPollSeconds`, `-ReadyProbeSeconds`, `-ReadyStallSeconds` | `GRAFTDECK_READY_TIMEOUT_SECONDS`, `GRAFTDECK_READY_POLL_SECONDS`, `GRAFTDECK_READY_PROBE_SECONDS`, `GRAFTDECK_READY_STALL_SECONDS` |
@@ -173,7 +176,11 @@ Other `install.sh` options:
 - `--listen ADDR`: panel listen address (default `127.0.0.1:7390`).
 - `--device-listen ADDR`: live-screen relay listen address (default `127.0.0.1:7391`).
 - `--x86sim-serve-port PORT`: loopback port for x86sim serve (default `7380`). `--update-ports` applies the listen settings to an existing x86sim configuration and saves the previous file as `.bak`.
-- `--android` (or `GRAFTDECK_ANDROID=1`): enable the Android engine and verify its scrcpy server. When `cvd`, `adb`, and `/dev/kvm` access are ready and the installer starts the service, it also fetches any missing image. If a prerequisite is missing, run `sudo bash install-android.sh "$USER"` (from `scripts/` or the release), log in again (on WSL, run `wsl --shutdown`), and rerun the installer.
+- `--android emulator|cuttlefish|no`: select an Android engine or skip Android setup (the Linux default).
+  Bare `--android`, `--android yes` and `GRAFTDECK_ANDROID=1` ask for SDK licence consent on a local terminal
+  and select Cuttlefish when a prompt is unavailable.
+- `--accept-android-sdk-license`: record consent for `--android emulator` after you review the agreement.
+  The flag is required for that choice over SSH, in CI and in dry runs. Windows uses `-AcceptAndroidSdkLicense`.
 - `--pools auto|off|ios=N,android=M` (or `GRAFTDECK_POOLS`): choose the ready-device pool sizes.
 - `--pool-reserve-mib`, `--pool-ios-mib`, `--pool-android-mib`: override the memory budget used for auto sizing. They have the same environment variables as the Windows equivalents above.
 - `--ready-timeout-seconds` (or `GRAFTDECK_READY_TIMEOUT_SECONDS`): wait up to this many seconds for AOT and pools. Use `0` to skip the wait.
@@ -192,7 +199,8 @@ iPhones or one Android spare, as memory permits. Two iPhones let a second sessio
 undergoes an erase, which took 1.5–1.8 minutes on the Windows test host.
 Set `GRAFTDECK_POOL_MEMINFO_PATH` in the Linux environment if the engine host exposes `MemTotal` in a different file.
 
-Plain reruns preserve saved pool sizes. Pass `--pools auto` (Windows `-Pools auto`) to recalculate them,
+Plain reruns preserve saved pool sizes. When switching to the Emulator, the installer sizes a previously disabled
+Android pool again. Pass `--pools auto` (Windows `-Pools auto`) to recalculate both sizes,
 `off` to disable both, or quote a value such as `'ios=2,android=1'` to set them explicitly. After installation, edit
 `backend.x86sim.pool.size` and `backend.android.pool.size` in Settings and restart Graftdeck. Cuttlefish's pool also
 checks available memory in use, and its size must fit within `backend.android.max_instances`.
@@ -505,7 +513,7 @@ because the app on that session's device has the same fingerprint.
    have the pinned fingerprint `35BAA0B33E9EB396F59CA838C0BA5CE6DC6315A3` (Google's Artifact Registry signer); for a
    mirror, `GRAFTDECK_CUTTLEFISH_APT` and `GRAFTDECK_CUTTLEFISH_KEY` set the addresses, and a different key needs its
    fingerprints in `GRAFTDECK_CUTTLEFISH_KEY_FPR`.
-2. **Enable the engine:** `install.sh --android`, or add `"android"` to `backend.enabled` in the panel's Settings.
+2. **Enable the engine:** `install.sh --android cuttlefish`, or select Cuttlefish in **Engines › Android**.
 3. **Fetch the image** (from Google's ci.android.com; when it downloads, Google states that using the Android Virtual
    Device means agreeing to the [Google Terms of Service](https://policies.google.com/terms)). If you enabled Android
    manually, use **Platforms › Android · Cuttlefish › Fetch or update**, or `graftdeck android-image fetch` (about 3 GB; the
@@ -558,21 +566,31 @@ sets at 64 KiB by default. Fallback paste sends up to `backend.android.max_paste
 and checks access before each one. `backend.android.live_grant_recheck` controls how often streams and input
 notice revocations by another process (default 250 ms).
 
-Building an Android app from source needs an Android SDK on the engine host whose licences you accepted yourself
-(`sdkmanager --licenses`); set `backend.android.sdk_dir` to it. Graftdeck never accepts a licence.
+Building an Android app from source needs an Android SDK and the project's build tools on the engine host.
+Accept the relevant licences (`sdkmanager --licenses`) and set `backend.android.sdk_dir` to that SDK.
 
 ### Android Emulator (optional engine)
 
-Use Google's Android Emulator on the Graftdeck Linux host for standard AVDs, including Google Play
-images. Maestro and Appium can discover the same devices through the local ADB server. Use an
-Emulator with the `adb emu avd path` console command, which Graftdeck uses to verify device
-ownership. Install Google's SDK command-line tools yourself, review and accept the SDK licence,
-and install the SDK packages. Graftdeck uses the packages already present on the host.
-[SDK command-line tools](https://developer.android.com/tools/sdkmanager) ·
-[Android SDK licence](https://developer.android.com/studio/terms)
+Google's Emulator is the installers' first choice when you add Android. It provides Google apps and the Play Store
+with Pixel 7, Pixel Fold and Pixel Tablet profiles. Cuttlefish runs an AOSP image without Google apps. Both engines
+need read/write `/dev/kvm` on the engine host, either the Linux server or the Windows PC's WSL2 distro.
 
-Run these commands under the Graftdeck service account, using your own `sdkmanager`. Adjust the SDK
-path and image package to match your installation and host architecture.
+The [Android SDK License Agreement](https://developer.android.com/studio/terms) grants limited use of the SDK for
+development on compatible Android devices and restricts redistribution. The installer links to the agreement
+before asking for consent. After a yes answer or an explicit acceptance flag, it installs Google's SDK command-line
+tools, records consent through `sdkmanager --licenses` (which shows pending licence texts), and installs the
+Emulator, platform-tools and the Google Play system image. On Ubuntu 24.04 the host helper installs
+`openjdk-17-jre-headless` for sdkmanager. If Linux needs new KVM group membership, log out and back in and rerun
+the installer. On a Linux host without unattended sudo, run `sudo bash install-android.sh "$USER" --emulator`
+first. The SDK defaults to `~/Android/Sdk` under the Graftdeck account, and Graftdeck creates its own AVDs as needed.
+The installer selects the Emulator in the same settings as **Engines › Android** and starts the ready-device pool
+when the memory budget and pool options allow it.
+
+Maestro and Appium can discover these AVDs through the local ADB server. Graftdeck uses the `adb emu avd path`
+console command to verify ownership.
+
+For a manual setup, install the [SDK command-line tools](https://developer.android.com/tools/sdkmanager) and run
+these commands under the Graftdeck service account. Adjust the SDK path and image package for your host.
 
 ```sh
 export ANDROID_SDK_ROOT="$HOME/Android/Sdk"
@@ -650,7 +668,8 @@ Before switching engines, set `pool.size` to zero, restart to drain the old engi
 and close its Android sessions. Select `emulator`, `cuttlefish` or `physical` and restart again. When switching to
 `emulator` or `cuttlefish`, the switch in **Engines** sets `pool.size` back to one when the memory estimate
 (`panel.pool_memory`) has room for a ready device; edit it if you want another size. When switching to Cuttlefish,
-follow the Cuttlefish setup above if its image is missing.
+follow the Cuttlefish setup above if its image is missing. To switch from Cuttlefish to the Emulator, you can also
+rerun the installer and accept the SDK licence after draining the old engine.
 
 ### Maestro flows (optional)
 
@@ -915,7 +934,8 @@ label. Checked on the Windows test PC on 14 Dec 2026 with `local`: the host's ow
 - **x86sim (x86-64 Linux):** Ubuntu 24.04 or later, Debian 13, or Fedora 39 or later (glibc 2.39 or newer), kernel 6.11 or newer recommended, dedicated vCPUs, 16 GB RAM or more recommended (about 6 GB idle, 2.5–3 GB per running simulator; a session peaks near 14 GB under FEX), 60 GB or more free disk space (about 45 GB free while a runtime unpacks and about 27 GB per runtime, plus room for an Xcode `.xip` and its unpacked copy if building from source). A GPU with Vulkan is optional; without one, the simulator draws on the CPU. No KVM or nested virtualization is needed.
 - **Windows:** Windows 11, or Windows 10 version 2004 or later, with WSL2 and systemd (`install.ps1` turns systemd on).
 - **Android (Cuttlefish):** x86-64 Linux or WSL2 with read/write `/dev/kvm`, Debian or Ubuntu, 4 GB RAM and 2 CPUs per device (configurable), about 3 GB of disk for the image.
-- **Android (Google's Emulator):** Linux host (including WSL2) with read/write `/dev/kvm`, plus your own licensed Android SDK command-line tools, Emulator, platform tools and system image (about 3.5 GB RAM per running device).
+- **Android (Google's Emulator):** x86-64 Linux or WSL2 with read/write `/dev/kvm`, a Java 17 or newer runtime for
+  sdkmanager, and licensed Android SDK tools and a system image (about 3.5 GB RAM per running device).
 - **Android (physical phones, experimental):** `adb` on the engine host, USB or paired Wi-Fi phones with USB/Wireless debugging authorized (udev rule and `plugdev` group on Linux), each assigned to one organization.
 - **xnulinux (experimental):** arm64 Linux with pointer authentication (PAC), 4K pages, and the kernel at EL1; at least 16 GB RAM (24 GB for the hosted macOS with a simulator and a build); a macOS system disk made on a Mac.
 - **xnulinux on vmapple (experimental):** bare-metal arm64 Linux 6.4+ at EL2 with read/write `/dev/kvm`, pointer authentication, a 16 KiB stage 1 granule, NVIDIA's Vulkan driver, about 100 GiB free disk, and `vmapple-cli` with its patched QEMU, Reims, metal2vulkan and OpenAVB ROM.

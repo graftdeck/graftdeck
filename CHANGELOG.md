@@ -184,6 +184,9 @@ with guidance. Graftdeck is experimental: settings, the panel API and the MCP to
 
 ### Changed
 
+- **Google's Android Emulator is the installers' first choice for Android.** After SDK licence consent, Windows
+  and Linux install the Google Play image and enable the Emulator with ready devices when memory allows. Declining
+  selects Cuttlefish. Unattended installs can select either engine or skip Android.
 - **Releases from before signing.** v0.9.0-rc.1 to v0.9.0-rc.7 have no `SHA256SUMS.sig`; a current `graftdeck update`
   or installer refuses them. Those versions' own `graftdeck update` still updates onto a signed release (tried from
   v0.9.0-rc.7). To install files you checked yourself, `graftdeck update --url file:///PATH/TO/FOLDER` reads a release

@@ -4,6 +4,10 @@
 # cvdnetwork and render groups. Nothing is done twice; nothing else is changed.
 #
 #   sudo bash install-android.sh "$USER"
+#   sudo bash install-android.sh "$USER" --emulator
+#
+# --emulator installs the host libraries and a Java runtime for sdkmanager and grants KVM access. The SDK itself is
+# installed by install.sh as the service user after licence consent.
 #
 # The repository's key is trusted for that repository only (signed-by), not for every apt source. When cvd is already
 # installed (from this script or by hand), the repository is left as it is. A running session keeps its old groups:
@@ -25,6 +29,35 @@ LIST=/etc/apt/sources.list.d/android-cuttlefish.list
 
 say() { printf '==> %s\n' "$*"; }
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
+check_host() {
+  [ "$(id -u)" = 0 ] || die "run it as root: sudo bash $0 USER ${2:-}"
+  if ! [[ "$user" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || ! id "$user" >/dev/null 2>&1; then die "name an existing user: sudo bash $0 USER"; fi
+  command -v apt-get >/dev/null || die "apt-get is missing: the Android host packages are for Debian and Ubuntu"
+  [ "$(uname -m)" = x86_64 ] || die "this Android image needs an x86-64 host (this one is $(uname -m))"
+}
+
+if [ "${2:-}" = --emulator ]; then
+  check_host "$@"
+  [ -c /dev/kvm ] || die "/dev/kvm is missing: turn on virtualization (or nested virtualization) for this machine"
+  say "installing the Java runtime and Android Emulator host dependencies"
+  export DEBIAN_FRONTEND=noninteractive
+  apt-get -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 update -qq
+  java_package=openjdk-17-jre-headless
+  if ! apt-cache show "$java_package" >/dev/null 2>&1; then java_package=openjdk-21-jre-headless; fi
+  apt-get -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 install -y -qq \
+    ca-certificates curl unzip util-linux "$java_package" \
+    libgl1 libnss3 libpulse0 libvulkan1 mesa-vulkan-drivers libx11-6 libx11-xcb1 libxkbcommon0
+  groupadd -f kvm
+  usermod -aG kvm "$user"
+  if ! runuser -u "$user" -- sh -c 'test -r /dev/kvm && test -w /dev/kvm'; then
+    chgrp kvm /dev/kvm
+    chmod g+rw /dev/kvm
+  fi
+  say "/dev/kvm: $(stat -c '%G %a' /dev/kvm)"
+  say "$user is in: $(id -nG "$user")"
+  exit 0
+fi
+
 # check_key FILE: FILE holds at least one public key and only pinned ones
 check_key() {
   local got f
@@ -42,10 +75,7 @@ if [ "$KEY" != "$DEFAULT_KEY" ] && [ -z "${GRAFTDECK_CUTTLEFISH_KEY_FPR:-}" ]; t
 fi
 # --check-key FILE: only the key check, as any user (the tests use it)
 if [ "$user" = --check-key ]; then check_key "${2:?--check-key FILE}"; exit; fi
-[ "$(id -u)" = 0 ] || die "run it as root: sudo bash $0 USER"
-if ! [[ "$user" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || ! id "$user" >/dev/null 2>&1; then die "name an existing user: sudo bash $0 USER"; fi
-command -v apt-get >/dev/null || die "apt-get is missing: Cuttlefish's packages are for Debian and Ubuntu"
-[ "$(uname -m)" = x86_64 ] || die "Cuttlefish's x86_64 phone needs an x86-64 host (this one is $(uname -m))"
+check_host "$@"
 
 if ! command -v cvd >/dev/null 2>&1; then
   say "adding Cuttlefish's apt repository ($APT)"
