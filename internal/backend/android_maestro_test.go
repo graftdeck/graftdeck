@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // fakeMaestro stands in for bin/maestro: it checks the environment Graftdeck sets, records its arguments, prints the
@@ -30,6 +31,8 @@ mkdir -p "$dbg/screenshots" "$tod/takeScreenshot" && printf 'PNG1' > "$dbg/scree
 case "$flow" in
   *broken*) echo "flow file could not be parsed: ${PASSWORD_ECHO:-}" >&2; exit 2;;
   *noreport*) echo "Unknown option: '-e'" >&2; exit 1;;
+  *nodevice*) if [ ! -f "$MAESTRO_TRIED" ]; then touch "$MAESTRO_TRIED"; echo "Device emulator-5554 was requested, but it is not connected."; exit 1; fi
+    printf '%s\n' '<?xml version="1.0"?><testsuites><testsuite name="Test Suite" tests="1" failures="0"><testcase name="login" classname="login" time="1"/></testsuite></testsuites>' > "$out";;
   *fail*)
     printf '%s\n' '<?xml version="1.0"?><testsuites><testsuite name="Test Suite" tests="1" failures="1"><testcase name="login" classname="login" time="1.5"><failure>Assertion is false: "Welcome" is visible</failure></testcase></testsuite></testsuites>' > "$out"
     echo "1/1 Flow Failed"; exit 1;;
@@ -104,6 +107,17 @@ func TestAndroidRunsMaestroFlows(t *testing.T) {
 	log.Reset()
 	if _, err := a.Test(ctx, d, req, &log); errors.As(err, &verdict) || err == nil || !strings.Contains(log.String(), "Unknown option") {
 		t.Fatalf("exit 1 without a report: %v, log %s", err, log.String())
+	}
+
+	// Maestro that does not find the device at first (seen twice on the test PC) is tried once more
+	old := maestroDeviceRetry
+	maestroDeviceRetry = time.Millisecond
+	t.Cleanup(func() { maestroDeviceRetry = old })
+	t.Setenv("MAESTRO_TRIED", filepath.Join(root, "maestro-tried"))
+	req.Flow = "flows/nodevice.yaml"
+	log.Reset()
+	if out, err := a.Test(ctx, d, req, &log); err != nil || !strings.Contains(string(out.JUnit), `<testcase name="login"`) || !strings.Contains(log.String(), "running the flow again") {
+		t.Fatalf("device not found at first: %v, log %s", err, log.String())
 	}
 
 	// a flow takes no instrumentation inputs, and its path and variables stay inside their limits

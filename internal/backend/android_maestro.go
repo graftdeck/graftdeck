@@ -5,12 +5,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/graftdeck/graftdeck/internal/logx"
 	"io"
 	"os/exec"
 	"path"
 	"regexp"
 	"sort"
 	"strings"
+	"time"
 )
 
 // Maestro flows (https://maestro.dev) on an Android session's device: session_test {flow} runs `maestro test` on the
@@ -20,6 +22,9 @@ import (
 // `--debug-output DIR --flatten-debug-output` puts the failure screenshot under DIR. Without --test-output-dir a
 // flow's takeScreenshot went to the working directory (the session's workspace, removed with it).
 // bin/maestro ends in `exec java`, so stopping the command stops Maestro.
+
+// maestroDeviceRetry is the pause before a run Maestro ended for not finding the device is tried again.
+var maestroDeviceRetry = 2 * time.Second
 
 // maestroShots bounds the screenshots kept from one run, and maestroShotBytes each one.
 const (
@@ -126,10 +131,28 @@ func (a *Android) maestroTest(ctx context.Context, d Device, req TestRequest, lo
 	// Maestro's analytics and update check would call its servers from the engine host on every run.
 	command := "cd " + shellPath(req.Workspace) + " && exec env MAESTRO_CLI_NO_ANALYTICS=1 MAESTRO_DISABLE_UPDATE_CHECK=true " +
 		"MAESTRO_CLI_ANALYSIS_NOTIFICATION_DISABLED=true " + shellPath(a.cfg.Maestro) + " " + androidWords(args...) + " 2>&1"
-	masked := newLineMasker(log, secrets)
+	var said bytes.Buffer
+	masked := newLineMasker(io.MultiWriter(log, &said), secrets)
 	fmt.Fprintf(log, "Running Maestro flow %s on %s\n", flow, serial)
 	runErr := a.runCommand(ctx, "Maestro test", command, nil, masked, req.MaxBytes)
 	masked.Flush()
+	// Twice on the Windows test PC (14 Dec 2026), right after a session opened or its app was installed, Maestro ended
+	// at once with "Device localhost:6521 was requested, but it is not connected." although Graftdeck's own adb check
+	// had just seen that serial as a device. Why adb's list did not show it to Maestro then is not known: the device is
+	// checked again and the run tried once more, and the event says it happened.
+	if runErr != nil && strings.Contains(said.String(), "was requested, but it is not connected") && ctx.Err() == nil {
+		logx.For("android").Warn("Maestro did not find the device; trying again", "event", "android.maestro_device_missing", "device", d.ID, "serial", serial)
+		select {
+		case <-ctx.Done():
+		case <-time.After(maestroDeviceRetry):
+		}
+		if _, err := a.transport(ctx, d); err == nil && ctx.Err() == nil {
+			fmt.Fprintf(log, "Maestro did not find %s; running the flow again\n", serial)
+			said.Reset()
+			runErr = a.runCommand(ctx, "Maestro test", command, nil, masked, req.MaxBytes)
+			masked.Flush()
+		}
+	}
 	var exit *exec.ExitError
 	flowFailed := errors.As(runErr, &exit) && exit.ExitCode() == 1 // maestro's "a flow failed": the report says which
 	if runErr != nil {
