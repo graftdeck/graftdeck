@@ -201,6 +201,11 @@ with guidance. Graftdeck is experimental: settings, the panel API and the MCP to
 
 ### Fixed
 
+- **The installer no longer waits out its deadline for one late library.** After x86sim's pre-translation run
+  finished, the pool's phones loaded one more library (a 0.1 MB watch-face bundle), which x86sim then listed as
+  missing; the v0.9.0-rc.7 installer waited for it until "Readiness wait made no progress" although both iPhones were
+  ready (a clean WSL2 distro on the Windows test PC, 14 Dec 2026). Once the wait has seen a run finish, such chunks are
+  translated as the phones run and the installer says so.
 - **A session's close waits for its run or test to stop** before the engine releases the device, and a device tool
   call under way keeps a session from being closed as unused.
 - **`device_type_secret` on iOS** types into a SwiftUI password field (x86sim lists it as a text field: Graftdeck

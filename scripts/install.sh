@@ -440,6 +440,8 @@ want_android = android['pool']['size'] if 'android' in enabled else 0
 check_aot = 'x86sim' in enabled and skip_ios == '0'
 aot_route = '/api/engines/x86sim/pretranslation'
 start_requested = False
+run_seen = run_done = False
+late_missing = 0
 last = None
 progress = time.monotonic() + stall
 pending = "waiting for engine status"
@@ -455,9 +457,18 @@ while time.monotonic() < min(deadline, progress):
             # Every chunk there is prepared; stale ones are x86sim refreshing chunks its running phones grew (they work,
             # and x86sim updates them by itself). With the pool's phones up, x86sim 0.13.2 kept 108-109 of 1730 stale
             # for good and the wait ran into its deadline although both phones were ready (a Windows 11 PC, 13 Dec 2026).
-            complete = total > 0 and missing == 0 and current + stale == total
+            # Missing ones after a run this wait saw finish are libraries the phones first loaded after the run had
+            # planned its chunks: x86sim 0.13.3 finished 235/235 and then listed one more library, a 0.1 MB watch-face
+            # bundle the booted phones had loaded, as missing until the deadline (translated as it runs; the same PC,
+            # 14 Dec 2026). A run that was never seen running proves nothing, so missing chunks still count before one.
+            complete = total > 0 and current + stale + missing == total and (missing == 0 or run_done)
+            late_missing = missing if complete else 0
         if not complete:
             state = panel(aot_route)
+            if state.get('state') in ('running', 'paused'):
+                run_seen = True
+            elif run_seen and state.get('state') == 'idle':
+                run_done = True
             hub_total = state.get('total')
             has_runtime = (chunks and total > 0) or (type(hub_total) is int and hub_total > 0)
             if not start_requested and has_runtime and state.get('state') == 'idle' and state.get('actions') == ['start']:
@@ -483,6 +494,8 @@ while time.monotonic() < min(deadline, progress):
     if 'android' in enabled and scrcpy['enabled'] != 'off' and not verified(scrcpy_file()):
         parts.append('verified scrcpy server pending')
     if not parts:
+        if late_missing:
+            print(f"iOS pre-translation finished; {late_missing} library chunk(s) the phones loaded since then are translated as they run.", flush=True)
         print(f"Ready: {ready[0]} iPhone(s) and {ready[1]} Android device(s) waiting.", flush=True)
         sys.exit(0)
     pending = ', '.join(parts)

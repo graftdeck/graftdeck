@@ -847,6 +847,57 @@ esac`)
 	}
 }
 
+// A library the pool's phones load after the pre-translation run planned its chunks shows as missing until the
+// deadline (x86sim 0.13.3 on a Windows 11 PC, 14 Dec 2026): once the wait has seen a run go and finish, it is
+// translated as it runs and does not hold the install. Before any run was seen, a missing chunk still counts.
+func TestInstallerAcceptsChunksMissingAfterAFinishedRun(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		state     string // pretranslation answers after the start request: "run" = running once, then idle
+		wantReady bool
+	}{
+		{name: "run seen and finished", state: "run", wantReady: true},
+		{name: "no run seen", state: "idle", wantReady: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir, cfg := fakeDeviceConfig(t)
+			cfg.Backend.X86Sim.Pool.Size = 2
+			cfg.Backend.Android.Pool.Size = 0
+			cfg.Backend.Android.Scrcpy.Enabled = "off"
+			writeEffectiveConfig(t, cfg)
+			t.Setenv("AOT_REQUESTS", filepath.Join(dir, "aot-start"))
+			t.Setenv("AOT_POLLS", filepath.Join(dir, "aot-polls"))
+			t.Setenv("AOT_MODE", tc.state)
+			fakeCommand(t, dir, "x86sim", `
+[ "$*" = 'aot status' ] || exit 1
+if [ -s "$AOT_REQUESTS" ]; then echo 'scope hot; 1731 chunks: 1730 up to date, 0 stale, 1 missing'
+else echo 'scope hot; 1731 chunks: 1100 up to date, 0 stale, 631 missing'; fi`)
+			fakeCommand(t, dir, "curl", `
+[ "$(cat)" = 'Authorization: Bearer local-test-key' ] || exit 2
+case "$*" in
+  *POST*pretranslation/start) echo start >> "$AOT_REQUESTS"; echo '{"state":"running"}' ;;
+  *GET*pretranslation)
+    if [ ! -s "$AOT_REQUESTS" ]; then echo '{"state":"idle","actions":["start"]}'
+    elif [ "$AOT_MODE" = run ] && [ ! -s "$AOT_POLLS" ]; then echo poll >> "$AOT_POLLS"; echo '{"state":"running","chunks_done":3,"chunks_total":235}'
+    else echo '{"state":"idle","chunks_done":235,"chunks_total":235,"missing":1}'; fi ;;
+  *GET*x86sim/overview) echo '{"pool":{"size":2,"ready":2}}' ;;
+  *) exit 3 ;;
+esac`)
+			out := waitForDevices(t, dir, "--ready-timeout-seconds", "4")
+			ready := strings.Contains(out, "Ready: 2 iPhone(s) and 0 Android device(s) waiting.")
+			if ready != tc.wantReady {
+				t.Fatalf("ready = %v, want %v:\n%s", ready, tc.wantReady, out)
+			}
+			if tc.wantReady && !strings.Contains(out, "1 library chunk(s) the phones loaded since then are translated as they run") {
+				t.Errorf("no note about the late chunk:\n%s", out)
+			}
+			if !tc.wantReady && !strings.Contains(out, "1730/1731 chunks, 0 stale, 1 missing") {
+				t.Errorf("the wait did not name the missing chunk:\n%s", out)
+			}
+		})
+	}
+}
+
 func TestInstallerReadinessTimeoutIsNonfatal(t *testing.T) {
 	dir, cfg := fakeDeviceConfig(t)
 	cfg.Backend.X86Sim.Pool.Size = 1
