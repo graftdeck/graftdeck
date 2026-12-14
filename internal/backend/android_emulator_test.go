@@ -22,6 +22,7 @@ func androidEmulatorFixture(t *testing.T) (*Android, string) {
 	t.Setenv("FAKE_ANDROID_ROOT", root)
 	sdk := filepath.Join(root, "sdk ' local")
 	cfg := config.Default().Backend.Android
+	cfg.Capacity = "fixed"
 	cfg.Engine = config.AndroidEmulatorEngine
 	cfg.Workspace = filepath.Join(root, "workspace")
 	cfg.Emulator.SDKRoot = sdk

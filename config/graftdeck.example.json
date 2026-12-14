@@ -66,7 +66,8 @@
     "project_keep": "168h",
     "max_lifetime": "12h",
     "build_tail_bytes": 6000,
-    "max_concurrent": 2,
+    "max_concurrent": 0,
+    "room_wait": "10m",
     // Legacy fallback for backend.x86sim.pool.size.
     "warm_pool": 0,
     "timeouts": {
@@ -119,7 +120,9 @@
       "build": "aosp-android-latest-release/aosp_cf_x86_64_only_phone-userdebug",
       "workspace": "~/.local/state/graftdeck/android",
       "sdk_dir": "",
-      "max_instances": 2,
+      "max_instances": 8,
+      "capacity": "auto",
+      "reserve_mib": 2048,
       "instance_base": 1,
       "boot_timeout": "10m",
       "fetch_timeout": "2h",

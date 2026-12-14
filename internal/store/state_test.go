@@ -160,6 +160,21 @@ func TestStaleIncludesOldClosuresButLeavesIdleReadySessions(t *testing.T) {
 	}
 }
 
+func TestStaleLetsAQueuedSessionUseItsRoomDeadline(t *testing.T) {
+	st := newTestStore(t)
+	since := time.Now().Add(-2 * time.Minute)
+	for _, record := range []Session{
+		{ID: "waiting", State: Preparing, Worker: ThisWorker(), LastActive: since, RoomWait: 10 * time.Minute, Waiting: &RoomWaiting{Since: since}},
+		{ID: "past-deadline", State: Preparing, Worker: ThisWorker(), LastActive: since, RoomWait: time.Minute, Waiting: &RoomWaiting{Since: since}},
+	} {
+		createTestSession(t, st, record)
+	}
+	got, err := st.Stale(time.Minute)
+	if ids := sessionIDs(got); err != nil || !slices.Equal(ids, []string{"past-deadline"}) {
+		t.Fatalf("stale sessions = %v, %v", ids, err)
+	}
+}
+
 func TestReleaseLockIsSeparateFromOperationsAndRecordUpdates(t *testing.T) {
 	st := newTestStore(t)
 	const id = "session"

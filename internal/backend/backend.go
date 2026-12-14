@@ -23,7 +23,14 @@ type Target struct {
 	Device  string // device type, e.g. "iPhone 17 Pro"
 	// NoPool asks for a device of the session's own, never a pooled one (a state is saved from such a device).
 	NoPool bool
+	// RoomWait caps the session's configured wait. Nil uses the configured duration.
+	RoomWait *time.Duration
 }
+
+// RoomError is a temporary capacity refusal. No device was allocated.
+type RoomError string
+
+func (e RoomError) Error() string { return string(e) }
 
 // Device is a simulator device leased to a session.
 type Device struct {

@@ -3,6 +3,7 @@ package session
 import (
 	"context"
 	"errors"
+	"github.com/graftdeck/graftdeck/internal/config"
 	"os"
 	"strings"
 	"sync/atomic"
@@ -117,6 +118,32 @@ func TestAdmissionSerialized(t *testing.T) {
 	}
 	if accepted != 1 {
 		t.Fatalf("accepted %d", accepted)
+	}
+}
+
+// The installation sets no session cap of its own by default (session.max_concurrent 0): many agents open sessions at
+// once and only the engines' room and the organizations' limits hold them (it was 2, whatever the machine).
+func TestNoInstallationCapByDefault(t *testing.T) {
+	m := newTestManager(t, &fakeBackend{})
+	m.MaxConcurrent = config.Default().Session.MaxConcurrent
+	if m.MaxConcurrent != 0 {
+		t.Fatalf("default session.max_concurrent %d, want 0 (no cap)", m.MaxConcurrent)
+	}
+	for range 5 {
+		up(t, m)
+	}
+	live := 0
+	all, err := m.Store.List(true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range all {
+		if s.State == store.Ready {
+			live++
+		}
+	}
+	if live != 5 {
+		t.Fatalf("%d of 5 sessions live without a cap", live)
 	}
 }
 

@@ -11,6 +11,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -24,6 +25,7 @@ import (
 
 type Android struct {
 	cfg                config.AndroidSettings
+	deviceMiB          int
 	singleOrganization func() string
 	state              string
 	groupPrefix        string
@@ -44,8 +46,11 @@ func NewAndroid(cfg config.AndroidSettings, state string, syncGit bool, inspectB
 		identity += "\x00" + cfg.Engine
 	}
 	sum := sha256.Sum256([]byte(identity))
-	return &Android{cfg: cfg, state: state, groupPrefix: fmt.Sprintf("gd%x", sum[:6]), syncGit: syncGit, inspectBytes: inspectBytes}
+	return &Android{cfg: cfg, deviceMiB: config.DefaultAndroidDeviceMiB, state: state, groupPrefix: fmt.Sprintf("gd%x", sum[:6]), syncGit: syncGit, inspectBytes: inspectBytes}
 }
+
+// SetDeviceMiB uses the installation's Android pool sizing estimate for cold starts as well.
+func (a *Android) SetDeviceMiB(mib int) { a.deviceMiB = mib }
 
 // SetSingleOrganization supplies a fresh identity check for each Gradle build.
 func (a *Android) SetSingleOrganization(single func() string) { a.singleOrganization = single }
@@ -149,6 +154,31 @@ func (a *Android) Create(ctx context.Context, sessionID string, t Target) (Devic
 		if d, err := a.takeSpare(ctx, groups, spares, id, t.Device); d.ID != "" || err != nil {
 			return d, err
 		}
+	}
+	for {
+		err := a.hostRoom(ctx, groups, spares)
+		var memory androidMemoryLimit
+		if errors.As(err, &memory) {
+			// A ready pool device can be using the memory a different model or image needs.
+			num, evictErr := a.evictSpare(ctx, groups, spares, true)
+			if evictErr != nil {
+				return Device{}, evictErr
+			}
+			if num != 0 {
+				groups, err = a.fleet(ctx)
+				if err != nil {
+					return Device{}, err
+				}
+				continue
+			}
+			err = RoomError(memory.Error())
+		}
+		if err != nil {
+			return Device{}, err
+		}
+		break
+	}
+	if image == a.runtime() {
 		d, retired, err := a.restoreParkedForSession(ctx, groups, spares, id, t.Device)
 		if d.ID != "" || err != nil {
 			return d, err
@@ -166,13 +196,13 @@ func (a *Android) Create(ctx context.Context, sessionID string, t Target) (Devic
 	}
 	num := a.freeSlot(groups)
 	if num == 0 {
-		num, err = a.evictSpare(ctx, groups, spares)
+		num, err = a.evictSpare(ctx, groups, spares, false)
 		if err != nil {
 			return Device{}, err
 		}
 	}
 	if num == 0 {
-		return Device{}, fmt.Errorf("android instance limit reached (%d slots); release a device or configure an available instance range", a.cfg.MaxInstances)
+		return Device{}, RoomError(fmt.Sprintf("android instance limit reached (%d slots); release a device or configure an available instance range", a.cfg.MaxInstances))
 	}
 	if image == a.runtime() {
 		return a.createGroup(ctx, id, t.Device, num)
@@ -180,6 +210,51 @@ func (a *Android) Create(ctx context.Context, sessionID string, t Target) (Devic
 	// Return the ID on partial creation so the session can release the reservation.
 	d := Device{ID: id, Name: t.Device, Runtime: image, State: "stopped"}
 	return d, (emulatorVM{a}).createWithImage(ctx, id, t.Device, num, image)
+}
+
+type androidMemoryLimit string
+
+func (e androidMemoryLimit) Error() string { return string(e) }
+
+func (a *Android) hostRoom(ctx context.Context, groups []androidVMGroup, spares androidSpares) error {
+	if a.cfg.Capacity != "auto" {
+		return nil
+	}
+	out, err := a.output(ctx, "Android host load", `nproc && exec cat /proc/loadavg`)
+	if err != nil {
+		return err
+	}
+	fields := strings.Fields(out)
+	if len(fields) < 2 {
+		return errors.New("missing CPU count or load average on the Android host")
+	}
+	cpus, cpuErr := strconv.Atoi(fields[0])
+	load, loadErr := strconv.ParseFloat(fields[1], 64)
+	if cpuErr != nil || cpus < 1 || loadErr != nil || !(load >= 0) {
+		return errors.New("invalid CPU count or load average on the Android host")
+	}
+	if limit := 2 * float64(cpus); load >= limit {
+		return RoomError(fmt.Sprintf("Android host load %.2f must be below %.2f (%d CPUs)", load, limit, cpus))
+	}
+	out, err = a.output(ctx, "Android host memory", a.meminfoCommand())
+	if err != nil {
+		return err
+	}
+	available, err := androidMemAvailableMB(out)
+	if err != nil {
+		return err
+	}
+	need := uint64(a.deviceMiB) + uint64(a.cfg.ReserveMiB)
+	for _, g := range groups {
+		if a.owns(g.Name) && !spares[g.Name].Parked && len(g.Instances) == 1 && !strings.EqualFold(g.Instances[0].Status, "running") {
+			// A session can reserve its slot before starting the VM, while MemAvailable still includes its memory.
+			need += uint64(a.deviceMiB)
+		}
+	}
+	if available < need {
+		return androidMemoryLimit(fmt.Sprintf("Android host has %d MiB available; needs %d MiB including reserve and pending starts", available, need))
+	}
+	return nil
 }
 
 func (a *Android) createGroup(ctx context.Context, id, model string, num int) (Device, error) {
@@ -324,6 +399,15 @@ func (a *Android) Release(ctx context.Context, d Device) error {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 	if !a.owns(d.ID) {
+		// A device of this installation's other Android engine: a session (or a ready spare) from before the engine
+		// was switched. It is not this engine's to run, but it is still this installation's to stop.
+		for _, o := range a.otherEngines() {
+			if o.owns(d.ID) {
+				logx.For("android").Info("releasing a device of the previous Android engine", "event", "android.release",
+					"device", d.ID, "engine", o.cfg.Engine)
+				return o.retire(ctx, d.ID)
+			}
+		}
 		return errors.New("invalid Android session device ID")
 	}
 	if a.cfg.IsPhysical() {
@@ -612,3 +696,73 @@ func (a *Android) Exec(context.Context, string, io.Writer) (int, error) {
 }
 
 var _ Backend = (*Android)(nil)
+
+// otherEngines are this installation's Android engines of the other virtual kind. Cuttlefish and the Emulator keep
+// their records in the same state folder but name their devices with different prefixes (NewAndroid), so after the
+// engine is switched the previous engine's devices are no longer this backend's. They still run, and still hold
+// memory: a switch with a session open on Cuttlefish left that session unable to close ("invalid Android session
+// device ID", retried every 30 s) and its VMs running (the Windows test PC, 14 Dec 2026: 12 crosvm processes).
+func (a *Android) otherEngines() []*Android {
+	if a.cfg.IsPhysical() {
+		return nil
+	}
+	var out []*Android
+	for _, kind := range []string{config.AndroidCuttlefish, config.AndroidEmulatorEngine} {
+		if kind == a.cfg.Engine {
+			continue
+		}
+		cfg := a.cfg
+		cfg.Engine = kind
+		o := NewAndroid(cfg, a.state, a.syncGit, a.inspectBytes)
+		o.deviceMiB = a.deviceMiB
+		out = append(out, o)
+	}
+	return out
+}
+
+// retire stops and removes one of this engine's device groups, if it is still there.
+func (a *Android) retire(ctx context.Context, group string) error {
+	groups, err := a.fleet(ctx)
+	if err != nil {
+		return fmt.Errorf("listing the previous Android engine's devices: %w", err)
+	}
+	for _, g := range groups {
+		if g.Name != group {
+			continue
+		}
+		vm := a.vm()
+		for _, inst := range g.Instances {
+			if err := vm.stop(ctx, g.Name, inst); err != nil {
+				return err
+			}
+		}
+		return vm.remove(ctx, g.Name, true)
+	}
+	return nil
+}
+
+// retireOtherEngines stops every device the installation's other Android engine left running: its ready spares and
+// the devices of sessions opened before the switch (those sessions then close as lost). An engine whose tools are not
+// installed has no devices to leave, so a failed listing is only logged.
+func (a *Android) retireOtherEngines(ctx context.Context) {
+	for _, o := range a.otherEngines() {
+		groups, err := o.fleet(ctx)
+		if err != nil {
+			logx.For("android").Debug("no devices of the other Android engine to check", "event", "android.retire",
+				"engine", o.cfg.Engine, "err", err.Error())
+			continue
+		}
+		for _, g := range groups {
+			if !o.owns(g.Name) {
+				continue
+			}
+			err := o.retire(ctx, g.Name)
+			level := logx.For("android").Info
+			if err != nil {
+				level = logx.For("android").Warn
+			}
+			level("stopped a device of the previous Android engine", "event", "android.retire", "device", g.Name,
+				"engine", o.cfg.Engine, "ok", err == nil, "err", fmt.Sprint(err))
+		}
+	}
+}

@@ -167,6 +167,68 @@ type preparingBackend struct {
 	progress backend.Pretranslation
 }
 
+func TestSessionOpenWaitCapAndSessionWaitQueue(t *testing.T) {
+	s, m, _ := newServer(t)
+	m.MaxConcurrent, m.RoomWait = 1, 7*time.Second
+	c := agentTok("dev", "Dev", identity.Developer)
+	lifetime, disconnect := context.WithCancel(t.Context())
+	defer disconnect()
+	c.lifetime = lifetime
+	tool := func(name string, args map[string]any) (string, bool) {
+		t.Helper()
+		return toolText(t, call(t, s, c, "tools/call", map[string]any{"name": name, "arguments": args}))
+	}
+	open := func(args map[string]any) string {
+		t.Helper()
+		body, failed := tool("session_open", args)
+		var result struct{ Session string }
+		if failed || json.Unmarshal([]byte(body), &result) != nil || result.Session == "" {
+			t.Fatalf("session_open: %s", body)
+		}
+		return result.Session
+	}
+	if _, err := m.Up(t.Context(), store.Actor{Org: c.P.Org, Owner: c.P.Subject()}, "", backend.Target{}, ""); err != nil {
+		t.Fatal(err)
+	}
+	for _, value := range []any{-1, 3601, 0.5, "1", nil} {
+		if body, failed := tool("session_open", map[string]any{"wait_s": value}); !failed || !strings.Contains(body, "wait_s must be an integer") {
+			t.Fatalf("wait_s %v: %s", value, body)
+		}
+	}
+	if body, failed := tool("session_open", map[string]any{"wait_s": 0}); !failed || !strings.Contains(body, "installation limit") {
+		t.Fatalf("wait_s 0: %s", body)
+	}
+	first, second := open(nil), open(nil)
+	if body, failed := tool("session_wait", map[string]any{"session": second, "timeout_s": 1}); failed {
+		t.Fatal(body)
+	} else {
+		var result struct {
+			State     store.State
+			Preparing session.Preparing
+		}
+		if json.Unmarshal([]byte(body), &result) != nil || result.State != store.Preparing || result.Preparing.Waiting == nil {
+			t.Fatalf("session_wait did not show waiting: %s", body)
+		}
+		w := result.Preparing.Waiting
+		if w.For != "organization limit" || w.Ahead == nil || *w.Ahead != 1 || w.Since.IsZero() || !strings.Contains(w.Reason, "installation limit") {
+			t.Fatalf("session_wait queue: %s", body)
+		}
+	}
+	capped := open(map[string]any{"wait_s": 1})
+	body, failed := tool("session_wait", map[string]any{"session": capped, "timeout_s": 3})
+	var state struct{ State store.State }
+	if failed || json.Unmarshal([]byte(body), &state) != nil || state.State != store.Failed || !strings.Contains(body, "timed out waiting") || !strings.Contains(body, "installation limit") {
+		t.Fatalf("cap did not end the open: %s", body)
+	}
+	disconnect()
+	for _, id := range []string{first, second} {
+		body, failed := tool("session_wait", map[string]any{"session": id, "timeout_s": 2})
+		if failed || json.Unmarshal([]byte(body), &state) != nil || state.State != store.Failed || !strings.Contains(body, "context canceled") {
+			t.Fatalf("disconnect did not withdraw open: %s", body)
+		}
+	}
+}
+
 func (b *preparingBackend) Pretranslation(context.Context) (backend.Pretranslation, error) {
 	return b.progress, nil
 }

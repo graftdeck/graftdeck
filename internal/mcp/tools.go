@@ -240,6 +240,7 @@ func Register(s *Server, d Deps) {
 			"git_ref": P("string", "branch or tag of git"),
 			"project": P("string", "a project folder on the server: a name under the projects folder ("+d.ProjectsDir+"); an absolute path only for an instance admin"),
 			"run":     P("boolean", "build (or, for a built app, install) and run it as soon as the device is up"),
+			"wait_s":  map[string]any{"type": "integer", "minimum": 0, "maximum": 3600, "description": "cap the wait for room in seconds; 0 fails immediately, default session.room_wait"},
 		}),
 		Run: func(ctx context.Context, c Caller, a map[string]any) ([]Content, error) {
 			// Only an instance admin (including explicitly elevated stdio) may name any folder.
@@ -247,6 +248,14 @@ func Register(s *Server, d Deps) {
 			src := projects.Source{Project: Str(a, "project"), Upload: Str(a, "upload"), Git: Str(a, "git"), GitRef: Str(a, "git_ref")}
 			engine, id := Str(a, "backend"), Str(a, "state")
 			target := backend.Target{Device: Str(a, "device"), Runtime: Str(a, "runtime")}
+			if value, present := a["wait_s"]; present {
+				seconds := Int(a, "wait_s", -1)
+				if seconds < 0 || seconds > 3600 || (value != seconds && value != float64(seconds)) {
+					return nil, errors.New("wait_s must be an integer between 0 and 3600")
+				}
+				wait := time.Duration(seconds) * time.Second
+				target.RoomWait = &wait
+			}
 			if v, ok := a["pool"].(bool); ok && !v {
 				target.NoPool = true
 			}
@@ -272,11 +281,19 @@ func Register(s *Server, d Deps) {
 			if err != nil {
 				return nil, err
 			}
+			if err := ctx.Err(); err != nil {
+				built.RemoveCheckout()
+				_ = m.Down(context.WithoutCancel(ctx), who(c), sess.ID, "open caller disconnected")
+				return nil, err
+			}
 			run := Bool(a, "run")
+			bctx, cancel := context.WithTimeout(context.Background(), 2*time.Hour)
+			openCtx, stop := c.openContext(bctx)
 			go func() {
-				bctx, cancel := context.WithTimeout(context.Background(), 2*time.Hour)
 				defer cancel()
-				if _, err := m.Start(bctx, who(c), sess.ID); err != nil {
+				_, err := m.Start(openCtx, who(c), sess.ID)
+				stop()
+				if err != nil {
 					built.RemoveCheckout()
 					return
 				}
@@ -348,7 +365,7 @@ func Register(s *Server, d Deps) {
 			}})
 	}
 
-	s.Add(Tool{Name: "session_wait", ReadOnly: true, Description: "Wait for a session and return its state and any failure reason. The timeout can return preparing. Repeat session_wait while the state is preparing and call session_run only after the state is ready. The optional preparing object shows iOS engine progress that can slow a device.",
+	s.Add(Tool{Name: "session_wait", ReadOnly: true, Description: "Wait for a session and return its state and any failure reason. The timeout can return preparing. Repeat session_wait while the state is preparing and call session_run only after the state is ready. The optional preparing object shows a capacity queue or iOS engine progress.",
 		Schema: Object(map[string]any{"session": sessionArg(), "timeout_s": P("integer", "longest wait in seconds (default 120, at most 900)")}, "session"),
 		Run: func(ctx context.Context, c Caller, a map[string]any) ([]Content, error) {
 			id, err := own(c, a, false)
@@ -372,7 +389,7 @@ func Register(s *Server, d Deps) {
 				select {
 				case <-ctx.Done():
 					return nil, ctx.Err()
-				case <-time.After(2 * time.Second):
+				case <-time.After(min(2*time.Second, time.Until(end))):
 				}
 			}
 		}})

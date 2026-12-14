@@ -70,6 +70,7 @@ func androidFleetIDs(t *testing.T, a *Android) []string {
 
 func TestAndroidPoolLeasesOnceAndCleansWorkspace(t *testing.T) {
 	a, root := androidPoolFixture(t)
+	a.cfg.MaxInstances = 2
 	checkAndroidPool(t, a)
 	status := androidPoolStatus(t, a)
 	ids := androidFleetIDs(t, a)

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -19,6 +20,7 @@ import (
 	"github.com/graftdeck/graftdeck/internal/config"
 	"github.com/graftdeck/graftdeck/internal/identity"
 	"github.com/graftdeck/graftdeck/internal/logx"
+	"github.com/graftdeck/graftdeck/internal/session"
 	"github.com/graftdeck/graftdeck/internal/store"
 )
 
@@ -80,6 +82,34 @@ func (s *Server) options(w http.ResponseWriter, r *http.Request) {
 	if platform == "" {
 		platform = kindForBackend(s.Manager.Default, c).Platform
 	}
+	var orgWait *store.RoomWaiting
+	engineWait := map[string]*store.RoomWaiting{}
+	if canUse && !readyOnly && s.Manager.RoomWait > 0 {
+		org := principalOf(r).Org
+		var limit store.LimitError
+		if errors.As(s.AdmitSession(org), &limit) {
+			orgWait = &store.RoomWaiting{For: "organization limit", Reason: limit.Error(), Since: time.Now().UTC(), Ahead: new(int)}
+		}
+		if all, err := s.Manager.Store.List(true); err == nil {
+			for _, x := range all {
+				if x.State != store.Preparing || x.Waiting == nil || store.WorkerGone(x.Worker) {
+					continue
+				}
+				if x.AdmissionPending {
+					if orgWait != nil && s.sessionOrg(x.Org) == org {
+						*orgWait.Ahead++
+					}
+					continue
+				}
+				waiting := engineWait[x.Backend]
+				if waiting == nil {
+					waiting = &store.RoomWaiting{For: x.Waiting.For, Since: x.Waiting.Since, Reason: "sessions are already waiting for this engine", Ahead: new(int)}
+					engineWait[x.Backend] = waiting
+				}
+				*waiting.Ahead++
+			}
+		}
+	}
 	for _, n := range s.Manager.Names() {
 		kind := kindForBackend(n, c)
 		e := map[string]any{"name": n, "platform": kind.Platform, "label": kind.Label}
@@ -88,6 +118,13 @@ func (s *Server) options(w http.ResponseWriter, r *http.Request) {
 		// Devices shows it too: while the engine is still being prepared its list is empty, for viewers as well
 		if p := s.Manager.EnginePreparing(r.Context(), n); p != nil {
 			e["preparing"] = p
+		}
+		waiting := orgWait
+		if waiting == nil {
+			waiting = engineWait[n]
+		}
+		if waiting != nil {
+			e["preparing"] = &session.Preparing{Waiting: waiting}
 		}
 		if readyOnly {
 			bs = append(bs, e)

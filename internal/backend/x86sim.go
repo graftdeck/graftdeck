@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -19,6 +20,7 @@ import (
 
 	"github.com/graftdeck/graftdeck/internal/config"
 	"github.com/graftdeck/graftdeck/internal/logx"
+	"github.com/graftdeck/graftdeck/internal/store"
 )
 
 // X86Sim drives x86sim (Apple's iOS simulator on x86-64 Linux) through its CLI. Command is the argv prefix that runs
@@ -198,12 +200,28 @@ func (x *X86Sim) Health(ctx context.Context) (map[string]string, error) {
 }
 
 func (x *X86Sim) Create(ctx context.Context, sessionID string, t Target) (Device, error) {
+	return x.create(ctx, sessionID, t, nil)
+}
+
+type x86simRoom struct {
+	remaining time.Duration
+	report    func(*store.RoomWaiting)
+}
+
+// CreateWithRoom charges a wait for a resetting pool member to the session's room budget.
+func (x *X86Sim) CreateWithRoom(ctx context.Context, sessionID string, t Target, budget time.Duration, report func(*store.RoomWaiting)) (Device, time.Duration, error) {
+	room := &x86simRoom{remaining: budget, report: report}
+	d, err := x.create(ctx, sessionID, t, room)
+	return d, room.remaining, err
+}
+
+func (x *X86Sim) create(ctx context.Context, sessionID string, t Target, room *x86simRoom) (Device, error) {
 	if t.Device == "" {
 		t.Device = x.DefaultDevice()
 	}
 	if t.NoPool {
 		x.log.Info("x86sim pool skipped: the session asked for a device of its own", "event", "pool.miss", "session_id", sessionID, "reason", "pool=false")
-	} else if d, ok := x.tryPool(ctx, sessionID, t); ok {
+	} else if d, ok := x.tryPool(ctx, sessionID, t, room); ok {
 		return d, nil
 	}
 	name := "s" + strings.ReplaceAll(sessionID, "-", "")
@@ -293,6 +311,15 @@ func (x *X86Sim) Boot(ctx context.Context, d Device) error {
 }
 
 func (x *X86Sim) boot(ctx context.Context, d Device, checkIcons bool) error {
+	return x.bootDevice(ctx, d, checkIcons, time.Time{}, nil)
+}
+
+// BootWithRoom leaves host admission to x86sim and applies a separate deadline to that step.
+func (x *X86Sim) BootWithRoom(ctx context.Context, d Device, deadline time.Time, report func(*store.RoomWaiting)) error {
+	return x.bootDevice(ctx, d, true, deadline, report)
+}
+
+func (x *X86Sim) bootDevice(ctx context.Context, d Device, checkIcons bool, deadline time.Time, report func(*store.RoomWaiting)) error {
 	if phone, ok := x.pooledPhone(d.ID); ok {
 		ctx, done, err := x.poolDeviceContext(ctx, phone)
 		if err != nil {
@@ -316,6 +343,12 @@ func (x *X86Sim) boot(ctx context.Context, d Device, checkIcons bool) error {
 	secs := shellQuote(fmt.Sprint(int(x.BootWait.Seconds())))
 	cmd := fmt.Sprintf("{ %s start %s --wait %s && %s --phone %s wait home %s; } > %s 2>&1 < /dev/null; rc=$?; cat %s; exit $rc",
 		bin, id, secs, bin, id, secs, logf, logf)
+	if report != nil {
+		if err := x.startWithRoom(ctx, d.ID, logf, deadline, report); err != nil {
+			return err
+		}
+		cmd = fmt.Sprintf("{ %s --phone %s wait home %s; } >> %s 2>&1 < /dev/null; rc=$?; cat %s; exit $rc", bin, id, secs, logf, logf)
+	}
 	bctx, stop := context.WithCancelCause(ctx)
 	defer stop(nil)
 	if grace := x.BootOffGrace; grace > 0 && x.Serve != nil {
@@ -340,6 +373,164 @@ func (x *X86Sim) boot(ctx context.Context, d Device, checkIcons bool) error {
 	}
 	stop(nil)
 	return x.waitForHomeIcons(ctx, d.ID)
+}
+
+func (x *X86Sim) startWithRoom(parent context.Context, phone, logf string, deadline time.Time, report func(*store.RoomWaiting)) error {
+	since := time.Now()
+	budget := deadline.Sub(since)
+	ctx, cancel := context.WithTimeout(parent, x.BootWait)
+	wait := int64(0)
+	if budget > 0 {
+		cancel()
+		ctx, cancel = context.WithDeadline(parent, deadline)
+		wait = int64((budget-1)/time.Second + 1)
+	}
+	defer cancel()
+	var stopProbe func() (*store.RoomWaiting, string)
+	if wait > 0 {
+		stopProbe = x.monitorRoom(ctx, phone, "", report)
+	}
+	cmd := fmt.Sprintf("exec %s start %s --wait %d > %s 2>&1 < /dev/null", shellQuote(x.shellBin()), shellQuote(phone), wait, logf)
+	_, code, err := x.sh(ctx, cmd, nil, nil)
+	elapsed := time.Since(since)
+	var last *store.RoomWaiting
+	var ticket string
+	if stopProbe != nil {
+		last, ticket = stopProbe()
+	}
+	if err == nil && code == 0 && ctx.Err() == nil {
+		return nil
+	}
+	return x.startRoomError(parent, ctx, phone, logf, elapsed, budget, code, err, last, ticket)
+}
+
+func (x *X86Sim) startRoomError(parent, ctx context.Context, phone, logf string, elapsed, budget time.Duration, code int, err error, last *store.RoomWaiting, ticket string) error {
+	inspect, done := context.WithTimeout(context.WithoutCancel(parent), 2*time.Second)
+	defer done()
+	if ctx.Err() != nil && budget > 0 {
+		if sample := x.cancelRoomTicket(inspect, phone, "", ticket); last == nil {
+			last = sample
+		}
+	}
+	if parent.Err() != nil {
+		return parent.Err()
+	}
+	tail, _, _ := x.sh(inspect, "tail -c 600 "+logf+" 2>/dev/null", nil, nil)
+	if budget > 0 && (ctx.Err() != nil || strings.Contains(tail, "host limit reached")) {
+		reason := strings.TrimSpace(tail)
+		if reason == "" && last != nil {
+			reason = last.Reason
+		}
+		if reason == "" {
+			reason = "x86sim queue"
+		}
+		return RoomError(fmt.Sprintf("timed out waiting %s for iphone: %s", elapsed.Round(time.Millisecond), reason))
+	}
+	if strings.Contains(tail, "host limit reached") {
+		return RoomError(strings.TrimSpace(tail))
+	}
+	if err != nil {
+		return err
+	}
+	return fmt.Errorf("x86sim start %s exited %d: %s", phone, code, strings.TrimSpace(tail))
+}
+
+func (x *X86Sim) cancelRoomTicket(ctx context.Context, phone, holder, ticket string) *store.RoomWaiting {
+	var sample *store.RoomWaiting
+	if ticket == "" {
+		sample, ticket = x.roomStatus(ctx, phone, holder, time.Now().UTC())
+	}
+	if ticket != "" {
+		if _, err := x.sim(ctx, nil, "limits", "cancel", ticket); err != nil {
+			x.log.Warn("could not cancel x86sim queue ticket", "event", "device.room_cancel", "device", phone, "holder", holder, "err", err)
+		}
+	}
+	return sample
+}
+
+func (x *X86Sim) monitorRoom(ctx context.Context, phone, holder string, report func(*store.RoomWaiting)) func() (*store.RoomWaiting, string) {
+	done := make(chan struct{})
+	probe, stop := context.WithCancel(ctx)
+	var last *store.RoomWaiting
+	var ticket string
+	go func() {
+		defer close(done)
+		last, ticket = x.watchRoom(probe, phone, holder, report)
+	}()
+	return func() (*store.RoomWaiting, string) {
+		stop()
+		<-done
+		report(nil)
+		return last, ticket
+	}
+}
+
+func (x *X86Sim) watchRoom(ctx context.Context, phone, holder string, report func(*store.RoomWaiting)) (*store.RoomWaiting, string) {
+	since := time.Now().UTC()
+	tick := time.NewTicker(500 * time.Millisecond)
+	defer tick.Stop()
+	var last *store.RoomWaiting
+	var ticket string
+	for {
+		select {
+		case <-ctx.Done():
+			return last, ticket
+		case <-tick.C:
+			probe, stop := context.WithTimeout(ctx, time.Second)
+			waiting, id := x.roomStatus(probe, phone, holder, since)
+			stop()
+			if waiting != nil {
+				if last != nil {
+					waiting.Since = last.Since
+				}
+				report(waiting)
+				last, ticket = waiting, id
+			}
+		}
+	}
+}
+
+func (x *X86Sim) roomStatus(ctx context.Context, phone, holder string, since time.Time) (*store.RoomWaiting, string) {
+	var status struct {
+		CanBoot *bool    `json:"can_boot"`
+		Reasons []string `json:"reasons"`
+		Usage   struct {
+			Running  []string `json:"running"`
+			Starting []string `json:"starting"`
+		} `json:"usage"`
+		Waiting []struct {
+			ID       string   `json:"id"`
+			Holder   string   `json:"holder"`
+			Phones   []string `json:"phones"`
+			Place    int      `json:"place"`
+			WaitedMS int64    `json:"waited_ms"`
+		} `json:"waiting"`
+	}
+	out, err := x.sim(ctx, nil, "limits", "--json")
+	if err != nil || json.Unmarshal([]byte(out), &status) != nil {
+		return nil, ""
+	}
+	waiting := &store.RoomWaiting{For: "iphone", Since: since, Reason: "x86sim queue"}
+	if len(status.Reasons) != 0 {
+		waiting.Reason += ": " + truncate(strings.Join(status.Reasons, "; "), 500)
+	}
+	for _, entry := range status.Waiting {
+		if phone != "" && slices.Contains(entry.Phones, phone) || holder != "" && entry.Holder == holder {
+			if entry.Place > 0 {
+				ahead := entry.Place - 1
+				waiting.Ahead = &ahead
+			}
+			if entry.WaitedMS > 0 {
+				waiting.Since = time.Now().UTC().Add(-time.Duration(entry.WaitedMS) * time.Millisecond)
+			}
+			return waiting, entry.ID
+		}
+	}
+	if phone != "" && status.CanBoot != nil && !*status.CanBoot && len(status.Waiting) == 0 &&
+		!slices.Contains(status.Usage.Running, phone) && !slices.Contains(status.Usage.Starting, phone) {
+		return waiting, ""
+	}
+	return nil, ""
 }
 
 func (x *X86Sim) waitForHomeIcons(ctx context.Context, phone string) error {

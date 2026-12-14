@@ -175,6 +175,37 @@ test("the session page updates and clears preparation progress without reconnect
   assert.equal(connected, 1);
 });
 
+test("the device page updates capacity queue positions and clears them on failure", async () => {
+  const response = {session: {state: "preparing", backend: "android", device: "Phone"}, caps: {}};
+  const nodes = Object.fromEntries(["page", "simHead", "simPreparing", "simStage", "simUnmax", "simPane"].map(id => ["#" + id, {}]));
+  nodes["#page"].addEventListener = () => {};
+  const ui = {
+    document: {}, S: {timers: []}, page() {}, onLeave() {}, $: sel => nodes[sel], $$: () => [],
+    esc: x => String(x ?? ""), ic: String, chip: String, tag: String, ago: String, dt: () => "", can: () => false,
+    conn: assert.ifError, R: () => 1, setInterval: fn => fn,
+    api: async () => structuredClone(response),
+  };
+  vm.runInNewContext(script("simulators"), ui);
+  await ui.simOne("one", "info");
+  const notice = nodes["#simPreparing"], [refresh] = ui.S.timers;
+  assert.equal(notice.hidden, true);
+  response.preparing = {waiting: {for: "android device", ahead: 2}};
+  await refresh();
+  assert.equal(notice.textContent, "Waiting for a free Android device · 2 ahead");
+  response.preparing.waiting.ahead = 0;
+  await refresh();
+  assert.equal(notice.textContent, "Waiting for a free Android device · 0 ahead");
+  response.preparing = {waiting: {for: "iphone", reason: "x86sim queue"}};
+  await refresh();
+  assert.equal(notice.textContent, "Waiting for a free iPhone · x86sim queue");
+  delete response.preparing;
+  response.session.state = "failed";
+  response.session.reason = "Timed out waiting for room";
+  await refresh();
+  assert.equal(notice.hidden, true);
+  assert.match(nodes["#simStage"].innerHTML, /Timed out waiting for room/);
+});
+
 test("the device page offers Export to a viewer of a closed session", async () => {
   const response = {session: {state: "closed", backend: "x86sim", device: "iPhone", reason: "idle"}, can_drive: false, caps: {}};
   const nodes = Object.fromEntries(["page", "simHead", "simPreparing", "simStage", "simUnmax", "simPane", "aExport"].map(id => ["#" + id, {}]));

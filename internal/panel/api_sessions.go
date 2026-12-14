@@ -151,6 +151,11 @@ func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	if r.Context().Err() != nil {
+		built.RemoveCheckout()
+		_ = s.Manager.Down(context.WithoutCancel(r.Context()), who, sess.ID, "open caller disconnected")
+		return
+	}
 	title := fmt.Sprintf("Open %s on %s", sess.Device, sess.Backend)
 	project := sess.Project
 	if req.Run && project != "" { // its build, install and launch are expected from the start (the steps a person sees)

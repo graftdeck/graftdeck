@@ -184,8 +184,14 @@ session_app_log {session, bundle_id?}                         -> os_log (every l
 session_close {session}
 ```
 
-- A cold device can take several minutes. Call `session_run` only after `session_wait` returns `ready`. If it returns
-  `failed`, `lost`, or `closed`, check its reason.
+- An open waits for a free device or live session slot for up to `session.room_wait` (10 minutes by default).
+  Pass `wait_s` to `session_open` to cap that wait at 0–3600 seconds. Use `wait_s: 0` to fail immediately when full.
+  While queued, `session_wait` can return `preparing.waiting`, for example
+  `{"for":"android device","ahead":2,"since":"2026-12-14T11:00:00Z","reason":"android instance limit reached (8 slots)"}`.
+  If you no longer need the device, call `session_close`. Stateless HTTP opens remain active after the response
+  so you can poll them in later requests.
+- A cold device can take several minutes after it gets room. Call `session_run` only after `session_wait` returns
+  `ready`. If it returns `failed`, `lost`, or `closed`, check its reason.
 - The app comes from `upload` (see below), `git` (an https repository, `git_ref` for a branch or tag) or `project` (a
   folder under Graftdeck's projects folder; an absolute path only for an installation admin).
 - **Sending your app**: `upload_start {name: "MyApp.zip", size}` returns an address; PUT the file there with your

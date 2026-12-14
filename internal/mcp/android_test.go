@@ -22,6 +22,7 @@ func TestAndroidMCPUploaderSessionAndInput(t *testing.T) {
 	_, m, ios := newServer(t)
 	localFiles := t.TempDir()
 	cfg := config.Default().Backend.Android
+	cfg.Capacity = "fixed"
 	cfg.ImageDir = filepath.Join(localFiles, "image")
 	cfg.Workspace = filepath.Join(localFiles, "workspace")
 	cvd, _ := filepath.Abs("../backend/testdata/android/cvd.sh")

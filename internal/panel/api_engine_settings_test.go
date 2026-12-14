@@ -106,7 +106,7 @@ func TestEngineSettingsPermissionsValidationBackupAndAudit(t *testing.T) {
 	}
 	bad("POST", "/api/engine-settings", engine)
 	bad("POST", "/api/engine-settings", `{"kind":"cuttlefish"}`)
-	bad("PUT", "/api/engine-settings/pools", `{"backend":"android","size":3}`)
+	bad("PUT", "/api/engine-settings/pools", `{"backend":"android","size":9}`) // above max_instances (8)
 	t.Setenv("GRAFTDECK_BACKEND_ANDROID_POOL_SIZE", "0")
 	bad("PUT", "/api/engine-settings/pools", `{"backend":"android","size":1}`)
 	if err := os.Unsetenv("GRAFTDECK_BACKEND_ANDROID_POOL_SIZE"); err != nil {

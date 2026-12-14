@@ -497,6 +497,71 @@ func TestAdmissionAndSourceErrors(t *testing.T) {
 	}
 }
 
+func TestOrganizationLimitQueuesPanelOpens(t *testing.T) {
+	f := fixture(t)
+	f.Manager.RoomWait, f.Manager.MaxConcurrent = 5*time.Second, 8
+	if err := f.Identity.SetLimits(f.org, identity.Limits{LiveSessions: 1}); err != nil {
+		t.Fatal(err)
+	}
+	open := func() string {
+		t.Helper()
+		w := f.call("POST", "/api/sessions", f.cookie, "{}")
+		var job struct {
+			SessionID string `json:"session_id"`
+		}
+		if w.Code != http.StatusAccepted || json.Unmarshal(w.Body.Bytes(), &job) != nil || job.SessionID == "" {
+			t.Fatalf("open: %d %s", w.Code, w.Body)
+		}
+		return job.SessionID
+	}
+	await := func(id string, state store.State, ahead int) {
+		t.Helper()
+		for end := time.Now().Add(3 * time.Second); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
+			w := f.call("GET", "/api/sessions/"+id, f.cookie, "")
+			var detail struct {
+				Session   store.Session
+				Preparing session.Preparing
+			}
+			if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &detail) != nil {
+				t.Fatalf("detail: %d %s", w.Code, w.Body)
+			}
+			if detail.Session.State == state {
+				if state == store.Ready {
+					if detail.Preparing.Waiting != nil || detail.Session.Endpoints["device"] == "" {
+						t.Fatalf("ready detail: %s", w.Body)
+					}
+					return
+				}
+				q := detail.Preparing.Waiting
+				if q != nil && q.For == "organization limit" && q.Ahead != nil && *q.Ahead == ahead && strings.Contains(q.Reason, "organization already has 1") &&
+					!q.Since.IsZero() && detail.Session.Endpoints["device"] == "" {
+					return
+				}
+			}
+		}
+		t.Fatalf("session %s never reached %s with %d ahead", id, state, ahead)
+	}
+	closeDevice := func(id string) {
+		t.Helper()
+		if w := f.call("POST", "/api/sessions/"+id+"/down", f.cookie, "{}"); w.Code >= 300 {
+			t.Fatalf("close: %d %s", w.Code, w.Body)
+		}
+	}
+	active := open()
+	await(active, store.Ready, 0)
+	first, second := open(), open()
+	await(first, store.Preparing, 0)
+	await(second, store.Preparing, 1)
+	if w := f.call("GET", "/api/options", f.cookie, ""); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"for":"organization limit","ahead":2`) {
+		t.Fatalf("new device options did not show the queue: %d %s", w.Code, w.Body)
+	}
+	closeDevice(active)
+	await(first, store.Ready, 0)
+	await(second, store.Preparing, 0)
+	closeDevice(first)
+	await(second, store.Ready, 0)
+}
+
 type timedViewer struct {
 	liveFake
 	remaining time.Duration

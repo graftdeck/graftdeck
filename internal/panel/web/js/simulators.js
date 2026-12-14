@@ -124,6 +124,14 @@ function readyDeviceHint(engine, model, runtime) {
 }
 
 function preparingText(preparing) {
+  const waiting = preparing?.waiting;
+  if (waiting) {
+    const label = {"android device": "a free Android device", iphone: "a free iPhone", "organization limit": "a live session slot"}[waiting.for];
+    if (label) {
+      const position = Number.isSafeInteger(waiting.ahead) && waiting.ahead >= 0 ? `${waiting.ahead} ahead` : waiting.for === "iphone" ? "x86sim queue" : "";
+      return `Waiting for ${label}${position ? " · " + position : ""}`;
+    }
+  }
   const {state, chunks_done: done, chunks_total: total} = preparing || {};
   if (!["running", "paused", "idle"].includes(state)) return "";
   const progress = Number.isSafeInteger(done) && Number.isSafeInteger(total) && done >= 0 && done <= total && total > 0
@@ -215,7 +223,7 @@ async function newDevice(preset = {}) {
   const preparation = $("#nsPreparing", f), showPreparing = () => showEnginePreparing(preparation, eng().preparing);
   const hint = () => {
     const el = $("#nsReady", f);
-    el.textContent = canSkipPool(eng()) && fval(f, "own") ? "" : readyDeviceHint(eng(), fval(f, "device"), fval(f, "runtime"));
+    el.textContent = eng().preparing?.waiting || canSkipPool(eng()) && fval(f, "own") ? "" : readyDeviceHint(eng(), fval(f, "device"), fval(f, "runtime"));
     el.hidden = !el.textContent;
   };
   let lastEngine;
@@ -291,6 +299,7 @@ async function newDevice(preset = {}) {
       const latest = await api("/api/options");
       if (d.closed || !f.isConnected) return;
       for (const engine of o.backends) engine.preparing = latest.backends.find(b => b.name === engine.name)?.preparing;
+      hint();
       showPreparing();
     } catch (e) {
       if (!d.closed && f.isConnected) conn(e);
@@ -571,7 +580,7 @@ async function simOne(id, tab0) {
     const closing = ["closing", "release_pending"].includes(s.state);
     if (s.state === "preparing" || closing) {
       el.innerHTML = `<div class="center"><h2 style="margin-bottom:4px">${closing ? "Stopping…" : "Opening " + esc(s.device) + "…"}</h2>
-        <p class="muted" style="margin-bottom:16px">${closing ? "The device is being released." : "A device that was off takes a few minutes."}</p>${prog.length ? stepsHTML(prog) : '<span class="spin"></span>'}</div>`;
+        ${closing || !d.preparing?.waiting ? `<p class="muted" style="margin-bottom:16px">${closing ? "The device is being released." : "A device that was off takes a few minutes."}</p>` : ""}${prog.length ? stepsHTML(prog) : '<span class="spin"></span>'}</div>`;
       return;
     }
     const why = s.reason || failedJob?.error || "";
@@ -593,7 +602,7 @@ async function simOne(id, tab0) {
   $$("[data-tab]").forEach(b => b.onclick = () => setTab(b.dataset.tab));
   $("#page").addEventListener("click", e => { const g = e.target.closest("[data-goto]"); if (g) setTab(g.dataset.goto, g.dataset.query || ""); });
   const preparation = $("#simPreparing");
-  const draw = () => { const s = d.session, k = JSON.stringify([s.state, s.reason, s.stats?.recording, s.stats?.crash, d.progress, (d.jobs || []).map(j => j.state), d.can_drive]); showEnginePreparing(preparation, d.preparing); if (k === key) return; key = k; head(); stage(); };
+  const draw = () => { const s = d.session, k = JSON.stringify([s.state, s.reason, s.stats?.recording, s.stats?.crash, d.progress, (d.jobs || []).map(j => j.state), d.can_drive, !!d.preparing?.waiting]); showEnginePreparing(preparation, d.preparing); if (k === key) return; key = k; head(); stage(); };
   const refresh = async () => {
     const state = d.session.state;
     d = await api("/api/sessions/" + encodeURIComponent(id)); draw();

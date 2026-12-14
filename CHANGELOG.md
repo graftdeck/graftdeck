@@ -191,6 +191,11 @@ with guidance. Graftdeck is experimental: settings, the panel API and the MCP to
 
 ### Changed
 
+- **No installation-wide cap of two sessions.** `session.max_concurrent` now defaults to `0` (no cap of its own):
+  how many agents work at once is up to the engines' room (x86sim's memory and load checks, Android's automatic
+  capacity) and each organization's `live_sessions`. The old default of `2` held every installation to two sessions
+  at once, whatever its size. Set a number to cap it again.
+- **Sessions wait for room.** Android, x86sim and organization limits leave opens in `preparing` with queue status. Android sizes cold starts from host memory and load by default, with an eight-instance ceiling. Agents can cap the wait with `session_open.wait_s`.
 - **Google's Android Emulator is the installers' first choice for Android.** After SDK licence consent, Windows
   and Linux install the Google Play image and enable the Emulator with ready devices when memory allows. Declining
   selects Cuttlefish. Unattended installs can select either engine or skip Android.
@@ -231,6 +236,13 @@ with guidance. Graftdeck is experimental: settings, the panel API and the MCP to
 
 ### Fixed
 
+- **Switching the Android engine no longer strands the previous engine's devices.** A session opened on Cuttlefish
+  before the installer switched to the Emulator could not close ("invalid Android session device ID", retried every
+  30 s) and its VMs kept running (12 crosvm processes on the Windows test PC, 14 Dec 2026). Graftdeck now releases
+  such a device through the engine that made it and, when it starts, stops the devices the previous engine left.
+- **A rerun of the installer with sessions open is ready at once.** The readiness wait counted a pool device an open
+  session held as not ready, and waited until "Readiness wait made no progress" (iPhone pool 1/2 ready, one leased,
+  the same PC). Devices in use now count, and the summary says how many.
 - **A running job is never dropped from the job list.** The list kept the newest 200 jobs of any state, so many short
   jobs (an agent previewing runtime deletions, say) could push a running install out of sight; it now keeps 200
   finished jobs and every running one. An Xcode download by URL refuses a redirect to http, and a job read with

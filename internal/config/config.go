@@ -252,8 +252,12 @@ type Config struct {
 		IdleTimeout      string `json:"idle_timeout"`       // close a ready session unused this long; reap one stuck opening or closing (Go duration)
 		MaxLifetime      string `json:"max_lifetime"`       // close a session open this long, busy or not between operations ("0": never)
 		BuildTailBytes   int    `json:"build_tail_bytes"`
-		MaxConcurrent    int    `json:"max_concurrent"`
-		WarmPool         int    `json:"warm_pool"` // legacy fallback for backend.x86sim.pool.size
+		// MaxConcurrent caps live sessions across the installation; 0 (the default) sets no cap of its own, so the
+		// engines' room (x86sim's memory and load checks, Android's automatic capacity) and each organization's
+		// live_sessions decide how many agents work at once.
+		MaxConcurrent int    `json:"max_concurrent"`
+		RoomWait      string `json:"room_wait"`
+		WarmPool      int    `json:"warm_pool"` // legacy fallback for backend.x86sim.pool.size
 		// Deadlines of one step each (Go durations): a step past its deadline fails the run with that step named,
 		// instead of hanging (an install or launch on a dead simulator otherwise waits for ever).
 		Timeouts struct {
@@ -498,7 +502,8 @@ func Default() Config {
 	c.Session.IdleTimeout = "2h"
 	c.Session.ProjectKeep = DefaultProjectKeep
 	c.Session.MaxLifetime = "12h"
-	c.Session.MaxConcurrent = 2
+	c.Session.MaxConcurrent = 0
+	c.Session.RoomWait = "10m"
 	c.Session.BuildTailBytes = DefaultBuildTailBytes
 	c.Session.Timeouts.Sync = "5m"
 	c.Session.Timeouts.Build = "45m"
@@ -571,7 +576,7 @@ func Default() Config {
 	c.Panel.HealthEvery = "2m"
 	c.Panel.EngineTimeout = "3m"
 	c.Panel.EngineCheckBytes = 4096
-	c.Panel.PoolMemory = PoolMemory{IOSMiB: 3584, AndroidMiB: 3584, ReserveMiB: 6144}
+	c.Panel.PoolMemory = PoolMemory{IOSMiB: 3584, AndroidMiB: DefaultAndroidDeviceMiB, ReserveMiB: 6144}
 	c.Panel.RestartCommand = "systemctl --user restart graftdeck"
 	if runtime.GOOS == "darwin" {
 		c.Panel.RestartCommand = "launchctl kickstart -k gui/$(id -u)/dev.graftdeck.serve"
@@ -817,8 +822,11 @@ func (c Config) Validate() error {
 			errs = append(errs, name+" must be at least one second")
 		}
 	}
-	if c.Session.MaxConcurrent < 1 {
-		errs = append(errs, "session.max_concurrent must be ≥ 1")
+	if c.Session.MaxConcurrent < 0 {
+		errs = append(errs, "session.max_concurrent must be 0 (no cap) or more")
+	}
+	if d, err := time.ParseDuration(c.Session.RoomWait); err != nil || d < 0 {
+		errs = append(errs, "session.room_wait must be a nonnegative duration")
 	}
 	if d, err := time.ParseDuration(c.Session.ProjectKeep); err != nil || d <= 0 {
 		errs = append(errs, "session.project_keep must be a positive duration")

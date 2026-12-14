@@ -13,9 +13,10 @@ import (
 
 // Preparing reports image progress that any member can see. A zero total means the engine has not counted parts yet.
 type Preparing struct {
-	State       string `json:"state"`
-	ChunksDone  int    `json:"chunks_done"`
-	ChunksTotal int    `json:"chunks_total"`
+	State       string             `json:"state"`
+	ChunksDone  int                `json:"chunks_done"`
+	ChunksTotal int                `json:"chunks_total"`
+	Waiting     *store.RoomWaiting `json:"waiting,omitempty"`
 }
 
 type pretranslationEntry struct {
@@ -94,10 +95,10 @@ func (m *Manager) EnginePreparing(ctx context.Context, name string) *Preparing {
 		return nil
 	}
 	if active && progress {
-		return &Preparing{p.State, p.ChunksDone, p.ChunksTotal}
+		return &Preparing{State: p.State, ChunksDone: p.ChunksDone, ChunksTotal: p.ChunksTotal}
 	}
 	if incomplete {
-		return &Preparing{p.State, p.UpToDate, p.Total}
+		return &Preparing{State: p.State, ChunksDone: p.UpToDate, ChunksTotal: p.Total}
 	}
 	return &Preparing{State: p.State}
 }
@@ -106,6 +107,9 @@ func (m *Manager) EnginePreparing(ctx context.Context, name string) *Preparing {
 func (m *Manager) SessionPreparing(ctx context.Context, x *store.Session) *Preparing {
 	if x.State != store.Preparing && x.State != store.Ready {
 		return nil
+	}
+	if x.State == store.Preparing && x.Waiting != nil {
+		return &Preparing{Waiting: x.Waiting}
 	}
 	return m.EnginePreparing(ctx, x.Backend)
 }

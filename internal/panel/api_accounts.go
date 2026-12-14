@@ -259,7 +259,7 @@ func (s *Server) adminDeleteUser(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]any{"ok": true})
 }
 
-// AdmitSession enforces an organization's limit of live sessions (called before a session is created).
+// AdmitSession checks the organization's admitted sessions, including devices still being released.
 func (s *Server) AdmitSession(org string) error {
 	if org == "" {
 		org = s.Identity.LegacyOrg()

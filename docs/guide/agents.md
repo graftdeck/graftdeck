@@ -2,6 +2,8 @@
 
 Graftdeck exposes an MCP server at `/mcp` so AI agents—Claude Code, Codex, Gemini CLI, VS Code, Cursor, and other Streamable HTTP MCP clients—can open devices, build and run apps, inspect screens, run tests, and read logs. Everything an agent does appears in the session timeline, and you can watch or take over the same live screen in your browser.
 
+Several agents can work in parallel with one device each. When the engine or team reaches capacity, new sessions wait for room in arrival order. Agents can see the queue in `session_wait` and should close their sessions as soon as they finish so the next agent can use the slot.
+
 ## Where the agent runs
 
 Configure the MCP client on **your computer** (where Claude Code, Codex, or your editor runs).

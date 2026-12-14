@@ -16,7 +16,107 @@ import (
 	"time"
 
 	"github.com/graftdeck/graftdeck/internal/config"
+	"github.com/graftdeck/graftdeck/internal/store"
 )
+
+func TestX86SimRoomUsesNativeQueueAndKeepsHomeWaitSeparate(t *testing.T) {
+	for _, mode := range []string{"admitted", "timeout", "fail fast", "cancelled", "unknown position"} {
+		t.Run(mode, func(t *testing.T) {
+			dir := t.TempDir()
+			t.Setenv("TEST_ROOM_DIR", dir)
+			fake := filepath.Join(dir, "x86sim")
+			script := `#!/bin/sh
+echo "$*" >> "$TEST_ROOM_DIR/calls"
+case "$1 $2" in
+'start s1')
+    if [ "$4" = 0 ]; then echo 'host limit reached: RAM reserved' >&2; exit 1; fi
+    until [ -f "$TEST_ROOM_DIR/grant" ]; do sleep 0.05; done ;;
+'limits --json') cat "$TEST_ROOM_DIR/status" ;;
+'limits cancel') printf '%s' "$3" > "$TEST_ROOM_DIR/cancelled" ;;
+'--phone s1')
+    case "$3" in
+        wait) [ "$5" = 9 ] || exit 2; sleep 0.7 ;;
+        snapshot) echo ` + shellQuote(usableHomeSnapshot) + ` ;;
+    esac ;;
+*) exit 2 ;;
+esac
+`
+			if err := os.WriteFile(fake, []byte(script), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			status := `{"can_boot":false,"reasons":["RAM reserved"],"waiting":[{"id":"native-ticket","phones":["s1"],"place":3,"waited_ms":400}]}`
+			if mode == "unknown position" {
+				status = `{"can_boot":false,"reasons":["RAM reserved"]}`
+			}
+			if err := os.WriteFile(filepath.Join(dir, "status"), []byte(status), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			x := NewX86Sim([]string{fake}, []string{"sh", "-c"}, dir, 9*time.Second)
+			x.ShellBin = fake
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			report := make(chan *store.RoomWaiting, 8)
+			result := make(chan error, 1)
+			budget := 1100 * time.Millisecond
+			if mode == "fail fast" {
+				budget = 0
+			}
+			go func() {
+				result <- x.BootWithRoom(ctx, Device{ID: "s1"}, time.Now().Add(budget), func(w *store.RoomWaiting) { report <- w })
+			}()
+			if mode != "fail fast" {
+				select {
+				case w := <-report:
+					if w == nil || w.For != "iphone" || !strings.Contains(w.Reason, "RAM reserved") || w.Since.IsZero() {
+						t.Fatalf("queue report: %+v", w)
+					}
+					if mode == "unknown position" && w.Ahead != nil || mode != "unknown position" && (w.Ahead == nil || *w.Ahead != 2) {
+						t.Fatalf("wrong x86sim position: %+v", w)
+					}
+				case <-time.After(3 * time.Second):
+					t.Fatal("native queue was never visible")
+				}
+			}
+			if mode == "admitted" {
+				if err := os.WriteFile(filepath.Join(dir, "grant"), nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if mode == "cancelled" {
+				cancel()
+			}
+			select {
+			case err := <-result:
+				switch mode {
+				case "admitted":
+					if err != nil {
+						t.Fatal(err)
+					}
+				case "cancelled":
+					if !errors.Is(err, context.Canceled) {
+						t.Fatalf("open returned %v", err)
+					}
+				case "fail fast":
+					if err == nil || !strings.Contains(err.Error(), "host limit reached: RAM reserved") {
+						t.Fatalf("open returned %v", err)
+					}
+				default:
+					if err == nil || !strings.Contains(err.Error(), "timed out waiting") || !strings.Contains(err.Error(), "RAM reserved") {
+						t.Fatalf("open returned %v", err)
+					}
+				}
+			case <-time.After(4 * time.Second):
+				t.Fatal("boot did not return")
+			}
+			if mode == "timeout" || mode == "cancelled" {
+				data, err := os.ReadFile(filepath.Join(dir, "cancelled"))
+				if err != nil || string(data) != "native-ticket" {
+					t.Fatalf("cancelled ticket = %q, %v", data, err)
+				}
+			}
+		})
+	}
+}
 
 // Sync copies a project with tar through the backend's shell; when the local tar fails, the error must carry tar's
 // own message (it used to say only "exit status 2").

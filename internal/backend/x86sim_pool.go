@@ -344,7 +344,7 @@ func (x *X86Sim) poolBuild(ctx context.Context, s x86simPoolStatus) string {
 	return build
 }
 
-func (x *X86Sim) tryPool(ctx context.Context, sessionID string, t Target) (Device, bool) {
+func (x *X86Sim) tryPool(ctx context.Context, sessionID string, t Target, room *x86simRoom) (Device, bool) {
 	if x.pool == nil || x.pool.Size == 0 || t.Device != x.pool.Model {
 		return Device{}, false
 	}
@@ -383,14 +383,39 @@ func (x *X86Sim) tryPool(ctx context.Context, sessionID string, t Target) (Devic
 		return miss("invalid session ID")
 	}
 	reset, org := x.poolReset()
-	take := []string{"pool", "take", "--pool", x.pool.Name, "--ttl", x.pool.leaseTTL, "--reset", reset, "--holder", "graftdeck " + sessionID}
+	holder := "graftdeck " + sessionID
+	take := []string{"pool", "take", "--pool", x.pool.Name, "--ttl", x.pool.leaseTTL, "--reset", reset, "--holder", holder}
 	limit := x.pool.quick
-	if wait := takeWait(s, config.Dur(x.pool.TakeWait)); wait > 0 {
+	wait := takeWait(s, config.Dur(x.pool.TakeWait))
+	if room != nil {
+		wait = min(wait, room.remaining).Truncate(time.Second)
+	}
+	if wait > 0 {
 		// a member is being reset and none is free: waiting seconds for it beats booting a cold device
 		take = append(take, "--wait", strconv.Itoa(int(wait/time.Second)))
 		limit += wait
 	}
-	out, code, err := x.poolCommand(ctx, limit, take...)
+	takeCtx := ctx
+	var cancelTake context.CancelFunc
+	var stop func() (*store.RoomWaiting, string)
+	started := time.Now()
+	if room != nil && wait > 0 {
+		takeCtx, cancelTake = context.WithTimeout(ctx, room.remaining)
+		defer cancelTake()
+		stop = x.monitorRoom(takeCtx, "", holder, room.report)
+	}
+	out, code, err := x.poolCommand(takeCtx, limit, take...)
+	if stop != nil {
+		interrupted := takeCtx.Err() != nil
+		room.remaining = max(0, room.remaining-time.Since(started))
+		cancelTake()
+		_, ticket := stop()
+		if interrupted {
+			inspect, done := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+			x.cancelRoomTicket(inspect, "", holder, ticket)
+			done()
+		}
+	}
 	switch {
 	case err != nil:
 		return miss("take: " + err.Error())

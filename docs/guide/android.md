@@ -70,7 +70,9 @@ You can switch between Google's Android Emulator and Cuttlefish at any time from
    - **Switched to Cuttlefish**: open **Platforms > Android · Cuttlefish** and select **Fetch or update** (or run `graftdeck android-image fetch` on the engine machine) to download the AOSP image (about 3 GB) and verify the `scrcpy` server.
    - **Switched to Google's Android Emulator**: open **Platforms > Android · Emulator** to verify the Android SDK, system image, and `scrcpy` server.
 
-Nothing on the engine machine is deleted when you switch engines.
+Nothing on the engine machine is deleted when you switch engines. If a session or a ready spare of the previous
+engine is still up when Graftdeck starts with the new one (for example after rerunning the installer with another
+`-Android` choice), Graftdeck stops those devices itself, and sessions still open on them close.
 
 ## Device models
 

@@ -9,6 +9,7 @@ import (
 )
 
 const DefaultAndroidADBPort = 6520
+const DefaultAndroidDeviceMiB = 3584
 
 const DefaultAndroidBuild = "aosp-android-latest-release/aosp_cf_x86_64_only_phone-userdebug"
 
@@ -24,6 +25,8 @@ type Android struct {
 	Workspace     string          `json:"workspace"`
 	SDKDir        string          `json:"sdk_dir"`
 	MaxInstances  int             `json:"max_instances"`
+	Capacity      string          `json:"capacity"`
+	ReserveMiB    int             `json:"reserve_mib"`
 	InstanceBase  int             `json:"instance_base"`
 	BootTimeout   string          `json:"boot_timeout"`
 	FetchTimeout  string          `json:"fetch_timeout"`
@@ -71,7 +74,8 @@ func defaultAndroid() Android {
 		Scrcpy: defaultAndroidScrcpy(),
 		CVD:    []string{"cvd"}, ADB: []string{"adb"}, Shell: []string{"sh", "-c"},
 		ImageDir: "~/.local/share/graftdeck/android", Build: DefaultAndroidBuild,
-		Workspace: "~/.local/state/graftdeck/android", MaxInstances: 2, InstanceBase: 1,
+		Workspace: "~/.local/state/graftdeck/android", MaxInstances: 8, InstanceBase: 1,
+		Capacity: "auto", ReserveMiB: 2048,
 		BootTimeout: "10m", FetchTimeout: "2h", CPUs: 2, MemoryMB: 4096,
 		ADBHost: "localhost", ADBPortBase: DefaultAndroidADBPort, MaxFrameBytes: 16 << 20, LiveStreamsPerDevice: 3, LiveBitRate: 4000000, CrosvmSandbox: "auto", SystemdScope: "auto", KeepAwake: true,
 		// Off until a live run shows it: snapshot take, restore and the clock fix were measured by hand (restore 6.9–9.8 s
@@ -128,6 +132,12 @@ func (a Android) validate() []string {
 	}
 	if a.MaxInstances < 1 || a.MaxInstances > 64 {
 		add("max_instances", "must be between 1 and 64")
+	}
+	if a.Capacity != "auto" && a.Capacity != "fixed" {
+		add("capacity", "must be auto or fixed")
+	}
+	if a.ReserveMiB < 0 {
+		add("reserve_mib", "must be nonnegative")
 	}
 	if a.Pool.Size < 0 || a.Pool.Size > a.MaxInstances {
 		add("pool.size", "must be between 0 and max_instances")

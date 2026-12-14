@@ -210,6 +210,12 @@ test("New device follows inspected apps while keeping a manual engine choice for
   assert.equal(sessionBody.runtime, otherAndroid);
   assert.equal(sessionBody.backend, "android");
   assert.equal(preparing.hidden, true);
+  options.backends[1].preparing = {waiting: {for: "android device", ahead: 2}};
+  await poll();
+  assert.equal(preparing.hidden, false);
+  assert.equal(preparing.textContent, "Waiting for a free Android device · 2 ahead");
+  assert.equal(hint.hidden, true);
+  delete options.backends[1].preparing;
   assert.match(form.innerHTML, /name="device" aria-describedby="nsReady"><\/select><div class="hint" id="nsReady"/);
   assert.match(form.innerHTML, /id="nsPreparing" role="status" hidden/);
 

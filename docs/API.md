@@ -93,6 +93,18 @@ last device between the check and allocation, in which case the engine's normal 
 Send `{"backend":"x86sim","pool":false}` to request an x86sim device of its own, as needed for saving state.
 The ready and saved-state modes cannot be combined with this option.
 
+An open waiting for capacity stays `preparing`. `GET /api/sessions/{id}` and MCP `session_wait` include a
+`preparing.waiting` object while it is queued.
+
+```json
+{"waiting":{"for":"android device","ahead":2,"since":"2026-12-14T11:00:00Z","reason":"android instance limit reached (8 slots)"}}
+```
+
+`for` is `android device`, `iphone`, or `organization limit` (a live session slot). `ahead` counts requests ahead
+of this session, with `0` next in line. If x86sim cannot report a position, `ahead` is omitted and the reason
+identifies the x86sim queue. `since` is the start of this wait. A timeout records a failure reason with what was
+full and how long the open waited. `POST /api/sessions/{id}/down` withdraws the open.
+
 Pass `{state: "<id>"}` to `POST /api/sessions` to open a device from a saved state. The state supplies the x86sim
 engine, model and runtime. If the request supplies a model or runtime as well, it must match. An app or project
 can still be attached to the session. Unknown IDs and IDs from another organization both return 404. Android

@@ -92,6 +92,44 @@ type Caller struct {
 	// DefaultOrg owns sessions from before organizations existed.
 	DefaultOrg string
 	legacyOrg  func() string
+	lifetime   context.Context
+	disconnect context.CancelFunc
+	opening    *sync.WaitGroup // stdio exits after its interrupted opens have cleaned up
+}
+
+func (c Caller) openContext(parent context.Context) (context.Context, func()) {
+	ctx, cancel := context.WithCancel(parent)
+	stop := func() bool { return false }
+	if c.lifetime != nil {
+		stop = context.AfterFunc(c.lifetime, cancel)
+	}
+	if c.opening != nil {
+		c.opening.Add(1)
+	}
+	if c.Holds != nil {
+		go func() {
+			timer := time.NewTicker(time.Second)
+			defer timer.Stop()
+			for {
+				if !c.Holds() {
+					cancel()
+					return
+				}
+				select {
+				case <-ctx.Done():
+					return
+				case <-timer.C:
+				}
+			}
+		}()
+	}
+	return ctx, func() {
+		stop()
+		cancel()
+		if c.opening != nil {
+			c.opening.Done()
+		}
+	}
 }
 
 // Name is how the caller appears as an actor: the token's or user's name, else (this machine) the client's name.
@@ -384,7 +422,10 @@ func (s *Server) logCall(c Caller, name string, start time.Time, err error) {
 // time in order (an agent's client waits for each answer anyway) while the next lines are already read, so a
 // notifications/cancelled reaches the running or a queued call: its context ends and it gets no answer (cancel.go).
 func (s *Server) ServeStdio(ctx context.Context, r io.Reader, w io.Writer, p identity.Principal, defaultOrg string, legacy ...func() string) error {
-	c := &Caller{Client: "stdio", Transport: "stdio", P: p, DefaultOrg: defaultOrg}
+	lifetime, disconnect := context.WithCancel(ctx)
+	var opening sync.WaitGroup
+	defer func() { disconnect(); opening.Wait() }()
+	c := &Caller{Client: "stdio", Transport: "stdio", P: p, DefaultOrg: defaultOrg, lifetime: lifetime, opening: &opening}
 	if len(legacy) > 0 {
 		c.legacyOrg = legacy[0]
 	}
@@ -396,6 +437,7 @@ func (s *Server) ServeStdio(ctx context.Context, r io.Reader, w io.Writer, p ide
 	var readErr error
 	go func() {
 		defer close(queue) // the end of input lets the queued calls finish: it cancels nothing
+		defer disconnect() // asynchronous opens belong to the connection, not to an individual request
 		sc := bufio.NewScanner(r)
 		sc.Buffer(make([]byte, 1<<20), 32<<20)
 		for sc.Scan() {
@@ -468,6 +510,7 @@ func (s *Server) HTTP(who func(*http.Request) Caller) http.Handler {
 			id, sid := who(r), r.Header.Get("Mcp-Session-Id")
 			mu.Lock()
 			if c := clients[sid]; c != nil && c.key() == id.key() {
+				c.disconnect()
 				delete(clients, sid)
 				delete(used, sid)
 			}
@@ -514,7 +557,8 @@ func (s *Server) HTTP(who func(*http.Request) Caller) http.Handler {
 			c = clients[sid]
 			if c == nil || c.key() != id.key() { // a session id never carries another principal's rights
 				sid = newSessionID()
-				c = &Caller{Client: "http", Transport: "http", P: id.P, DefaultOrg: id.DefaultOrg}
+				lifetime, disconnect := context.WithCancel(context.Background())
+				c = &Caller{Client: "http", Transport: "http", P: id.P, DefaultOrg: id.DefaultOrg, lifetime: lifetime, disconnect: disconnect}
 				if len(clients) >= MaxHTTPSessions { // every POST without a known id makes one: keep the table bounded
 					oldest, at := "", time.Now()
 					for k, t := range used {
@@ -522,6 +566,7 @@ func (s *Server) HTTP(who func(*http.Request) Caller) http.Handler {
 							oldest, at = k, t
 						}
 					}
+					clients[oldest].disconnect()
 					delete(clients, oldest)
 					delete(used, oldest)
 				}

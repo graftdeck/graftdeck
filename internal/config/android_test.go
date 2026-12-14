@@ -11,7 +11,8 @@ func TestAndroidConfigDefaultsAndOverrides(t *testing.T) {
 		t.Fatal(err)
 	}
 	a := c.Backend.Android
-	if a.Build != DefaultAndroidBuild || a.ADBPortBase != 6520 || a.MaxInstances != 2 || a.CVD[0] != "/usr/bin/cvd" ||
+	if a.Build != DefaultAndroidBuild || a.ADBPortBase != 6520 || a.MaxInstances != 8 || a.CVD[0] != "/usr/bin/cvd" ||
+		a.Capacity != "auto" || a.ReserveMiB != 2048 || c.Session.RoomWait != "10m" || c.Panel.PoolMemory.AndroidMiB != 3584 ||
 		a.SDKDir != "/opt/sdk" || a.DefaultModel != "Tablet" || a.LiveScreenURL != "https://relay.example/android" || a.Models["Tablet"] == "" ||
 		a.LiveBitRate != 4000000 || a.CrosvmSandbox != "auto" || a.SystemdScope != "auto" || !a.KeepAwake || a.SnapshotReset != "on" {
 		t.Fatalf("Android defaults and overrides: %+v", a)
@@ -36,6 +37,24 @@ func TestAndroidPoolAndSnapshotOverrides(t *testing.T) {
 		a.Pool.MeminfoPath != "/host/proc/meminfo" || a.SnapshotDir != "/data/local/test" || a.SnapshotBytes != 8192 ||
 		a.SnapshotRefs != 42 || a.SnapshotWait != "10s" {
 		t.Fatalf("Android pool and snapshot overrides: %+v", a)
+	}
+}
+
+func TestRoomWaitAndDefaultAndroidPorts(t *testing.T) {
+	c, err := Parse([]byte(`{"session":{"room_wait":"0"},"backend":{"kind":"android","android":{"engine":"emulator","capacity":"fixed","reserve_mib":0}},"panel":{"pool_memory":{"android_mib":4200}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := c.Backend.Android
+	last := a.InstanceBase + a.MaxInstances - 1
+	if c.Session.RoomWait != "0" || a.Capacity != "fixed" || a.ReserveMiB != 0 || c.Panel.PoolMemory.AndroidMiB != 4200 ||
+		a.Emulator.ConsolePort(last) != 5568 || a.ADBPortBase+last-1 != 6527 {
+		t.Fatalf("settings %+v, room wait %s, memory %+v", a, c.Session.RoomWait, c.Panel.PoolMemory)
+	}
+	for _, invalid := range []string{`"-1s"`, `"later"`} {
+		if _, err := Parse([]byte(`{"session":{"room_wait":` + invalid + `}}`)); err == nil || !strings.Contains(err.Error(), "session.room_wait") {
+			t.Fatalf("room_wait %s: %v", invalid, err)
+		}
 	}
 }
 
@@ -64,7 +83,8 @@ func TestAndroidConfigRejectsInvalidValues(t *testing.T) {
 		"adb_port_base": `"adb_port_base":65535`, "live_screen_url": `"live_screen_url":"https://user:password@relay.example"`,
 		"default_model": `"default_model":"none"`, "max_frame_bytes": `"max_frame_bytes":-1`,
 		"live_bit_rate": `"live_bit_rate":5000`, "live_streams_per_device": `"live_streams_per_device":0`, "crosvm_sandbox": `"crosvm_sandbox":"maybe"`, "systemd_scope": `"systemd_scope":"always"`,
-		"pool.size": `"pool":{"size":3}`, "pool.model": `"pool":{"model":"unknown"}`,
+		"pool.size": `"pool":{"size":9}`, "pool.model": `"pool":{"model":"unknown"}`,
+		"capacity": `"capacity":"unlimited"`, "reserve_mib": `"reserve_mib":-1`,
 		"pool.reserve_mb": `"pool":{"reserve_mb":-1}`, "pool.check_every": `"pool":{"check_every":"0s"}`,
 		"pool.meminfo_path": `"pool":{"meminfo_path":"proc/meminfo"}`, "snapshot_dir": `"snapshot_dir":"/data/../data"`,
 		"snapshot_max_bytes": `"snapshot_max_bytes":0`, "snapshot_max_refs": `"snapshot_max_refs":65537`,

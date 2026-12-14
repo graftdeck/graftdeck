@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/graftdeck/graftdeck/internal/config"
+	"github.com/graftdeck/graftdeck/internal/store"
 )
 
 const (
@@ -614,7 +615,7 @@ func TestX86SimPoolResetWithoutOrganizationCallback(t *testing.T) {
 	f.write(t, "status", freeProbePool)
 	f.write(t, "after_take", leasedProbePool("probe"))
 	ctx := WithLeaseSession(t.Context(), "probe")
-	d, ok := f.tryPool(ctx, "probe", Target{Device: f.pool.Model})
+	d, ok := f.tryPool(ctx, "probe", Target{Device: f.pool.Model}, nil)
 	if !ok {
 		t.Fatal("expected a pooled lease")
 	}
@@ -692,7 +693,7 @@ func TestX86SimPoolRequiresRecordedTemplate(t *testing.T) {
 	writePoolFile(t, f.poolOwnershipPath(), `{"template":"another-template","os":"27.2"}`, 0o600)
 	f.write(t, "status", freeProbePool)
 	f.write(t, "after_take", leasedProbePool("probe"))
-	_, _ = f.tryPool(t.Context(), "probe", Target{Device: f.pool.Model})
+	_, _ = f.tryPool(t.Context(), "probe", Target{Device: f.pool.Model}, nil)
 	f.write(t, "status", freeProbePool)
 	f.pool.Size = 2
 	f.refillPool(t.Context())
@@ -723,7 +724,7 @@ func TestX86SimPoolResetTracksTheOrganizationAtBothEnds(t *testing.T) {
 			f.write(t, "status", freeProbePool)
 			f.write(t, "after_take", strings.Replace(leasedProbePool("probe"), `"reset":"erase"`, `"reset":"`+tc.takeReset+`"`, 1))
 			ctx := WithLeaseSession(t.Context(), "probe")
-			d, ok := f.tryPool(ctx, "probe", Target{Device: f.pool.Model})
+			d, ok := f.tryPool(ctx, "probe", Target{Device: f.pool.Model}, nil)
 			if !ok {
 				t.Fatal("expected a pooled lease")
 			}
@@ -752,7 +753,7 @@ func TestX86SimPoolErasesPreviousWeakResetBeforeReuse(t *testing.T) {
 	f.write(t, "status", freeProbePool)
 	f.write(t, "after_take", strings.Replace(leasedProbePool("first"), `"reset":"erase"`, `"reset":"apps"`, 1))
 	target := Target{Device: f.pool.Model}
-	if _, ok := f.tryPool(t.Context(), "first", target); !ok {
+	if _, ok := f.tryPool(t.Context(), "first", target, nil); !ok {
 		t.Fatal("expected the first pooled lease")
 	}
 
@@ -760,7 +761,7 @@ func TestX86SimPoolErasesPreviousWeakResetBeforeReuse(t *testing.T) {
 	f.write(t, "status", freeProbePool)
 	f.write(t, "after_take", leasedProbePool("second"))
 	org = ""
-	if d, ok := f.tryPool(t.Context(), "second", target); ok {
+	if d, ok := f.tryPool(t.Context(), "second", target, nil); ok {
 		t.Fatalf("reused a member before it was erased: %+v", d)
 	}
 	if !slices.Contains(f.calls(t), "pool|release|gdprobe-1|--pool|gdprobe|--reset|erase") {
@@ -769,7 +770,7 @@ func TestX86SimPoolErasesPreviousWeakResetBeforeReuse(t *testing.T) {
 
 	f.write(t, "status", freeProbePool)
 	f.write(t, "after_take", leasedProbePool("third"))
-	if _, ok := f.tryPool(t.Context(), "third", target); !ok {
+	if _, ok := f.tryPool(t.Context(), "third", target, nil); !ok {
 		t.Fatal("erased member did not rejoin the pool")
 	}
 }
@@ -804,7 +805,7 @@ func TestX86SimPoolSameNameReplacement(t *testing.T) {
 	if err != nil || !slices.ContainsFunc(info.Checks, func(c Check) bool { return c.Name == "Pool ownership" && strings.Contains(c.Detail, "adopt") }) {
 		t.Error("missing ownership check")
 	}
-	if _, ok := f.tryPool(ctx, "probe", Target{Device: f.pool.Model}); ok {
+	if _, ok := f.tryPool(ctx, "probe", Target{Device: f.pool.Model}, nil); ok {
 		t.Error("replacement leased")
 	}
 	f.write(t, "status", freeProbePool)
@@ -827,7 +828,7 @@ func TestX86SimPoolWrongEffectiveReset(t *testing.T) {
 	f.write(t, "status", freeProbePool)
 	f.write(t, "after_take", strings.Replace(leasedProbePool("probe"), "erase", "apps", 1))
 	f.write(t, "release_error", "failed")
-	if _, ok := f.tryPool(t.Context(), "probe", Target{Device: f.pool.Model}); ok {
+	if _, ok := f.tryPool(t.Context(), "probe", Target{Device: f.pool.Model}, nil); ok {
 		t.Error("accepted weaker reset")
 	}
 	if !slices.Contains(f.calls(t), "pool|release|gdprobe-1|--pool|gdprobe|--reset|erase") {
@@ -838,7 +839,7 @@ func TestX86SimPoolWrongEffectiveReset(t *testing.T) {
 	}
 	f.write(t, "status", freeProbePool)
 	f.write(t, "after_take", leasedProbePool("retry"))
-	if _, ok := f.tryPool(t.Context(), "retry", Target{Device: f.pool.Model}); ok {
+	if _, ok := f.tryPool(t.Context(), "retry", Target{Device: f.pool.Model}, nil); ok {
 		t.Error("reused after failed erase")
 	}
 	if got, err := os.ReadFile(filepath.Join(f.dir, "status")); err != nil || string(got) != resettingProbePool {
@@ -912,6 +913,37 @@ func TestPoolTakeWaitsOnlyForAResettingMember(t *testing.T) {
 	}
 	if got := takeWait(x86simPoolStatus{Members: []x86simPoolMember{m("resetting", false)}}, 0); got != 0 {
 		t.Errorf("take_wait 0 waited %v", got)
+	}
+}
+
+func TestOpenRoomBudgetCapsX86SimPoolTake(t *testing.T) {
+	f := fakeX86SimPool(t)
+	if state, diagnostic, _ := f.refillPool(t.Context()); state != "refill completed" {
+		t.Fatalf("pool refill: %s %s", state, diagnostic)
+	}
+	writePoolFile(t, filepath.Join(f.dir, "status"), resettingProbePool, 0o600)
+	writePoolFile(t, filepath.Join(f.dir, "take_error"), "no free device", 0o600)
+	for _, budget := range []time.Duration{0, 1500 * time.Millisecond} {
+		id := fmt.Sprintf("test-%d", budget)
+		d, remaining, err := f.CreateWithRoom(t.Context(), id, Target{Device: f.pool.Model}, budget, func(*store.RoomWaiting) {})
+		if err != nil || d.ID == "" || budget > 0 && remaining >= budget {
+			t.Fatalf("create with %s: %+v, remaining %v, error %v", budget, d, remaining, err)
+		}
+		data, err := os.ReadFile(filepath.Join(f.dir, "calls"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, line := range strings.Split(string(data), "\n") {
+			if strings.HasPrefix(line, "pool|take|") && strings.Contains(line, "graftdeck "+id) {
+				if budget == 0 && strings.Contains(line, "|--wait|") || budget > 0 && !strings.HasSuffix(line, "|--wait|1") {
+					t.Fatalf("pool take with %s: %s", budget, line)
+				}
+				break
+			}
+			if line == "" {
+				t.Fatalf("missing pool take with %s", budget)
+			}
+		}
 	}
 }
 

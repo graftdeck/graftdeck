@@ -524,10 +524,25 @@ because the app on that session's device has the same fingerprint.
 **Engines › android** checks each part and names the fix: `cvd`, `adb`, `/dev/kvm` access, the image. The live screen
 is the device's own H.264 stream decoded by the browser (WebCodecs: current Chrome, Edge, Firefox and Safari), with
 screenshots as the fallback. Settings are under `backend.android` in [config/graftdeck.example.json](../config/graftdeck.example.json):
-for example `max_instances` (2), `cpus` (2), `memory_mb` (4096), `crosvm_sandbox` (`auto`: off in WSL2, where it
+for example `max_instances` (8), `cpus` (2), `memory_mb` (4096), `crosvm_sandbox` (`auto`: off in WSL2, where it
 cannot start), `systemd_scope` (`auto`: each device in its own systemd scope, so it outlives a restart of Graftdeck)
 and `keep_awake` (no lock screen, screen kept on). Run one Graftdeck with Android per WSL machine: all WSL distros
 share one network, so two would compete for the same ADB ports.
+
+**Session capacity.** `session.room_wait` defaults to `"10m"`. An open waits in arrival order for an Android
+device or a live session slot. x86sim handles the iPhone queue on its engine host. Set `"0"` to refuse an open
+when there is no room. Queued opens stay in `preparing`, and stopping one removes it from the queue.
+`session.max_concurrent` can cap live sessions across the installation; its default `0` sets no cap of its own,
+so the engines' room decides how many agents work at once (x86sim's memory and load checks for iPhones, the
+automatic capacity below for Android). Each organization can also have its own `live_sessions` limit. Before
+v0.9.0-rc.9 the default was `2`, which held every installation to two sessions at once whatever its size.
+
+**Android capacity.** `backend.android.capacity` defaults to `"auto"` for Cuttlefish and the Emulator. A cold
+start needs the engine host's `/proc/meminfo` `MemAvailable` to cover `panel.pool_memory.android_mib` (the existing
+per-device estimate, default `3584` MiB) plus `backend.android.reserve_mib` (default `2048` MiB). The one-minute load
+average must be below twice the engine host's CPU count. Android and iOS on the same host use the same memory.
+`"fixed"` uses only `max_instances` for session capacity. The hard ceiling defaults to `8` in either mode. A ready
+pool device can be leased directly, or Graftdeck can evict a spare to make room for a different device.
 
 **Android ready devices.** Set `backend.android.pool.size` to `1` or more and restart Graftdeck to keep booted
 spares of `pool.model` (the default model when empty). Each spare uses a `max_instances` slot. Graftdeck checks
@@ -634,7 +649,8 @@ merge these fields into `backend.android` in your configuration.
   automatically and boot on demand.
 - Each slot uses console port `console_port_base + 2 × (slot - 1)` and the next port for ADB.
   Set `instance_base`, `max_instances`, and `console_port_base` so the range leaves room for other
-  emulators on the host. With the defaults, the serials are `emulator-5554` and `emulator-5556`.
+  emulators on the host. With the defaults, the serials run from `emulator-5554` through `emulator-5568`, with
+  ADB on the next port. Cuttlefish's default eight ADB ports are `6520`–`6527`.
 - `emulator.boot_timeout` bounds Android boot. `boot_poll` and `probe_timeout` control ADB
   polling. `stop_grace` gives the console time to stop before Graftdeck kills a lingering scope.
   With `systemd_scope: "auto"`, the scope belongs to the service account's user manager. A scoped

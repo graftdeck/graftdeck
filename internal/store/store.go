@@ -18,6 +18,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -65,13 +66,24 @@ type Session struct {
 	AfterRelease  State             `json:"after_release,omitempty"`
 	// Worker is the process (host:pid) doing a long step (opening, closing); a session preparing or closing whose
 	// worker died (Graftdeck restarted, killed) is finished at once by housekeeping instead of waiting for idle_timeout.
-	Worker     string            `json:"worker,omitempty"`
-	Endpoints  map[string]string `json:"endpoints,omitempty"` // mcp, hub (tokens never stored here)
-	Created    time.Time         `json:"created"`
-	Ready      *time.Time        `json:"ready,omitempty"`
-	LastActive time.Time         `json:"last_active"`
-	Closed     *time.Time        `json:"closed,omitempty"`
-	Stats      map[string]any    `json:"stats,omitempty"` // peak cpu/mem, builds, tool calls...
+	Worker           string            `json:"worker,omitempty"`
+	Endpoints        map[string]string `json:"endpoints,omitempty"` // mcp, hub (tokens never stored here)
+	Created          time.Time         `json:"created"`
+	Ready            *time.Time        `json:"ready,omitempty"`
+	LastActive       time.Time         `json:"last_active"`
+	Closed           *time.Time        `json:"closed,omitempty"`
+	Stats            map[string]any    `json:"stats,omitempty"` // peak cpu/mem, builds, tool calls...
+	RoomWait         time.Duration     `json:"room_wait_ns,omitempty"`
+	AdmissionPending bool              `json:"admission_pending,omitempty"`
+	DeviceQueued     *time.Time        `json:"device_queued,omitempty"`
+	Waiting          *RoomWaiting      `json:"waiting,omitempty"`
+}
+
+type RoomWaiting struct {
+	For    string    `json:"for"`
+	Ahead  *int      `json:"ahead,omitempty"` // absent when x86sim cannot give a position
+	Since  time.Time `json:"since"`
+	Reason string    `json:"reason"`
 }
 
 // Live is true for a session that still holds a device (it can be closed, and its device is released then).
@@ -166,29 +178,127 @@ func (e LimitError) Error() string { return string(e) }
 
 // Reserve counts and creates under one lock across the panel, CLI and MCP.
 func (s *Store) Reserve(x *Session, max int, admit func(Actor) error) error {
+	return s.ReserveWaiting(x, max, admit, false)
+}
+
+// ReserveWaiting records a limit-blocked session without counting it as admitted.
+func (s *Store) ReserveWaiting(x *Session, max int, admit func(Actor) error, wait bool) error {
 	unlock, err := lockFile(filepath.Join(s.Root, ".record.lock"), true)
 	if err != nil {
 		return err
 	}
 	defer unlock()
-	if max > 0 {
-		live, err := s.LiveForAdmission()
-		if err != nil {
-			return err
-		}
-		if len(live) >= max {
-			return LimitError(fmt.Sprintf("installation limit of %d live sessions reached", max))
-		}
+	why, ahead, err := s.admissionRoom(x, max, admit)
+	if err != nil {
+		return err
 	}
-	if admit != nil {
-		if err := admit(x.Actor); err != nil {
-			return err
+	if why != "" {
+		if !wait {
+			return LimitError(why)
 		}
+		x.AdmissionPending = true
+		x.Waiting = &RoomWaiting{For: "organization limit", Ahead: &ahead, Since: time.Now().UTC(), Reason: why}
 	}
 	if err := s.hostedStopping(x.Backend); err != nil {
 		return err
 	}
 	return s.Create(x)
+}
+
+// Promote retries admission in queue order and claims a slot atomically with other callers' reservations.
+func (s *Store) Promote(id string, max int, admit func(Actor) error) (*Session, error) {
+	unlock, err := lockFile(filepath.Join(s.Root, ".record.lock"), true)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	var blocked LimitError
+	x, err := s.Update(id, func(x *Session) error {
+		if x.State != Preparing || !x.AdmissionPending || x.Waiting == nil {
+			return fmt.Errorf("session no longer queued for admission")
+		}
+		if err := s.hostedStopping(x.Backend); err != nil {
+			return err
+		}
+		why, ahead, err := s.admissionRoom(x, max, admit)
+		if err != nil {
+			return err
+		}
+		if why != "" {
+			blocked = LimitError(why)
+			if x.Waiting.Reason == why && x.Waiting.Ahead != nil && *x.Waiting.Ahead == ahead {
+				return blocked
+			}
+			x.Waiting.Reason, x.Waiting.Ahead = why, &ahead
+			return nil
+		}
+		x.AdmissionPending, x.Waiting = false, nil
+		return nil
+	})
+	if err == nil && blocked != "" {
+		err = blocked
+	}
+	return x, err
+}
+
+// EnqueueDevice orders device requests across the server and CLI before either probes the engine.
+func (s *Store) EnqueueDevice(id string) (*Session, error) {
+	unlock, err := lockFile(filepath.Join(s.Root, ".record.lock"), true)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	return s.Update(id, func(x *Session) error {
+		if x.State != Preparing {
+			return fmt.Errorf("session no longer preparing")
+		}
+		now := time.Now().UTC()
+		x.DeviceQueued = &now
+		return nil
+	})
+}
+
+func (s *Store) admissionRoom(x *Session, max int, admit func(Actor) error) (string, int, error) {
+	if max <= 0 && admit == nil {
+		return "", 0, nil
+	}
+	all, err := s.list(true, true)
+	if err != nil {
+		return "", 0, err
+	}
+	count := 0
+	for _, other := range all {
+		if !other.AdmissionPending {
+			count++
+		}
+	}
+	var limit LimitError
+	if admit != nil {
+		if err := admit(x.Actor); err != nil && !errors.As(err, &limit) {
+			return "", 0, err
+		}
+	}
+	full := max > 0 && count >= max
+	ahead := 0
+	for _, other := range all {
+		if !other.AdmissionPending || other.Waiting == nil || other.State != Preparing || other.ID == x.ID || WorkerGone(other.Worker) ||
+			x.Waiting != nil && !other.Waiting.Since.Before(x.Waiting.Since) {
+			continue
+		}
+		// An older request in another organization only competes for the installation's slots if it can pass its own limit.
+		if other.Org == x.Org || (limit == "" && max > 0 && (admit == nil || admit(other.Actor) == nil)) {
+			ahead++
+		}
+	}
+	switch {
+	case limit != "":
+		return limit.Error(), ahead, nil
+	case full:
+		return fmt.Sprintf("installation limit of %d live sessions reached", max), ahead, nil
+	case ahead > 0:
+		return "earlier sessions are waiting for a live session slot", ahead, nil
+	}
+	return "", 0, nil
 }
 
 // Save writes session.json atomically (temp file + rename).
@@ -259,7 +369,14 @@ func (s *Store) Stale(maxAge time.Duration) ([]*Session, error) {
 		if x.State != Preparing && x.State != Closing {
 			continue
 		}
-		if time.Since(x.LastActive) > maxAge || WorkerGone(x.Worker) {
+		if WorkerGone(x.Worker) {
+			out = append(out, x)
+			continue
+		}
+		if x.Waiting != nil && time.Since(x.Waiting.Since) < x.RoomWait {
+			continue
+		}
+		if time.Since(x.LastActive) > maxAge {
 			out = append(out, x)
 		}
 	}
@@ -293,7 +410,10 @@ func (s *Store) List(liveOnly bool) ([]*Session, error) {
 	return s.list(liveOnly, false)
 }
 
-func (s *Store) LiveForAdmission() ([]*Session, error) { return s.list(true, true) }
+func (s *Store) LiveForAdmission() ([]*Session, error) {
+	live, err := s.list(true, true)
+	return slices.DeleteFunc(live, func(x *Session) bool { return x.AdmissionPending }), err
+}
 
 func (s *Store) list(liveOnly, strict bool) ([]*Session, error) {
 	ents, err := os.ReadDir(s.Root)

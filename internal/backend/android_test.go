@@ -27,6 +27,7 @@ func androidFixture(t *testing.T) (*Android, string) {
 	t.Helper()
 	root := t.TempDir()
 	cfg := config.Default().Backend.Android
+	cfg.Capacity = "fixed"
 	cvd, _ := filepath.Abs("testdata/android/cvd.sh")
 	adb, _ := filepath.Abs("testdata/android/adb.sh")
 	cfg.CVD = []string{"sh", cvd, root}
@@ -43,6 +44,54 @@ func androidFixture(t *testing.T) (*Android, string) {
 	}
 	writeAndroidFile(t, filepath.Join(root, "frame.png"), frame.Bytes(), 0o600)
 	return NewAndroid(cfg, filepath.Join(root, "local"), false, 4096), root
+}
+
+func TestAndroidAutoCapacityReadsTheEngineHost(t *testing.T) {
+	a, root := androidFixture(t)
+	a.cfg.Capacity = "auto"
+	a.cfg.Pool.MeminfoPath = filepath.Join(root, "meminfo")
+	loadPath := filepath.Join(root, "loadavg")
+	engineShell := filepath.Join(root, "engine.sh")
+	writeAndroidFile(t, engineShell, []byte(`case "$1" in
+'nproc && exec cat /proc/loadavg') printf '4\n'; exec cat "$2" ;;
+*) exec sh -c "$1" ;;
+esac
+`), 0o700)
+	a.cfg.Shell = []string{"sh", "-c", `exec sh "$0" "$2" "$1"`, engineShell, loadPath}
+	setAndroidMemAvailable(t, a, (3584+2048)*1024-1)
+	writeAndroidFile(t, loadPath, []byte("0.10 1.00 2.00 1/100 200\n"), 0o600)
+	refuse := func(reason string) {
+		t.Helper()
+		d, err := a.Create(t.Context(), "one", Target{})
+		var room RoomError
+		if d.ID != "" || !errors.As(err, &room) || !strings.Contains(room.Error(), reason) {
+			t.Fatalf("create returned %+v, %v, want refusal for %q", d, err, reason)
+		}
+		if groups, err := a.fleet(t.Context()); err != nil || len(groups) != 0 {
+			t.Fatalf("capacity refusal reserved a group: %+v, %v", groups, err)
+		}
+	}
+	refuse("needs 5632 MiB")
+	setAndroidMemAvailable(t, a, (3584+2048)*1024)
+	writeAndroidFile(t, loadPath, []byte("8.00 1.00 2.00 1/100 200\n"), 0o600)
+	refuse("load 8.00 must be below 8.00")
+	writeAndroidFile(t, loadPath, []byte("7.99 1.00 2.00 1/100 200\n"), 0o600)
+	d, err := a.Create(t.Context(), "one", Target{})
+	if d.ID == "" || err != nil {
+		t.Fatalf("create with room: %+v, %v", d, err)
+	}
+	if _, err := a.Create(t.Context(), "two", Target{}); err == nil || !strings.Contains(err.Error(), "needs 9216 MiB") {
+		t.Fatalf("pending reservation did not count against memory: %v", err)
+	}
+	a.cfg.Capacity = "fixed"
+	a.cfg.MaxInstances = 2
+	setAndroidMemAvailable(t, a, 0)
+	if d, err := a.Create(t.Context(), "two", Target{}); d.ID == "" || err != nil {
+		t.Fatalf("fixed create without host room: %+v, %v", d, err)
+	}
+	if _, err := a.Create(t.Context(), "three", Target{}); err == nil || !strings.Contains(err.Error(), "limit reached (2 slots)") {
+		t.Fatalf("fixed ceiling: %v", err)
+	}
 }
 
 func writeAndroidFile(t *testing.T, path string, b []byte, mode os.FileMode) {
@@ -65,6 +114,47 @@ func startFakeAndroid(t *testing.T, a *Android, session, model string) Device {
 		t.Fatal(err)
 	}
 	return d
+}
+
+// After the Android engine is switched, the previous engine's devices are still this installation's: a session's
+// device is released through the engine that made it (it failed with "invalid Android session device ID" and its VMs
+// kept running, the Windows test PC, 14 Dec 2026), and the new engine's pool start stops any it left.
+func TestAndroidReleasesDevicesOfThePreviousEngine(t *testing.T) {
+	ctx := t.Context()
+	a, root := androidFixture(t)
+	d1 := startFakeAndroid(t, a, "before-switch", "")
+	d2 := startFakeAndroid(t, a, "spare-before-switch", "")
+	switched := a.cfg
+	switched.Engine = config.AndroidEmulatorEngine
+	e := NewAndroid(switched, a.state, a.syncGit, a.inspectBytes)
+	if e.owns(d1.ID) {
+		t.Fatal("the emulator engine names devices like Cuttlefish")
+	}
+	if err := e.Release(ctx, d1); err != nil {
+		t.Fatalf("releasing the previous engine's device: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "group-"+d1.ID)); !os.IsNotExist(err) {
+		t.Fatalf("the previous engine's device is still there: %v", err)
+	}
+	calls, _ := os.ReadFile(filepath.Join(root, "calls"))
+	for _, want := range []string{"--group_name=" + d1.ID + " stop", "--group_name=" + d1.ID + " remove"} {
+		if !strings.Contains(string(calls), want) {
+			t.Fatalf("cvd was not asked to %q:\n%s", want, calls)
+		}
+	}
+	// a second release (a retry) finds nothing to do
+	if err := e.Release(ctx, d1); err != nil {
+		t.Fatalf("a repeated release: %v", err)
+	}
+	// the new engine's pool start stops what the previous one left running
+	e.retireOtherEngines(ctx)
+	if _, err := os.Stat(filepath.Join(root, "group-"+d2.ID)); !os.IsNotExist(err) {
+		t.Fatalf("the previous engine's other device is still there: %v", err)
+	}
+	// a device of no engine of this installation is still refused
+	if err := e.Release(ctx, Device{ID: "gd000000000000" + strings.Repeat("a", 20)}); err == nil {
+		t.Fatal("released a device of no engine of this installation")
+	}
 }
 
 // The app in front is the resumed activity's package; the launcher (the HOME intent's activity) in front is the
@@ -104,6 +194,7 @@ func TestAndroidLifecycleAndApps(t *testing.T) {
 	ctx := t.Context()
 	a, root := androidFixture(t)
 	a.cfg.InstanceBase = 2
+	a.cfg.MaxInstances = 2 // two slots, so the third open meets a full engine
 	models, err := a.Models(ctx)
 	if err != nil || strings.Join(models, ",") != "Phone,Tablet,Phone (Full HD),Foldable (open)" { // smallest screen first
 		t.Fatalf("models %v, %v", models, err)
@@ -118,7 +209,9 @@ func TestAndroidLifecycleAndApps(t *testing.T) {
 	if d1.ID == d2.ID || d2.Name != "Phone" {
 		t.Fatalf("unexpected leases %+v %+v", d1, d2)
 	}
-	if _, err := again.Create(ctx, "three", Target{}); err == nil || !strings.Contains(err.Error(), "limit") {
+	// a full engine answers with a RoomError, which the session waits on instead of failing
+	var room RoomError
+	if _, err := again.Create(ctx, "three", Target{}); !errors.As(err, &room) || !strings.Contains(err.Error(), "limit") {
 		t.Fatalf("over capacity: %v", err)
 	}
 	if devices, err := a.Devices(ctx); err != nil || len(devices) != 2 || !devices[0].Running || !devices[1].Running {

@@ -172,7 +172,7 @@ func (a *Android) runningSpare(g *androidVMGroup, model string) string {
 	return serial
 }
 
-func (a *Android) evictSpare(ctx context.Context, groups []androidVMGroup, spares androidSpares) (int, error) {
+func (a *Android) evictSpare(ctx context.Context, groups []androidVMGroup, spares androidSpares, memory bool) (int, error) {
 	// Prefer a parked group (stopped, it costs a snapshot but no ready device), then one already through boot, since
 	// stopping it does not have to wait for an in-flight start to exit.
 	rank := func(s androidSpare) int {
@@ -188,6 +188,9 @@ func (a *Android) evictSpare(ctx context.Context, groups []androidVMGroup, spare
 		for i, g := range groups {
 			s, ok := spares[g.Name]
 			if !ok || s.Session != "" || rank(s) != pass || len(g.Instances) != 1 {
+				continue
+			}
+			if memory && (s.Parked || !s.Ready || !strings.EqualFold(g.Instances[0].Status, "running")) {
 				continue
 			}
 			remaining := append(slices.Clone(groups[:i]), groups[i+1:]...)
@@ -256,6 +259,8 @@ func (a *Android) PoolStatus(ctx context.Context) (PoolStatus, error) {
 }
 
 func (a *Android) StartPool(ctx context.Context) {
+	// devices the previous Android engine left running (an engine switch with sessions or spares up) hold memory
+	a.retireOtherEngines(ctx)
 	// an update that pins a new scrcpy server version fetches it at start rather than at the first live screen
 	if _, err := a.verifiedScrcpyServer(); errors.Is(err, errScrcpyMissing) {
 		a.fetchScrcpyServerLater()
@@ -414,6 +419,14 @@ func (a *Android) prepareSpare(ctx context.Context) (d Device, restore bool, not
 	}
 	if available < uint64(a.cfg.MemoryMB)+uint64(a.cfg.Pool.ReserveMB) {
 		return Device{}, false, "host memory would fall below the Android reserve", nil
+	}
+	if err := a.hostRoom(ctx, groups, spares); err != nil {
+		var room RoomError
+		var memory androidMemoryLimit
+		if errors.As(err, &room) || errors.As(err, &memory) {
+			return Device{}, false, err.Error(), nil
+		}
+		return Device{}, false, "cannot check Android host capacity", err
 	}
 	if err := a.vm().image(ctx); err != nil {
 		note := "Android image missing or inaccessible"

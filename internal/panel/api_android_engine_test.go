@@ -23,6 +23,7 @@ func TestAndroidPanelUploadOpenLiveAndFetch(t *testing.T) {
 	f := fixture(t)
 	root := t.TempDir()
 	a := config.Default().Backend.Android
+	a.Capacity = "fixed"
 	a.ImageDir = filepath.Join(root, "image")
 	a.Workspace = filepath.Join(root, "projects")
 	cvd, _ := filepath.Abs("../backend/testdata/android/cvd.sh")
@@ -131,6 +132,7 @@ func TestAndroidEmulatorPanelSelectsInstalledImagesAndGuardsAdminJobs(t *testing
 	root := t.TempDir()
 	t.Setenv("FAKE_ANDROID_ROOT", root)
 	a := config.Default().Backend.Android
+	a.Capacity = "fixed"
 	a.Engine = config.AndroidEmulatorEngine
 	a.Emulator.SDKRoot = filepath.Join(root, "Android SDK")
 	a.Emulator.BootPoll = "25ms"

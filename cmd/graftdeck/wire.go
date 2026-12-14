@@ -19,7 +19,9 @@ import (
 func newBackend(cfg config.Config, kind string) (backend.Backend, error) {
 	switch kind {
 	case "android":
-		return backend.NewAndroid(cfg.Backend.Android, filepath.Join(cfg.Paths.Home, "android"), cfg.Session.SyncGit, int64(cfg.Uploads.InspectBytes)), nil
+		b := backend.NewAndroid(cfg.Backend.Android, filepath.Join(cfg.Paths.Home, "android"), cfg.Session.SyncGit, int64(cfg.Uploads.InspectBytes))
+		b.SetDeviceMiB(cfg.Panel.PoolMemory.AndroidMiB)
+		return b, nil
 	case "xnulinux":
 		x := cfg.Backend.XNULinux
 		b := backend.NewXNULinux(x.Host, x.User, x.KeyFile, x.Jump, x.Workspace)
@@ -86,6 +88,7 @@ func newManager(cfg config.Config) (*session.Manager, error) {
 	m.Timeouts = session.Timeouts{Sync: config.Dur(t.Sync), Build: config.Dur(t.Build), Install: config.Dur(t.Install),
 		Launch: config.Dur(t.Launch), Screenshot: config.Dur(t.Screenshot), AppAction: config.Dur(t.AppAction), Release: config.Dur(t.Release)}
 	m.MaxConcurrent = cfg.Session.MaxConcurrent
+	m.RoomWait = config.Dur(cfg.Session.RoomWait)
 	m.ControlTTL = config.Dur(cfg.Panel.ControlTTL)
 	m.InspectBytes = int64(cfg.Uploads.InspectBytes)
 	m.LaunchCheck = config.Dur(cfg.Session.LaunchCheck)

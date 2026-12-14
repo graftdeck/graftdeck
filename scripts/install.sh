@@ -500,22 +500,28 @@ while time.monotonic() < min(deadline, progress):
             if state.get('state') == 'running' and type(done) is int and type(planned) is int and 0 <= done <= planned <= 999999999 and planned:
                 detail += f', current run {done}/{planned}'
             parts.append('iOS pre-translation ' + detail)
-    ready = []
+    ready, in_use = [], 0
     for engine, name, target in [('x86sim', 'iPhone', want_ios), ('android', 'Android device', want_android)]:
         pool = overview(engine).get('pool') if target else None
         pool = pool if isinstance(pool, dict) else {}
-        count, size = pool.get('ready'), pool.get('size')
+        count, size, leased = pool.get('ready'), pool.get('size'), pool.get('leased', 0)
         if type(count) is not int or not 0 <= count <= 999999999 or type(size) is not int or size != target:
             count = 0
-        if count < target:
-            parts.append(f'{name} pool {count}/{target} ready')
+        if type(leased) is not int or not 0 <= leased <= 999999999:
+            leased = 0
+        # A pool device an open session holds is there, in use: a rerun or an update with sessions open waited for it
+        # until "Readiness wait made no progress" (the Windows test PC, 14 Dec 2026: iPhone pool 1/2 ready, 1 leased).
+        if count + leased < target:
+            parts.append(f'{name} pool {count}/{target} ready' + (f' ({leased} in use)' if leased else ''))
         ready.append(count)
+        in_use += min(leased, max(0, target - count))
     if 'android' in enabled and scrcpy['enabled'] != 'off' and not verified(scrcpy_file()):
         parts.append('verified scrcpy server pending')
     if not parts:
         if late_missing:
             print(f"iOS pre-translation finished; {late_missing} library chunk(s) the phones loaded since then are translated as they run.", flush=True)
-        print(f"Ready: {ready[0]} iPhone(s) and {ready[1]} Android device(s) waiting.", flush=True)
+        print(f"Ready: {ready[0]} iPhone(s) and {ready[1]} Android device(s) waiting" +
+              (f", {in_use} more in use by open sessions." if in_use else "."), flush=True)
         sys.exit(0)
     pending = ', '.join(parts)
     if pending != last:

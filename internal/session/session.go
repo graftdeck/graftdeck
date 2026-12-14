@@ -40,6 +40,7 @@ type Manager struct {
 	ProjectKeep   time.Duration
 	LostClose     time.Duration
 	MaxConcurrent int
+	RoomWait      time.Duration
 	ControlTTL    time.Duration
 	InspectBytes  int64
 	Admit         func(actor store.Actor) error // organization limit, under the admission lock
@@ -59,6 +60,7 @@ type Manager struct {
 	// An app that closed by then is reported as a crash with its reason, not as running. 0: no check.
 	LaunchCheck     time.Duration
 	pretranslations sync.Map
+	starting        sync.Map    // session ID to its opening context's cancellation
 	screens         screenMemos // what the sessions' last screens showed, for replay steps (replay.go)
 }
 
@@ -176,14 +178,17 @@ func (m *Manager) prepare(actor store.Actor, backendName string, t backend.Targe
 	now := time.Now().UTC()
 	s := &store.Session{ID: store.NewID(), Actor: actor, Org: actor.Org, Owner: actor.Owner, Xcode: t.Xcode, Runtime: t.Runtime, Device: t.Device, Project: project,
 		Backend: b.Name(), Versions: m.Versions, State: store.Preparing, Created: now, LastActive: now,
-		Endpoints: map[string]string{}, Stats: map[string]any{}}
+		Endpoints: map[string]string{}, Stats: map[string]any{}, RoomWait: m.RoomWait}
+	if t.RoomWait != nil {
+		s.RoomWait = min(s.RoomWait, *t.RoomWait)
+	}
 	if savedState != "" {
 		s.Stats[statSavedState] = savedState
 	}
 	if t.NoPool {
 		s.Stats[statNoPool] = true
 	}
-	if err := m.Store.Reserve(s, m.MaxConcurrent, m.Admit); err != nil {
+	if err := m.Store.ReserveWaiting(s, m.MaxConcurrent, m.Admit, s.RoomWait > 0); err != nil {
 		return nil, AdmissionError{err}
 	}
 	l, done := m.logger(s, actor)
@@ -270,6 +275,18 @@ func (m *Manager) Start(ctx context.Context, actor store.Actor, id string) (*sto
 	}); err != nil {
 		return s, err
 	}
+	ctx, stop := m.openingContext(ctx, id)
+	defer stop()
+	roomStart := time.Now()
+	roomBudget := s.RoomWait
+	if s.AdmissionPending {
+		roomStart = s.Waiting.Since
+		room := s.Waiting.Since.Add(roomBudget)
+		if err := m.waitForAdmission(ctx, s, room); err != nil {
+			return s, m.fail(s, l, "room", err)
+		}
+		roomBudget = max(0, time.Until(room))
+	}
 	noPool, _ := s.Stats[statNoPool].(bool)
 	t := backend.Target{Xcode: s.Xcode, Runtime: s.Runtime, Device: s.Device, NoPool: noPool}
 	start := time.Now()
@@ -287,7 +304,15 @@ func (m *Manager) Start(ctx context.Context, actor store.Actor, id string) (*sto
 		}
 		d, createErr = restored.RestoreState(ctx, s.Org, state, s.ID, t)
 	} else {
-		d, createErr = b.Create(ctx, s.ID, t)
+		if ios, ok := b.(*backend.X86Sim); ok {
+			d, roomBudget, createErr = ios.CreateWithRoom(ctx, s.ID, t, roomBudget, func(waiting *store.RoomWaiting) {
+				_ = m.setWaiting(s.ID, waiting)
+			})
+		} else if s.Backend == "android" {
+			d, createErr = m.createAndroid(ctx, b, s, t, roomBudget)
+		} else {
+			d, createErr = b.Create(ctx, s.ID, t)
+		}
 	}
 	if createErr != nil && d.ID == "" {
 		return s, m.fail(s, l, createStep, createErr)
@@ -297,6 +322,7 @@ func (m *Manager) Start(ctx context.Context, actor store.Actor, id string) (*sto
 			return fmt.Errorf("session became %s during creation", x.State)
 		}
 		x.Endpoints["device"], x.LastActive = d.ID, time.Now().UTC()
+		x.DeviceQueued, x.Waiting = nil, nil
 		return nil
 	})
 	if err != nil {
@@ -315,16 +341,22 @@ func (m *Manager) Start(ctx context.Context, actor store.Actor, id string) (*sto
 	}
 	l.Info("device created", "event", "device.created", "device", d.ID, logx.Since(start))
 	start = time.Now()
-	if err := b.Boot(ctx, d); err != nil {
+	bootErr := m.bootWithRoom(ctx, b, s, d, time.Now().Add(roomBudget))
+	if bootErr != nil {
+		var room backend.RoomError
+		atCapacity := errors.As(bootErr, &room)
+		if atCapacity && roomBudget == 0 && s.RoomWait > 0 {
+			bootErr = roomTimeout("iphone", room.Error(), roomStart)
+		}
 		// how busy the engine was: a boot that ran out of time on a loaded machine is not a broken engine
-		if lr, ok := b.(backend.LoadReporter); ok {
+		if lr, ok := b.(backend.LoadReporter); ok && ctx.Err() == nil && !atCapacity {
 			lctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 			if load, lerr := lr.EngineLoad(lctx); lerr == nil {
 				l.Warn("boot failed on a machine this busy", "event", "device.boot_load", "engine_load", load)
 			}
 			cancel()
 		}
-		return s, m.fail(s, l, "boot", err)
+		return s, m.fail(s, l, "boot", bootErr)
 	}
 	if restored != nil {
 		if err := restored.ClearRestoredClipboard(ctx, d); err != nil {
@@ -1076,12 +1108,16 @@ func (m *Manager) Down(ctx context.Context, actor store.Actor, id, reason string
 	if err != nil {
 		return err
 	}
+	if cancel, ok := m.starting.Load(id); ok {
+		cancel.(context.CancelFunc)()
+	}
 	return m.completeClose(ctx, actor, s)
 }
 
 func queueClose(x *store.Session, reason string) {
 	x.State, x.Worker = store.Releasing, store.ThisWorker()
 	x.AfterRelease, x.PendingDevice, x.Reason = store.Closed, x.Endpoints["device"], reason
+	x.Waiting, x.DeviceQueued = nil, nil
 }
 
 func (m *Manager) completeClose(ctx context.Context, actor store.Actor, s *store.Session) error {
@@ -1107,6 +1143,7 @@ func (m *Manager) queueRelease(id, device string, after store.State, why string)
 			return fmt.Errorf("session is %s", x.State)
 		}
 		x.State, x.PendingDevice, x.AfterRelease, x.Closed, x.Reason = store.Releasing, device, after, nil, why
+		x.Waiting, x.DeviceQueued = nil, nil
 		return nil
 	})
 }
@@ -1212,6 +1249,7 @@ func (m *Manager) finishRelease(id, device string, manual bool) error {
 		}
 		now := time.Now().UTC()
 		x.State, x.Closed, x.PendingDevice, x.AfterRelease, x.Worker = x.AfterRelease, &now, "", "", ""
+		x.AdmissionPending = false
 		x.Stats["lifetime_ms"] = now.Sub(x.Created).Milliseconds()
 		return nil
 	})

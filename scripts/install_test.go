@@ -900,7 +900,7 @@ case "$*" in
   *GET*x86sim/overview) echo '{"pool":{"size":2,"ready":2}}' ;;
   *GET*android/overview)
     if [ -s "$ANDROID_POLLS" ]; then echo '{"pool":{"size":1,"ready":1}}'
-    else echo '{"pool":{"size":1,"ready":0,"leased":1}}'; fi
+    else echo '{"pool":{"size":1,"ready":0,"filling":1}}'; fi
     echo poll >> "$ANDROID_POLLS" ;;
   *) exit 3 ;;
 esac`)
@@ -915,6 +915,32 @@ esac`)
 	must(t, err)
 	if string(requests) != "start\n" {
 		t.Fatalf("AOT starts: %q", requests)
+	}
+}
+
+// A rerun (or an update) while a session holds a pool device: that device is there, in use, and the wait does not hold
+// out for it (the Windows test PC, 14 Dec 2026: "iPhone pool 1/2 ready" until the wait gave up, one phone leased).
+func TestInstallerCountsPoolDevicesInUse(t *testing.T) {
+	dir, cfg := fakeDeviceConfig(t)
+	cfg.Backend.X86Sim.Pool.Size = 2
+	cfg.Backend.Android.Pool.Size = 1
+	cfg.Backend.Android.Scrcpy.Enabled = "off"
+	writeEffectiveConfig(t, cfg)
+	fakeCommand(t, dir, "x86sim", `[ "$*" = 'aot status' ] || exit 1; echo 'scope hot; 10 chunks: 10 up to date, 0 stale, 0 missing'`)
+	fakeCommand(t, dir, "curl", `
+[ "$(cat)" = 'Authorization: Bearer local-test-key' ] || exit 2
+case "$*" in
+  *GET*pretranslation) echo '{"state":"idle","actions":["start"]}' ;;
+  *GET*x86sim/overview) echo '{"pool":{"size":2,"ready":1,"leased":1}}' ;;
+  *GET*android/overview) echo '{"pool":{"size":1,"ready":0,"leased":1}}' ;;
+  *) exit 3 ;;
+esac`)
+	out := waitForDevices(t, dir, "--ready-timeout-seconds", "3")
+	if !strings.Contains(out, "Ready: 1 iPhone(s) and 0 Android device(s) waiting, 2 more in use by open sessions.") {
+		t.Fatalf("devices in use held the wait:\n%s", out)
+	}
+	if strings.Contains(out, "pool 1/2 ready") || strings.Contains(out, "made no progress") {
+		t.Fatalf("waited for a device in use:\n%s", out)
 	}
 }
 
