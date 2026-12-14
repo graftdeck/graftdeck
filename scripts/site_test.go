@@ -67,7 +67,7 @@ func TestSiteBuildPutsTheGuidesTogether(t *testing.T) {
 	if b, err := os.ReadFile(filepath.Join(out, "release.json")); err != nil || strings.TrimSpace(string(b)) != `{"tag":"v9.9.9-rc.1"}` {
 		t.Errorf("release.json = %s, %v", b, err)
 	}
-	if b, err := os.ReadFile(filepath.Join(out, "build.json")); err != nil || strings.TrimSpace(string(b)) != `{"commit":"0123abc"}` {
+	if b, err := os.ReadFile(filepath.Join(out, "build.json")); err != nil || strings.TrimSpace(string(b)) != `{"commit":"0123abc","release":"v9.9.9-rc.1"}` {
 		t.Errorf("build.json = %s, %v", b, err)
 	}
 }

@@ -25,6 +25,7 @@ jobs:
       contents: write
       id-token: write
       attestations: write
+      actions: write # to rebuild the guide site from main once the release is out
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -132,3 +133,11 @@ jobs:
             flags+=(--prerelease)
           fi
           gh release create "$TAG" "${assets[@]}" "${flags[@]}"
+
+      # The guide site's install commands name the newest release, so it is rebuilt once the release exists. It is built
+      # from main: GitHub Pages marked a deployment made from the tag active but kept serving main's (v0.9.0-rc.11,
+      # 14 Dec 2026: release.json still said rc.10, last-modified from the main deploy, until a run on main).
+      - name: Rebuild the guide site
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh workflow run pages.yml --repo "$GITHUB_REPOSITORY" --ref main

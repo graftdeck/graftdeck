@@ -35,7 +35,8 @@ PY
 # the newest release tag (release candidates included) for the install commands: SITE_RELEASE, else the newest v* tag
 tag=${SITE_RELEASE:-$(git tag --list 'v*' --sort=-creatordate | head -n 1)}
 case "$tag" in v[0-9]*) printf '{"tag":"%s"}\n' "$tag" > "$OUT/release.json" ;; *) echo "no release tag: the install commands use releases/latest" >&2 ;; esac
-# the commit the site was built from: the Pages workflow checks that the live site serves it after each deploy
-printf '{"commit":"%s"}\n' "${SITE_COMMIT:-$(git rev-parse HEAD)}" > "$OUT/build.json"
+# what this build is (its commit and the release its install commands name): the Pages workflow checks that the
+# live site serves exactly this after each deploy
+printf '{"commit":"%s","release":"%s"}\n' "${SITE_COMMIT:-$(git rev-parse HEAD)}" "${tag:-}" > "$OUT/build.json"
 touch "$OUT/.nojekyll"
 echo "site in $OUT"
