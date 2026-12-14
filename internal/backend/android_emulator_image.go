@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+
+	"github.com/graftdeck/graftdeck/internal/config"
 )
 
 type emulatorImage struct {
@@ -63,14 +65,18 @@ func emulatorExecutable(file string) error {
 }
 
 func (v emulatorVM) image(ctx context.Context) error {
+	return v.checkImage(ctx, v.a.runtime())
+}
+
+func (v emulatorVM) checkImage(ctx context.Context, spec string) error {
 	for _, tool := range []struct{ file, pkg string }{{v.emulatorPath(), "emulator"}, {v.adbPath(), "platform-tools"}} {
 		if err := emulatorExecutable(tool.file); err != nil {
 			return fmt.Errorf("Android SDK tool unavailable: %w; run %s", err, v.installFix(tool.pkg))
 		}
 	}
-	_, err := v.systemImage(ctx)
+	_, err := v.readSystemImage(ctx, spec)
 	if err != nil {
-		return fmt.Errorf("Android Emulator system image unavailable: %w; run %s", err, v.installFix(v.a.runtime()))
+		return fmt.Errorf("Android Emulator system image %q unavailable: %w; run %s", spec, err, v.installFix(spec))
 	}
 	return nil
 }
@@ -80,11 +86,14 @@ var emulatorPackageAPI = regexp.MustCompile("^android-([0-9]+)(?:[-._]|$)")
 var emulatorTagLabel = regexp.MustCompile(`^[A-Za-z0-9_. -]{1,80}$`)
 
 func (v emulatorVM) systemImage(ctx context.Context) (emulatorImage, error) {
-	e := v.a.cfg.Emulator
-	parts := strings.Split(e.SystemImage, ";")
-	if len(parts) != 4 {
+	return v.readSystemImage(ctx, v.a.runtime())
+}
+
+func (v emulatorVM) readSystemImage(ctx context.Context, spec string) (emulatorImage, error) {
+	if !config.ValidAndroidSystemImage(spec) {
 		return emulatorImage{}, errors.New("invalid Android system image package path")
 	}
+	parts := strings.Split(spec, ";")
 	img := emulatorImage{dir: filepath.Join(parts...), tag: parts[2]}
 	root := filepath.Join(v.sdkPath(), img.dir)
 	for _, file := range []string{"system.img", "ramdisk.img"} {

@@ -112,8 +112,15 @@ func (a *Android) Create(ctx context.Context, sessionID string, t Target) (Devic
 	if a.cfg.IsPhysical() {
 		return a.leasePhone(ctx, sessionID, t)
 	}
-	if t.Runtime != "" && t.Runtime != a.runtime() {
-		return Device{}, fmt.Errorf("android uses the configured image build %s", a.runtime())
+	image := a.runtime()
+	if t.Runtime != "" && t.Runtime != image {
+		if !a.cfg.IsEmulator() {
+			return Device{}, fmt.Errorf("android uses the configured image build %s", image)
+		}
+		if emulatorImageAPI(t.Runtime) == 0 {
+			return Device{}, errors.New("choose an installed x86_64 Android Emulator system image")
+		}
+		image = t.Runtime
 	}
 	// Tell the pool a session is waiting even if this Create came from a separate CLI process.
 	sessionUnlock, err := a.lock(ctx, "session-create", true)
@@ -138,19 +145,23 @@ func (a *Android) Create(ctx context.Context, sessionID string, t Target) (Devic
 	if _, recorded := spares[id]; recorded || findAndroidVM(groups, id) != nil || spares.leasedDevice(id) != "" {
 		return Device{}, fmt.Errorf("android session group %s already exists", id)
 	}
-	if d, err := a.takeSpare(ctx, groups, spares, id, t.Device); d.ID != "" || err != nil {
-		return d, err
-	}
-	d, retired, err := a.restoreParkedForSession(ctx, groups, spares, id, t.Device)
-	if d.ID != "" || err != nil {
-		return d, err
-	}
-	if retired { // its slot is free now
-		if groups, err = a.fleet(ctx); err != nil {
+	if image == a.runtime() {
+		if d, err := a.takeSpare(ctx, groups, spares, id, t.Device); d.ID != "" || err != nil {
+			return d, err
+		}
+		d, retired, err := a.restoreParkedForSession(ctx, groups, spares, id, t.Device)
+		if d.ID != "" || err != nil {
+			return d, err
+		}
+		if retired { // its slot is free now
+			if groups, err = a.fleet(ctx); err != nil {
+				return Device{}, err
+			}
+		}
+		if err := a.vm().image(ctx); err != nil {
 			return Device{}, err
 		}
-	}
-	if err := a.vm().image(ctx); err != nil {
+	} else if err := (emulatorVM{a}).checkImage(ctx, image); err != nil {
 		return Device{}, err
 	}
 	num := a.freeSlot(groups)
@@ -163,7 +174,12 @@ func (a *Android) Create(ctx context.Context, sessionID string, t Target) (Devic
 	if num == 0 {
 		return Device{}, fmt.Errorf("android instance limit reached (%d slots); release a device or configure an available instance range", a.cfg.MaxInstances)
 	}
-	return a.createGroup(ctx, id, t.Device, num)
+	if image == a.runtime() {
+		return a.createGroup(ctx, id, t.Device, num)
+	}
+	// Return the ID on partial creation so the session can release the reservation.
+	d := Device{ID: id, Name: t.Device, Runtime: image, State: "stopped"}
+	return d, (emulatorVM{a}).createWithImage(ctx, id, t.Device, num, image)
 }
 
 func (a *Android) createGroup(ctx context.Context, id, model string, num int) (Device, error) {

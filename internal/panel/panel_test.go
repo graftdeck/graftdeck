@@ -310,7 +310,7 @@ func TestEveryRouteDeclaresAPermission(t *testing.T) {
 		t.Fatalf("only %d routes registered", len(e.s.routes))
 	}
 	fill := strings.NewReplacer("{id}", sess.ID, "{kind}", "screenshots", "{name}", "x.png", "{bundle}", "lab.x", "{action}", "launch",
-		"{what}", "stop", "{backend}", "fake", "{file}", "Xcode_27.2.xip", "{build}", "24B8117", "{jid}", "j1", "{uid}", "u_x", "{iid}", "i_x", "{tid}", "t_x", "{oid}", "o_x", "{bid}", "abcdefabcdef", "{run}", "r_x", "{state}", "abcdefghij", "{rid}", "ci_x")
+		"{what}", "stop", "{backend}", "fake", "{file}", "Xcode_27.2.xip", "{build}", "24B8117", "{jid}", "j1", "{uid}", "u_x", "{iid}", "i_x", "{tid}", "t_x", "{oid}", "o_x", "{bid}", "abcdefabcdef", "{run}", "r_x", "{state}", "abcdefghij", "{rid}", "ci_x", "{package}", "system-images;android-35;google_apis;x86_64")
 	for _, rt := range e.s.routes {
 		method, path, _ := strings.Cut(rt.Pattern, " ")
 		path = fill.Replace(path)
@@ -1050,7 +1050,7 @@ func TestEveryRouteWithTokensAndLinksFollowTheAddress(t *testing.T) {
 	json.Unmarshal(b, &made)
 	fill := strings.NewReplacer("{id}", sess.ID, "{kind}", "screenshots", "{name}", "x.png", "{bundle}", "lab.x", "{action}", "launch",
 		"{what}", "stop", "{backend}", "fake", "{file}", "Xcode_27.2.xip", "{build}", "24B8117", "{jid}", "j1",
-		"{uid}", "u_x", "{iid}", "i_x", "{tid}", "t_x", "{oid}", "o_x", "{bid}", "abcdefabcdef", "{run}", "r_x", "{state}", "abcdefghij", "{rid}", "ci_x")
+		"{uid}", "u_x", "{iid}", "i_x", "{tid}", "t_x", "{oid}", "o_x", "{bid}", "abcdefabcdef", "{run}", "r_x", "{state}", "abcdefghij", "{rid}", "ci_x", "{package}", "system-images;android-35;google_apis;x86_64")
 	for _, key := range []string{made.Token, token} {
 		for _, rt := range e.s.routes {
 			method, path, _ := strings.Cut(rt.Pattern, " ")

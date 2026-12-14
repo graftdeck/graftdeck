@@ -125,3 +125,112 @@ func androidPanelJob(t *testing.T, f *panelFixture, w *httptest.ResponseRecorder
 	t.Fatalf("job did not finish: %+v", j)
 	return job{}
 }
+
+func TestAndroidEmulatorPanelSelectsInstalledImagesAndGuardsAdminJobs(t *testing.T) {
+	f := fixture(t)
+	root := t.TempDir()
+	t.Setenv("FAKE_ANDROID_ROOT", root)
+	a := config.Default().Backend.Android
+	a.Engine = config.AndroidEmulatorEngine
+	a.Emulator.SDKRoot = filepath.Join(root, "Android SDK")
+	a.Emulator.BootPoll = "25ms"
+	a.Emulator.StopGrace = "200ms"
+	a.Emulator.ProbeTimeout = "1s"
+	a.SystemdScope = "off"
+	a.Scrcpy.Enabled = "off"
+	a.Workspace = filepath.Join(root, "projects")
+	state := filepath.Join(root, "local")
+	f.Manager.Backends["android"] = backend.NewAndroid(a, state, false, 0)
+	f.h = f.Handler()
+	write := func(relative, contents string, mode os.FileMode) {
+		t.Helper()
+		path := filepath.Join(a.Emulator.SDKRoot, relative)
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(contents), mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	emulator, err := os.ReadFile("../backend/testdata/android/emulator.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	adb, err := filepath.Abs("../backend/testdata/android/adb.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	write("emulator/emulator", string(emulator), 0o700)
+	// The fake adb is shared with the backend tests. Quote the temporary paths as shell arguments.
+	quote := func(s string) string { return "'" + strings.ReplaceAll(s, "'", "'\"'\"'") + "'" }
+	write("platform-tools/adb", "#!/bin/sh\nexec sh "+quote(adb)+" "+quote(root)+" \"$@\"\n", 0o700)
+	const other = "system-images;android-34;google_apis;x86_64"
+	for _, image := range []struct{ spec, api string }{{a.Emulator.SystemImage, "36"}, {other, "34"}} {
+		dir := strings.ReplaceAll(image.spec, ";", "/")
+		for _, file := range []string{"system.img", "ramdisk.img", "kernel-ranchu", "userdata.img"} {
+			write(filepath.Join(dir, file), "test image", 0o600)
+		}
+		write(filepath.Join(dir, "source.properties"), "SystemImage.Abi=x86_64\nAndroidVersion.ApiLevel="+image.api+"\n", 0o600)
+	}
+	write("cmdline-tools/latest/bin/sdkmanager", "#!/bin/sh\nprintf 'Available Packages:\\n'\n", 0o700)
+
+	const images = "/api/engines/android/images"
+	_, developer := f.member(t, identity.Developer)
+	for _, operation := range []struct{ method, path string }{
+		{"GET", images}, {"POST", images + "/" + url.PathEscape(other) + "/install"}, {"POST", images + "/" + url.PathEscape(other) + "/remove"},
+	} {
+		if w := f.call(operation.method, operation.path, developer, ""); w.Code != 403 {
+			t.Fatalf("%s %s: developer received %d %s", operation.method, operation.path, w.Code, w.Body)
+		}
+	}
+	w := f.call("GET", images, f.cookie, "")
+	if w.Code != 200 || !strings.Contains(w.Body.String(), other) || !strings.Contains(w.Body.String(), `"default":"`+a.Emulator.SystemImage+`"`) {
+		t.Fatalf("admin SDK catalogue: %d %s", w.Code, w.Body)
+	}
+	w = f.call("GET", "/api/options", developer, "")
+	var options struct {
+		Backends []struct {
+			Name     string
+			Emulator bool `json:"android_emulator"`
+			Runtimes []backend.Runtime
+		}
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &options); err != nil || w.Code != 200 {
+		t.Fatalf("device options: %d %s (%v)", w.Code, w.Body, err)
+	}
+	found := false
+	for _, b := range options.Backends {
+		if b.Name == "android" {
+			found = b.Emulator && len(b.Runtimes) == 2 && b.Runtimes[0].Build == a.Emulator.SystemImage &&
+				b.Runtimes[1].Build == other && b.Runtimes[1].Label == "Android 14 (API 34) · Google APIs"
+		}
+	}
+	if !found {
+		t.Fatalf("missing ordered Android images in options: %s", w.Body)
+	}
+	w = f.call("POST", "/api/sessions", developer, fmt.Sprintf(`{"backend":"android","runtime":%q}`, other))
+	// Use the installation admin to check the developer's session job.
+	id := androidPanelJob(t, f, w).Session
+	saved, err := f.Manager.Store.Get(id)
+	if err != nil || saved.Runtime != other {
+		t.Fatalf("selected runtime did not reach the session: %+v (%v)", saved, err)
+	}
+	data, err := os.ReadFile(filepath.Join(state, "avd", saved.Endpoints["device"]+".avd", "config.ini"))
+	if err != nil || !bytes.Contains(data, []byte("image.sysdir.1=system-images/android-34/google_apis/x86_64/\n")) {
+		t.Fatalf("selected runtime did not reach the AVD: %s (%v)", data, err)
+	}
+	w = f.call("POST", images+"/"+url.PathEscape(other)+"/remove", f.cookie, "")
+	var removal job
+	if err := json.Unmarshal(w.Body.Bytes(), &removal); w.Code != 202 || err != nil || removal.ID == "" || removal.Kind != "image.remove" {
+		t.Fatalf("remove did not start a job: %d %s (%v)", w.Code, w.Body, err)
+	}
+	w = f.call("GET", "/api/jobs/"+removal.ID, developer, "")
+	if w.Code != 404 {
+		t.Fatalf("developer could read an installation job: %d %s", w.Code, w.Body)
+	}
+	w = f.call("GET", "/api/jobs/"+removal.ID+"?wait=1", f.cookie, "")
+	if err := json.Unmarshal(w.Body.Bytes(), &removal); w.Code != 200 || err != nil || removal.State != "failed" || !strings.Contains(removal.Err, "in use") {
+		t.Fatalf("remove job failed to protect the open device: %d %s (%v)", w.Code, w.Body, err)
+	}
+	androidPanelJob(t, f, f.call("POST", "/api/sessions/"+id+"/down", developer, ""))
+}

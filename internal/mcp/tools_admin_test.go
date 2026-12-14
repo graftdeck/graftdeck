@@ -603,3 +603,79 @@ func TestStdioAdminUsesInstallationIdentity(t *testing.T) {
 		t.Fatal("stdio did not read the configured installation identity")
 	}
 }
+
+func TestAdminAndroidEmulatorImageTools(t *testing.T) {
+	f := newAdminMCPFixture(t)
+	root := t.TempDir()
+	cfg := config.Default().Backend.Android
+	cfg.Engine = config.AndroidEmulatorEngine
+	cfg.Emulator.SDKRoot = filepath.Join(root, "SDK with spaces")
+	f.ops.Manager.Backends["android"] = backend.NewAndroid(cfg, filepath.Join(root, "state"), false, 0)
+	sdkmanager := filepath.Join(cfg.Emulator.SDKRoot, "cmdline-tools", "latest", "bin", "sdkmanager")
+	if err := os.MkdirAll(filepath.Dir(sdkmanager), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	const spec = "system-images;android-34;google_apis;x86_64"
+	if err := os.WriteFile(sdkmanager, []byte(`#!/bin/sh
+set -eu
+sdk=${1#--sdk_root=}
+image="$sdk/system-images/android-34/google_apis/x86_64"
+case "$2" in
+--list)
+  echo 'Available Packages:'
+  echo 'system-images;android-34;google_apis;x86_64 | 1 | Android test image'
+  ;;
+--install)
+  [ "$3" = 'system-images;android-34;google_apis;x86_64' ]
+  mkdir -p "$image"
+  cd "$image"
+  for file in system.img ramdisk.img kernel-ranchu userdata.img; do echo test > "$file"; done
+  printf 'SystemImage.Abi=x86_64\nAndroidVersion.ApiLevel=34\n' > source.properties
+  echo "Installed Android API 34"
+  ;;
+--uninstall)
+  [ "$3" = 'system-images;android-34;google_apis;x86_64' ]
+  rm -rf -- "$image"
+  echo "Removed Android API 34"
+  ;;
+*) exit 1 ;;
+esac
+`), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	f.check(t, "android_image_list", f.admin, f.orgAdmin, nil)
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		var listed struct {
+			Default   string
+			Available struct{ Value []backend.Runtime }
+		}
+		got := f.text(t, f.admin, "android_image_list", nil)
+		if err := json.Unmarshal([]byte(got), &listed); err != nil || listed.Default != cfg.Emulator.SystemImage {
+			t.Fatalf("android_image_list: %s (%v)", got, err)
+		}
+		if len(listed.Available.Value) == 1 && listed.Available.Value[0].Build == spec {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("catalogue remained unavailable: %s", got)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	args := map[string]any{"package": spec}
+	installed := f.job(t, "android_image_install", "image.install", args)
+	requireToolError(t, f.server, f.orgAdmin, "job_get", map[string]any{"job": installed.ID}, "no such job")
+	f.finished(t, installed, "Installed Android API 34")
+	var listed struct{ Installed []backend.Runtime }
+	got := f.text(t, f.admin, "android_image_list", nil)
+	if err := json.Unmarshal([]byte(got), &listed); err != nil || len(listed.Installed) != 1 || listed.Installed[0].Build != spec {
+		t.Fatalf("installed images: %s (%v)", got, err)
+	}
+	f.finished(t, f.job(t, "android_image_remove", "image.remove", args), "Removed Android API 34")
+	got = f.text(t, f.admin, "android_image_list", nil)
+	if err := json.Unmarshal([]byte(got), &listed); err != nil || len(listed.Installed) != 0 {
+		t.Fatalf("installed images after remove: %s (%v)", got, err)
+	}
+	f.assertAudit(t, "image.install "+spec, "image.remove "+spec)
+}

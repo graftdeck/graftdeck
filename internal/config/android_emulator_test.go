@@ -121,3 +121,17 @@ func TestAndroidEmulatorConfigFromBeforeTheScreenSizesStillParses(t *testing.T) 
 		}
 	}
 }
+
+func TestValidAndroidSystemImagePackagePaths(t *testing.T) {
+	for _, spec := range []string{"system-images;android-35;google_apis;x86_64", "system-images;android-35-ext14;google_apis;arm64-v8a"} {
+		if !ValidAndroidSystemImage(spec) {
+			t.Errorf("rejected SDK image package %q", spec)
+		}
+	}
+	for _, spec := range []string{"--licenses", "system-images;android-35;..;x86_64", "system-images;android-34;../../x;x86_64",
+		"system-images;android-34;google_apis;x86_64\n", "system-images;android-34;" + strings.Repeat("a", 200) + ";x86_64"} {
+		if ValidAndroidSystemImage(spec) {
+			t.Errorf("accepted invalid SDK image package %q", spec)
+		}
+	}
+}

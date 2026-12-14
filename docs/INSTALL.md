@@ -625,6 +625,9 @@ merge these fields into `backend.android` in your configuration.
   Drain old Emulator sessions before upgrading. Graftdeck preserves older reservations and AVDs with
   missing or mismatched ownership records for manual reconciliation.
   Give every entry in `backend.android.models` a matching Emulator profile.
+- `system_image` sets the default for new sessions and the image used by the ready pool. Other installed
+  `system-images;android-NN;<tag>;x86_64` packages in the same SDK appear in **New device › Android version**
+  automatically and boot on demand.
 - Each slot uses console port `console_port_base + 2 × (slot - 1)` and the next port for ADB.
   Set `instance_base`, `max_instances`, and `console_port_base` so the range leaves room for other
   emulators on the host. With the defaults, the serials are `emulator-5554` and `emulator-5556`.
@@ -648,7 +651,12 @@ merge these fields into `backend.android` in your configuration.
   [Snapshot requirements](https://developer.android.com/studio/run/emulator-snapshots)
 
 Restart Graftdeck and open **Platforms › Android · Emulator** to see the SDK and system-image checks
-with commands you can run yourself. For KVM and other host checks, use **Engines › android** or run
+with commands you can run yourself. Installation admins can also start **Install** and **Remove** jobs for Android
+images there or use `android_image_list`, `android_image_install` and `android_image_remove` through MCP.
+The default image and images in use by a session are protected from removal. If an install job reports a licence
+requirement, review the [Android SDK License Agreement](https://developer.android.com/studio/terms) and accept it
+yourself by rerunning the installer or running `sdkmanager --sdk_root="$ANDROID_SDK_ROOT" --licenses` as the
+Graftdeck service account on the engine host. Then retry the job. For KVM and other host checks, use **Engines › android** or run
 `graftdeck doctor`. For Gradle source builds, also install the SDK platforms and build-tools your project
 specifies, then set `backend.android.sdk_dir`. APK uploads work with the Emulator packages above.
 

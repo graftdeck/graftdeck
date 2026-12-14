@@ -24,7 +24,7 @@ var androidAVDDeviceName = regexp.MustCompile(`^[a-zA-Z0-9_][a-zA-Z0-9_. -]{0,79
 
 type AndroidEmulator struct {
 	SDKRoot         string                            `json:"sdk_root"`
-	SystemImage     string                            `json:"system_image"`
+	SystemImage     string                            `json:"system_image"` // default for sessions and the ready pool
 	Profiles        map[string]AndroidEmulatorProfile `json:"profiles"`
 	GPU             string                            `json:"gpu"`
 	BootTimeout     string                            `json:"boot_timeout"`
@@ -80,6 +80,11 @@ func (e AndroidEmulator) ConsolePort(slot int) int {
 
 func (a Android) IsEmulator() bool { return a.Engine == AndroidEmulatorEngine }
 
+// ValidAndroidSystemImage accepts an SDK package path, including existing configured preview images and ABIs.
+func ValidAndroidSystemImage(spec string) bool {
+	return len(spec) <= 200 && androidSystemImage.MatchString(spec)
+}
+
 func (a Android) androidEmulatorValidate(add func(string, string)) {
 	e := a.Emulator
 	for key, value := range map[string]string{"sdk_root": e.SDKRoot, "avd_home": e.AVDHome} {
@@ -103,7 +108,7 @@ func (a Android) androidEmulatorValidate(add func(string, string)) {
 	if clean := filepath.Clean(avds); clean == personal || strings.HasPrefix(clean, personal+string(filepath.Separator)) {
 		add("emulator.avd_home", "must be separate from ~/.android/avd")
 	}
-	if len(e.SystemImage) > 200 || !androidSystemImage.MatchString(e.SystemImage) {
+	if !ValidAndroidSystemImage(e.SystemImage) {
 		add("emulator.system_image", "must be an sdkmanager system-images;android-API;TAG;ABI package path")
 	}
 	switch e.GPU {

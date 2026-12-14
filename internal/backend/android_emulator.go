@@ -204,8 +204,23 @@ func emulatorPrivateDir(dir string) error {
 	return nil
 }
 
-func (v emulatorVM) create(ctx context.Context, group, model string, slot int) (result error) {
-	img, err := v.systemImage(ctx)
+func (v emulatorVM) create(ctx context.Context, group, model string, slot int) error {
+	return v.createWithImage(ctx, group, model, slot, v.a.runtime())
+}
+
+func (v emulatorVM) createWithImage(ctx context.Context, group, model string, slot int, spec string) (result error) {
+	if !config.ValidAndroidSystemImage(spec) {
+		return errors.New("invalid Android Emulator system image package")
+	}
+	unlock, busy, err := v.a.tryLock(ctx, "emulator-install-"+spec)
+	if err != nil {
+		return err
+	}
+	if busy {
+		return fmt.Errorf("Android image %q is being installed; retry when the job finishes", spec)
+	}
+	defer unlock()
+	img, err := v.readSystemImage(ctx, spec)
 	if err != nil {
 		return err
 	}

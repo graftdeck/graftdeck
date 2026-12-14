@@ -59,9 +59,14 @@ function versionHelp(engine, admin) {
 
 function runtimeField(engine, admin) {
   if (engine.name === "android") {
+    if (engine.android_emulator && engine.runtimes?.length) {
+      const hint = (admin ? '<a href="#/versions/android">Add an Android version</a> · ' : "") + versionHelp(engine, admin);
+      return field("Android version", `<select class="input" name="runtime">${engine.runtimes.map(r =>
+        `<option value="${esc(r.build)}">${esc(r.label)}</option>`).join("")}</select>`, hint);
+    }
     const label = engine.runtime_note || (engine.runtime_checking ? "Checking…" : "Android image required");
     const hint = engine.runtime_missing && admin ? '<a href="#/versions/android">Open Platforms › Android</a>' :
-      engine.runtime_error ? esc(engine.runtime_error) : "Every Android device runs this one image. The screen size comes from the model. " + versionHelp(engine, admin);
+      engine.runtime_error ? esc(engine.runtime_error) : (engine.android_emulator ? "" : "Every Android device runs this one image. The screen size comes from the model. ") + versionHelp(engine, admin);
     return field("Android version", `<input class="input" value="${esc(label)}" readonly>`, hint);
   }
   if (engine.runtimes?.length) {

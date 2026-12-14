@@ -294,6 +294,8 @@ func (s *Server) Handler() http.Handler {
 	ah(admin.EnginePool)
 	ah(admin.EngineDefaults)
 	ah(admin.AndroidImageFetch)
+	ah(admin.AndroidImageList)
+	ah(admin.AndroidImageDo)
 	ah(admin.RuntimeList)
 	ah(admin.RuntimeAction)
 	ah(admin.Pretranslation)

@@ -32,6 +32,8 @@ var (
 	RuntimeList       = Route{"GET /api/engines/{name}/runtimes", identity.PermInstance, (*Service).Runtimes, false}
 	RuntimeAction     = Route{"POST /api/engines/{name}/runtimes/{build}/{action}", identity.PermInstance, (*Service).RuntimeAction, false}
 	AndroidImageFetch = Route{"POST /api/engines/{name}/image/fetch", identity.PermInstance, (*Service).FetchImage, false}
+	AndroidImageList  = Route{"GET /api/engines/{name}/images", identity.PermInstance, (*Service).AndroidImages, false}
+	AndroidImageDo    = Route{"POST /api/engines/{name}/images/{package}/{action}", identity.PermInstance, (*Service).AndroidImageAction, false}
 	Pretranslation    = Route{"GET /api/engines/{name}/pretranslation", identity.PermInstance, (*Service).Pretranslation, false}
 	PretranslationDo  = Route{"POST /api/engines/{name}/pretranslation/{action}", identity.PermInstance, (*Service).PretranslationAction, false}
 	JobDetail         = Route{"GET /api/jobs/{jid}", identity.PermView, (*Service).JobDetail, false}

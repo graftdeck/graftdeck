@@ -80,6 +80,13 @@ func (c *Cache) Forget(prefix string) {
 	}
 }
 
+// invalidate discards a result even if its probe is in flight. The old probe may finish but cannot publish to this key.
+func (c *Cache) invalidate(key string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	delete(c.vals, key)
+}
+
 func (s *Service) BackendHealth(name string, b backend.Backend) Cached {
 	every := s.HealthEvery
 	if every <= 0 {

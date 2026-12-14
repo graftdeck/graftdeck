@@ -164,21 +164,25 @@ async function removeRuntime(engine, r, done) {
 const androidEngineKind = o => o?.image_build ? "Cuttlefish" : o?.image_build === "" ? "Emulator" : "";
 
 function androidPlatform(engine, el, jobs, overview, showTabs) {
-  const url = `/api/engines/${encodeURIComponent(engine)}/overview`;
+  const base = `/api/engines/${encodeURIComponent(engine)}`;
+  const imagesURL = base + "/images";
   let last, fetching = false;
-  jobStrip(jobs, ["image.fetch"]);
-  every(R(), async () => {
+  const changing = new Set();
+  jobStrip(jobs, ["image.fetch", "image.install", "image.remove"]);
+  const refresh = async () => {
     let o;
-    try { o = overview || await api(url); } catch (err) {
+    try { o = overview || await api(base + "/overview"); } catch (err) {
       if (el.isConnected && !last) el.innerHTML = empty("Could not read Android setup", esc(err.message));
       throw err;
     }
     overview = null;
     if (!el.isConnected) return;
     const kind = androidEngineKind(o), emulator = kind === "Emulator";
-    const build = o.image_build || o.health?.facts?.build, t = o.toolchain || {};
+    const catalogue = emulator ? await api(imagesURL).catch(err => ({installed_error: err.message})) : null;
+    if (!el.isConnected) return;
+    const build = catalogue?.default || o.image_build || o.health?.facts?.build, t = o.toolchain || {};
     const unavailable = t.error ? "check failed" : t.checking ? "checking…" : "not reported";
-    const key = JSON.stringify([kind, build, t.checks, t.error, !t.checks && unavailable]);
+    const key = JSON.stringify([kind, build, t.checks, t.error, !t.checks && unavailable, catalogue, [...changing]]);
     if (key === last) return;
     last = key;
     showTabs(kind);
@@ -192,9 +196,25 @@ function androidPlatform(engine, el, jobs, overview, showTabs) {
     const sdkChecks = emulator ? `<div class="shead"><h2>Emulator SDK checks</h2></div><div class="list">
       ${[["SDK root", "SDK root"], ["emulator", "Emulator"], ["platform-tools/adb", "Platform tools (ADB)"], ["Android SDK licences", "SDK licences"]]
         .map(([name, label]) => row(label, checks.get(name), {fix: true})).join("")}</div>` : "";
+    const installed = catalogue?.installed || [], available = catalogue?.available || {};
+    const installedPackages = new Set(installed.map(image => image.build));
+    const offered = (available.value || []).filter(image => !installedPackages.has(image.build));
+    const imageRow = (image, verb) => `<div class="row" style="--cols:minmax(0,1fr) auto">
+      <div style="min-width:0;overflow-wrap:anywhere"><b>${esc(image.label)}</b><div class="muted small">${esc(image.build)}</div></div>
+      ${verb === "Remove" && image.build === catalogue.default ? tag("Default", "ok") : `<button type="button" class="btn sm"
+        data-image-package="${esc(image.build)}" data-image-action="${verb.toLowerCase()}" aria-label="${verb} ${esc(image.label)}"
+        ${changing.has(image.build) ? "disabled" : ""}>${verb}</button>`}</div>`;
+    const imageMessage = message => `<div class="row muted small">${esc(message)}</div>`;
+    const images = emulator && catalogue.supported !== false ? `<div class="shead"><h2>Installed Android images</h2></div><div class="list">
+      ${catalogue.installed_error ? imageMessage(catalogue.installed_error) : installed.map(image => imageRow(image, "Remove")).join("") || imageMessage("No installed images.")}</div>
+      <div class="shead"><h2>Available Android images</h2></div><div class="list">
+      ${offered.map(image => imageRow(image, "Install")).join("")}
+      ${available.error ? imageMessage(available.error) : available.checking ? imageMessage("Checking the SDK catalogue…") : offered.length ? "" : imageMessage("No additional images available.")}</div>
+      <p class="muted small">If installation requires a licence, review the <a href="https://developer.android.com/studio/terms">Android SDK License Agreement</a> and accept it on the engine host.</p>` : "";
     el.innerHTML = `${t.error ? `<div class="banner bad">${ic("warn")}<span>${esc(t.error)}</span></div>` : ""}
       <div class="shead"><h2>${emulator ? "Android system image" : "Android image"}</h2><span class="sp"></span>${kind === "Cuttlefish" ? action("Fetch or update") : ""}</div>
       <div class="list">${row(build || (emulator ? "System image package" : "Image build"), checks.get("Android image"), {fix: emulator})}</div>
+      ${images}
       <div class="shead"><h2>Live screen</h2><span class="sp"></span>${emulator ? action("Verify or fetch scrcpy server") : ""}</div>${scrcpy}
       ${sdkChecks}
       <div class="shead"><h2>Android SDK for source builds</h2></div><div class="card"><div class="cbody muted small">
@@ -211,7 +231,26 @@ function androidPlatform(engine, el, jobs, overview, showTabs) {
         if (current) current.disabled = false;
       }
     };
-  });
+    $$("[data-image-package]", el).forEach(button => button.onclick = async () => {
+      const {imagePackage, imageAction} = button.dataset;
+      if (changing.has(imagePackage)) return;
+      if (imageAction === "remove" && !await ask("Remove this Android image?", esc(imagePackage), "Remove")) return;
+      if (changing.has(imagePackage)) return;
+      changing.add(imagePackage);
+      button.disabled = true;
+      try {
+        const job = await api(`${imagesURL}/${encodeURIComponent(imagePackage)}/${imageAction}`, {method: "POST"});
+        toast(job.title + "…");
+        await waitJob(job.id);
+      } catch (err) { toast(err.message, "bad"); }
+      finally {
+        changing.delete(imagePackage);
+        last = undefined;
+        if (el.isConnected) await refresh().catch(err => toast(err.message, "bad"));
+      }
+    });
+  };
+  every(R(), refresh);
 }
 
 const PLATFORMS_TITLE = "Platforms";

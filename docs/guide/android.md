@@ -16,7 +16,7 @@ Both virtual Android engines require read/write access to `/dev/kvm` on the engi
 
 | | Google's Android Emulator | Android Cuttlefish |
 | --- | --- | --- |
-| System | Pixel devices with Google Play Store and Google APIs (Android 16 system image) | Pure AOSP, lighter, no Google apps or Play Store |
+| System | Pixel profiles with a choice of SDK system images, including Android 16 with Google Play by default | One pure AOSP image without Google apps or Play Store |
 | Licence | Requires accepting Google's Android SDK License Agreement | Uses AOSP images from `ci.android.com` (Google Terms of Service apply) |
 | Memory per device | About 3.1–3.5 GB RAM | 4 GB RAM and 2 vCPUs by default (configurable) |
 | Device reset | Starts from clean user data on every launch | Snapshot reset by default (restores in about 13–16 s on the test PC) |
@@ -74,7 +74,8 @@ Nothing on the engine machine is deleted when you switch engines.
 
 ## Device models
 
-Both engines provide four screen-size models by default. Every device on the engine runs that engine's configured image, and **New device** displays the image's Android release.
+Both engines provide four screen-size models by default. **New device** shows the device profile and display size beside
+each model. It also shows the configured Android release on Cuttlefish.
 
 | Model | Google's Android Emulator profile | Cuttlefish screen size |
 | --- | --- | --- |
@@ -85,7 +86,28 @@ Both engines provide four screen-size models by default. Every device on the eng
 
 For manual SDK setup commands and advanced settings, see [Android Cuttlefish](../INSTALL.md#6b-android-cuttlefish) and [Android Emulator](../INSTALL.md#android-emulator-optional-engine) in `INSTALL.md`.
 
+## Other Android versions
+
+1. As an installation admin, go to **Platforms › Android · Emulator**. **Available Android images** lists SDK
+   packages for Android 11 (API 30) and newer, with Google Play and Google APIs images first.
+2. Choose **Install** and follow the job on the same page. If a licence is required, review the
+   [Android SDK License Agreement](https://developer.android.com/studio/terms). Accept it yourself by rerunning the
+   installer or running `sdkmanager --licenses` against the same SDK on the engine host, then retry the job.
+3. Open **New device**, choose **Android**, and pick a release from **Android version**. Images already installed in
+   that SDK appear automatically. The configured `system_image` appears first when installed and is used by the ready
+   pool. Devices on other images boot from scratch.
+4. To free disk space, close any sessions using the image and choose **Remove** under **Installed Android images**.
+   The configured default image is protected.
+
+Use the first [Ask your agent](#ask-your-agent) prompt to do the same through MCP.
+
 ## Ask your agent
+
+To install another Android version with an installation admin token:
+
+```text
+Use android_image_list to find an Android <version> Google Play image for Graftdeck's Emulator. If it is not installed, run android_image_install with its package and follow the job with job_get. If the job needs licence acceptance, send me its instructions so I can accept the licence on the engine host. Once the image is installed, tell me its Android version and package. Use the package as runtime if I ask you to open a device with session_open.
+```
 
 With an installation admin token connected to Graftdeck, paste this prompt to inspect your Android engine and check whether it is ready:
 

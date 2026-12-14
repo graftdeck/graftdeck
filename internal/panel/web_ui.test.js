@@ -11,6 +11,10 @@ function platformsPage(backends, responses) {
   const nodes = Object.fromEntries(["page", "nav", "tabbar", "moreTab", "meBtn", "vHead", "vJobs",
     "vXcode", "vRt", "vFiles", "vChange", "vAdd", "vBeta", "vFresh", "vAndroid", "vFetchImage"].map(id => ["#" + id, {isConnected: true, querySelectorAll: () => []}]));
   nodes["#vAndroid"].querySelector = sel => nodes["#vAndroid"].innerHTML.includes('id="vFetchImage"') ? nodes[sel] : null;
+  const imageButtons = {};
+  nodes["#vAndroid"].querySelectorAll = sel => sel === "[data-image-package]" ?
+    [...nodes["#vAndroid"].innerHTML.matchAll(/data-image-package="([^"]+)" data-image-action="([^"]+)"/g)].map(([, imagePackage, imageAction]) =>
+      imageButtons[imagePackage] = {dataset: {imagePackage, imageAction}}) : [];
   nodes["#vHead"].querySelector = () => null;
   const calls = [], updates = [];
   const ui = {
@@ -26,8 +30,13 @@ function platformsPage(backends, responses) {
   };
   vm.createContext(ui);
   for (const name of ["core", "versions"]) vm.runInContext(script(name), ui, {filename: `${name}.js`});
-  vm.runInContext("api = async (url, opts) => request(url, opts); every = (_, fn) => recordUpdate(fn); toast = () => {};", ui);
-  return {nodes, calls, updates, async render(engine) {
+  ui.confirmDialog = opts => {
+    const yes = {};
+    queueMicrotask(() => yes.onclick());
+    return {el: {querySelector: () => yes}, close: opts.onClose};
+  };
+  vm.runInContext("api = async (url, opts) => request(url, opts); every = (_, fn) => recordUpdate(fn); toast = () => {}; openDialog = confirmDialog;", ui);
+  return {nodes, calls, updates, imageButtons, async render(engine) {
     await vm.runInContext(`S.me = {perms: ["instance"]}; S.route = ["versions", ${JSON.stringify(engine)}]; renderNav(); PAGES.versions.render(S.route.slice(1));`, ui);
     for (const update of updates) await update();
   }};
@@ -67,11 +76,22 @@ test("Platforms navigation and the Cuttlefish tab show Android status and use th
   assert.equal(nodes["#vFetchImage"].disabled, false);
 });
 
-test("Platforms shows the Emulator package and read-only SDK fixes", async () => {
+test("Platforms lists Emulator images and runs install and remove jobs", async () => {
   const build = "system-images;android-36;google_apis_playstore;x86_64";
+  const other = "system-images;android-34;google_apis;x86_64";
+  const next = "system-images;android-35;google_apis_playstore;x86_64";
   const sdk = "sdkmanager --sdk_root='/home/test/Android SDK'";
-  const {nodes, calls, render} = platformsPage([{backend: "android"}], {
+  const images = "/api/engines/android/images";
+  const catalogue = {supported: true, default: build, installed: [
+    {build, label: "Android 16 (API 36) · Google Play"}, {build: other, label: "Android 14 (API 34) · Google APIs"},
+  ], available: {value: [{build: next, label: "Android 15 (API 35) · Google Play"}, {build, label: "Already installed"}]}};
+  const {nodes, calls, imageButtons, render} = platformsPage([{backend: "android"}], {
     "/api/jobs": [],
+    [images]: catalogue,
+    [`${images}/${encodeURIComponent(next)}/install`]: {id: "android-install", title: "Install image"},
+    [`${images}/${encodeURIComponent(other)}/remove`]: {id: "android-remove", title: "Remove image"},
+    "/api/jobs/android-install": {state: "done"},
+    "/api/jobs/android-remove": {state: "done"},
     "/api/engines/android/overview": {image_build: "", health: {facts: {build, engine: "emulator"}}, toolchain: {checks: [
       {name: "SDK root", status: "ok", detail: "/home/test/Android SDK"},
       {name: "emulator", status: "missing", fix: `${sdk} --install 'emulator'`},
@@ -88,8 +108,22 @@ test("Platforms shows the Emulator package and read-only SDK fixes", async () =>
   assert.match(html, /<pre>sdkmanager --sdk_root=&#39;\/home\/test\/Android SDK&#39; --install &#39;system-images;/);
   assert.match(html, /<h2>Emulator SDK checks<\/h2>[\s\S]*<b>SDK root<\/b>[\s\S]*--install &#39;emulator&#39;[\s\S]*Platform tools \(ADB\)[\s\S]*<pre>sdkmanager --sdk_root=[^<]+ --licenses<\/pre>/);
   assert.match(html, /Verify or fetch scrcpy server[\s\S]*<b>scrcpy server<\/b>[\s\S]*>disabled<\/span>/);
-  assert.doesNotMatch(html, /Xcode|Fetch or update/);
+  assert.match(html, /Installed Android images[\s\S]*Android 16 \(API 36\) · Google Play[\s\S]*>Default<[\s\S]*Android 14 \(API 34\) · Google APIs[\s\S]*>Remove</);
+  assert.match(html, /Available Android images[\s\S]*Android 15 \(API 35\) · Google Play[\s\S]*>Install</);
+  assert.match(html, /https:\/\/developer.android.com\/studio\/terms/);
+  assert.doesNotMatch(html, /Xcode|Fetch or update|Already installed/);
+  assert.equal(imageButtons[build], undefined);
   assert.ok(calls.every(call => call.startsWith("GET ")));
+  catalogue.installed.push(catalogue.available.value[0]);
+  await imageButtons[next].onclick();
+  assert.ok(calls.includes(`POST ${images}/${encodeURIComponent(next)}/install`));
+  assert.ok(calls.includes("GET /api/jobs/android-install"));
+  assert.equal(imageButtons[next].dataset.imageAction, "remove");
+  catalogue.installed.splice(1, 1);
+  await imageButtons[other].onclick();
+  assert.ok(calls.includes(`POST ${images}/${encodeURIComponent(other)}/remove`));
+  assert.ok(calls.includes("GET /api/jobs/android-remove"));
+  assert.doesNotMatch(nodes["#vAndroid"].innerHTML, /Android 14 \(API 34\)/);
 });
 
 test("Platforms keeps iOS runtime management and displays xnulinux runtimes as reported", async () => {
@@ -304,6 +338,7 @@ test("new device matches APKs and iOS apps to compatible engines", () => {
   assert.match(model, /Android version/);
   assert.match(model, /&lt;Cuttlefish>/);
   assert.match(model, /href="#\/versions\/android">Open Platforms › Android/);
+  assert.doesNotMatch(model, /<select|name="runtime"/);
   assert.doesNotMatch(model, /iOS/);
   // with the image ready, the field names its release and says every Android device runs that one image
   const ready = ui.runtimeField({...android, runtime_missing: false, runtime_note: "Android 17 · security patch 2026-12-05"}, true);
@@ -939,3 +974,4 @@ test("Engines › xnulinux macOS tab offers Stop macOS, posts /hosted/stop, and 
   await nonAdmin.render("xnulinux", {name: "xnulinux", caps: {hosted: true}});
   assert.doesNotMatch(nonAdmin.el.innerHTML, /id="macStop"/);
 });
+

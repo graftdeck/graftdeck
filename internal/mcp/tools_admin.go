@@ -51,6 +51,7 @@ type adminTool struct {
 func adminToolList() []adminTool {
 	engine := pathArg("engine", "name", "an enabled engine name from engine_list")
 	build := pathArg("build", "build", "a runtime build from runtime_list")
+	imagePackage := pathArg("package", "package", "an SDK system image package from android_image_list")
 	backend := bodyArg("engine", "string", "enabled backend name, such as android or x86sim", true)
 	backend.field = "backend"
 	user := pathArg("user", "uid", "a user id")
@@ -117,6 +118,12 @@ func adminToolList() []adminTool {
 			arguments: []adminArg{engine, build}, fixedPath: map[string]string{"action": "delete"}},
 		{name: "android_image_fetch", description: "Fetch or update the Cuttlefish image and verify scrcpy. On the Emulator or physical engine, verify or fetch scrcpy. Returns a job ID.", route: admin.AndroidImageFetch,
 			fixedPath: map[string]string{"name": "android"}},
+		{name: "android_image_list", description: "List installed and available Android Emulator SDK images. Use an installed image's build as the runtime in session_open.", route: admin.AndroidImageList,
+			readOnly: true, arguments: []adminArg{queryFlag("fresh", "refresh the available image catalogue")}, fixedPath: map[string]string{"name": "android"}},
+		{name: "android_image_install", description: "Start installing an Android Emulator SDK image. Returns a job ID. The operator must accept SDK licences themselves.", route: admin.AndroidImageDo,
+			arguments: []adminArg{imagePackage}, fixedPath: map[string]string{"name": "android", "action": "install"}},
+		{name: "android_image_remove", description: "Start removing an Android Emulator SDK image. Returns a job ID. The default and in-use images are protected.", route: admin.AndroidImageDo,
+			destructive: true, arguments: []adminArg{imagePackage}, fixedPath: map[string]string{"name": "android", "action": "remove"}},
 		{name: "pretranslation_get", description: "Read an engine's pre-translation support, state, progress and available actions.", route: admin.Pretranslation, readOnly: true, arguments: []adminArg{engine}},
 		{name: "pretranslation_start", description: "Start pre-translation on an engine and return its new state.", route: admin.PretranslationDo,
 			arguments: []adminArg{engine}, fixedPath: map[string]string{"action": "start"}},

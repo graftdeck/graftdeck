@@ -136,14 +136,25 @@ test("New device follows inspected apps while keeping a manual engine choice for
   Object.defineProperty(elements.device, "innerHTML", {set(html) {
     this.value = html.match(/<option selected>([^<]+)/)?.[1] || html.match(/<option[^>]*>([^<]+)/)?.[1] || "";
   }});
-  const form = {elements, isConnected: true}, [radio] = sourceRadios, hint = {}, banner = {}, warning = {}, runtime = {}, preparing = {}, target = {}, engine = {}, own = {};
+  const defaultAndroid = "system-images;android-36;google_apis_playstore;x86_64";
+  const otherAndroid = "system-images;android-34;google_apis;x86_64";
+  const runtime = {set innerHTML(html) {
+    this.html = html;
+    const first = html.match(/<select [^>]*name="runtime"[^>]*><option value="([^"]*)"/);
+    if (first) elements.runtime = {value: first[1]};
+    else delete elements.runtime;
+  }};
+  const form = {elements, isConnected: true}, [radio] = sourceRadios, hint = {}, banner = {}, warning = {}, preparing = {}, target = {}, engine = {}, own = {};
   const nodes = {form, "#nsRuntime": runtime, "#nsReady": hint, "#nsDev": banner, "#nsDev span": warning, "#nsPreparing": preparing, "#nsTarget": target, "#nsEngine": engine, "#nsOwn": own};
   const options = {
     backends: [
       {name: "x86sim", platform_default: true, saved_states: true, default_device: "iPhone 17 Pro", models: ["iPhone 17 Pro", "iPhone 17"],
         preparing: {state: "running", chunks_done: 330, chunks_total: 597},
         pool: {size: 2, ready: 1, model: "iPhone 17 Pro", runtime: "iOS 27.2"}},
-      {name: "android", default_device: "Phone"}, {name: "xnulinux", default_device: "iPhone 17"},
+      {name: "android", default_device: "Phone", android_emulator: true,
+        pool: {size: 1, ready: 1, model: "Phone", runtime: defaultAndroid},
+        runtimes: [{build: defaultAndroid, label: "Android 16 (API 36) · Google Play"}, {build: otherAndroid, label: "Android 14 (API 34) · Google APIs"}]},
+      {name: "xnulinux", default_device: "iPhone 17"},
     ],
     default_platform: "ios", projects: ["Weather", "Unknown"], sources: [{id: "server"}, {id: "git"}],
   };
@@ -190,7 +201,14 @@ test("New device follows inspected apps while keeping a manual engine choice for
   assert.equal(own.hidden, true);
   assert.equal(elements.backend.value, "android");
   assert.equal(elements.device.value, "Phone");
+  assert.match(runtime.html, /name="runtime"[^>]*><option value="system-images;android-36;google_apis_playstore;x86_64">Android 16 \(API 36\) · Google Play<\/option><option value="system-images;android-34;google_apis;x86_64">Android 14 \(API 34\) · Google APIs<\/option>/);
+  assert.equal(hint.hidden, false);
+  elements.runtime.value = otherAndroid;
+  elements.runtime.onchange();
   assert.equal(hint.hidden, true);
+  await submit(form);
+  assert.equal(sessionBody.runtime, otherAndroid);
+  assert.equal(sessionBody.backend, "android");
   assert.equal(preparing.hidden, true);
   assert.match(form.innerHTML, /name="device" aria-describedby="nsReady"><\/select><div class="hint" id="nsReady"/);
   assert.match(form.innerHTML, /id="nsPreparing" role="status" hidden/);
@@ -247,7 +265,8 @@ test("New device follows inspected apps while keeping a manual engine choice for
   elements.file.files = [{name: "Phone.apk"}];
   elements.file.onchange();
   assert.equal(elements.backend.value, "android");
-  assert.equal(hint.hidden, true);
+  assert.equal(elements.runtime.value, defaultAndroid);
+  assert.equal(hint.hidden, false);
   assert.equal(run('readyDeviceHint({pool: {ready: 0, model: "Phone"}}, "Phone", "")'), "");
   assert.match(form.innerHTML, /Signed &lt;in> · iPhone 17 Pro · iOS 27\.2/);
   elements.src.value = "saved";

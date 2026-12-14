@@ -15,6 +15,9 @@ with guidance. Graftdeck is experimental: settings, the panel API and the MCP to
 
 ### Added
 
+- **Choose an Android version when opening a device.** Google's Emulator discovers installed SDK images and keeps the
+  configured default in the ready pool. Installation admins can install or remove additional images through Platforms
+  or MCP, with SDK licence acceptance handled by the operator on the engine host.
 - **Docs in the panel.** A Docs page in the menu shows step-by-step guides (docs/guide, the same files GitHub shows):
   getting started, running on a server, Xcode, iOS versions, Android, agents and logs. Each ends with prompts to copy
   into an agent ("Ask your agent"), and Platforms offers those prompts beside the work they do. New device links to

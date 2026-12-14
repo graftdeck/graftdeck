@@ -105,35 +105,45 @@ func (s *Server) options(w http.ResponseWriter, r *http.Request) {
 		if dr, ok := b.(backend.DeviceBuildRunner); ok && dr.RunsDeviceBuilds() {
 			e["device_builds"] = true // it installs apps built for a real iPhone (the dialog picks it for one)
 		}
-		tc := s.backendToolchain(n, b)
-		switch v, ok := tc.Val.(backend.ToolchainInfo); {
-		case tc.Err != "":
-			e["runtime_error"] = tc.Err
-		case ok:
-			var installed []string
-			var choices []backend.Runtime
-			for _, rt := range v.Runtimes {
-				if (strings.HasPrefix(rt.Name, "iOS ") || rt.Name == "Android") && rt.Note != "not available" {
-					label := rt.Name
-					switch {
-					case rt.Name == "Android" && rt.Label != "":
-						label = rt.Label // "Android 17 · security patch 2026-12-05"
-					case rt.Name == "Android" && rt.Build != "":
-						label = rt.Build
-					}
-					installed = append(installed, label)
-					if b.Name() == "x86sim" && rt.Build != "" {
-						choices = append(choices, rt)
+		if a, ok := b.(*backend.Android); ok && a.EmulatorDefaultImage() != "" {
+			e["android_emulator"] = true
+			images, err := a.InstalledEmulatorImages(r.Context())
+			if err != nil {
+				e["runtime_error"] = err.Error()
+			} else {
+				e["runtimes"], e["runtime_missing"] = images, len(images) == 0
+			}
+		} else {
+			tc := s.backendToolchain(n, b)
+			switch v, ok := tc.Val.(backend.ToolchainInfo); {
+			case tc.Err != "":
+				e["runtime_error"] = tc.Err
+			case ok:
+				var installed []string
+				var choices []backend.Runtime
+				for _, rt := range v.Runtimes {
+					if (strings.HasPrefix(rt.Name, "iOS ") || rt.Name == "Android") && rt.Note != "not available" {
+						label := rt.Name
+						switch {
+						case rt.Name == "Android" && rt.Label != "":
+							label = rt.Label // "Android 17 · security patch 2026-12-05"
+						case rt.Name == "Android" && rt.Build != "":
+							label = rt.Build
+						}
+						installed = append(installed, label)
+						if b.Name() == "x86sim" && rt.Build != "" {
+							choices = append(choices, rt)
+						}
 					}
 				}
+				if len(choices) > 0 {
+					e["runtimes"] = choices
+				}
+				e["runtime_note"] = strings.Join(installed, ", ")
+				e["runtime_missing"] = len(installed) == 0
+			default:
+				e["runtime_checking"] = tc.Checking
 			}
-			if len(choices) > 0 {
-				e["runtimes"] = choices
-			}
-			e["runtime_note"] = strings.Join(installed, ", ")
-			e["runtime_missing"] = len(installed) == 0
-		default:
-			e["runtime_checking"] = tc.Checking
 		}
 		if c, ok := b.(backend.Catalog); ok {
 			v := slow.get("models/"+n, 10*time.Minute, func(ctx context.Context) (any, error) { return c.Models(ctx) })
