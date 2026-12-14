@@ -42,7 +42,11 @@ func (m *Manager) TypeSecret(ctx context.Context, actor store.Actor, id, name, v
 	if target != "" {
 		summary += " target=" + target
 	}
-	err = m.typeSecret(backend.WithLeaseSession(ctx, id), l, summary, id, dt, backend.Device{ID: s.Endpoints["device"]}, value, target, b.Name() == "x86sim")
+	ctx = backend.WithLeaseSession(ctx, id)
+	if b.Name() == "android" {
+		ctx = backend.WithAndroidPasswordCheck(ctx)
+	}
+	err = m.typeSecret(ctx, l, summary, id, dt, backend.Device{ID: s.Endpoints["device"]}, value, target, b.Name() == "x86sim")
 	if err != nil {
 		if r := (refused{}); !errors.As(err, &r) && vault.Leaks(err.Error(), value) {
 			err = errors.New("the device did not take it; its answer is withheld because it shows part of the value (look with device_snapshot)")
@@ -148,6 +152,9 @@ func (m *Manager) typeSecret(ctx context.Context, l *slog.Logger, summary, id st
 	}
 	raw, err = dt.CallDeviceTool(ctx, d, "type", map[string]any{"text": value, "target": ref})
 	if !x86sim {
+		if errors.Is(err, backend.ErrAndroidPasswordFieldUnconfirmed) {
+			return errNoPasswordCheck
+		}
 		return result(raw, err)
 	}
 	if x86simTypedCount(raw, err) == "" {

@@ -142,6 +142,16 @@ func prepareKey(a *Android, args map[string]any) (androidStep, error) {
 	return prepareInput("key")(a, args)
 }
 
+type androidPasswordCheckKey struct{}
+
+// WithAndroidPasswordCheck makes Android's type tool require the targeted password field to take focus.
+func WithAndroidPasswordCheck(ctx context.Context) context.Context {
+	return context.WithValue(ctx, androidPasswordCheckKey{}, true)
+}
+
+// ErrAndroidPasswordFieldUnconfirmed means typing was refused before any text was sent.
+var ErrAndroidPasswordFieldUnconfirmed = errors.New("could not confirm focus on the Android password field")
+
 func prepareType(_ *Android, args map[string]any) (androidStep, error) {
 	if err := refuseArguments("type", args, "clear", "keys"); err != nil {
 		return androidStep{}, err
@@ -165,15 +175,35 @@ func prepareType(_ *Android, args map[string]any) (androidStep, error) {
 		}
 	}
 	return androidStep{run: func(ctx context.Context, a *Android, d Device) (json.RawMessage, error) {
+		requirePassword, _ := ctx.Value(androidPasswordCheckKey{}).(bool)
+		if requirePassword && t.ref == "" {
+			return nil, ErrAndroidPasswordFieldUnconfirmed
+		}
 		var field *androidUINode
 		if hasTarget {
 			n, err := a.locate(ctx, d, t)
 			if err != nil {
 				return nil, err
 			}
+			if requirePassword && (n.disabled || !n.password) {
+				return nil, ErrAndroidPasswordFieldUnconfirmed
+			}
 			x, y := n.center()
 			if err := a.sendInput(ctx, d, androidInput{Type: "tap", X: &x, Y: &y}); err != nil {
 				return nil, err
+			}
+			if requirePassword {
+				// The input command succeeding only confirms the tap was sent.
+				screen, err := a.readUI(ctx, d)
+				if err != nil {
+					return nil, ErrAndroidPasswordFieldUnconfirmed
+				}
+				if !slices.ContainsFunc(screen.nodes, func(current androidUINode) bool {
+					return current.onScreen && current.id == n.id && current.bounds == n.bounds &&
+						current.focused && current.password && !current.disabled
+				}) {
+					return nil, ErrAndroidPasswordFieldUnconfirmed
+				}
 			}
 			field = &n
 		}

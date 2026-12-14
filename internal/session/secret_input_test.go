@@ -346,6 +346,12 @@ func TestTypeSecretFindsAnAndroidRefAgain(t *testing.T) {
 			t.Fatalf("%s: %v %q", target, err, b.toolCalls)
 		}
 	}
+	b.callErr = backend.ErrAndroidPasswordFieldUnconfirmed
+	const refusal = "typing secret LOGIN: this engine cannot show that the field is a password field, so device_type_secret does not type into it"
+	if err := m.TypeSecret(t.Context(), agent, s.ID, "LOGIN", "engine", "id:password"); err == nil ||
+		err.Error() != refusal {
+		t.Fatalf("unconfirmed password field: %v", err)
+	}
 }
 
 func TestTypeSecretNeedsTypingDeviceTools(t *testing.T) {

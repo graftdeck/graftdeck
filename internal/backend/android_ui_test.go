@@ -41,6 +41,8 @@ if [ "${1:-}" = -t ]; then
       if [ -s "$root/ui-queue" ]; then
         src="$root/$(head -n 1 "$root/ui-queue")"
         tail -n +2 "$root/ui-queue" > "$root/ui-queue.next" && mv "$root/ui-queue.next" "$root/ui-queue"
+      elif [ -f "$root/ui-after-tap.xml" ] && grep -qs '^input tap ' "$root/input"; then
+        src="$root/ui-after-tap.xml"
       fi
       echo dump >> "$root/dumps"
       cp "$src" "$3"

@@ -65,6 +65,56 @@ func checkAndroidEnvironmentShell(t *testing.T, root string, before int, command
 	checkAndroidEnvironmentCalls(t, root, before, want...)
 }
 
+func TestAndroidPhysicalEnvironmentIsReadOnly(t *testing.T) {
+	a, root := physicalFixture(t, "PHONE device 11 PHONE o_a")
+	ctx := WithLeaseSession(orgCtx(t, "o_a"), "physical-environment")
+	d, err := a.Create(ctx, "physical-environment", Target{Device: "Pixel 8"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Boot(ctx, d); err != nil {
+		t.Fatal(err)
+	}
+	writeAndroidFile(t, filepath.Join(root, "scoped-permission-reset"), nil, 0o600)
+	for _, c := range []struct {
+		name, tool string
+		args       map[string]any
+	}{
+		{"appearance", "sim_ui", map[string]any{"setting": "appearance", "value": "dark"}},
+		{"content size", "sim_ui", map[string]any{"setting": "content_size", "value": "increment"}},
+		{"reduce motion", "sim_ui", map[string]any{"setting": "reduce_motion", "value": "enabled"}},
+		{"grant", "sim_privacy", map[string]any{"action": "grant", "service": "camera", "bundle_id": testPackage}},
+		{"revoke", "sim_privacy", map[string]any{"action": "revoke", "service": "camera", "bundle_id": testPackage}},
+		{"reset", "sim_privacy", map[string]any{"action": "reset", "bundle_id": testPackage}},
+		{"locale", "sim_locale", map[string]any{"locale": "fr_CA"}},
+		{"languages", "sim_locale", map[string]any{"languages": []any{"fr-CA", "en-US"}}},
+		{"timezone", "sim_timezone", map[string]any{"zone": "Europe/Paris"}},
+		{"shake", "sim_shake", nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			before := len(androidCallLines(t, root))
+			if _, err := callAndroidTool(t, ctx, a, d, c.tool, c.args); err == nil ||
+				!strings.Contains(err.Error(), "physical Android phone") || !strings.Contains(err.Error(), "does not restore its settings on release") {
+				t.Errorf("%s %v = %v, want physical phone refusal", c.tool, c.args, err)
+			}
+			checkAndroidEnvironmentCalls(t, root, before)
+		})
+	}
+	for _, c := range []struct {
+		tool, want string
+		args       map[string]any
+	}{
+		{"sim_ui", "appearance: light\ncontent_size: font_scale=1\nreduce_motion: disabled", nil},
+		{"sim_ui", "appearance: light", map[string]any{"setting": "appearance"}},
+		{"sim_locale", "locale: en-US\nlanguages: en-US", nil},
+		{"sim_timezone", "timezone: Etc/UTC", nil},
+	} {
+		if got, err := callAndroidTool(t, ctx, a, d, c.tool, c.args); err != nil || got.isErr || got.text != c.want {
+			t.Errorf("%s %v = %+v, %v, want %q", c.tool, c.args, got, err, c.want)
+		}
+	}
+}
+
 func TestAndroidSimUI(t *testing.T) {
 	a, root := androidFixture(t)
 	d := startFakeAndroid(t, a, "ui-settings", "")

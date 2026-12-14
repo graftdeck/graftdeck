@@ -49,6 +49,8 @@ func androidEnvironmentArgs(tool string, args map[string]any, allowed ...string)
 	return nil
 }
 
+var errAndroidPhysicalSettings = errors.New("environment changes are unavailable on a physical Android phone because Graftdeck does not restore its settings on release")
+
 // Approximate Dynamic Type with Android font_scale. iOS large is the default
 // (1.0), and the accessibility sizes span 1.4 to Android's 2.0 maximum in Settings.
 // Keep the list in scale order for increment and decrement.
@@ -65,7 +67,7 @@ var androidFontSizes = []struct {
 
 var androidAnimationScales = []string{"animator_duration_scale", "transition_animation_scale", "window_animation_scale"}
 
-func prepareAndroidUISettings(_ *Android, args map[string]any) (androidStep, error) {
+func prepareAndroidUISettings(a *Android, args map[string]any) (androidStep, error) {
 	if err := androidEnvironmentArgs("sim_ui", args, "setting", "value"); err != nil {
 		return androidStep{}, err
 	}
@@ -76,6 +78,9 @@ func prepareAndroidUISettings(_ *Android, args map[string]any) (androidStep, err
 	value, hasValue, err := argString(args, "value")
 	if err != nil {
 		return androidStep{}, err
+	}
+	if hasValue && a.cfg.IsPhysical() {
+		return androidStep{}, errAndroidPhysicalSettings
 	}
 	var scale float64
 	switch setting {
@@ -277,9 +282,12 @@ var androidPrivacyPermissions = map[string]string{
 
 var androidPermissionName = regexp.MustCompile(`^android\.permission\.[A-Z][A-Z0-9_]*$`)
 
-func prepareAndroidPrivacy(_ *Android, args map[string]any) (androidStep, error) {
+func prepareAndroidPrivacy(a *Android, args map[string]any) (androidStep, error) {
 	if err := androidEnvironmentArgs("sim_privacy", args, "action", "service", "bundle_id"); err != nil {
 		return androidStep{}, err
+	}
+	if a.cfg.IsPhysical() {
+		return androidStep{}, errAndroidPhysicalSettings
 	}
 	action, _, err := argString(args, "action")
 	if err != nil {
@@ -331,10 +339,13 @@ func prepareAndroidPrivacy(_ *Android, args map[string]any) (androidStep, error)
 	}), nil
 }
 
-func prepareAndroidLocale(_ *Android, args map[string]any) (androidStep, error) {
+func prepareAndroidLocale(a *Android, args map[string]any) (androidStep, error) {
 	// cmd locale set-app-locales changes only one app. The framework owns the
 	// system locale and sending a broadcast would only notify listeners.
 	if err := androidEnvironmentArgs("sim_locale", args); err != nil {
+		if a.cfg.IsPhysical() {
+			return androidStep{}, errAndroidPhysicalSettings
+		}
 		return androidStep{}, fmt.Errorf("%w. ADB can report the system locale only", err)
 	}
 	return androidEnvironmentStep(func(ctx context.Context, a *Android, _ Device, transport string) (json.RawMessage, error) {
@@ -364,7 +375,7 @@ func prepareAndroidLocale(_ *Android, args map[string]any) (androidStep, error) 
 
 var androidZoneName = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_+-]*(/[A-Za-z][A-Za-z0-9_+-]*)*$`)
 
-func prepareAndroidTimezone(_ *Android, args map[string]any) (androidStep, error) {
+func prepareAndroidTimezone(a *Android, args map[string]any) (androidStep, error) {
 	if err := androidEnvironmentArgs("sim_timezone", args, "zone"); err != nil {
 		return androidStep{}, err
 	}
@@ -373,6 +384,9 @@ func prepareAndroidTimezone(_ *Android, args map[string]any) (androidStep, error
 		return androidStep{}, err
 	}
 	if hasZone {
+		if a.cfg.IsPhysical() {
+			return androidStep{}, errAndroidPhysicalSettings
+		}
 		if zone == "host" {
 			return androidStep{}, errors.New("Android sim_timezone has no host zone shortcut. Pass an Olson/IANA name")
 		}
@@ -418,6 +432,9 @@ func prepareAndroidTimezone(_ *Android, args map[string]any) (androidStep, error
 func prepareAndroidShake(a *Android, args map[string]any) (androidStep, error) {
 	if err := androidEnvironmentArgs("sim_shake", args); err != nil {
 		return androidStep{}, err
+	}
+	if a.cfg.IsPhysical() {
+		return androidStep{}, errAndroidPhysicalSettings
 	}
 	if !a.cfg.IsEmulator() {
 		return androidStep{}, errors.New("sim_shake works on the Android Emulator engine only. It needs the Emulator console's acceleration sensor")
