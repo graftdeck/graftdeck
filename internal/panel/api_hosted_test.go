@@ -148,3 +148,26 @@ func TestSetupKeyWorksOnlyOnTheMachineItself(t *testing.T) {
 		t.Fatalf("first account from another machine: %d %s", w.Code, w.Body.String())
 	}
 }
+
+type stoppableHosted struct {
+	*hostedFake
+	can bool
+}
+
+func (s *stoppableHosted) CanStopGuest() bool { return s.can }
+
+// The page offers Stop macOS only where the hosted system can be stopped (xnulinux in vmapple mode).
+func TestHostedInfoSaysWhetherTheGuestCanStop(t *testing.T) {
+	e := newEnv(t)
+	vm := &stoppableHosted{hostedFake: &hostedFake{fake: &fake{}}, can: true}
+	e.m.Backends["mac"] = vm
+	var info map[string]bool
+	if code, b, _ := e.send(t, e.owner, "GET", "/api/backends/mac/hosted", nil); json.Unmarshal(b, &info) != nil || code != 200 || !info["stop"] {
+		t.Fatalf("vmapple guest: %d %s", code, b)
+	}
+	vm.can = false
+	info = nil
+	if code, b, _ := e.send(t, e.owner, "GET", "/api/backends/mac/hosted", nil); json.Unmarshal(b, &info) != nil || code != 200 || info["stop"] {
+		t.Fatalf("module-hosted macOS: %d %s", code, b)
+	}
+}

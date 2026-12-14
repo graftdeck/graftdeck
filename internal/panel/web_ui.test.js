@@ -538,3 +538,393 @@ test("caret styling leaves a visible caret only on editable text controls and ke
   assert.match(read("relay/viewer/viewer.js"), /el\("typeText"\)\.focus\(\)/);
   assert.match(script("engines"), /id="macScreen" tabindex="0"/);
 });
+
+function buttonsByAttr(html, attr) {
+  const out = [];
+  const re = new RegExp(`<button[^>]*\\bdata-${attr}="([^"]*)"[^>]*>`, "g");
+  for (const m of String(html || "").matchAll(re)) {
+    const dataset = {};
+    for (const [, k, v] of m[0].matchAll(/\bdata-([a-z0-9-]+)="([^"]*)"/g)) {
+      dataset[k.replace(/-([a-z])/g, (_, c) => c.toUpperCase())] = v;
+    }
+    out.push({dataset});
+  }
+  return out;
+}
+
+function httpErr(message, status) {
+  return Object.assign(new Error(message), {status});
+}
+
+function teamPageEnv(perms, handler) {
+  const calls = [], toasts = [], asks = [], found = {};
+  let confirm = true, dialog = null;
+  const nodes = {
+    "#meBtn": {},
+    "#page": {innerHTML: ""},
+    "#tmInvite": {},
+    "#ciAdd": {},
+    "#ciAddEmpty": {},
+    "#secAdd": {},
+    "#secAddEmpty": {},
+  };
+  nodes["#tmAct"] = {
+    innerHTML: "",
+    querySelector: sel => nodes["#tmAct"].innerHTML.includes(`id="${sel.slice(1)}"`) ? nodes[sel] : null,
+    querySelectorAll: () => [],
+  };
+  nodes["#tmBody"] = {
+    innerHTML: "",
+    querySelector: sel => nodes["#tmBody"].innerHTML.includes(`id="${sel.slice(1)}"`) ? nodes[sel] : null,
+    querySelectorAll: sel => {
+      if (sel === "[data-ci-del]") return found.ciDel = buttonsByAttr(nodes["#tmBody"].innerHTML, "ci-del");
+      if (sel === "[data-sec-edit]") return found.secEdit = buttonsByAttr(nodes["#tmBody"].innerHTML, "sec-edit");
+      if (sel === "[data-sec-del]") return found.secDel = buttonsByAttr(nodes["#tmBody"].innerHTML, "sec-del");
+      return [];
+    },
+  };
+  const ui = {
+    document: {
+      addEventListener() {},
+      documentElement: {dataset: {}},
+      querySelector: sel => {
+        if (sel === "#tmInvite") return nodes["#page"].innerHTML.includes('id="tmInvite"') ? nodes[sel] : null;
+        if (sel === "#ciAdd" || sel === "#secAdd") return nodes["#tmAct"].innerHTML.includes(`id="${sel.slice(1)}"`) ? nodes[sel] : null;
+        return nodes[sel] || null;
+      },
+      querySelectorAll: () => [],
+    },
+    addEventListener() {}, URLSearchParams, TextEncoder, setTimeout() {}, setInterval() {},
+    request(url, opts) {
+      calls.push({method: opts?.method || "GET", url, body: opts?.body ? structuredClone(opts.body) : undefined});
+      return handler(opts?.method || "GET", url, opts?.body);
+    },
+    recordToast(msg, kind = "") { toasts.push({msg, kind}); },
+    openAskDialog(opts) {
+      asks.push(opts);
+      const yesBtn = {};
+      const d = {
+        el: {querySelector: sel => sel === "[data-yes]" ? yesBtn : null},
+        close() { if (opts.onClose) opts.onClose(); },
+      };
+      setImmediate(() => { if (confirm && yesBtn.onclick) yesBtn.onclick(); else d.close(); });
+      return d;
+    },
+    openForm(opts) {
+      dialog = {opts, closed: false, error: ""};
+      return {el: {}, close() { dialog.closed = true; }};
+    },
+  };
+  vm.createContext(ui);
+  for (const name of ["core", "team"]) vm.runInContext(script(name), ui, {filename: `${name}.js`});
+  vm.runInContext(
+    `S.me = {org: {id: "o_1", name: "Acme"}, user: {id: "u_1"}, perms: ${JSON.stringify(perms)}};
+     api = async (url, opts) => request(url, opts);
+     toast = (m, k) => recordToast(m, k);
+     openDialog = o => openAskDialog(o);
+     formDialog = o => openForm(o);`,
+    ui
+  );
+  return {
+    nodes, calls, toasts, asks, found,
+    get dialog() { return dialog; },
+    setConfirm(v) { confirm = v; },
+    render(tab) { return vm.runInContext(`PAGES.team.render(${JSON.stringify(tab ? [tab] : [])})`, ui); },
+    async submitDialog(values) {
+      const elements = Object.fromEntries(Object.entries(values).map(([k, v]) => [k, {value: v}]));
+      const form = {elements};
+      dialog.error = "";
+      dialog.closed = false;
+      try {
+        if (await dialog.opts.submit(form, {close() { dialog.closed = true; }}) !== false) dialog.closed = true;
+      } catch (err) {
+        dialog.error = err.message || String(err);
+      }
+      return {form, error: dialog.error, closed: dialog.closed};
+    },
+  };
+}
+
+test("Team › CI sign-in shows audience, exchange URL and rules, adds/deletes rules, displays errors, and hides for non-admins", async () => {
+  // non-admins do not see the tab and never call /api/org/ci-trusts
+  const viewer = teamPageEnv(["view"], (method, url) => {
+    assert.equal(`${method} ${url}`, "GET /api/org");
+    return {org: {id: "o_1", name: "Acme"}, members: []};
+  });
+  await viewer.render("ci");
+  assert.doesNotMatch(viewer.nodes["#page"].innerHTML, /CI sign-in|Secrets/);
+  assert.ok(viewer.calls.every(c => c.url !== "/api/org/ci-trusts"));
+
+  let postError = null;
+  const rules = [
+    {id: "ci_1", repository: "acme/ios-app", repository_id: "101", repository_owner_id: "202",
+      ref: "refs/heads/main", environment: "staging", workflow: "acme/ios-app/.github/workflows/ci.yml@refs/heads/main",
+      role: "developer", max_ttl_seconds: 10800, created: "2026-12-14T00:00:00Z"},
+    {id: "ci_2", repository: "acme/android<app>", role: "viewer", max_ttl_seconds: 1800, created: "2026-12-13T00:00:00Z"},
+  ];
+  const admin = teamPageEnv(["view", "members", "tokens"], (method, url, body) => {
+    if (method === "GET" && url === "/api/org/ci-trusts") {
+      return {
+        rules: structuredClone(rules),
+        issuer: "https://token.actions.githubusercontent.com",
+        audience: "https://deck.test",
+        exchange: "https://deck.test/oauth/ci/github",
+      };
+    }
+    if (method === "POST" && url === "/api/org/ci-trusts") {
+      if (postError) throw postError;
+      rules.unshift({id: "ci_3", ...body, created: "2026-12-14T01:00:00Z"});
+      return {rule: rules[0], audience: "https://deck.test"};
+    }
+    if (method === "DELETE" && url === "/api/org/ci-trusts/ci_1") {
+      const i = rules.findIndex(r => r.id === "ci_1");
+      if (i >= 0) rules.splice(i, 1);
+      return {ok: true, revoked_tokens: 3};
+    }
+    assert.fail(`unexpected API call: ${method} ${url}`);
+  });
+
+  await admin.render("ci");
+  assert.match(admin.nodes["#page"].innerHTML, /href="#\/team\/ci"[^>]*aria-selected="true">CI sign-in<\/a>/);
+  const body = admin.nodes["#tmBody"].innerHTML;
+  assert.match(body, /data-copy="https:\/\/deck\.test"/);
+  assert.match(body, /data-copy="https:\/\/deck\.test\/oauth\/ci\/github"/);
+  assert.match(body, /acme\/ios-app[\s\S]*ID 101 · owner 202[\s\S]*Ref: refs\/heads\/main[\s\S]*Environment: staging[\s\S]*Workflow: acme\/ios-app\/\.github\/workflows\/ci\.yml@refs\/heads\/main[\s\S]*Developer[\s\S]*3 h/);
+  assert.match(body, /acme\/android&lt;app&gt;[\s\S]*Pinned at first sign-in[\s\S]*Viewer[\s\S]*30 min/);
+
+  // open Add rule dialog and handle 409 duplicate + 400 bad input errors
+  admin.nodes["#ciAdd"].onclick();
+  postError = httpErr("a rule for the same repository, ref, environment and workflow already exists", 409);
+  let res = await admin.submitDialog({repository: "acme/ios-app", role: "developer", max_ttl_seconds: "10800", ref: "refs/heads/main", environment: "staging", workflow: "", repository_id: "", repository_owner_id: ""});
+  assert.equal(res.closed, false);
+  assert.match(res.error, /already exists/);
+
+  postError = httpErr("repository is owner/name, as on GitHub", 400);
+  res = await admin.submitDialog({repository: "bad-repo", role: "developer", max_ttl_seconds: "10800", ref: "", environment: "", workflow: "", repository_id: "", repository_owner_id: ""});
+  assert.equal(res.closed, false);
+  assert.match(res.error, /owner\/name/);
+
+  // successful create sends expected payload and refreshes list
+  postError = null;
+  res = await admin.submitDialog({repository: "acme/new", role: "viewer", max_ttl_seconds: "3600", ref: "refs/tags/v*", environment: "", workflow: "", repository_id: "555", repository_owner_id: "666"});
+  await flush();
+  assert.equal(res.closed, true);
+  assert.equal(res.error, "");
+  assert.deepEqual(admin.calls.find(c => c.method === "POST" && c.body.repository === "acme/new"), {
+    method: "POST",
+    url: "/api/org/ci-trusts",
+    body: {repository: "acme/new", role: "viewer", max_ttl_seconds: 3600, ref: "refs/tags/v*", repository_id: "555", repository_owner_id: "666"},
+  });
+  assert.match(admin.nodes["#tmBody"].innerHTML, /acme\/new/);
+
+  // delete with cancel sends nothing; delete with confirmation revokes tokens and reports count
+  const delBtn = admin.found.ciDel.find(b => b.dataset.ciDel === "ci_1");
+  admin.setConfirm(false);
+  await delBtn.onclick();
+  assert.ok(!admin.calls.some(c => c.method === "DELETE"));
+
+  admin.setConfirm(true);
+  await delBtn.onclick();
+  await flush();
+  assert.ok(admin.calls.some(c => c.method === "DELETE" && c.url === "/api/org/ci-trusts/ci_1"));
+  assert.match(admin.toasts.at(-1).msg, /3 tokens revoked/);
+  assert.doesNotMatch(admin.nodes["#tmBody"].innerHTML, /data-ci-del="ci_1"/);
+});
+
+test("Team › Secrets lists names only, validates and clears values, deletes with confirmation, and handles 501", async () => {
+  // 501 vault unavailable
+  const closed = teamPageEnv(["view", "members", "tokens"], () => {
+    throw httpErr("the secrets vault is not open on this Graftdeck (see its log)", 501);
+  });
+  await closed.render("secrets");
+  assert.match(closed.nodes["#tmBody"].innerHTML, /device_type_secret/);
+  assert.match(closed.nodes["#tmBody"].innerHTML, /Secrets unavailable[\s\S]*secrets vault is not open/);
+  assert.equal(closed.nodes["#tmAct"].innerHTML, "");
+
+  // open vault: list, validate, save, clear password field, delete
+  const secrets = [{name: "demo_pass", by: "user:u_1", created: "2026-12-13T00:00:00Z", updated: "2026-12-14T00:00:00Z"}];
+  let putError = null;
+  const admin = teamPageEnv(["view", "members", "tokens"], (method, url, body) => {
+    if (method === "GET" && url === "/api/org/secrets") return {secrets: structuredClone(secrets)};
+    if (method === "PUT" && url.startsWith("/api/org/secrets/")) {
+      if (putError) throw putError;
+      const name = decodeURIComponent(url.slice("/api/org/secrets/".length));
+      const existing = secrets.find(s => s.name === name);
+      if (existing) existing.updated = "2026-12-14T02:00:00Z";
+      else secrets.push({name, by: "user:u_1", created: "2026-12-14T02:00:00Z", updated: "2026-12-14T02:00:00Z"});
+      return {ok: true, name, replaced: !!existing};
+    }
+    if (method === "DELETE" && url === "/api/org/secrets/demo_pass") {
+      const i = secrets.findIndex(s => s.name === "demo_pass");
+      if (i >= 0) secrets.splice(i, 1);
+      return {ok: true};
+    }
+    assert.fail(`unexpected API call: ${method} ${url}`);
+  });
+
+  await admin.render("secrets");
+  assert.match(admin.nodes["#tmBody"].innerHTML, /password field with <code>device_type_secret<\/code>/);
+  assert.match(admin.nodes["#tmBody"].innerHTML, /demo_pass/);
+
+  admin.nodes["#secAdd"].onclick();
+  assert.match(admin.dialog.opts.body, /name="value" type="password"/);
+
+  // client-side validation rejects bad name and short value, clearing value field
+  let res = await admin.submitDialog({name: "1invalid", value: "valid-secret-value"});
+  assert.equal(res.closed, false);
+  assert.match(res.error, /starts with a letter/);
+  assert.equal(res.form.elements.value.value, "");
+  assert.ok(!admin.calls.some(c => c.method === "PUT"));
+
+  res = await admin.submitDialog({name: "good_name", value: "   short   "});
+  assert.equal(res.closed, false);
+  assert.match(res.error, /8 to 4096 bytes/);
+  assert.equal(res.form.elements.value.value, "");
+  assert.ok(!admin.calls.some(c => c.method === "PUT"));
+
+  // valid PUT sends value, clears input, and never leaks value to toast or DOM
+  const secretValue = "s3cr3t-password-value";
+  res = await admin.submitDialog({name: "api.token-1", value: secretValue});
+  await flush();
+  assert.equal(res.closed, true);
+  assert.equal(res.form.elements.value.value, "");
+  assert.deepEqual(admin.calls.find(c => c.method === "PUT"), {
+    method: "PUT",
+    url: "/api/org/secrets/api.token-1",
+    body: {value: secretValue},
+  });
+  assert.ok(admin.toasts.every(t => !t.msg.includes(secretValue)));
+  assert.ok(!admin.nodes["#tmBody"].innerHTML.includes(secretValue));
+  assert.match(admin.nodes["#tmBody"].innerHTML, /api\.token-1/);
+
+  // Replace button pre-fills name and clears value even on server error
+  admin.found.secEdit.find(b => b.dataset.secEdit === "demo_pass").onclick();
+  assert.match(admin.dialog.opts.body, /name="name" value="demo_pass"/);
+  putError = httpErr("the secrets vault is not open on this Graftdeck", 501);
+  res = await admin.submitDialog({name: "demo_pass", value: "another-secret-val"});
+  assert.equal(res.closed, false);
+  assert.match(res.error, /secrets vault is not open/);
+  assert.equal(res.form.elements.value.value, "");
+  putError = null;
+
+  // Delete with confirmation
+  await admin.found.secDel.find(b => b.dataset.secDel === "demo_pass").onclick();
+  await flush();
+  assert.ok(admin.calls.some(c => c.method === "DELETE" && c.url === "/api/org/secrets/demo_pass"));
+  assert.doesNotMatch(admin.nodes["#tmBody"].innerHTML, /data-sec-del="demo_pass"/);
+});
+
+function macTabEnv(perms, handler) {
+  const calls = [], toasts = [], asks = [];
+  let confirm = true;
+  const el = {innerHTML: ""};
+  const nodes = {
+    "#meBtn": {},
+    "#macGrid": {style: {}},
+    "#macWrap": {classList: {contains: () => false}, addEventListener() {}},
+    "#macMax": {},
+    "#macStop": {disabled: false},
+    "#macErr": {hidden: true, innerHTML: ""},
+    "#macScreen": {},
+    "#macImg": {},
+    "#macHint": {textContent: ""},
+    "#macSt": {innerHTML: ""},
+  };
+  const ui = {
+    innerWidth: 1200,
+    document: {
+      visibilityState: "visible",
+      addEventListener() {},
+      documentElement: {dataset: {}},
+      querySelector: sel => sel === "#macStop" ? (el.innerHTML.includes('id="macStop"') ? nodes[sel] : null) : (nodes[sel] || null),
+      querySelectorAll: () => [],
+    },
+    addEventListener() {}, URLSearchParams, setTimeout() {}, clearTimeout() {}, setInterval() {},
+    request(url, opts) {
+      calls.push({method: opts?.method || "GET", url, body: opts?.body ? structuredClone(opts.body) : undefined});
+      return handler(opts?.method || "GET", url, opts?.body);
+    },
+    recordToast(msg, kind = "") { toasts.push({msg, kind}); },
+    openAskDialog(opts) {
+      asks.push(opts);
+      const yesBtn = {};
+      const d = {
+        el: {querySelector: sel => sel === "[data-yes]" ? yesBtn : null},
+        close() { if (opts.onClose) opts.onClose(); },
+      };
+      setImmediate(() => { if (confirm && yesBtn.onclick) yesBtn.onclick(); else d.close(); });
+      return d;
+    },
+  };
+  vm.createContext(ui);
+  for (const name of ["core", "engines"]) vm.runInContext(script(name), ui, {filename: `${name}.js`});
+  vm.runInContext(
+    `S.me = {perms: ${JSON.stringify(perms)}};
+     api = async (url, opts) => request(url, opts);
+     toast = (m, k) => recordToast(m, k);
+     openDialog = o => openAskDialog(o);
+     every = () => {};`,
+    ui
+  );
+  return {
+    el, nodes, calls, toasts, asks, ui,
+    setConfirm(v) { confirm = v; },
+    render(name, backend) { return ui.engMac(name, backend, el); },
+  };
+}
+
+test("Engines › xnulinux macOS tab offers Stop macOS, posts /hosted/stop, and shows 400 and 409 server errors", async () => {
+  let stopOutcome = () => ({stopped: true});
+  const env = macTabEnv(["instance"], (method, url) => {
+    if (method === "GET" && url === "/api/backends/xnulinux/hosted") return {screen: true, frame: false, input: false};
+    if (method === "POST" && url === "/api/backends/xnulinux/hosted/stop") return stopOutcome();
+    assert.fail(`unexpected API call: ${method} ${url}`);
+  });
+
+  // visibility rules for host_mode / stop capability / permissions
+  assert.equal(env.ui.canStopHosted("xnulinux", {name: "xnulinux"}, {screen: true}), true);
+  assert.equal(env.ui.canStopHosted("xnulinux", {name: "xnulinux", host_mode: "vmapple"}, {}), true);
+  assert.equal(env.ui.canStopHosted("xnulinux", {name: "xnulinux", host_mode: "xnu"}, {}), false);
+  assert.equal(env.ui.canStopHosted("xnulinux", {name: "xnulinux"}, {host_mode: "xnu"}), false);
+  assert.equal(env.ui.canStopHosted("other", {name: "other"}, {}), false);
+
+  await env.render("xnulinux", {name: "xnulinux", caps: {hosted: true}});
+  assert.match(env.el.innerHTML, /id="macStop"[^>]*>.*Stop macOS<\/button>/);
+
+  // cancelling confirmation sends no POST
+  env.setConfirm(false);
+  await env.nodes["#macStop"].onclick();
+  assert.ok(!env.calls.some(c => c.method === "POST"));
+
+  // 400 while sessions are open shows server's error text
+  env.setConfirm(true);
+  stopOutcome = () => { throw httpErr("close the 2 open xnulinux session(s) first: their simulators run in the hosted system", 400); };
+  await env.nodes["#macStop"].onclick();
+  assert.deepEqual(env.calls.at(-1), {method: "POST", url: "/api/backends/xnulinux/hosted/stop", body: undefined});
+  assert.equal(env.nodes["#macStop"].disabled, false);
+  assert.equal(env.nodes["#macErr"].hidden, false);
+  assert.match(env.nodes["#macErr"].innerHTML, /close the 2 open xnulinux session\(s\) first/);
+  assert.equal(env.toasts.at(-1).kind, "bad");
+
+  // 409 while a stop runs shows server's error text
+  stopOutcome = () => { throw httpErr("xnulinux is already stopping its hosted macOS", 409); };
+  await env.nodes["#macStop"].onclick();
+  assert.equal(env.nodes["#macErr"].hidden, false);
+  assert.match(env.nodes["#macErr"].innerHTML, /already stopping its hosted macOS/);
+  assert.equal(env.toasts.at(-1).kind, "bad");
+
+  // 200 clears previous error and confirms stop
+  stopOutcome = () => ({stopped: true});
+  await env.nodes["#macStop"].onclick();
+  assert.equal(env.nodes["#macErr"].hidden, true);
+  assert.equal(env.toasts.at(-1).msg, "macOS stopped");
+
+  // hidden when host_mode is xnu or caller lacks instance admin permission
+  const xnuOnly = macTabEnv(["instance"], () => ({screen: true, host_mode: "xnu"}));
+  await xnuOnly.render("xnulinux", {name: "xnulinux", caps: {hosted: true}});
+  assert.doesNotMatch(xnuOnly.el.innerHTML, /id="macStop"/);
+
+  const nonAdmin = macTabEnv(["view"], () => ({screen: true, host_mode: "vmapple"}));
+  await nonAdmin.render("xnulinux", {name: "xnulinux", caps: {hosted: true}});
+  assert.doesNotMatch(nonAdmin.el.innerHTML, /id="macStop"/);
+});

@@ -44,7 +44,12 @@ func (s *Server) hostedInfo(w http.ResponseWriter, r *http.Request) {
 	_, screen := b.(backend.HostedOS)
 	_, frame := b.(backend.HostedFramer)
 	_, input := b.(backend.HostedInput)
-	writeJSON(w, map[string]bool{"screen": screen, "frame": frame, "input": input})
+	// stop: the hosted system can be stopped from the panel (xnulinux in vmapple mode), so the page offers it
+	stop := false
+	if g, ok := b.(interface{ CanStopGuest() bool }); ok {
+		stop = g.CanStopGuest()
+	}
+	writeJSON(w, map[string]bool{"screen": screen, "frame": frame, "input": input, "stop": stop})
 }
 
 // hostedFrame is the hosted screen as a JPEG (quality 30 to 90, default 70).

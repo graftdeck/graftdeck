@@ -375,3 +375,6 @@ type HostedStopper interface {
 }
 
 var _ HostedStopper = (*XNULinux)(nil)
+
+// CanStopGuest: the hosted macOS is a vmapple guest Graftdeck can stop (xnulinux's own module has no stop).
+func (x *XNULinux) CanStopGuest() bool { return x.VMApple != nil }

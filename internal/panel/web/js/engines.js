@@ -385,28 +385,55 @@ function engDevices(name, b, el) {
 }
 
 // the macOS that xnulinux hosts: its screen and its state
+function canStopHosted(name, b, hosted) {
+  if (!can("instance")) return false;
+  if (hosted?.stop != null) return !!hosted.stop;
+  const mode = hosted?.host_mode || b?.host_mode || "";
+  if (mode) return mode === "vmapple";
+  return name === "xnulinux";
+}
+
 async function engMac(name, b, el) {
   const base = `/api/backends/${encodeURIComponent(name)}`;
-  let can = {}; try { can = await api(base + "/hosted"); } catch (e) {}
+  let hosted = {}; try { hosted = await api(base + "/hosted"); } catch (e) {}
+  const showStop = canStopHosted(name, b, hosted);
   el.innerHTML = `<div class="grid" style="grid-template-columns:minmax(0,1fr) minmax(260px,320px)" id="macGrid"><div id="macWrap">
-      <div class="mactools" id="macTools">${can.input ? `<button class="btn sm" id="macType">${ic("terminal")}Type text</button><button class="btn sm" data-menu="mackeys" aria-haspopup="menu">Send keys${ic("down")}</button>` : ""}<span class="sp"></span><button class="btn sm" id="macMax">${ic("expand")}<span>Full screen</span></button></div>
+      <div class="mactools" id="macTools">${hosted.input ? `<button class="btn sm" id="macType">${ic("terminal")}Type text</button><button class="btn sm" data-menu="mackeys" aria-haspopup="menu">Send keys${ic("down")}</button>` : ""}<span class="sp"></span>${showStop ? `<button class="btn sm danger" type="button" id="macStop">${ic("stop")}Stop macOS</button>` : ""}<button class="btn sm" id="macMax">${ic("expand")}<span>Full screen</span></button></div>
+      <div class="banner bad" id="macErr" role="alert" hidden></div>
       <div class="hostscreen" id="macScreen" tabindex="0" aria-label="The macOS screen"><img id="macImg" alt="" draggable="false"></div><p class="faint small only-win" id="macHint" style="margin-top:8px"></p></div>
     <div class="card"><div class="cbody"><dl class="kv" id="macSt" style="grid-template-columns:110px minmax(0,1fr)"><dt>State</dt><dd><span class="spin"></span></dd></dl></div></div></div>`;
   const wrap = $("#macWrap");
   $("#macMax").onclick = () => maximize(wrap, !wrap.classList.contains("max"));
   wrap.addEventListener("maxchange", e => { $("#macMax").innerHTML = e.detail ? `${ic("shrink")}<span>Exit full screen</span>` : `${ic("expand")}<span>Full screen</span>`; if (e.detail) $("#macScreen").focus(); });
   if (innerWidth <= 860) $("#macGrid").style.gridTemplateColumns = "minmax(0,1fr)";
+  const stopBtn = $("#macStop"), errEl = $("#macErr");
+  if (stopBtn) stopBtn.onclick = async () => {
+    if (stopBtn.disabled) return;
+    if (!await ask("Stop macOS?", "Shuts down the hosted macOS cleanly. Close any open sessions first; the next session starts macOS again.", "Stop macOS")) return;
+    stopBtn.disabled = true;
+    if (errEl) { errEl.hidden = true; errEl.innerHTML = ""; }
+    try {
+      await api(base + "/hosted/stop", {method: "POST"});
+      toast("macOS stopped");
+    } catch (e) {
+      const msg = e.message || String(e);
+      if (errEl) { errEl.innerHTML = `${ic("warn")}<span>${esc(msg)}</span>`; errEl.hidden = false; }
+      toast(msg, "bad");
+    } finally {
+      stopBtn.disabled = false;
+    }
+  };
   const img = $("#macImg"), box = $("#macScreen");
   // the picture: about once a second (the hosted system renews it that often), quicker for a moment after input
   let alive = true, fastUntil = 0, timer = 0; onLeave(() => { alive = false; clearTimeout(timer); });
   const next = () => { if (alive) timer = setTimeout(tick, Date.now() < fastUntil ? 300 : 1000); };
-  const tick = () => { if (!alive) return; if (document.visibilityState !== "visible") return next(); img.src = base + (can.frame ? "/hosted/frame" : "/screen") + "?ts=" + Date.now(); };
+  const tick = () => { if (!alive) return; if (document.visibilityState !== "visible") return next(); img.src = base + (hosted.frame ? "/hosted/frame" : "/screen") + "?ts=" + Date.now(); };
   img.onload = img.onerror = next; tick();
   const fact = (k, v) => v ? `<dt>${k}</dt><dd>${esc(v)}</dd>` : "";
   every(4000, async () => { const h = ((await api(base + "/extras")).value || {}).hosted; if (!h) return; // still being read
     $("#macSt").innerHTML = `<dt>State</dt><dd>${chip(h.guest_reachable ? "running" : "off", h.guest_reachable ? "running" : h.module_loaded ? "not answering" : "off")}</dd>${fact("macOS", h.guest_os)}${fact("Up for", (/up\s+([^,]+)/.exec(h.guest_uptime || "") || [])[1] || h.guest_uptime)}
       ${fact("Runs on", h.linux_host)}${fact("Memory", h.linux_mem_total_mb ? mb(h.linux_mem_available_mb) + " free of " + mb(h.linux_mem_total_mb) : "")}${fact("Screen", h.screen)}`; });
-  if (!can.input) { $("#macHint").textContent = "Watch only: this engine takes no mouse or keyboard from here."; return; }
+  if (!hosted.input) { $("#macHint").textContent = "Watch only: this engine takes no mouse or keyboard from here."; return; }
   $("#macHint").textContent = "Click the screen to use the mouse and the keyboard in macOS. The picture follows about a second behind.";
   // events go out in order, one request at a time; moves that pile up collapse into the latest
   let queue = [], sending = false, warned = 0;

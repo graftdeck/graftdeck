@@ -50,12 +50,172 @@ const auditLine = a => (AUDIT[a.action] ? AUDIT[a.action](a) : a.action.replace(
 const activityHTML = l => l.length ? `<div class="list">${l.map(a => `<div class="row" style="--cols:minmax(0,1fr) auto"><div class="main"><span class="avatar">${initial(a.actor_name)}</span>
   <div class="t"><span><b style="display:inline">${esc(a.actor_name)}</b> ${esc(auditLine(a))}</span><span class="s only-s">${esc(ago(a.ts))}</span></div></div><div class="c nowrap">${when(a.ts)}</div></div>`).join("")}</div>` : empty("Nothing yet");
 
+const SECRET_NAME = /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/;
+const byteLen = s => typeof TextEncoder !== "undefined" ? new TextEncoder().encode(s).length : s.length;
+const ttlText = sec => {
+  if (!sec) return "";
+  if (sec % 3600 === 0) return (sec / 3600) + " h";
+  if (sec % 60 === 0) return sec >= 3600 ? Math.floor(sec / 3600) + " h " + ((sec % 3600) / 60) + " min" : (sec / 60) + " min";
+  return sec + " s";
+};
+
+function addCITrustDialog(done) {
+  return formDialog({title: "Add CI trust rule", ok: "Add rule", size: "lg",
+    body: `<p class="muted small" style="margin-bottom:12px">Allow a GitHub Actions workflow to exchange its OIDC token for a short-lived agent token.</p>` +
+      field("Repository", `<input class="input" name="repository" required placeholder="owner/name" autocomplete="off">`, "GitHub repository as owner/name.") +
+      `<div class="fields2">${field("Role", `<select class="input" name="role"><option value="developer" selected>Developer</option><option value="viewer">Viewer</option></select>`, "A CI token never manages the organization.")}` +
+      `${field("Max token lifetime (seconds)", `<input class="input" name="max_ttl_seconds" type="number" min="300" max="86400" value="10800" required>`, "300 to 86400 (5 min to 24 h).")}</div>` +
+      `<div class="fields2">${field("Ref (optional)", `<input class="input mono" name="ref" placeholder="refs/heads/main" autocomplete="off">`, "Exact ref or prefix ending in *.")}` +
+      `${field("Environment (optional)", `<input class="input" name="environment" placeholder="staging" autocomplete="off">`, "Exact deployment environment name.")}</div>` +
+      field("Workflow (optional)", `<input class="input mono" name="workflow" placeholder="owner/name/.github/workflows/ci.yml@refs/heads/main" autocomplete="off">`, "job_workflow_ref; may end in *.") +
+      `<div class="fields2">${field("Repository ID (optional)", `<input class="input mono" name="repository_id" inputmode="numeric" autocomplete="off">`)}${field("Owner ID (optional)", `<input class="input mono" name="repository_owner_id" inputmode="numeric" autocomplete="off">`)}</div>` +
+      `<p class="faint small" style="margin-top:-6px">GitHub numeric IDs (both or neither). Leave blank to pin at first sign-in.</p>`,
+    submit: async f => {
+      const body = {repository: fval(f, "repository"), role: fval(f, "role") || "developer"};
+      const ttl = fval(f, "max_ttl_seconds");
+      if (ttl !== "") body.max_ttl_seconds = Number(ttl);
+      for (const k of ["repository_id", "repository_owner_id", "ref", "environment", "workflow"]) {
+        const v = fval(f, k);
+        if (v) body[k] = v;
+      }
+      await api("/api/org/ci-trusts", {method: "POST", body});
+      toast("Rule added");
+      if (done) done();
+    }});
+}
+
+async function teamCISignIn(el, act) {
+  const cols = "minmax(0,1.6fr) minmax(0,1.8fr) 90px 100px 110px auto";
+  const draw = async () => {
+    let data;
+    try { data = await api("/api/org/ci-trusts"); } catch (e) {
+      if (act) act.innerHTML = "";
+      el.innerHTML = `<div class="list">${empty("CI sign-in unavailable", esc(e.message || String(e)))}</div>`;
+      return;
+    }
+    const rules = data.rules || [];
+    if (act) {
+      act.innerHTML = `<button class="btn primary" type="button" id="ciAdd">${ic("plus")}<span class="lbl">Add rule</span></button>`;
+      const btn = $("#ciAdd", act) || $("#ciAdd");
+      if (btn) btn.onclick = () => addCITrustDialog(draw);
+    }
+    const info = `<div class="card" style="margin-bottom:16px"><div class="cbody">
+      <p class="muted small" style="margin-bottom:12px">GitHub Actions workflows request an OIDC token with this audience and exchange it at this URL.</p>
+      <dl class="kv">
+        <dt>Audience</dt><dd>${data.audience ? copyable(data.audience) : '<span class="muted">Not set (configure panel.public_url or agents.ci_audience)</span>'}</dd>
+        <dt>Exchange URL</dt><dd>${data.exchange ? copyable(data.exchange) : '<span class="muted">Not set</span>'}</dd>
+        ${data.issuer ? `<dt>Issuer</dt><dd class="mono">${esc(data.issuer)}</dd>` : ""}
+      </dl></div></div>`;
+    const rows = rules.length ? `<div class="list"><div class="row head" style="--cols:${cols}"><div>Repository</div><div>Scope</div><div>Role</div><div>Max lifetime</div><div>Created</div><div></div></div>
+      ${rules.map(r => {
+        const pin = r.repository_id || r.repository_owner_id
+          ? `ID ${esc(r.repository_id || "")}${r.repository_owner_id ? " · owner " + esc(r.repository_owner_id) : ""}`
+          : "Pinned at first sign-in";
+        const scopeParts = [
+          r.ref && `Ref: ${r.ref}`,
+          r.environment && `Environment: ${r.environment}`,
+          r.workflow && `Workflow: ${r.workflow}`,
+        ].filter(Boolean);
+        const scopeHTML = scopeParts.length
+          ? scopeParts.map(p => `<div class="trunc" title="${esc(p)}">${esc(p)}</div>`).join("")
+          : '<span class="faint">Any</span>';
+        const life = ttlText(r.max_ttl_seconds);
+        return `<div class="row" style="--cols:${cols}">
+          <div class="main"><div class="t"><b class="mono">${esc(r.repository)}</b>
+            <span class="s">${pin}<span class="only-s"> · ${esc(cap(r.role || ""))}${life ? " · " + esc(life) : ""}${scopeParts.length ? " · " + esc(scopeParts.join(" · ")) : ""}</span></span></div></div>
+          <div class="c">${scopeHTML}</div>
+          <div class="c">${esc(cap(r.role || ""))}</div>
+          <div class="c">${esc(life)}</div>
+          <div class="c">${when(r.created)}</div>
+          <div class="act"><button class="btn sm danger" type="button" data-ci-del="${esc(r.id)}" data-repo="${esc(r.repository)}">Delete</button></div>
+        </div>`;
+      }).join("")}</div>`
+      : `<div class="list">${empty("No CI trust rules", "Add a rule to let a GitHub Actions workflow sign in without a stored token.", `<button class="btn primary" type="button" id="ciAddEmpty">${ic("plus")}Add rule</button>`)}</div>`;
+    el.innerHTML = info + rows;
+    const emptyAdd = $("#ciAddEmpty", el);
+    if (emptyAdd) emptyAdd.onclick = () => addCITrustDialog(draw);
+    $$("[data-ci-del]", el).forEach(b => b.onclick = async () => {
+      if (!await ask("Delete rule for " + b.dataset.repo + "?", "Workflows matching only this rule can no longer sign in, and active tokens it issued are revoked.", "Delete")) return;
+      try {
+        const res = await api(`/api/org/ci-trusts/${encodeURIComponent(b.dataset.ciDel)}`, {method: "DELETE"});
+        const n = res?.revoked_tokens ?? 0;
+        toast(`Rule deleted · ${n} token${n === 1 ? "" : "s"} revoked`);
+        draw();
+      } catch (e) { toast(e.message, "bad"); }
+    });
+  };
+  await draw();
+}
+
+function addSecretDialog(done, initialName = "") {
+  return formDialog({title: "Add or replace secret", ok: "Save",
+    body: field("Name", `<input class="input mono" name="name" value="${esc(initialName)}" required pattern="[A-Za-z][A-Za-z0-9_.-]{0,63}" maxlength="64" autocomplete="off" spellcheck="false" placeholder="e.g. demo_password">`, "A letter, then up to 63 letters, digits, _ . or -.") +
+      field("Value", `<input class="input" name="value" type="password" required maxlength="4096" autocomplete="new-password"${initialName ? " autofocus" : ""}>`, "8 to 4096 bytes of text. Stored encrypted and never shown again."),
+    submit: async f => {
+      const name = fval(f, "name");
+      const valEl = f.elements.value;
+      const value = valEl ? String(valEl.value) : "";
+      try {
+        if (!SECRET_NAME.test(name)) throw new Error("A secret's name starts with a letter and has at most 64 letters, digits, _ . or -.");
+        if (byteLen(value.trim()) < 8 || byteLen(value) > 4096) throw new Error("A secret's value must be 8 to 4096 bytes of text (not counting spaces at either end).");
+        const res = await api(`/api/org/secrets/${encodeURIComponent(name)}`, {method: "PUT", body: {value}});
+        toast(res?.replaced ? `Replaced "${name}"` : `Saved "${name}"`);
+        if (done) done();
+      } finally {
+        if (valEl) valEl.value = "";
+      }
+    }});
+}
+
+async function teamSecrets(el, act) {
+  const cols = "minmax(0,2fr) minmax(0,1fr) 120px 120px auto";
+  const note = `<p class="muted small" style="margin-bottom:12px">Agents type a secret only into a password field with <code>device_type_secret</code>. Values are never shown.</p>`;
+  const draw = async () => {
+    let data;
+    try { data = await api("/api/org/secrets"); } catch (e) {
+      if (act) act.innerHTML = "";
+      el.innerHTML = note + `<div class="list">${empty(e.status === 501 ? "Secrets unavailable" : "Could not read secrets", esc(e.message || (e.status === 501 ? "The secrets vault did not open on this Graftdeck." : String(e))))}</div>`;
+      return;
+    }
+    const secrets = data.secrets || [];
+    if (act) {
+      act.innerHTML = `<button class="btn primary" type="button" id="secAdd">${ic("plus")}<span class="lbl">Add or replace</span></button>`;
+      const btn = $("#secAdd", act) || $("#secAdd");
+      if (btn) btn.onclick = () => addSecretDialog(draw);
+    }
+    const list = secrets.length ? `<div class="list"><div class="row head" style="--cols:${cols}"><div>Name</div><div>Added by</div><div>Created</div><div>Updated</div><div></div></div>
+      ${secrets.map(s => `<div class="row" style="--cols:${cols}">
+        <div class="main"><div class="t"><b class="mono">${esc(s.name)}</b>
+          <span class="s only-s">${esc(s.by || "")}${s.updated ? " · updated " + esc(ago(s.updated)) : ""}</span></div></div>
+        <div class="c">${esc(s.by || "")}</div>
+        <div class="c">${when(s.created)}</div>
+        <div class="c">${when(s.updated)}</div>
+        <div class="act"><button class="btn sm" type="button" data-sec-edit="${esc(s.name)}">Replace</button><button class="btn sm danger" type="button" data-sec-del="${esc(s.name)}">Delete</button></div>
+      </div>`).join("")}</div>`
+      : `<div class="list">${empty("No secrets yet", "Add a secret so agents can type it into password fields without seeing it.", `<button class="btn primary" type="button" id="secAddEmpty">${ic("plus")}Add or replace</button>`)}</div>`;
+    el.innerHTML = note + list;
+    const emptyAdd = $("#secAddEmpty", el);
+    if (emptyAdd) emptyAdd.onclick = () => addSecretDialog(draw);
+    $$("[data-sec-edit]", el).forEach(b => b.onclick = () => addSecretDialog(draw, b.dataset.secEdit));
+    $$("[data-sec-del]", el).forEach(b => b.onclick = async () => {
+      if (!await ask("Delete secret " + b.dataset.secDel + "?", "Agents can no longer type this secret into devices.", "Delete")) return;
+      try {
+        await api(`/api/org/secrets/${encodeURIComponent(b.dataset.secDel)}`, {method: "DELETE"});
+        toast(`Deleted "${b.dataset.secDel}"`);
+        draw();
+      } catch (e) { toast(e.message, "bad"); }
+    });
+  };
+  await draw();
+}
+
 page("team", {title: "Team", perm: "view", render(parts) {
-  const tab = ["activity", "team"].includes(parts[0]) && (parts[0] !== "activity" || can("members")) ? parts[0] : "";
-  const manage = can("members");
-  $("#page").innerHTML = `<div class="page">${phead("Team", {sub: esc(S.me.org?.name || ""), actions: manage ? `<button class="btn primary" id="tmInvite">${ic("plus")}<span class="lbl">Invite</span></button>` : ""})}
-    ${tabsHTML("#/team", [["", "Members"], ...(manage ? [["activity", "Activity"]] : []), ["team", "Settings"]], tab)}<div id="tmBody">${skel(4)}</div></div>`;
-  const body = $("#tmBody");
+  const manage = can("members"), tokens = can("tokens");
+  const tabs = [["", "Members"], ...(manage ? [["activity", "Activity"]] : []), ...(tokens ? [["ci", "CI sign-in"], ["secrets", "Secrets"]] : []), ["team", "Settings"]];
+  const tab = tabs.some(t => t[0] === parts[0]) ? parts[0] : "";
+  $("#page").innerHTML = `<div class="page">${phead("Team", {sub: esc(S.me.org?.name || ""), actions: `<span id="tmAct">${manage && !["ci", "secrets"].includes(tab) ? `<button class="btn primary" id="tmInvite">${ic("plus")}<span class="lbl">Invite</span></button>` : ""}</span>`})}
+    ${tabsHTML("#/team", tabs, tab)}<div id="tmBody">${skel(4)}</div></div>`;
+  const body = $("#tmBody"), act = $("#tmAct");
   const members = async () => {
     const [o, iv] = await Promise.all([api("/api/org"), manage ? api("/api/org/invites") : []]);
     const me = S.me.user?.id, mine = x => x.user === me, canEdit = x => manage && !mine(x) && (x.role !== "owner" || can("org"));
@@ -75,6 +235,8 @@ page("team", {title: "Team", perm: "view", render(parts) {
   MENUS.invite = b => [{label: "Revoke the invitation", icon: "trash", danger: true, run: async () => { try { await api(`/api/org/invites/${encodeURIComponent(b.dataset.iid)}/revoke`, {method: "POST"}); members(); } catch (e) { toast(e.message, "bad"); } }}];
   if ($("#tmInvite")) $("#tmInvite").onclick = () => invitePerson({done: () => { if (!tab) members(); }});
   if (tab === "activity") return api("/api/audit?limit=80").then(l => { body.innerHTML = activityHTML(l); });
+  if (tab === "ci") return teamCISignIn(body, act);
+  if (tab === "secrets") return teamSecrets(body, act);
   if (tab === "team") return api("/api/org").then(o => {
     body.innerHTML = `<div class="card"><div class="cbody"><form id="orgF" style="max-width:420px">${field("Team name", `<input class="input" name="name" value="${esc(o.org.name)}" ${can("org") ? "" : "readonly"} required>`)}
         ${can("org") ? `<button class="btn" type="submit">Save</button>` : ""}</form></div></div>
