@@ -62,11 +62,11 @@ Graftdeck is a self-hosted layer over x86sim, Android Cuttlefish, Google's Andro
 Install a release candidate with its own installer (the [releases page](https://github.com/graftdeck/graftdeck/releases) has the newest):
 
 ```powershell
-irm https://github.com/graftdeck/graftdeck/releases/download/v0.9.0-rc.7/install.ps1 | iex
+irm https://github.com/graftdeck/graftdeck/releases/download/v0.9.0-rc.8/install.ps1 | iex
 ```
 
 ```bash
-curl -fsSLO https://github.com/graftdeck/graftdeck/releases/download/v0.9.0-rc.7/install.sh && bash install.sh
+curl -fsSLO https://github.com/graftdeck/graftdeck/releases/download/v0.9.0-rc.8/install.sh && bash install.sh
 ```
 
 Or install from a checkout. Clone the repository and build a `graftdeck-linux-amd64` binary with Go 1.27.5 or newer:
@@ -134,7 +134,7 @@ panel's Connect an agent dialog.
 **Or paste this into Claude Code or Codex** (fill in the two values):
 
 ```text
-Connect this machine to my Graftdeck server at <PANEL_URL>; my token is in the file <TOKEN_FILE>, and you must never print, echo or paste the token itself. If `graftdeck` is not on PATH, download the binary for this OS and CPU (graftdeck-linux-amd64, graftdeck-linux-arm64, graftdeck-darwin-arm64 or graftdeck-darwin-amd64) from the newest release at https://github.com/graftdeck/graftdeck/releases (pre-releases included), check it against the .sha256 file next to it, and put it in ~/.local/bin. Run `graftdeck init` to see which agents are here, then `graftdeck init --all --skill --url <PANEL_URL> --token-file <TOKEN_FILE> --dry-run`, show me what it would change, and after I agree run it again without --dry-run; if it reports a different existing graftdeck entry or skill, ask me before adding --force. Finally tell me to start a new session (Codex also needs GRAFTDECK_TOKEN set from that file in the shell that starts it), and in that session call the Graftdeck `status` tool with {} and report the backends and my role.
+Connect this machine to my Graftdeck server at <PANEL_URL>; my token is in the file <TOKEN_FILE>, and you must never print, echo or paste the token itself. If `graftdeck` is not on PATH, download the binary for this OS and CPU (graftdeck-linux-amd64, graftdeck-linux-arm64, graftdeck-darwin-arm64 or graftdeck-darwin-amd64) from the newest release at https://github.com/graftdeck/graftdeck/releases (pre-releases included), check it against the release's SHA256SUMS and its signature SHA256SUMS.sig as SECURITY.md shows (Release signatures), and put it in ~/.local/bin. Run `graftdeck init` to see which agents are here, then `graftdeck init --all --skill --url <PANEL_URL> --token-file <TOKEN_FILE> --dry-run`, show me what it would change, and after I agree run it again without --dry-run; if it reports a different existing graftdeck entry or skill, ask me before adding --force. Finally tell me to start a new session (Codex also needs GRAFTDECK_TOKEN set from that file in the shell that starts it), and in that session call the Graftdeck `status` tool with {} and report the backends and my role.
 ```
 
 **Plugins and skills.** Claude Code: `/plugin marketplace add graftdeck/graftdeck` then `/plugin install graftdeck@graftdeck`
@@ -307,9 +307,12 @@ Bring your own Xcode and review the terms that apply to your host. The operator 
   **Team › Secrets** pages in a browser are covered by automated tests against stand-ins only.
 - **Maestro.** Twice, right after a session opened, Maestro reported the session's device as not connected. Graftdeck
   tries once more and logs `android.maestro_device_missing`; the cause is not known yet.
-- **Release files.** Each release lists every file's SHA-256 in `SHA256SUMS` and carries GitHub build provenance
-  (`gh attestation verify graftdeck-linux-amd64 --repo graftdeck/graftdeck`). Releases are not yet signed with a
-  Graftdeck release key.
+- **Release files.** From v0.9.0-rc.8, each release's `SHA256SUMS` is signed with the Graftdeck release key, and the
+  installers and `graftdeck update` install nothing without that signature ([SECURITY.md](SECURITY.md#release-signatures));
+  each release also carries GitHub build provenance (`gh attestation verify graftdeck-linux-amd64 --repo
+  graftdeck/graftdeck`). v0.9.0-rc.1 to v0.9.0-rc.7 are unsigned, and their own `graftdeck update` checks only the
+  binary's checksum when it moves onto a signed release; reinstall with a signed release's installer to have the
+  signature checked from the start.
 
 ## Contributing
 

@@ -1,8 +1,9 @@
 name: Release
 
 # Pushing a version tag (v1.2.3, or v1.2.3-rc.1 for a pre-release) checks the tagged commit, builds every release
-# file with scripts/release.sh and publishes a GitHub release. The notes are the tag's CHANGELOG.md section followed by
-# GitHub's list of merged pull requests, sorted by label (.github/release.yml). docs/RELEASING.md has the steps.
+# file with scripts/release.sh, signs SHA256SUMS with the release key (the GRAFTDECK_RELEASE_SIGNING_KEY secret) and
+# publishes a GitHub release. The notes are the tag's CHANGELOG.md section followed by GitHub's list of merged pull
+# requests, sorted by label (.github/release.yml). docs/RELEASING.md has the steps.
 on:
   push:
     tags:
@@ -64,6 +65,17 @@ jobs:
             exit 1
           fi
 
+      # The installers and `graftdeck update` install nothing unsigned, so a release without SHA256SUMS.sig would be
+      # one nobody can install: stop before the checks rather than after them. Pull requests never run this workflow.
+      - name: The release signing key is set
+        env:
+          SIGNING_KEY: ${{ secrets.GRAFTDECK_RELEASE_SIGNING_KEY }}
+        run: |
+          if [ -z "$SIGNING_KEY" ]; then
+            echo "::error::The GRAFTDECK_RELEASE_SIGNING_KEY secret is not set; releases are never published unsigned (docs/RELEASING.md)."
+            exit 1
+          fi
+
       - name: Run every check
         run: bash scripts/check.sh
 
@@ -74,11 +86,21 @@ jobs:
           scripts/release-notes.sh "$TAG" > release-notes.md
           scripts/release-notes.sh --title "$TAG" > release-title.txt
 
-      - name: Build release files
+      # release.sh signs SHA256SUMS (SHA256SUMS.sig) and checks the signature with internal/release/release.pub, so a
+      # wrong secret, or a release.pub that was not replaced, fails here. The key file lives only for this step.
+      - name: Build and sign release files
         env:
           REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
-        run: scripts/release.sh "${TAG#v}" dist/release
+          SIGNING_KEY: ${{ secrets.GRAFTDECK_RELEASE_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          key="$RUNNER_TEMP/release-signing-key"
+          trap 'rm -f "$key"' EXIT
+          (umask 077 && printf '%s\n' "$SIGNING_KEY" > "$key")
+          # From here on the key is only in that file: release.sh and the builds it starts do not inherit it.
+          unset SIGNING_KEY
+          RELEASE_SIGNING_KEY="$key" scripts/release.sh "${TAG#v}" dist/release
 
       # Signed statements of which workflow built each file, from which commit (verify with `gh attestation verify`).
       # GitHub offers artifact attestations to public repositories only, so this is skipped while the repository is private.
@@ -100,7 +122,11 @@ jobs:
             echo "No release assets found in dist/release" >&2
             exit 1
           fi
-          printf '\nVerify downloads with SHA256SUMS or each file'"'"'s .sha256.\n' >> release-notes.md
+          if [ ! -s dist/release/SHA256SUMS.sig ]; then
+            echo "::error::dist/release has no SHA256SUMS.sig; releases are never published unsigned." >&2
+            exit 1
+          fi
+          printf '\nSHA256SUMS lists every file'"'"'s SHA-256 and SHA256SUMS.sig is its signature with the Graftdeck release key; SECURITY.md says how to check them.\n' >> release-notes.md
           flags=(--title "$(cat release-title.txt)" --notes-file release-notes.md --generate-notes --verify-tag)
           if [[ "$TAG" == *-* ]]; then
             flags+=(--prerelease)

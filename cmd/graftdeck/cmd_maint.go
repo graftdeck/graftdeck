@@ -11,10 +11,12 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -22,14 +24,22 @@ import (
 	"time"
 
 	"github.com/graftdeck/graftdeck/internal/config"
+	"github.com/graftdeck/graftdeck/internal/release"
 )
 
 // ---------- update ----------
 
-// updateURLOK: releases come over https, or from this machine itself. The checksum is fetched from the same address
-// as the binary, so over plain http whoever is on the path could replace both.
+// updateURLOK: releases come over https, from this machine over http (a local mirror), or from a folder on this machine
+// (file://). Whatever the address, a release is installed only when its SHA256SUMS carries the release key's signature
+// (fetchRelease); https still keeps what is fetched private and the address honest.
 func updateURLOK(base string) error {
 	u, err := url.Parse(base)
+	if err == nil && u.Scheme == "file" {
+		if (u.Host == "" || u.Host == "localhost") && path.IsAbs(u.Path) && u.RawQuery == "" && u.Fragment == "" {
+			return nil
+		}
+		return fmt.Errorf("update address %q: a folder on this machine is file:///ABSOLUTE/PATH", base)
+	}
 	if err != nil || u.Host == "" {
 		return fmt.Errorf("update address %q is not a URL", base)
 	}
@@ -111,18 +121,19 @@ func compareReleaseVersions(a, b string) (int, error) {
 }
 
 // cmdUpdate replaces this binary with the release at update.url (or --url): BASE/VERSION names the newest version,
-// BASE/graftdeck-<os>-<arch> is the binary and BASE/graftdeck-<os>-<arch>.sha256 its checksum (scripts/release.sh
-// writes exactly these). The previous binary is kept next to it (.prev) for --rollback.
+// BASE/graftdeck-<os>-<arch> is the binary, BASE/SHA256SUMS lists the checksums of both and BASE/SHA256SUMS.sig is its
+// signature with the release key (scripts/release.sh writes exactly these; fetchRelease checks them). The previous
+// binary is kept next to it (.prev) for --rollback.
 func cmdUpdate(cfg config.Config, args []string) error {
 	fs := flag.NewFlagSet("update", flag.ContinueOnError)
-	base := fs.String("url", cfg.Update.URL, "where releases are (BASE/VERSION, BASE/graftdeck-<os>-<arch>[.sha256])")
+	base := fs.String("url", cfg.Update.URL, "where releases are (BASE/VERSION, BASE/SHA256SUMS[.sig], BASE/graftdeck-<os>-<arch>), https or file:///FOLDER")
 	check := fs.Bool("check", false, "only say whether a newer version exists")
 	rollback := fs.Bool("rollback", false, "go back to the previous binary")
 	force := fs.Bool("force", false, "install even when the available version is older or the same")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	exe, err := os.Executable()
+	exe, err := updateExecutable()
 	if err != nil {
 		return err
 	}
@@ -174,22 +185,9 @@ func cmdUpdate(cfg config.Config, args []string) error {
 	if *check {
 		return nil
 	}
-	name := fmt.Sprintf("graftdeck-%s-%s", runtime.GOOS, runtime.GOARCH)
-	sum, err := updateGet(*base+"/"+name+".sha256", 1<<10)
+	bin, checked, err := fetchRelease(*base, fmt.Sprintf("graftdeck-%s-%s", runtime.GOOS, runtime.GOARCH), newest)
 	if err != nil {
 		return err
-	}
-	want := strings.Fields(string(sum))
-	if len(want) == 0 || len(want[0]) != 64 {
-		return errors.New(name + ".sha256 is not a SHA-256")
-	}
-	bin, err := updateGet(*base+"/"+name, 512<<20)
-	if err != nil {
-		return err
-	}
-	got := sha256.Sum256(bin)
-	if hex.EncodeToString(got[:]) != strings.ToLower(want[0]) {
-		return fmt.Errorf("%s does not match its checksum: not installed", name)
 	}
 	next := exe + ".new"
 	if err := os.WriteFile(next, bin, 0o755); err != nil {
@@ -203,20 +201,109 @@ func cmdUpdate(cfg config.Config, args []string) error {
 		_ = os.Rename(exe+".prev", exe)
 		return err
 	}
-	fmt.Printf("installed %s (checksum verified); the previous one is %s.prev (graftdeck update --rollback)\nrestart Graftdeck: %s\n", v, exe, restartHint())
+	fmt.Printf("installed %s (%s); the previous one is %s.prev (graftdeck update --rollback)\nrestart Graftdeck: %s\n", v, checked, exe, restartHint())
 	return nil
 }
 
-func updateGet(url string, max int64) ([]byte, error) {
+// releaseKey is the key a release's SHA256SUMS must be signed with: the embedded internal/release/release.pub (the
+// tests put a test key here).
+var releaseKey = release.PublicKey
+
+// updateExecutable names the binary `graftdeck update` replaces (the tests point it at a copy).
+var updateExecutable = os.Executable
+
+var errNotFound = errors.New("404 Not Found")
+
+// fetchRelease downloads base's SHA256SUMS, SHA256SUMS.sig and the binary called name, and returns the binary only when
+// the signature is the release key's (internal/release) and SHA256SUMS lists the binary's SHA-256 and that of
+// versionFile, the VERSION file the caller read. VERSION is checked because the caller decides from it whether the
+// release is newer: unchecked, a mirror could offer an old signed release as a newer one (an unsigned local folder,
+// such as one holding a release from before signing, whose SHA256SUMS has no VERSION, is checked only if it lists
+// it). It also says what it checked.
+func fetchRelease(base, name string, versionFile []byte) ([]byte, string, error) {
+	sums, err := updateGet(base+"/SHA256SUMS", 64<<10)
+	if err != nil {
+		return nil, "", err
+	}
+	checked := "signature and checksum verified"
+	sig, err := updateGet(base+"/SHA256SUMS.sig", 16<<10)
+	switch {
+	case errors.Is(err, errNotFound) && strings.HasPrefix(base, "file:"):
+		// The one way to install an unsigned release, chosen over a flag such as --insecure-skip-signature: a flag
+		// would also skip the check for a download, which is where a forged release comes from (a compromised mirror
+		// or a network path), and a flag is easy to talk someone into. A folder on this machine holds files its
+		// owner put there (their own scripts/release.sh build, or an unsigned release they chose to trust): installing
+		// from it is what copying the binary into place by hand would do. A signature that is there is still checked.
+		fmt.Printf("warning: %s has no SHA256SUMS.sig; installing from this machine's folder, checked against its SHA256SUMS only\n", base)
+		checked = "unsigned local folder, checksum verified"
+		if _, err := release.Sum(sums, "VERSION"); err != nil {
+			versionFile = nil
+		}
+	case errors.Is(err, errNotFound):
+		return nil, "", fmt.Errorf("%s has no SHA256SUMS.sig, so it cannot be proven to be a Graftdeck release: nothing installed. "+
+			"Releases v0.9.0-rc.1 to v0.9.0-rc.7 were published before releases were signed; update to a signed release with "+
+			"--url https://github.com/graftdeck/graftdeck/releases/download/vX.Y.Z (a release that lists SHA256SUMS.sig). "+
+			"To install files you have checked yourself, put them in a folder and pass --url file:///PATH/TO/FOLDER", base)
+	case err != nil:
+		return nil, "", err
+	default:
+		if err := release.VerifySums(releaseKey, sums, sig); err != nil {
+			return nil, "", fmt.Errorf("%s: %w; nothing installed", base, err)
+		}
+	}
+	if versionFile != nil {
+		if err := matchesSum(sums, "VERSION", versionFile); err != nil {
+			return nil, "", err
+		}
+	}
+	if _, err := release.Sum(sums, name); err != nil {
+		return nil, "", err
+	}
+	bin, err := updateGet(base+"/"+name, 512<<20)
+	if err != nil {
+		return nil, "", err
+	}
+	if err := matchesSum(sums, name, bin); err != nil {
+		return nil, "", err
+	}
+	return bin, checked, nil
+}
+
+func matchesSum(sums []byte, name string, b []byte) error {
+	want, err := release.Sum(sums, name)
+	if err != nil {
+		return err
+	}
+	if got := sha256.Sum256(b); hex.EncodeToString(got[:]) != want {
+		return fmt.Errorf("%s does not match its checksum in SHA256SUMS: not installed", name)
+	}
+	return nil
+}
+
+func updateGet(addr string, max int64) ([]byte, error) {
+	if u, err := url.Parse(addr); err == nil && u.Scheme == "file" {
+		f, err := os.Open(filepath.FromSlash(u.Path))
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, fmt.Errorf("%s: %w", addr, errNotFound)
+		}
+		if err != nil {
+			return nil, err
+		}
+		defer f.Close()
+		return readAtMost(addr, f, max)
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, addr, nil)
 	if err != nil {
 		return nil, err
 	}
 	client := http.Client{CheckRedirect: func(req *http.Request, via []*http.Request) error {
 		if len(via) >= 10 {
 			return errors.New("stopped after 10 redirects")
+		}
+		if req.URL.Scheme != "https" && req.URL.Scheme != "http" {
+			return fmt.Errorf("redirected to %s", req.URL.Redacted())
 		}
 		return updateURLOK(req.URL.String())
 	}}
@@ -225,12 +312,19 @@ func updateGet(url string, max int64) ([]byte, error) {
 		return nil, err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != 200 {
-		return nil, fmt.Errorf("%s: %s", url, resp.Status)
+	if resp.StatusCode == http.StatusNotFound {
+		return nil, fmt.Errorf("%s: %w", addr, errNotFound)
 	}
-	b, err := io.ReadAll(io.LimitReader(resp.Body, max+1))
+	if resp.StatusCode != 200 {
+		return nil, fmt.Errorf("%s: %s", addr, resp.Status)
+	}
+	return readAtMost(addr, resp.Body, max)
+}
+
+func readAtMost(addr string, r io.Reader, max int64) ([]byte, error) {
+	b, err := io.ReadAll(io.LimitReader(r, max+1))
 	if int64(len(b)) > max {
-		return nil, fmt.Errorf("%s is larger than expected", url)
+		return nil, fmt.Errorf("%s is larger than expected", addr)
 	}
 	return b, err
 }

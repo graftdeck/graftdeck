@@ -179,7 +179,7 @@ func TestUpdateOnlyDownloadsNewerReleasesUnlessForced(t *testing.T) {
 				if r.URL.Path == "/VERSION" {
 					return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(tc.remote + "\n"))}, nil
 				}
-				downloaded = strings.HasSuffix(r.URL.Path, ".sha256")
+				downloaded = r.URL.Path == "/SHA256SUMS"
 				return &http.Response{StatusCode: 404, Status: "404 Not Found", Body: io.NopCloser(strings.NewReader(""))}, nil
 			})
 			args := []string{"--url", "https://updates.example.test"}
@@ -194,7 +194,7 @@ func TestUpdateOnlyDownloadsNewerReleasesUnlessForced(t *testing.T) {
 				}
 			case tc.download:
 				if err == nil || !strings.Contains(err.Error(), "404 Not Found") {
-					t.Errorf("update did not stop at the missing checksum: %v", err)
+					t.Errorf("update did not stop at the missing SHA256SUMS: %v", err)
 				}
 			default:
 				if err != nil {

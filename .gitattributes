@@ -2,3 +2,5 @@
 *.sh text eol=lf
 # PowerShell runs either way; CRLF is what Windows editors expect.
 *.ps1 text eol=crlf
+# Signed-release fixtures: ssh-keygen signed these exact bytes, so no checkout may change their line endings.
+internal/release/testdata/** -text

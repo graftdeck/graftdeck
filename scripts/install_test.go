@@ -1085,18 +1085,20 @@ func TestInstallerSourcesAreValidated(t *testing.T) {
 	}
 }
 
+// The binary comes with the release's SHA256SUMS and its signature, SHA256SUMS.sig; x86sim with x86sim's SHA256SUMS.
 func TestInstallerDownloadsFromGitHubReleases(t *testing.T) {
 	for version, want := range map[string]string{
-		"latest": "https://github.com/someone/graftdeck/releases/latest/download/graftdeck-",
-		"v1.2.3": "https://github.com/someone/graftdeck/releases/download/v1.2.3/graftdeck-",
+		"latest": "https://github.com/someone/graftdeck/releases/latest/download/",
+		"v1.2.3": "https://github.com/someone/graftdeck/releases/download/v1.2.3/",
 	} {
 		cmd := exec.CommandContext(t.Context(), "bash", "install.sh", "--repo", "someone/graftdeck", "--version", version,
 			"--backend", "x86sim", "--x86sim", "yes", "--x86sim-version", "v0.12.9", "--no-service", "--dry-run")
 		cmd.Env = append(os.Environ(), "HOME="+t.TempDir())
 		out, err := cmd.CombinedOutput()
-		if err != nil || !strings.Contains(string(out), want) ||
+		if err != nil || !strings.Contains(string(out), want+"graftdeck-") || !strings.Contains(string(out), want+"SHA256SUMS\n") ||
+			!strings.Contains(string(out), want+"SHA256SUMS.sig") ||
 			!strings.Contains(string(out), "https://github.com/x86sim/x86sim/releases/download/v0.12.9/SHA256SUMS") ||
-			strings.Count(string(out), "--proto-redir =https") != 3 {
+			strings.Count(string(out), "--proto-redir =https") != 4 {
 			t.Errorf("%s: %v\n%s", version, err, out)
 		}
 	}

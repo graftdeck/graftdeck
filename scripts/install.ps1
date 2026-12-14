@@ -2,6 +2,8 @@
 #   irm https://github.com/graftdeck/graftdeck/releases/latest/download/install.ps1 | iex
 #   .\install.ps1 -Xcode 'C:\Downloads\Xcode_27.2.xip' -IOS latest
 #   .\install.ps1 -Uninstall
+# What it downloads from a release (install.sh and its helpers here, the graftdeck binary in install.sh) runs only when
+# the release's SHA256SUMS carries the Graftdeck release key's signature and lists the file's SHA-256.
 param(
   [string]$Distro = "Graftdeck",
   [string]$From = "",
@@ -111,6 +113,16 @@ try {
 # Keep the script ASCII so Windows PowerShell can read it without a BOM.
 $iosPanelPage = "Platforms $([char]0x203A) iOS"
 $androidPanelPage = "Platforms $([char]0x203A) Android"
+# The Graftdeck release key (internal/release/release.pub, the key `graftdeck update` and install.sh trust too).
+# scripts/release.sh writes it here in a release's install.ps1, inside this block so a resumed run keeps it; run from a
+# checkout, install.ps1 reads the checkout's file.
+$releaseKey = ''
+if (-not $releaseKey -and $ScriptDir) {
+  $keyFile = Join-Path $ScriptDir '..\internal\release\release.pub'
+  if (Test-Path -LiteralPath $keyFile -PathType Leaf) {
+    $releaseKey = ((Get-Content -LiteralPath $keyFile -TotalCount 1) -split '\s+')[0..1] -join ' '
+  }
+}
 
 function Step([int]$n, [string]$message) { Write-Host "`n[$n/8] $message" -ForegroundColor Cyan }
 function Say([string]$message) { Write-Host "  $message" }
@@ -474,6 +486,76 @@ Say 'systemd and the Linux user service manager are ready.'
 function WinToWsl([string]$path) {
   Require (Wsl @('wslpath', '-a', ($path -replace '\\', '/'))) "Opening $path in WSL"
 }
+# What install.ps1 downloads from a release runs in the distro, some of it as root, so it is checked the way install.sh
+# checks the graftdeck binary: the release's SHA256SUMS must carry the release key's signature (checked by Windows' own
+# OpenSSH ssh-keygen.exe) and list the file's SHA-256. $releaseSums keeps the checked list for the rest of the run.
+$releaseSums = @{}
+function Find-SshKeygen {
+  # Windows 10 and 11 ship OpenSSH Client as an optional feature, in System32\OpenSSH. A 32-bit PowerShell sees
+  # SysWOW64 as System32, which has no OpenSSH; Sysnative is System32 from there.
+  $dirs = @("$env:SystemRoot\System32\OpenSSH")
+  if (-not [Environment]::Is64BitProcess) { $dirs = @("$env:SystemRoot\Sysnative\OpenSSH") + $dirs }
+  foreach ($dir in $dirs) {
+    $exe = Join-Path $dir 'ssh-keygen.exe'
+    if (Test-Path -LiteralPath $exe -PathType Leaf) { return $exe }
+  }
+  $found = Get-Command 'ssh-keygen.exe' -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+  if ($found) { return $found.Source }
+  throw ('Checking the release signature needs ssh-keygen.exe from Windows'' OpenSSH Client. Add OpenSSH Client in Settings > ' +
+    'System > Optional features, or in an administrator PowerShell: Add-WindowsCapability -Online -Name OpenSSH.Client~~~~0.0.1.0')
+}
+# ssh-keygen -Y verify reads SHA256SUMS on stdin, and the signature covers its bytes exactly. A PowerShell pipe
+# re-encodes text, and .NET's Process.StandardInput is a text writer that can put a byte-order mark first
+# (dotnet/runtime#16174), so Start-Process hands ssh-keygen.exe the file itself as its stdin handle (on Windows it opens
+# the file for CreateProcess: SetStartupInfo in PowerShell's Process.cs). Reading $process.Handle before the wait keeps
+# the exit code, which a process started with -NoNewWindow or redirections otherwise loses (PowerShell/PowerShell#5421).
+function Test-ReleaseSignature([string]$dir) {
+  # Windows file names cannot hold double quotes, so quoting each path is enough.
+  $arguments = '-Y verify -f "{0}\allowed_signers" -I graftdeck -n release@graftdeck -s "{0}\SHA256SUMS.sig"' -f $dir
+  $redirect = @{ RedirectStandardInput = "$dir\SHA256SUMS"; RedirectStandardOutput = "$dir\verify.out"; RedirectStandardError = "$dir\verify.err" }
+  $process = Start-Process -FilePath (Find-SshKeygen) -ArgumentList $arguments -NoNewWindow -PassThru @redirect
+  $null = $process.Handle
+  if (-not $process.WaitForExit(60000)) {
+    $process.Kill()
+    throw 'ssh-keygen.exe did not finish checking the release signature within a minute.'
+  }
+  $said = foreach ($file in @("$dir\verify.out", "$dir\verify.err")) { Get-Content -LiteralPath $file -ErrorAction SilentlyContinue }
+  return @{ Code = $process.ExitCode; Out = (Clean $said) }
+}
+function Release-Sums {
+  if ($releaseSums.Count) { return $releaseSums }
+  if (-not $releaseKey) {
+    throw 'This install.ps1 has no release key to check downloads with. Use the install.ps1 of a release, or scripts\install.ps1 in a checkout.'
+  }
+  $dir = Join-Path $env:TEMP ('graftdeck-' + [guid]::NewGuid().ToString('N'))
+  New-Item -ItemType Directory -Path $dir | Out-Null
+  try {
+    Download "$release/SHA256SUMS" "$dir\SHA256SUMS"
+    try { Download "$release/SHA256SUMS.sig" "$dir\SHA256SUMS.sig" }
+    catch {
+      throw ("Could not download $release/SHA256SUMS.sig, so its files cannot be proven to be a Graftdeck release. Releases " +
+        "v0.9.0-rc.1 to v0.9.0-rc.7 were published before releases were signed and have none: use a signed release (-Version vX.Y.Z, or that " +
+        "release's one-line command). $($_.Exception.Message)")
+    }
+    [IO.File]::WriteAllText("$dir\allowed_signers", "graftdeck namespaces=`"release@graftdeck`" $releaseKey`n", [Text.Encoding]::ASCII)
+    $check = Test-ReleaseSignature $dir
+    if ($check.Code -ne 0) {
+      # ssh-keygen -Y verify came with OpenSSH 8.1 (openssh-portable commit 2a9c9f7272, between V_8_0_P1 and
+      # V_8_1_P1); an older ssh-keygen.exe answers with its usage.
+      if ($check.Out -match 'unknown option|illegal option|usage:') {
+        throw "ssh-keygen.exe is too old to check signatures (-Y verify needs OpenSSH 8.1 or later): update Windows' OpenSSH Client. $($check.Out)"
+      }
+      throw "$release/SHA256SUMS.sig is not the Graftdeck release key's signature of SHA256SUMS: nothing from this release was run. $($check.Out)"
+    }
+    foreach ($line in [IO.File]::ReadAllLines("$dir\SHA256SUMS")) {
+      if ($line -match '^([0-9a-fA-F]{64}) [ *](.+)$') { $releaseSums[$Matches[2]] = $Matches[1].ToLowerInvariant() }
+    }
+  } finally {
+    Remove-Item -LiteralPath $dir -Recurse -Force
+  }
+  Say "Checked the signature of $release/SHA256SUMS with the Graftdeck release key."
+  return $releaseSums
+}
 function StageScript([string]$name) {
   $out = "$temp/$name"
   $local = if ($ScriptDir) { Join-Path $ScriptDir $name }
@@ -482,8 +564,12 @@ function StageScript([string]$name) {
   } elseif ($release) {
     $source = "$temp/$name.download"
     $address = "$release/$name"
+    $expected = (Release-Sums)[$name]
+    if (-not $expected) { throw "$release/SHA256SUMS does not list $name." }
     Require (Wsl @('curl', '-q', '-fsSL', '--globoff', '--proto', '=https', '--proto-redir', '=https',
         '--connect-timeout', '30', '--max-time', '120', '-o', $source, $address)) "Downloading $address" | Out-Null
+    $got = ((Require (Wsl @('sha256sum', '--', $source)) "Checking $name") -split '\s+')[0]
+    if ($got -ne $expected) { throw "Checksum mismatch for $name from $address (SHA256SUMS has $expected, the download $got): not run." }
   } else { throw "Put $name beside install.ps1 or pass -Repo OWNER/NAME." }
   Require (Wsl @('sh', '-c', 'tr -d ''\r'' < $1 > $2', 'sh', $source, $out)) "Staging $name" | Out-Null
   return $out
@@ -533,6 +619,8 @@ try {
         throw "Unsupported -Packages entry: $package. Use the build helper for libimobiledevice."
       }
     }
+    # install.sh checks a downloaded graftdeck's release signature with ssh-keygen, from openssh-client.
+    if (-not $From) { $want += 'openssh-client' }
     $apt = @('timeout', '--kill-after=15s', '1800s', 'env', 'DEBIAN_FRONTEND=noninteractive', 'apt-get', '-o', 'Acquire::http::Timeout=60', '-o', 'Acquire::https::Timeout=60')
     Require (Wsl ($apt + @('update', '-q')) -Root -Live) 'Updating the Ubuntu package list' | Out-Null
     Require (Wsl ($apt + @('install', '-y', '-q', '--') + $want) -Root -Live) 'Installing Ubuntu packages' | Out-Null

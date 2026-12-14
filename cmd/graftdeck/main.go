@@ -54,7 +54,7 @@ func commands() []command {
 		{"mcp", "MCP server for AI agents on stdin/stdout (claude mcp add graftdeck -- graftdeck mcp)", cmdMCP},
 		{"init", "connect this machine's AI agents to a panel: init [--client NAME|--all] [--url URL] [--token-file F] [--skill] [--dry-run] [--force]", cmdInit},
 		{"users", "accounts on this machine: users list | reset EMAIL | admin EMAIL on|off | enable|disable EMAIL", cmdUsers},
-		{"update", "install the newest release (checksum verified): update [--check] [--url BASE] [--force] [--rollback]", cmdUpdate},
+		{"update", "install the newest release (signature and checksum verified): update [--check] [--url BASE] [--force] [--rollback]", cmdUpdate},
 		{"backup", "save accounts, configuration and sessions: backup [--small] [FILE.tar.gz]", cmdBackup},
 		{"restore", "bring a backup back (Graftdeck stopped): restore [--force] FILE.tar.gz", cmdRestore},
 	}

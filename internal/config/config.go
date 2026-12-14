@@ -419,7 +419,8 @@ type Config struct {
 		CIAudience string `json:"ci_audience,omitempty"`
 	} `json:"agents"`
 
-	// Update: where `graftdeck update` finds releases (BASE/VERSION, BASE/graftdeck-<os>-<arch> and its .sha256).
+	// Update: where `graftdeck update` finds releases (BASE/VERSION, BASE/graftdeck-<os>-<arch>, BASE/SHA256SUMS and
+	// its signature BASE/SHA256SUMS.sig), https or a file:/// folder on this machine.
 	Update struct {
 		URL string `json:"url"`
 	} `json:"update"`

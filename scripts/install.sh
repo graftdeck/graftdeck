@@ -13,8 +13,10 @@
 #   bash install.sh --wait-ready [--prefix DIR] [--home DIR] [--ready-timeout-seconds SECONDS]
 #
 # What it does, in order (every step is printed; --dry-run only prints):
-#   1. picks the graftdeck binary for this OS/CPU: a local file (--from), BASE/graftdeck-<os>-<arch> with its .sha256
-#      (--url), or the same files from a GitHub release (--repo, --version; defaults: GRAFTDECK_REPO, GRAFTDECK_VERSION)
+#   1. picks the graftdeck binary for this OS/CPU: a local file (--from), BASE/graftdeck-<os>-<arch> (--url), or the
+#      same file from a GitHub release (--repo, --version; defaults: GRAFTDECK_REPO, GRAFTDECK_VERSION). A download is
+#      installed only when BASE/SHA256SUMS.sig is the Graftdeck release key's signature of BASE/SHA256SUMS
+#      (`ssh-keygen -Y verify`, from openssh-client) and SHA256SUMS lists the binary's SHA-256
 #   2. installs it to PREFIX (default ~/.local/bin) and creates GRAFTDECK_HOME (default ~/.graftdeck)
 #   3. installs x86sim when this host runs it (x86-64 Linux) and none is found (--x86sim auto; yes reinstalls, no
 #      skips): the AppImage from x86sim's GitHub releases (--x86sim-repo, default x86sim/x86sim; --x86sim-version,
@@ -69,6 +71,9 @@ BACKEND=auto LISTEN="127.0.0.1:7390" DEVICE_LISTEN="127.0.0.1:7391" X86SIM_SERVE
 SERVICE=1 DRY=0 BROWSER=1 CHECK=1 UPDATE_PORTS=0 ANDROID="${GRAFTDECK_ANDROID:-0}"
 POOLS=${GRAFTDECK_POOLS:-} WAIT_ONLY=0 SKIP_IOS_READY=0
 XCODE="" REBUILD_XCODE=0 XCODE_STATUS=0 XCTEST="" POOL_PHASE=""
+# The Graftdeck release key (internal/release/release.pub, the key `graftdeck update` trusts too). scripts/release.sh
+# writes it here in a release's install.sh; a checkout's scripts/install.sh reads the checkout's file (release_key).
+RELEASE_KEY=""
 # WSL measurements: 3.4 GiB per iPhone; an Android spare 3.1-3.5 GiB on Google's Emulator (13 Dec 2026). An iPhone takes 1.5–1.8 min to erase and return.
 POOL_RESERVE_MIB=${GRAFTDECK_POOL_RESERVE_MIB:-6144} POOL_IOS_MIB=${GRAFTDECK_POOL_IOS_MIB:-3584}
 POOL_ANDROID_MIB=${GRAFTDECK_POOL_ANDROID_MIB:-3584}
@@ -523,6 +528,20 @@ fetch() { # fetch URL OUT
   run curl -q -fsSL --globoff --proto "$proto" --proto-redir =https -o "$2" "$1"
 }
 repo_ok() { [[ $1 =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; }
+release_key() {
+  if [ -n "$RELEASE_KEY" ]; then echo "$RELEASE_KEY"; return; fi
+  local f; f="$(dirname "${BASH_SOURCE[0]}")/../internal/release/release.pub"
+  [ -f "${BASH_SOURCE[0]}" ] && [ -f "$f" ] && awk 'NR == 1 { print $1, $2 }' "$f"
+}
+# check_signature SUMS SIG: SIG is the release key's signature of SUMS in the namespace release@graftdeck, the way
+# scripts/release.sh signs (ssh-keygen -Y verify came with OpenSSH 8.1: openssh-portable commit 2a9c9f7272).
+check_signature() {
+  local key; key=$(release_key) || true
+  [ -n "$key" ] || die "this install.sh has no release key to check downloads with: use the install.sh of a release, or scripts/install.sh in a checkout"
+  printf 'graftdeck namespaces="release@graftdeck" %s\n' "$key" > "$TMP/allowed_signers"
+  ssh-keygen -Y verify -f "$TMP/allowed_signers" -I graftdeck -n release@graftdeck -s "$2" < "$1" >/dev/null ||
+    die "$URL/SHA256SUMS.sig is not the Graftdeck release key's signature of $URL/SHA256SUMS: nothing installed"
+}
 version_ok() { [[ $1 == latest || $1 =~ ^[A-Za-z0-9][A-Za-z0-9._+-]*$ ]]; }
 release_base() { # release_base OWNER/NAME VERSION: where a GitHub release's files download from
   if [ "$2" = latest ]; then echo "https://github.com/$1/releases/latest/download"; else echo "https://github.com/$1/releases/download/$2"; fi
@@ -821,17 +840,24 @@ if [ -n "$FROM" ]; then
   SRC=$FROM
 elif [ -n "$URL" ]; then
   NAME="graftdeck-$OS-$ARCH"
+  [ "$DRY" = 1 ] || command -v ssh-keygen >/dev/null ||
+    die "checking the release's signature needs ssh-keygen: install openssh-client (Debian, Ubuntu: sudo apt-get install openssh-client; Fedora: sudo dnf install openssh-clients), or install a binary you checked yourself with --from FILE"
+  say "checking $URL/SHA256SUMS"
+  fetch "$URL/SHA256SUMS" "$TMP/SHA256SUMS"
+  fetch "$URL/SHA256SUMS.sig" "$TMP/SHA256SUMS.sig" ||
+    die "could not download $URL/SHA256SUMS.sig (curl says why above), so the download cannot be proven to be a Graftdeck release: nothing installed. Releases v0.9.0-rc.1 to v0.9.0-rc.7 were published before releases were signed and have none: install a signed release (--version vX.Y.Z, or that release's own install.sh), or a binary you checked yourself with --from FILE"
+  [ "$DRY" = 1 ] || check_signature "$TMP/SHA256SUMS" "$TMP/SHA256SUMS.sig"
   say "downloading $URL/$NAME"
   fetch "$URL/$NAME" "$TMP/$NAME"
-  fetch "$URL/$NAME.sha256" "$TMP/$NAME.sha256"
   if [ "$DRY" = 0 ]; then
-    want=$(awk '{print $1}' "$TMP/$NAME.sha256")
+    want=$(awk -v n="$NAME" '{ f = $2; sub(/^\*/, "", f) } f == n { print $1; exit }' "$TMP/SHA256SUMS")
+    [ -n "$want" ] || die "$URL/SHA256SUMS does not list $NAME: nothing installed"
     got=$(sha256_of "$TMP/$NAME")
-    [ "$want" = "$got" ] || die "checksum mismatch for $NAME (want $want, got $got)"
+    [ "$want" = "$got" ] || die "checksum mismatch for $NAME (SHA256SUMS has $want, the download $got): nothing installed"
   fi
   SRC="$TMP/$NAME"
 else
-  die "no binary: pass --from FILE (a build of graftdeck for $OS/$ARCH), --url BASE (where graftdeck-$OS-$ARCH and its .sha256 are) or --repo OWNER/NAME (its GitHub releases)"
+  die "no binary: pass --from FILE (a build of graftdeck for $OS/$ARCH), --url BASE (where graftdeck-$OS-$ARCH, SHA256SUMS and SHA256SUMS.sig are) or --repo OWNER/NAME (its GitHub releases)"
 fi
 say "installing $BIN"
 run mkdir -p "$PREFIX" "$HOME_DIR"

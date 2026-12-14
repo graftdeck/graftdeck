@@ -170,7 +170,8 @@ func TestInstallerDownloadPolicy(t *testing.T) {
 	for _, base := range []string{"http://localhost:8000", "http://127.1.2.3", "http://[::1]:8080", "https://example.test"} {
 		cmd := exec.CommandContext(t.Context(), "bash", script, "--backend", "none", "--no-service", "--dry-run", "--url", base)
 		out, err := cmd.CombinedOutput()
-		if err != nil || strings.Count(string(out), "--proto-redir =https") != 2 {
+		// SHA256SUMS, its signature SHA256SUMS.sig and the binary
+		if err != nil || strings.Count(string(out), "--proto-redir =https") != 3 {
 			t.Errorf("%s: %v; missing HTTPS redirect policy on downloads", base, err)
 		}
 	}

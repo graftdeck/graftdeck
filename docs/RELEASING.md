@@ -46,14 +46,30 @@ changes have `!` in their title and get the `breaking-change` label.
    - refuses a tag that is not `vMAJOR.MINOR.PATCH[-pre]` or not on `main`;
    - runs every check (`scripts/check.sh`);
    - takes the notes from the version's CHANGELOG section (`scripts/release-notes.sh`; a stable tag without one fails);
+   - stops at once if the `GRAFTDECK_RELEASE_SIGNING_KEY` secret is missing: releases are never published unsigned;
    - builds with `scripts/release.sh`: `graftdeck-linux-amd64`, `-linux-arm64`, `-darwin-arm64`, `-darwin-amd64`,
-     each with a `.sha256`, `SHA256SUMS`, `VERSION`, and the installers with this repository as their default source;
+     each with a `.sha256`, `SHA256SUMS` (VERSION included), `VERSION`, and the installers with this repository as
+     their default source and the release key; then signs `SHA256SUMS` with the secret into `SHA256SUMS.sig` and checks
+     the signature against `internal/release/release.pub` (a different key fails the release);
    - on a public repository, records signed build provenance for every file
      (`gh attestation verify graftdeck-linux-amd64 --repo graftdeck/graftdeck`);
    - publishes the GitHub release with those files, the CHANGELOG section and GitHub's list of merged pull requests.
 6. **Check the release:** install it on a clean host with the one-line installer from
    [docs/INSTALL.md](INSTALL.md), and run `graftdeck update --check` on an existing one.
 7. **Announce** it in Discussions (Announcements) with the highlights and any breaking change.
+
+## The release key
+
+`SHA256SUMS.sig` is made with the ed25519 key in the `GRAFTDECK_RELEASE_SIGNING_KEY` Actions secret; its public half is
+`internal/release/release.pub`, which the binary embeds and `scripts/release.sh` writes into the installers. Keep an
+offline encrypted copy of the private key. To make or replace it:
+
+    ssh-keygen -t ed25519 -N '' -C 'Graftdeck release key' -f graftdeck-release
+    cp graftdeck-release.pub internal/release/release.pub        # commit through a pull request
+    gh secret set GRAFTDECK_RELEASE_SIGNING_KEY --repo graftdeck/graftdeck < graftdeck-release
+
+A new key is a breaking change for existing installations: their `graftdeck update` trusts only the old key, so they
+reinstall with the new release's installer. Update the fingerprint in SECURITY.md.
 
 ## Fixing a release
 

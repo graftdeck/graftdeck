@@ -16,14 +16,14 @@ See [Requirements](#requirements) for RAM and disk space. For arm64 Linux, see [
 
 ## 2. Install
 
-The commands below use the releases of [graftdeck/graftdeck](https://github.com/graftdeck/graftdeck); a fork uses its own `OWNER/NAME`. The `latest` links take the newest stable release. Until the first stable release, use a release candidate's own installer: an installer downloaded from a release installs that release. For example, for `v0.9.0-rc.7`:
+The commands below use the releases of [graftdeck/graftdeck](https://github.com/graftdeck/graftdeck); a fork uses its own `OWNER/NAME`. The `latest` links take the newest stable release. Until the first stable release, use a release candidate's own installer: an installer downloaded from a release installs that release. For example, for `v0.9.0-rc.8`:
 
 ```bash
-curl -fsSLO https://github.com/graftdeck/graftdeck/releases/download/v0.9.0-rc.7/install.sh && bash install.sh
+curl -fsSLO https://github.com/graftdeck/graftdeck/releases/download/v0.9.0-rc.8/install.sh && bash install.sh
 ```
 
 ```powershell
-irm https://github.com/graftdeck/graftdeck/releases/download/v0.9.0-rc.7/install.ps1 | iex
+irm https://github.com/graftdeck/graftdeck/releases/download/v0.9.0-rc.8/install.ps1 | iex
 ```
 
 The [releases page](https://github.com/graftdeck/graftdeck/releases) lists every version. You can also install from a checkout as in the README.
@@ -56,7 +56,11 @@ To install from a local git checkout or your own build instead:
 bash scripts/install.sh --from graftdeck-linux-amd64
 ```
 
-You can also pass `--url BASE` to download `BASE/graftdeck-<os>-<arch>` and verify its `.sha256` file.
+You can also pass `--url BASE` to download `BASE/graftdeck-<os>-<arch>` from a mirror of a release. Every download is
+checked: `BASE/SHA256SUMS.sig` must be the Graftdeck release key's signature of `BASE/SHA256SUMS` (checked with
+`ssh-keygen` from `openssh-client`; the installer names the package when it is missing), and `SHA256SUMS` must list
+the binary's SHA-256. Releases v0.9.0-rc.1 to v0.9.0-rc.7 are not signed: install a newer release. `--from` installs
+a local file as it is. [SECURITY.md](../SECURITY.md#release-signatures) shows how to check a release by hand.
 
 Every run except `--dry-run` keeps a log of everything it prints in
 `${XDG_STATE_HOME:-~/.local/state}/graftdeck/install-<yyyyMMdd-HHmmss>.log` (readable only by you: it holds the
@@ -72,6 +76,12 @@ On x86-64 Windows 11 or Windows 10 (2004 or later), run this in PowerShell.
 ```powershell
 irm https://github.com/graftdeck/graftdeck/releases/latest/download/install.ps1 | iex
 ```
+
+The installer checks every script it downloads from the release (and `install.sh` checks the graftdeck binary) against
+the release's signed `SHA256SUMS`, using Windows' own OpenSSH Client (`ssh-keygen.exe`, OpenSSH 8.1 or later; an
+optional feature of Windows 10 and 11, usually already installed: the Windows 11 test PC had OpenSSH for Windows 9.5).
+If it is missing, add **OpenSSH Client** in Settings › System › Optional features, or run
+`Add-WindowsCapability -Online -Name OpenSSH.Client~~~~0.0.1.0` in an administrator PowerShell.
 
 If WSL2 needs to be enabled, approve the Windows elevation prompt, restart Windows, and sign in again with the same account. Setup resumes at sign-in. If WSL2 is already enabled, a standard Windows user can install over SSH too. A dropped SSH connection does not stop the installer; its log is `%LOCALAPPDATA%\graftdeck\install-<yyyyMMdd-HHmmss>.log`. Every run writes this transcript and prints its path in its first lines. The installer imports Ubuntu 24.04 as a dedicated distro named `Graftdeck`. Pass `-Distro NAME` to install into a distro of your choice.
 
@@ -785,7 +795,7 @@ Check whether a newer release is available at `update.url`:
 graftdeck update --check
 ```
 
-Install the update (checksum verified; the previous binary stays as `graftdeck.prev`):
+Install the update (signature and checksum verified; the previous binary stays as `graftdeck.prev`):
 
 ```bash
 graftdeck update
@@ -803,13 +813,20 @@ Roll back to the previous binary:
 graftdeck update --rollback
 ```
 
+`graftdeck update` installs a release only when its `SHA256SUMS.sig` is the Graftdeck release key's signature of its
+`SHA256SUMS` and that file lists the binary's and `VERSION`'s SHA-256. Releases v0.9.0-rc.1 to v0.9.0-rc.7 have no
+signature: from those versions `graftdeck update` (their own, older code) still updates onto a signed release, checking
+only the binary's checksum, but a current binary refuses to install them. To install files you checked yourself (or
+your own `scripts/release.sh` build), put them in a folder and pass `--url file:///PATH/TO/FOLDER`; a folder without
+`SHA256SUMS.sig` is installed with a warning, checked against its `SHA256SUMS` only.
+
 A `--from` install has no update address until you set `update.url`. Use a moving latest-release address whose `VERSION`, binary, and checksum advance together.
 
 The installers set `update.url` to the newest stable release, which skips release candidates. To move from one
 release candidate to the next, name its release:
 
 ```bash
-graftdeck update --url https://github.com/graftdeck/graftdeck/releases/download/v0.9.0-rc.7
+graftdeck update --url https://github.com/graftdeck/graftdeck/releases/download/v0.9.0-rc.8
 ```
 
 Restart the service after an update.

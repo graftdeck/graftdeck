@@ -168,6 +168,10 @@ with guidance. Graftdeck is experimental: settings, the panel API and the MCP to
 
 ### Changed
 
+- **Releases from before signing.** v0.9.0-rc.1 to v0.9.0-rc.7 have no `SHA256SUMS.sig`; a current `graftdeck update`
+  or installer refuses them. Those versions' own `graftdeck update` still updates onto a signed release (tried from
+  v0.9.0-rc.7). To install files you checked yourself, `graftdeck update --url file:///PATH/TO/FOLDER` reads a release
+  folder on this machine.
 - `initialize` also negotiates MCP 2025-11-25 and offers it to a client asking for a revision Graftdeck does not know
   (before: 2025-06-18).
 - **Android `device_tap` takes `id:` and label targets** (as well as refs), plus `hold_ms` (500 or more is a long
@@ -296,6 +300,17 @@ with guidance. Graftdeck is experimental: settings, the panel API and the MCP to
 
 ### Security
 
+- **Signed releases.** From v0.9.0-rc.8, every release's `SHA256SUMS` is signed with the Graftdeck release key
+  (`SHA256SUMS.sig`, `ssh-keygen -Y sign` in the namespace `release@graftdeck`, key fingerprint
+  `SHA256:4cB1vNFvsvPeLiU7VIpeAB7s5Dsk1SqdOjaPM+zDCLM`). `graftdeck update`, `install.sh` and `install.ps1` install nothing unless the signature
+  is that key's and the file's SHA-256 matches: a checksum downloaded from the same place as the file only caught a
+  damaged download, the signature also catches a forged one. The key is pinned in the binary and the installers;
+  `SECURITY.md` says how to check a release by hand. `install.sh` now needs `ssh-keygen` (openssh-client) to install a
+  download; `install.ps1` uses Windows' own OpenSSH Client. Before release, the Windows check ran in Windows PowerShell
+  5.1 (64-bit, 32-bit and a UTF-8 console) with OpenSSH for Windows 9.5 against a release signed with the real key:
+  it took the signed one and refused a changed `SHA256SUMS`, a missing signature and another key's signature.
+- **`graftdeck update` checks the version it installs.** `VERSION` is listed in the signed `SHA256SUMS`, so a mirror
+  cannot offer an old release as a newer one.
 - Maestro export: text a session recorded is no longer written where Maestro runs it as JavaScript.
   - A `${` in typed text is typed literally (split over two `inputText` commands).
   - A link, app id or other value holding `${` is left out with a note.
