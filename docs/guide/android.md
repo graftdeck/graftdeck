@@ -92,7 +92,10 @@ For manual SDK setup commands and advanced settings, see [Android Cuttlefish](..
 
 1. As an installation admin, go to **Platforms › Android · Emulator**. **Available Android images** lists SDK
    packages for Android 11 (API 30) and newer, with Google Play and Google APIs images first.
-2. Choose **Install** and follow the job on the same page. If a licence is required, review the
+2. Choose **Install** and follow the job on the same page. Graftdeck installs only with command-line tools that show
+   each licence and ask (22.0 and earlier). From 24.0, `sdkmanager` hands everything to Google's Android CLI, which
+   accepts licences without asking; if the SDK only has those, rerun the installer to add 22.0 beside them. If a
+   licence is required, review the
    [Android SDK License Agreement](https://developer.android.com/studio/terms). Accept it yourself by rerunning the
    installer or running `sdkmanager --licenses` against the same SDK on the engine host, then retry the job.
 3. Open **New device**, choose **Android**, and pick a release from **Android version**. Images already installed in

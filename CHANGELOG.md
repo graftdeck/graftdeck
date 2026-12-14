@@ -240,6 +240,31 @@ with guidance. Graftdeck is experimental: settings, the panel API and the MCP to
 
 ### Fixed
 
+- **Graftdeck never installs SDK packages through Google's Android CLI.** From Google's command-line tools 24.0,
+  `sdkmanager` hands every command to the Android CLI, which installs a package and records its licence as accepted
+  without showing it or asking (an `--install` answered "n" still wrote `licenses/android-sdk-license` on the Windows
+  test PC, Android CLI 1.1.17205650). Platforms and `android_image_install` now install only with tools that ask, and
+  say how to get them; the installer puts the pinned command-line tools 22.0 beside an Android CLI
+  (`cmdline-tools/22.0`). Platforms also lists installable images again on such an SDK: the Android CLI's list format
+  is different.
+- **A cancelled iPhone pool open returns its device.** A session closed (or out of room time) exactly while x86sim
+  granted a pool iPhone left that iPhone leased until the lease ran out (15 minutes by default). The grant is now
+  found and returned, and the pool's refill also returns leases of sessions that are closed, failed or gone.
+- **Waiting sessions keep their order and their deadlines.** Two Android opens promoted from the organization limit
+  together could swap places; both queues now follow arrival order. A busy session record lock or the Android engine
+  lock could hold an open past its `wait_s`; those waits now end at the deadline, while a cold boot that has started is
+  not cut short.
+- **iOS and Android cold starts share one view of host memory.** Two cold starts at the same moment could both use the
+  same free memory. Each cold start is now recorded (`paths.home/cold-starts`, entries of stopped processes and old
+  entries ignored) and both engines count the others; an iPhone refused for memory waits within its room time and
+  says why. A spare Android device that is still booting can be stopped to make room for a session.
+- **Switching engines only stops this installation's devices.** Two controllers with the same state path and the same
+  remote Cuttlefish account share a device name prefix; Graftdeck now records which groups it made (and recognises
+  its own older ones by their spare record or live-link folder) and leaves the rest.
+- **Docs pages number steps across code blocks and link `<https://...>` addresses.**
+- **The Windows installer's tests run.** They only run on Windows and the test package did not build there, so they
+  had never run; a Windows CI job runs them now. One of them had a bug of its own (its fake binary sat where the
+  installer writes its log), and the installer now checks that its transcript was really written before naming it.
 - **Switching the Android engine no longer strands the previous engine's devices.** A session opened on Cuttlefish
   before the installer switched to the Emulator could not close ("invalid Android session device ID", retried every
   30 s) and its VMs kept running (12 crosvm processes on the Windows test PC, 14 Dec 2026). Graftdeck now releases

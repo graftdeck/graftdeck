@@ -600,7 +600,10 @@ before asking for consent. After a yes answer or an explicit acceptance flag, it
 tools, asks sdkmanager which licences the Emulator, platform-tools and the Google Play system image need, and installs
 them, accepting only Google's Android SDK licence (`android-sdk-license`). It never runs `sdkmanager --licenses`, which
 would accept every pending licence, such as the Google TV, XR and preview licences. If a configured image asks for
-another licence, the installer stops and names it so you can review and accept it yourself. On Ubuntu 24.04 the host helper installs
+another licence, the installer stops and names it so you can review and accept it yourself. From Google's
+command-line tools 24.0, `sdkmanager` is a front for Google's Android CLI, which installs packages and accepts their
+licences without asking; when an SDK has only those, the installer adds the pinned command-line tools 22.0 beside them
+(`cmdline-tools/22.0`), and Graftdeck installs images only with tools that ask. On Ubuntu 24.04 the host helper installs
 `openjdk-17-jre-headless` for sdkmanager. If Linux needs new KVM group membership, log out and back in and rerun
 the installer. On a Linux host without unattended sudo, run `sudo bash install-android.sh "$USER" --emulator`
 first. The SDK defaults to `~/Android/Sdk` under the Graftdeck account, and Graftdeck creates its own AVDs as needed.
