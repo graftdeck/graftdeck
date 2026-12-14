@@ -156,6 +156,7 @@ test("the session page updates and clears preparation progress without reconnect
     api: async path => { assert.equal(path, "/api/sessions/one"); return structuredClone(response); },
   };
   vm.runInNewContext(script("simulators"), ui);
+  vm.runInNewContext(script("inspector"), ui);
   ui.liveScreen = () => { connected++; return () => {}; };
   await ui.simOne("one", "info");
   const notice = nodes["#simPreparing"], [refresh] = ui.S.timers;
@@ -186,6 +187,7 @@ test("the device page updates capacity queue positions and clears them on failur
     api: async () => structuredClone(response),
   };
   vm.runInNewContext(script("simulators"), ui);
+  vm.runInNewContext(script("inspector"), ui);
   await ui.simOne("one", "info");
   const notice = nodes["#simPreparing"], [refresh] = ui.S.timers;
   assert.equal(notice.hidden, true);
@@ -218,6 +220,7 @@ test("the device page offers Export to a viewer of a closed session", async () =
     api: async path => { assert.equal(path, "/api/sessions/a%20b%2F1"); return structuredClone(response); },
   };
   vm.runInNewContext(script("simulators"), ui);
+  vm.runInNewContext(script("inspector"), ui);
   await ui.simOne("a b/1", "info");
   const head = nodes["#simHead"].innerHTML;
   assert.match(head, /<a class="btn" id="aExport" href="\/api\/sessions\/a%20b%2F1\/export" download title="[^"]+">download<span class="lbl">Export<\/span><\/a>/);
@@ -280,6 +283,7 @@ test("renewals ignore wall time, wait for live video and survive a failed refres
     await flush();
   };
   vm.runInNewContext(script("simulators"), ui);
+  vm.runInNewContext(script("inspector"), ui);
   const stop = ui.liveScreen(el, "one", "Phone");
   await flush();
   const [first] = frames;
@@ -356,6 +360,7 @@ test("the bundled viewer reports readiness only if still live at paint time", as
 test("new device matches APKs and iOS apps to compatible engines", () => {
   const ui = {page() {}, esc: x => String(x).replaceAll("<", "&lt;"), field: (...args) => args.join(" ")};
   vm.runInNewContext(script("simulators"), ui);
+  vm.runInNewContext(script("inspector"), ui);
   const android = {name: "android", runtime_note: "<Cuttlefish>", runtime_missing: true};
   const apple = {name: "xnulinux"};
   assert.equal(ui.simulatorPlatform("upload", null, {name: "Test.APK"}), "android");
@@ -395,6 +400,7 @@ test("Android-only onboarding links to the Android platform", async () => {
     })[path]
   };
   vm.runInNewContext(script("simulators"), ui);
+  vm.runInNewContext(script("inspector"), ui);
   const el = {isConnected: true};
   await ui.setupStrip(el);
   assert.match(el.innerHTML, /href="#\/versions\/android">Set up the Android image/);
@@ -573,6 +579,7 @@ test("the screenrecord viewer sends legacy tap and swipe gestures over adb", asy
 test("iOS versions name their build once", () => {
   const ui = {page() {}, esc: x => String(x), field: (...args) => args.join(" ")};
   vm.runInNewContext(script("simulators"), ui);
+  vm.runInNewContext(script("inspector"), ui);
   const html = ui.runtimeField({name: "x86sim", runtimes: [{name: "iOS 27.2 (24B8117)", build: "24B8117"}, {name: "iOS 26.1", build: "23B80"}]}, true);
   assert.match(html, />iOS 27.2 \(24B8117\)<\/option>/);
   assert.match(html, />iOS 26.1 \(23B80\)<\/option>/);

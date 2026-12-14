@@ -514,7 +514,7 @@ function liveScreen(el, id, device) {
 
 async function simOne(id, tab0) {
   let d = await api("/api/sessions/" + encodeURIComponent(id));
-  const TABS = [["activity", "Activity"], ["logs", "Logs"], ["apps", "Apps"], ["files", "Files"], ...(d.caps?.tests && d.session.project ? [["tests", "Tests"]] : []), ["info", "Info"], ...(S.info?.allow_exec && d.session.backend !== "android" ? [["shell", "Shell"]] : [])];
+  const TABS = [["activity", "Activity"], ["logs", "Logs"], ["apps", "Apps"], ["files", "Files"], ...(d.caps?.tests && d.session.project ? [["tests", "Tests"]] : []), ["inspect", "Inspect"], ["info", "Info"], ...(S.info?.allow_exec && d.session.backend !== "android" ? [["shell", "Shell"]] : [])];
   let tab = TABS.some(t => t[0] === tab0) ? tab0 : "activity", key = "", liveFor = "", stopScreen;
   onLeave(() => { liveFor = ""; stopScreen?.(); });
   $("#page").innerHTML = `<div id="simHead"></div><div class="simbody"><div class="stagewrap" id="simWrap"><div class="maxbar"><button class="btn sm" id="simUnmax">${ic("shrink")}Exit full screen</button><b class="trunc">${esc(simTitle(d.session))}</b><span class="muted small trunc">${esc(d.session.device)}</span></div><p class="muted small" id="simPreparing" role="status" style="padding:8px 12px" hidden></p><div class="stage" id="simStage"></div></div>
@@ -529,10 +529,12 @@ async function simOne(id, tab0) {
         <button class="btn" id="aShot" title="Screenshot">${ic("camera")}<span class="lbl">Screenshot</span></button>
         ${d.caps?.saved_states ? `<button class="btn" id="aSaveState">Save state</button>` : ""}
         ${d.caps?.record ? `<button class="btn ${rec ? "danger" : ""}" id="aRec" title="${rec ? "Stop recording" : "Record the screen"}">${ic(rec ? "stop" : "rec")}<span class="lbl">${rec ? "Stop recording" : "Record"}</span></button>` : ""}
-        ${d.caps?.live ? `<button class="btn" id="aShare" title="A link to this screen">${ic("share")}<span class="lbl">Share</span></button>` : ""}` : ""}
+        ${d.caps?.live ? `<button class="btn" id="aShare" title="A link to this screen">${ic("share")}<span class="lbl">Share</span></button>` : ""}
+        ${biometricButton(d)}` : ""}
         <a class="btn" id="aExport" href="${esc(exportURL(id))}" download title="Activity and logs in one file to share, secrets masked">${ic("download")}<span class="lbl">Export</span></a>
         ${on ? `<button class="btn icon" id="aMax" title="Full screen" aria-label="Full screen">${ic("expand")}</button>` : ""}
         ${drive && ["ready", "lost", "preparing"].includes(s.state) ? `<button class="btn danger" id="aStop">${ic("stop")}<span class="lbl">Stop</span></button>` : ""}</div></div>`;
+    if ($("#aBiometric")) bindBiometric(id, d, $("#aBiometric"));
     if ($("#aRun")) $("#aRun").onclick = () => act(() => api(`/api/sessions/${encodeURIComponent(id)}/run`, {method: "POST", body: {}}), "Running again…");
     if ($("#aShot")) $("#aShot").onclick = () => act(() => api(`/api/sessions/${encodeURIComponent(id)}/screenshot`, {method: "POST"}), "Screenshot saved under Files");
     if ($("#aSaveState")) $("#aSaveState").onclick = () => formDialog({title: "Save state",
@@ -594,7 +596,7 @@ async function simOne(id, tab0) {
     $$("[data-tab]").forEach(b => { b.classList.toggle("on", b.dataset.tab === tab); b.setAttribute("aria-selected", b.dataset.tab === tab); });
     if (S.es) { S.es.close(); S.es = null; }
     S.paneTimers = (S.paneTimers || []).filter(t => { clearInterval(t); return false; });
-    ({activity: paneActivity, logs: paneLogs, apps: paneApps, files: paneFiles, tests: (id, _d, el) => paneTests(id, () => d, el), info: paneInfo, shell: paneShell}[tab])(id, d, $("#simPane"));
+    ({activity: paneActivity, logs: paneLogs, apps: paneApps, files: paneFiles, tests: (id, _d, el) => paneTests(id, () => d, el), inspect: paneInspect, info: paneInfo, shell: paneShell}[tab])(id, d, $("#simPane"));
   };
   const setTab = (t, query = "") => { tab = t; history.replaceState(null, "", location.pathname + location.search + `#/devices/${encodeURIComponent(id)}/${encodeURIComponent(t)}${query}`); S.query = new URLSearchParams(query.replace(/^\?/, "")); pane(); };
   $("#simUnmax").onclick = () => maximize($("#simWrap"), false);

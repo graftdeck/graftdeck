@@ -1,0 +1,356 @@
+/* Device inspector pane. Uses app.css variables for both light and dark themes. */
+
+.insp {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+  container-type: inline-size;
+}
+
+.insp-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px 10px;
+  flex-wrap: wrap;
+}
+
+.insp-meta {
+  min-width: 0;
+  margin-right: auto;
+}
+
+.insp-bar-act {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.insp-export {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.insp-error {
+  margin-bottom: 0;
+}
+
+.insp-source .copy pre {
+  max-height: 320px;
+  overflow: auto;
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.insp-grid {
+  display: grid;
+  grid-template-columns: minmax(220px, 1fr) minmax(260px, 1.15fr);
+  gap: 14px;
+  align-items: start;
+  min-width: 0;
+}
+
+.insp-stage {
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  min-width: 0;
+}
+
+.insp-shot-wrap {
+  position: relative;
+  display: inline-block;
+  max-width: 100%;
+  line-height: 0;
+  border: 1px solid var(--line);
+  border-radius: var(--r);
+  overflow: hidden;
+  background: var(--raised);
+}
+
+.insp-shot {
+  display: block;
+  max-width: 100%;
+  max-height: 70vh;
+  width: auto;
+  height: auto;
+  user-select: none;
+  -webkit-user-drag: none;
+}
+
+.insp-overlay {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+}
+
+.insp-box {
+  position: absolute;
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--line-2);
+  border-color: color-mix(in srgb, var(--accent) 42%, transparent);
+  background: transparent;
+  border-radius: 2px;
+  cursor: pointer;
+  z-index: 1;
+  transition: border-color .1s, background-color .1s, box-shadow .1s;
+}
+
+.insp-box.is-hidden {
+  border-style: dashed;
+  opacity: .55;
+}
+
+.insp-box:hover,
+.insp-box.is-hover {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  z-index: 2;
+}
+
+.insp-box.is-selected {
+  border: 2px solid var(--accent);
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
+  box-shadow: 0 0 0 1px var(--surface), 0 0 0 3px color-mix(in srgb, var(--accent) 35%, transparent);
+  z-index: 3;
+}
+
+.insp-box:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 0;
+  z-index: 4;
+}
+
+.insp-side {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+.insp-tree-wrap,
+.insp-detail {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--r);
+  min-width: 0;
+}
+
+.insp-tree-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--line);
+  background: var(--raised);
+  border-radius: var(--r) var(--r) 0 0;
+}
+
+.insp-tree {
+  display: flex;
+  flex-direction: column;
+  max-height: 260px;
+  overflow: auto;
+  padding: 4px;
+}
+
+.insp-node {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  width: 100%;
+  padding: 5px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--text);
+  font: 12.5px/1.35 var(--font);
+  text-align: left;
+  cursor: pointer;
+  min-width: 0;
+}
+
+.insp-node:hover,
+.insp-node.is-hover {
+  background: var(--hover);
+}
+
+.insp-node.is-selected {
+  background: var(--accent-soft);
+  color: var(--text);
+}
+
+.insp-node.is-selected .insp-type {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.insp-type {
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--text);
+  flex: none;
+}
+
+.insp-lbl {
+  color: var(--text-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+  flex: 1;
+}
+
+.insp-ref {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  color: var(--text-3);
+  margin-left: auto;
+  flex: none;
+}
+
+.insp-detail {
+  padding: 12px;
+}
+
+.insp-detail-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+
+.insp-detail-head h3 {
+  font-family: var(--mono);
+  font-size: 13px;
+}
+
+.insp-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--line);
+}
+
+.insp-type-form {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1;
+  min-width: 170px;
+}
+
+.insp-type-input {
+  height: 28px;
+  font-size: 13px;
+  min-width: 0;
+}
+
+.insp-sub {
+  margin: 12px 0 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-2);
+  text-transform: uppercase;
+  letter-spacing: .03em;
+}
+
+.insp-sub:first-of-type {
+  margin-top: 0;
+}
+
+.insp-attrs {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+}
+
+.insp-attrs th,
+.insp-attrs td {
+  padding: 4px 8px;
+  border-top: 1px solid var(--line);
+  text-align: left;
+  vertical-align: top;
+}
+
+.insp-attrs tr:first-child th,
+.insp-attrs tr:first-child td {
+  border-top: 0;
+}
+
+.insp-attrs th {
+  width: 88px;
+  color: var(--text-2);
+  font-weight: 550;
+  white-space: nowrap;
+}
+
+.insp-attrs td {
+  font-family: var(--mono);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.insp-attrs-map {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 2px 10px;
+  margin: 0;
+}
+
+.insp-attrs-map dt {
+  color: var(--text-2);
+}
+
+.insp-attrs-map dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.insp-locators {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.insp-loc-head {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  margin-bottom: 3px;
+  font-size: 12.5px;
+}
+
+.insp-loc .copy code,
+.insp-loc .copy pre {
+  padding: 6px 9px;
+  font-size: 12px;
+}
+
+/* Stack layout below ~900px viewport or narrow side pane */
+@media (max-width: 900px) {
+  .insp-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .insp-shot {
+    max-height: 55vh;
+  }
+}
+
+@container (max-width: 720px) {
+  .insp-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .insp-shot {
+    max-height: 55vh;
+  }
+}
