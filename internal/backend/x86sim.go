@@ -342,7 +342,7 @@ func (x *X86Sim) reserveColdStart(ctx context.Context, phone string, deadline ti
 	}
 	// start can return once admitted and launched. Keep the reservation through
 	// wait home, which confirms that the new phone is using the host.
-	return ledger.reserve(ctx, "iphone:"+phone, expires.Add(x.BootWait), func(pending uint64) (uint64, error) {
+	return ledger.reserve(ctx, "iphone:"+phone, expires.Add(x.BootWait), false, func(pending uint64) (uint64, error) {
 		var limits struct {
 			Limits struct {
 				MinFreeMB uint64 `json:"min_free_mb"`

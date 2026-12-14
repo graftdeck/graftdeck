@@ -19,6 +19,9 @@ import (
 func writeHostStart(t *testing.T, l hostStarts, key string, entry hostStart) string {
 	t.Helper()
 	p := filepath.Join(string(l), hostStartPrefix(key)+"test.start")
+	if entry.Engine == "" {
+		entry.Engine = hostStartEngine(key)
+	}
 	data, err := json.Marshal(entry)
 	if err != nil {
 		t.Fatal(err)
@@ -35,10 +38,10 @@ func TestHostStartsPrunesDeadAndExpiredWorkers(t *testing.T) {
 	}
 	host, _, _ := strings.Cut(store.ThisWorker(), ":")
 	now := time.Now()
-	dead := writeHostStart(t, l, "dead", hostStart{128, fmt.Sprintf("%s:%d", host, cmd.Process.Pid), now.Add(time.Minute)})
-	expired := writeHostStart(t, l, "expired", hostStart{128, store.ThisWorker(), now.Add(-time.Second)})
-	live := writeHostStart(t, l, "live", hostStart{256, store.ThisWorker(), now.Add(time.Minute)})
-	release, err := l.reserve(t.Context(), "new", now.Add(time.Minute), func(pending uint64) (uint64, error) {
+	dead := writeHostStart(t, l, "dead", hostStart{MiB: 128, Worker: fmt.Sprintf("%s:%d", host, cmd.Process.Pid), Expires: now.Add(time.Minute)})
+	expired := writeHostStart(t, l, "expired", hostStart{MiB: 128, Worker: store.ThisWorker(), Expires: now.Add(-time.Second)})
+	live := writeHostStart(t, l, "live", hostStart{MiB: 256, Worker: store.ThisWorker(), Expires: now.Add(time.Minute)})
+	release, err := l.reserve(t.Context(), "new", now.Add(time.Minute), true, func(pending uint64) (uint64, error) {
 		if pending != 256 {
 			t.Errorf("pending memory = %d MiB, want only the live worker's 256 MiB", pending)
 		}
@@ -67,7 +70,7 @@ func TestHostStartsExcludesConcurrentMemorySamples(t *testing.T) {
 	entered, admit := make(chan struct{}), make(chan struct{})
 	result := make(chan error, 1)
 	go func() {
-		_, err := l.reserve(ctx, "android:a", time.Now().Add(time.Minute), func(uint64) (uint64, error) {
+		_, err := l.reserve(ctx, "android:a", time.Now().Add(time.Minute), true, func(uint64) (uint64, error) {
 			close(entered)
 			select {
 			case <-admit:
@@ -85,7 +88,7 @@ func TestHostStartsExcludesConcurrentMemorySamples(t *testing.T) {
 	}
 	var room RoomError
 	expires := time.Now().Add(time.Minute)
-	if _, err := l.reserve(ctx, "iphone:b", expires, func(uint64) (uint64, error) {
+	if _, err := l.reserve(ctx, "iphone:b", expires, false, func(uint64) (uint64, error) {
 		t.Error("second controller sampled memory during the first admission")
 		return 3200, nil
 	}); !errors.As(err, &room) {
@@ -100,7 +103,7 @@ func TestHostStartsExcludesConcurrentMemorySamples(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("first controller did not finish admission")
 	}
-	if _, err := l.reserve(ctx, "iphone:b", expires, func(pending uint64) (uint64, error) {
+	if _, err := l.reserve(ctx, "iphone:b", expires, false, func(pending uint64) (uint64, error) {
 		if pending != 3584 {
 			t.Errorf("second admission saw %d MiB pending, want the first controller's 3584 MiB", pending)
 		}
@@ -197,7 +200,7 @@ func TestIPhoneColdStartRetriesAfterAndroidReservationExpires(t *testing.T) {
 		t.Fatalf("x86sim was called to start before admission: %v", err)
 	}
 	a.hostStarts().forget("android:" + d.ID)
-	expired := writeHostStart(t, a.hostStarts(), "android:"+d.ID, hostStart{uint64(a.deviceMiB), store.ThisWorker(), time.Now().Add(-time.Second)})
+	expired := writeHostStart(t, a.hostStarts(), "android:"+d.ID, hostStart{MiB: uint64(a.deviceMiB), Worker: store.ThisWorker(), Expires: time.Now().Add(-time.Second)})
 	if err := boot(); err != nil {
 		t.Fatalf("x86sim did not start after expiry: %v", err)
 	}
@@ -286,7 +289,7 @@ func TestHostStartsWaitsForAnotherMemorySample(t *testing.T) {
 	entered, admit := make(chan struct{}), make(chan struct{})
 	first := make(chan error, 1)
 	go func() {
-		_, err := l.reserve(ctx, "android:a", time.Now().Add(time.Minute), func(uint64) (uint64, error) {
+		_, err := l.reserve(ctx, "android:a", time.Now().Add(time.Minute), true, func(uint64) (uint64, error) {
 			close(entered)
 			<-admit
 			return 3584, nil
@@ -296,7 +299,7 @@ func TestHostStartsWaitsForAnotherMemorySample(t *testing.T) {
 	<-entered
 	time.AfterFunc(300*time.Millisecond, func() { close(admit) })
 	var seen uint64
-	release, err := l.reserve(ctx, "iphone:b", time.Now().Add(time.Minute), func(pending uint64) (uint64, error) {
+	release, err := l.reserve(ctx, "iphone:b", time.Now().Add(time.Minute), false, func(pending uint64) (uint64, error) {
 		seen = pending
 		return 3200, nil
 	})
@@ -306,5 +309,60 @@ func TestHostStartsWaitsForAnotherMemorySample(t *testing.T) {
 	release()
 	if err := <-first; err != nil {
 		t.Fatal(err)
+	}
+}
+
+// x86sim admits its own concurrent starts, so an iPhone counts only other engines' pending starts; Android, which no
+// one else admits, counts every pending start (an iPhone waited for another iPhone for 408 s on the test PC).
+func TestHostStartsIPhoneIgnoresOtherIPhonesButCountsAndroid(t *testing.T) {
+	l := coldStartsAt(t.TempDir())
+	later := time.Now().Add(time.Minute)
+	writeHostStart(t, l, "iphone:first", hostStart{MiB: 3072, Worker: store.ThisWorker(), Expires: later})
+	writeHostStart(t, l, "android:first", hostStart{MiB: 3584, Worker: store.ThisWorker(), Expires: later})
+	var seen uint64
+	release, err := l.reserve(t.Context(), "iphone:second", later, false, func(pending uint64) (uint64, error) {
+		seen = pending
+		return 3072, nil
+	})
+	if err != nil || seen != 3584 {
+		t.Fatalf("iPhone saw %d MiB pending (%v), want only the Android start's 3584", seen, err)
+	}
+	defer release()
+	if _, err := l.reserve(t.Context(), "android:second", later, true, func(pending uint64) (uint64, error) {
+		seen = pending
+		return 3584, nil
+	}); err != nil || seen != 3072+3584+3072 {
+		t.Fatalf("Android saw %d MiB pending (%v), want both iPhones and the Android start", seen, err)
+	}
+}
+
+// With session.room_wait "0" there is no room budget: iOS keeps x86sim's own wait for memory, so a pending Android
+// start does not refuse it here; the iPhone's start is still recorded for Android to see.
+func TestIPhoneColdStartWithoutRoomBudgetIsRecordedNotRefused(t *testing.T) {
+	a, root := androidAutoFixture(t)
+	setAndroidMemAvailable(t, a, 5632*1024)
+	x, cfg := coldStartIOSFixture(t, root)
+	x.ConfigureColdStarts(cfg)
+	writeAndroidFile(t, filepath.Join(root, "ios-limits"), []byte(`{"limits":{"min_free_mb":0},"usage":{"mem_available_mb":5632}}`), 0o600)
+	if _, err := a.Create(t.Context(), "android-first", Target{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := x.boot(t.Context(), Device{ID: "s1"}, false); err != nil {
+		t.Fatalf("an iPhone without a room budget was refused: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "ios-started")); err != nil {
+		t.Fatalf("x86sim was not asked to start: %v", err)
+	}
+}
+
+// Another iPhone's pending start does not hold an iPhone back: x86sim admits its own starts.
+func TestIPhoneColdStartDoesNotWaitForAnotherIPhone(t *testing.T) {
+	a, root := androidAutoFixture(t)
+	x, cfg := coldStartIOSFixture(t, root)
+	x.ConfigureColdStarts(cfg)
+	writeHostStart(t, a.hostStarts(), "iphone:other", hostStart{MiB: 3200, Worker: store.ThisWorker(), Expires: time.Now().Add(time.Minute)})
+	writeAndroidFile(t, filepath.Join(root, "ios-limits"), []byte(`{"limits":{"min_free_mb":3200},"usage":{"mem_available_mb":5632}}`), 0o600)
+	if err := x.BootWithRoom(t.Context(), Device{ID: "s1"}, time.Now().Add(3*time.Second), func(*store.RoomWaiting) {}); err != nil {
+		t.Fatalf("an iPhone waited for another iPhone's start: %v", err)
 	}
 }

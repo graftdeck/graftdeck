@@ -328,7 +328,7 @@ func (a *Android) hostStarts() hostStarts { return coldStartsAt(filepath.Dir(a.s
 
 func (a *Android) reserveStart(ctx context.Context, id string, pool bool) (func(), error) {
 	expires := time.Now().Add(a.bootTimeout()).Add(androidCreateLimit)
-	return a.hostStarts().reserve(ctx, "android:"+id, expires, func(pending uint64) (uint64, error) {
+	return a.hostStarts().reserve(ctx, "android:"+id, expires, true, func(pending uint64) (uint64, error) {
 		return uint64(a.deviceMiB), a.hostRoom(ctx, pending, pool)
 	})
 }

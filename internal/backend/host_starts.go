@@ -32,6 +32,13 @@ type hostStart struct {
 	MiB     uint64    `json:"mib"`
 	Worker  string    `json:"worker"`
 	Expires time.Time `json:"expires"`
+	Engine  string    `json:"engine,omitempty"` // the part of the device key before ":" (android, iphone)
+}
+
+// hostStartEngine is the engine a ledger key names ("android:<group>" -> "android").
+func hostStartEngine(device string) string {
+	engine, _, _ := strings.Cut(device, ":")
+	return engine
 }
 
 func hostStartPrefix(device string) string {
@@ -74,7 +81,11 @@ func (l hostStarts) covers(device string, until time.Time) bool {
 // Take the sample and reserve under the same lock so a second controller cannot
 // admit against it before this start is accounted for. Individual entries let
 // a boot finish and release memory accounting without waiting for a probe.
-func (l hostStarts) reserve(ctx context.Context, device string, expires time.Time, check func(uint64) (uint64, error)) (func(), error) {
+// reserve: countOwnEngine=false leaves the pending starts of the device's own engine out of the sum: x86sim already
+// admits its own concurrent starts against the memory it sees (the Windows test PC booted two cold iPhones together),
+// and counting them a second time made an iPhone wait for another iPhone (408 s instead of about 220 s for the second
+// of two, 14 Dec 2026). What x86sim cannot see is Android's pending starts, and Android counts everything.
+func (l hostStarts) reserve(ctx context.Context, device string, expires time.Time, countOwnEngine bool, check func(uint64) (uint64, error)) (func(), error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -136,6 +147,9 @@ func (l hostStarts) reserve(ctx context.Context, device string, expires time.Tim
 			need = max(need, entry.MiB)
 			continue
 		}
+		if !countOwnEngine && entry.Engine == hostStartEngine(device) {
+			continue
+		}
 		pending += min(math.MaxUint64-pending, entry.MiB)
 	}
 	if need == 0 {
@@ -147,7 +161,7 @@ func (l hostStarts) reserve(ctx context.Context, device string, expires time.Tim
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	data, err := json.Marshal(hostStart{MiB: need, Worker: store.ThisWorker(), Expires: expires})
+	data, err := json.Marshal(hostStart{MiB: need, Worker: store.ThisWorker(), Expires: expires, Engine: hostStartEngine(device)})
 	if err != nil {
 		return nil, err
 	}
