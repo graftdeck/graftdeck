@@ -23,7 +23,7 @@ Full requirements are in [INSTALL.md](../INSTALL.md#requirements).
 
 ## 1. Install Graftdeck
 
-Until the first stable release, use a release candidate's own installer (check the [releases page](https://github.com/graftdeck/graftdeck/releases) for the newest tag; `v0.9.0-rc.11` is shown below). Once stable releases exist, replace `download/v0.9.0-rc.11` with `latest/download`.
+Until the first stable release, use a release candidate's own installer (check the [releases page](https://github.com/graftdeck/graftdeck/releases) for the newest tag; `v0.9.0-rc.12` is shown below). Once stable releases exist, replace `download/v0.9.0-rc.12` with `latest/download`.
 
 From `v0.9.0-rc.8` onward, both installers verify every downloaded file against `SHA256SUMS` and `SHA256SUMS.sig` using the Graftdeck release key. See [SECURITY.md](../../SECURITY.md#release-signatures) if you want to verify the installer script itself before running it.
 
@@ -34,7 +34,7 @@ From `v0.9.0-rc.8` onward, both installers verify every downloaded file against 
 3. Open PowerShell and run:
 
 ```powershell
-irm https://github.com/graftdeck/graftdeck/releases/download/v0.9.0-rc.11/install.ps1 | iex
+irm https://github.com/graftdeck/graftdeck/releases/download/v0.9.0-rc.12/install.ps1 | iex
 ```
 
 4. If Windows needs to enable WSL2, approve the elevation prompt, restart Windows, and sign in again with the same account. Setup resumes automatically.
@@ -48,7 +48,7 @@ irm https://github.com/graftdeck/graftdeck/releases/download/v0.9.0-rc.11/instal
 3. Download and run the installer:
 
 ```bash
-curl -fsSLO https://github.com/graftdeck/graftdeck/releases/download/v0.9.0-rc.11/install.sh && bash install.sh
+curl -fsSLO https://github.com/graftdeck/graftdeck/releases/download/v0.9.0-rc.12/install.sh && bash install.sh
 ```
 
 4. The Linux installer never runs `sudo`. If a step needs root (such as system packages or Cuttlefish prerequisites), run the exact command the installer prints.
