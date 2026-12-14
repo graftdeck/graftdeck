@@ -315,6 +315,26 @@ func TestTaskNotMadeForAnInvalidSessionID(t *testing.T) {
 	if res := result(t, wait("20261214-000000-0123456789abcdef01234567")); res["resultType"] != "task" {
 		t.Fatalf("a well-formed id: %v", res)
 	}
+	// the task's work runs on after this call: let it end before the next test changes the package's limits
+	waitTasksDone(t, s)
+}
+
+// waitTasksDone waits until every task of s has returned (the race detector saw a task outlive its test).
+func waitTasksDone(t *testing.T, s *Server) {
+	t.Helper()
+	s.tasks.mu.Lock()
+	var done []chan struct{}
+	for _, tk := range s.tasks.tasks {
+		done = append(done, tk.done)
+	}
+	s.tasks.mu.Unlock()
+	for _, d := range done {
+		select {
+		case <-d:
+		case <-time.After(10 * time.Second):
+			t.Fatal("a task did not end")
+		}
+	}
 }
 
 // Finished answers are bounded in bytes as they are in number: a caller's oldest give way to its newest, an answer
