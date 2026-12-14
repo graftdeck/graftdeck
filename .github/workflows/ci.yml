@@ -154,3 +154,24 @@ jobs:
               exit 1
             fi
           done
+
+  # The PowerShell installer's dry-run tests need Windows PowerShell; on Linux they skip. They ran nowhere until
+  # 14 Dec 2026 (the scripts package did not build for Windows), and one of them had a bug of its own.
+  windows-installer:
+    name: Windows installer tests
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: PowerShell installer tests
+        run: go test ./scripts -run TestWindowsInstaller -count=1 -v

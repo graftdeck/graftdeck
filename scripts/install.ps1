@@ -105,9 +105,13 @@ try {
   $installLog = Join-Path $env:LOCALAPPDATA ('graftdeck\install-{0:yyyyMMdd-HHmmss}.log' -f (Get-Date))
   New-Item -ItemType Directory -Force -Path (Split-Path -Parent $installLog) | Out-Null
   Start-Transcript -LiteralPath $installLog | Out-Null
+  if (-not (Test-Path -LiteralPath $installLog -PathType Leaf)) { throw "Could not write $installLog." }
   $transcribing = $true
   Write-Host "  Log of this run: $installLog"
-} catch { Write-Warning "This run keeps no log. $($_.Exception.Message)" }
+} catch {
+  try { Stop-Transcript | Out-Null } catch { }
+  Write-Warning "This run keeps no log. $($_.Exception.Message)"
+}
 $installError = $null
 # The rest of the block runs inside this try, so the transcript ends on every return and error.
 try {

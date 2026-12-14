@@ -14,7 +14,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 )
 
@@ -73,9 +72,11 @@ func (l *rotatingLog) Write(p []byte) (int, error) {
 		return 0, err
 	}
 	defer dir.Close()
-	if err := syscall.Flock(int(dir.Fd()), syscall.LOCK_EX); err != nil {
+	unlock, err := lockDir(dir)
+	if err != nil {
 		return 0, err
 	}
+	defer unlock()
 	fi, err := os.Stat(l.path)
 	if err != nil && !os.IsNotExist(err) {
 		return 0, err
