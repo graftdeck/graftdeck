@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Graftdeck</title>
+<meta name="description" content="Self-hosted iOS and Android devices for teams and AI agents, no Mac required: ready device pools, a browser panel with live screens, and MCP for agents.">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="site.css">
+<!-- site.js first: docs.js (the panel's guide renderer, copied here at build) expects its globals -->
+<script src="site.js" defer></script>
+<script src="docs.js" defer></script>
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="#/"><picture><source media="(prefers-color-scheme: dark)" srcset="mark-dark.svg"><img src="mark.svg" alt="" width="28" height="28"></picture><span>Graftdeck</span></a>
+  <nav>
+    <a href="#/">Overview</a>
+    <a href="#/docs">Guides</a>
+    <a href="https://github.com/graftdeck/graftdeck/releases" rel="noopener noreferrer">Releases</a>
+    <a href="https://github.com/graftdeck/graftdeck" rel="noopener noreferrer">GitHub</a>
+  </nav>
+</header>
+<main id="page" aria-live="polite"><noscript>This site needs JavaScript. The same guides are on
+  <a href="https://github.com/graftdeck/graftdeck/tree/main/docs/guide">GitHub</a>.</noscript></main>
+<footer class="foot">Apache-2.0 · Experimental, before 1.0 · Bring your own Xcode and review the terms that apply to
+  your host (<a href="https://github.com/graftdeck/graftdeck/blob/main/docs/INSTALL.md#licences">Apple software and
+  third-party terms</a>)</footer>
+</body>
+</html>
