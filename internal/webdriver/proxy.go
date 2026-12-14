@@ -173,6 +173,10 @@ func rewriteSessionIDs(value any, inner, outer string) bool {
 func (s *Server) proxy(w http.ResponseWriter, r *http.Request, d *session, suffix string, body []byte) int {
 	target := innerURL(d.base, d.innerPath+suffix, r.URL.RawQuery)
 	reply, err := s.sendInner(r.Context(), r.Method, target, r.Header, body)
+	return s.writeInner(w, d, reply, err)
+}
+
+func (s *Server) writeInner(w http.ResponseWriter, d *session, reply innerResponse, err error) int {
 	if err != nil {
 		return writeError(w, "unknown error", "device automation command failed")
 	}

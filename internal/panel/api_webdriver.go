@@ -2,6 +2,7 @@ package panel
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -235,16 +236,65 @@ func (b *webdriverBroker) Check(_ context.Context, c webdriver.Caller, id string
 }
 
 func (b *webdriverBroker) Biometric(ctx context.Context, c webdriver.Caller, id, action, kind string) error {
-	p, err := b.principal(c)
-	if err != nil {
-		return err
-	}
 	args := map[string]any{"action": action}
 	if kind != "" {
 		args["kind"] = kind
 	}
-	_, err = b.s.Manager.CallDeviceTool(ctx, principalActor(p), id, "sim_biometric", args)
+	_, err := b.Tool(ctx, c, id, "sim_biometric", args)
 	return err
+}
+
+func (b *webdriverBroker) Tool(ctx context.Context, c webdriver.Caller, id, name string, args map[string]any) (json.RawMessage, error) {
+	p, err := b.principal(c)
+	if err != nil {
+		return nil, err
+	}
+	m := b.s.Manager
+	who := principalActor(p)
+	switch name {
+	case "app_launch", "app_terminate", "app_uninstall", "app_state":
+		x, err := m.Store.Get(id)
+		if err != nil {
+			return nil, err
+		}
+		engine, err := m.Backend(x.Backend)
+		if err != nil {
+			return nil, err
+		}
+		// Android exposes these operations through the session app API.
+		if engine.Name() == "android" {
+			bundle, _ := args["bundle_id"].(string)
+			if name == "app_state" {
+				return b.androidAppState(ctx, id, bundle)
+			}
+			return nil, m.AppAction(ctx, who, id, strings.TrimPrefix(name, "app_"), bundle)
+		}
+	}
+	return m.CallDeviceTool(ctx, who, id, name, args)
+}
+
+func (b *webdriverBroker) androidAppState(ctx context.Context, id, bundle string) (json.RawMessage, error) {
+	m := b.s.Manager
+	apps, err := m.Apps(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	app := map[string]any{"installed": false, "state": 0}
+	for _, candidate := range apps {
+		if candidate.BundleID != bundle {
+			continue
+		}
+		app = map[string]any{"installed": true}
+		foreground, err := m.ForegroundApp(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		if foreground.ID == bundle {
+			app["state"] = 4
+		}
+		break
+	}
+	return json.Marshal(map[string]any{"structuredContent": map[string]any{"apps": []any{app}}})
 }
 
 func (b *webdriverBroker) Record(_ context.Context, c webdriver.Caller, id, method, path string, status int, took time.Duration) {

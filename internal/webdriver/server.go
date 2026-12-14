@@ -35,6 +35,7 @@ type Broker interface {
 	Close(ctx context.Context, c Caller, d Driven) error
 	Check(ctx context.Context, c Caller, session string) error
 	Biometric(ctx context.Context, c Caller, session, action, kind string) error
+	Tool(ctx context.Context, c Caller, session, name string, args map[string]any) (json.RawMessage, error)
 	Record(ctx context.Context, c Caller, session, method, path string, status int, took time.Duration)
 }
 
@@ -213,6 +214,9 @@ func (s *Server) serveSession(w http.ResponseWriter, r *http.Request, caller Cal
 		}
 	}
 	if !handled {
+		status, handled = s.appium(w, r.WithContext(ctx), caller, d, commandPath, body)
+	}
+	if !handled {
 		status = s.proxy(w, r.WithContext(ctx), d, suffix, body)
 	}
 	s.record(r, caller, id, status, started)
@@ -262,11 +266,11 @@ func writeError(w http.ResponseWriter, code, message string) int {
 
 func errorStatus(code string, fallback int) int {
 	switch code {
-	case "invalid session id", "unknown command":
+	case "invalid session id", "unknown command", "no such context":
 		return http.StatusNotFound
 	case "invalid argument":
 		return http.StatusBadRequest
-	case "session not created", "unknown error":
+	case "session not created", "unknown error", "unsupported operation":
 		return http.StatusInternalServerError
 	default:
 		return fallback

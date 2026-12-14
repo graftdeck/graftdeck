@@ -31,6 +31,12 @@ type biometricCall struct {
 	id, action, kind string
 }
 
+type deviceToolCall struct {
+	caller   Caller
+	id, name string
+	args     map[string]any
+}
+
 type recordCall struct {
 	caller           Caller
 	id, method, path string
@@ -47,6 +53,9 @@ type fakeBroker struct {
 	closes     []Driven
 	closeBy    []Caller
 	biometrics []biometricCall
+	tools      []deviceToolCall
+	toolResult json.RawMessage
+	toolError  error
 	records    []recordCall
 	extra      map[string]any
 	app        string
@@ -119,6 +128,13 @@ func (b *fakeBroker) Biometric(_ context.Context, c Caller, id, action, kind str
 	defer b.mu.Unlock()
 	b.biometrics = append(b.biometrics, biometricCall{c, id, action, kind})
 	return b.bioError
+}
+
+func (b *fakeBroker) Tool(_ context.Context, c Caller, id, name string, args map[string]any) (json.RawMessage, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.tools = append(b.tools, deviceToolCall{c, id, name, args})
+	return b.toolResult, b.toolError
 }
 
 func (b *fakeBroker) Record(_ context.Context, c Caller, id, method, path string, status int, took time.Duration) {
@@ -531,7 +547,7 @@ func TestProxyAndRecord(t *testing.T) {
 		{http.MethodPost, "/element/opaque%20id/click", `{}`, `{"value":null}`},
 		{http.MethodGet, "/source", "", `{"value":"<node text=\"inner-1\"/>"}`},
 		{http.MethodGet, "/screenshot", "", `{"value":"iVBORw0KGgo="}`},
-		{http.MethodPost, "/execute/sync", `{"script":"mobile: deepLink","args":[{"url":"example://route"}]}`, `{"value":null}`},
+		{http.MethodPost, "/execute/sync", `{"script":"mobile: vendorExtension","args":[{"url":"example://route"}]}`, `{"value":null}`},
 	} {
 		w = call(s, tc.method, base+tc.path, tc.body, "Bearer alpha")
 		if w.Code != 200 || w.Body.String() != tc.value {
@@ -546,7 +562,7 @@ func TestProxyAndRecord(t *testing.T) {
 		t.Fatalf("inner requests: %+v", requests)
 	}
 	if requests[2].uri != "/wda/session/inner-1/element/opaque%20id/click" ||
-		requests[5].body != `{"script":"mobile: deepLink","args":[{"url":"example://route"}]}` {
+		requests[5].body != `{"script":"mobile: vendorExtension","args":[{"url":"example://route"}]}` {
 		t.Errorf("wrong click or execute request: %+v %+v", requests[2], requests[5])
 	}
 	wantPaths := []string{"/element", "/element/opaque id/click", "/source", "/screenshot", "/execute/sync", "/unknown"}

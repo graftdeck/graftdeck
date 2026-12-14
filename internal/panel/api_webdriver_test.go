@@ -7,11 +7,14 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 
 	"github.com/graftdeck/graftdeck/internal/backend"
+	"github.com/graftdeck/graftdeck/internal/identity"
+	"github.com/graftdeck/graftdeck/internal/session"
 	"github.com/graftdeck/graftdeck/internal/store"
 )
 
@@ -164,6 +167,92 @@ func TestWebDriverGatewayWithoutAutomationServer(t *testing.T) {
 	for _, x := range list {
 		if x.State == store.Ready || x.State == store.Preparing {
 			t.Fatalf("a device stayed open: %+v", x)
+		}
+	}
+}
+
+func TestWebDriverToolReachesDevice(t *testing.T) {
+	f := &inspectFake{fake: &fake{}}
+	b, id := newWebDriverToolBroker(t, f)
+	caller := identity.Principal{Kind: "token", Token: &identity.Token{Kind: identity.Agent, Label: "WebDriver tester"}}
+	got, err := b.Tool(t.Context(), caller, id, "press", map[string]any{"button": "home"})
+	if err != nil || string(got) != `{"content":[{"text":"ok","type":"text"}]}` {
+		t.Fatalf("press result: %s, %v", got, err)
+	}
+	last := f.last()
+	if last.name != "press" || len(last.args) != 1 || last.args["button"] != "home" {
+		t.Fatalf("device tool: %+v", last)
+	}
+	timeline, err := b.s.Manager.Timeline(t.Context(), id)
+	if err != nil || !strings.Contains(jsonString(timeline), "tool.press") ||
+		!strings.Contains(jsonString(timeline), "WebDriver tester") {
+		t.Fatalf("device tool activity missing: %v %v", timeline, err)
+	}
+}
+
+func newWebDriverToolBroker(t *testing.T, be backend.Backend) (*webdriverBroker, string) {
+	t.Helper()
+	st, err := store.New(filepath.Join(t.TempDir(), "sessions"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := store.NewID()
+	x := &store.Session{ID: id, State: store.Ready, Backend: be.Name(), Endpoints: map[string]string{"device": "DEV-1"}}
+	if err := st.Create(x); err != nil {
+		t.Fatal(err)
+	}
+	m := &session.Manager{Store: st, Backends: map[string]backend.Backend{be.Name(): be}, Default: be.Name()}
+	return &webdriverBroker{s: &Server{Manager: m}}, id
+}
+
+type webdriverAndroidToolFake struct {
+	*fake
+	installed, foreground string
+	stopped, uninstalled  string
+}
+
+func (*webdriverAndroidToolFake) Name() string { return "android" }
+
+func (f *webdriverAndroidToolFake) ListApps(context.Context, backend.Device) ([]backend.App, error) {
+	return []backend.App{{BundleID: f.installed}}, nil
+}
+
+func (f *webdriverAndroidToolFake) ForegroundApp(context.Context, backend.Device) (backend.ForegroundApp, error) {
+	return backend.ForegroundApp{ID: f.foreground}, nil
+}
+
+func (f *webdriverAndroidToolFake) Terminate(_ context.Context, _ backend.Device, id string) error {
+	f.stopped = id
+	return nil
+}
+
+func (f *webdriverAndroidToolFake) Uninstall(_ context.Context, _ backend.Device, id string) error {
+	f.uninstalled = id
+	return nil
+}
+
+func TestWebDriverAndroidAppTools(t *testing.T) {
+	f := &webdriverAndroidToolFake{fake: &fake{}, installed: "test.app"}
+	b, id := newWebDriverToolBroker(t, f)
+	caller := identity.Principal{Kind: "local"}
+	args := map[string]any{"bundle_id": "test.app"}
+	for _, tool := range []string{"app_launch", "app_terminate", "app_uninstall"} {
+		if _, err := b.Tool(t.Context(), caller, id, tool, args); err != nil {
+			t.Fatalf("%s: %v", tool, err)
+		}
+	}
+	if f.launch != "test.app" || f.stopped != "test.app" || f.uninstalled != "test.app" {
+		t.Fatalf("app action targets: launch %q, terminate %q, uninstall %q", f.launch, f.stopped, f.uninstalled)
+	}
+	for _, tc := range []struct{ installed, foreground, want string }{
+		{"test.app", "", `{"structuredContent":{"apps":[{"installed":true}]}}`},
+		{"test.app", "test.app", `{"structuredContent":{"apps":[{"installed":true,"state":4}]}}`},
+		{"other.app", "other.app", `{"structuredContent":{"apps":[{"installed":false,"state":0}]}}`},
+	} {
+		f.installed, f.foreground = tc.installed, tc.foreground
+		got, err := b.Tool(t.Context(), caller, id, "app_state", args)
+		if err != nil || string(got) != tc.want {
+			t.Fatalf("state = %s, %v, want %s", got, err, tc.want)
 		}
 	}
 }
