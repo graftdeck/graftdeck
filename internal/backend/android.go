@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"net/http"
 	"os"
 	"path"
 	"path/filepath"
@@ -39,6 +40,7 @@ type Android struct {
 	biometricPINs      sync.Map     // device IDs whose lock PIN was set by this backend
 	scrcpyFetching     atomic.Bool  // a background fetch of the pinned scrcpy server runs
 	scrcpyFetchAfter   atomic.Int64 // unix nanoseconds before which a failed fetch is not tried again
+	automationHTTP     http.RoundTripper
 }
 
 func NewAndroid(cfg config.AndroidSettings, state string, syncGit bool, inspectBytes int64) *Android {

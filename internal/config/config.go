@@ -344,6 +344,7 @@ type Config struct {
 			MCPEventBytes int         `json:"mcp_event_bytes"`
 			Pool          X86SimPool  `json:"pool"`
 			Saved         X86SimSaved `json:"saved"`
+			Automation    Automation  `json:"automation"`
 			// LaunchArgs: `x86sim launch` options (default: replace a running copy, record the app's os_log).
 			LaunchArgs []string `json:"launch_args"`
 			// Serve: x86sim's own server (live screen, touch, keys, MCP for agents, the audit of agent calls).
@@ -531,6 +532,7 @@ func Default() Config {
 	c.Backend.XNULinux.HostMode = XNUHostModule
 	c.Backend.XNULinux.VMApple = defaultVMApple()
 	c.Backend.X86Sim.Command = []string{"x86sim"}
+	c.Backend.X86Sim.Automation = DefaultWDA()
 	c.Backend.X86Sim.ShellBin = "x86sim"
 	c.Backend.X86Sim.Shell = []string{"bash", "-c"}
 	c.Backend.X86Sim.Workspace = "~/.local/state/graftdeck/sessions"
@@ -771,6 +773,9 @@ func (c Config) Validate() error {
 	}
 	errs = append(errs, c.validatePanelDevices()...)
 	errs = append(errs, c.Backend.Android.validate()...)
+	c.Backend.X86Sim.Automation.validate(func(key, msg string) {
+		errs = append(errs, "backend.x86sim."+key+" "+msg)
+	})
 	errs = append(errs, validateVMApple(c.Backend.XNULinux.HostMode, c.Backend.XNULinux.VMApple, c.Backend.XNULinux.LinuxHost, c.Backend.XNULinux.Jump)...)
 	errs = append(errs, c.validateX86SimPool()...)
 	errs = append(errs, c.resolvedX86SimSaved().validate()...)

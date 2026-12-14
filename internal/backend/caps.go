@@ -14,6 +14,20 @@ import (
 // Optional capabilities. A backend implements the ones its host can do; the session manager and the panel check with a
 // type assertion and say "not available on this backend" for the rest, so a feature never pretends to work.
 
+type AutomationOptions struct {
+	BundleID string
+	HostPort int // zero lets the backend choose a free port
+}
+
+type Automation struct {
+	BaseURL string
+	Stop    func(context.Context) error
+}
+
+type AutomationServer interface {
+	StartAutomation(ctx context.Context, d Device, o AutomationOptions) (Automation, error)
+}
+
 // App is one installed app on a device.
 type App struct {
 	BundleID string `json:"bundle_id"`

@@ -157,6 +157,15 @@
         "move_interval": "16ms",
         "viewer_buffer": 4
       },
+      // UiAutomator2's APKs are downloaded on first use. max_bytes bounds the tarball and its expanded contents.
+      "automation": {
+        "version": "11.6.1",
+        "url": "https://registry.npmjs.org/appium-uiautomator2-server/-/appium-uiautomator2-server-{version}.tgz",
+        "integrity": "sha512-iNwV6eq0cb0yCTPxeJvV8tqk2cNBPnQeuw8i8EnfgLXeQ25Z1ggNYQCmCM38fn9k38DAEkd264JI8TsMC8UchA==",
+        "download_timeout": "1m",
+        "start_timeout": "5m",
+        "max_bytes": 67108864
+      },
       "crosvm_sandbox": "auto",
       "systemd_scope": "auto",
       "keep_awake": true,
@@ -210,6 +219,15 @@
         "-c"
       ],
       "workspace": "~/.local/state/graftdeck/sessions",
+      // WebDriverAgent is downloaded and built on first use for each x86sim version.
+      "automation": {
+        "version": "17.1.11",
+        "url": "https://registry.npmjs.org/appium-webdriveragent/-/appium-webdriveragent-{version}.tgz",
+        "integrity": "sha512-zRAH0kWIsxLZMQ7Ilb9PaEE7Ex7cfEEDXZyu/UFqDG6bD7+xyjGLFYD8Fm4Aq2rl0/L3+DQJvPJmMJSwQcQckg==",
+        "download_timeout": "1m",
+        "start_timeout": "5m",
+        "max_bytes": 67108864
+      },
       "boot_wait": "30m",
       "boot_off_grace": "90s",
       // A cold device is ready when its home screen exposes labelled app icons.

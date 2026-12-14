@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -56,16 +57,21 @@ type X86Sim struct {
 	// DenyTools: x86sim MCP tools Graftdeck does not offer agents (config backend.x86sim.deny_tools).
 	DenyTools []string
 	// LaunchArgs: options of `x86sim launch` before the bundle id (config backend.x86sim.launch_args).
-	LaunchArgs []string
-	mcpOnce    sync.Once
-	mcpc       *mcpClient
-	log        *slog.Logger
-	pool       *x86simPool
-	poolStart  sync.Once
+	LaunchArgs       []string
+	mcpOnce          sync.Once
+	mcpc             *mcpClient
+	log              *slog.Logger
+	pool             *x86simPool
+	poolStart        sync.Once
+	automationConfig config.Automation
+	automationState  string
+	automationHTTP   http.RoundTripper
+	automationApps   sync.Map // last build or install, scoped to the device lease
 }
 
 func NewX86Sim(command, shell []string, workspace string, bootWait time.Duration) *X86Sim {
 	return &X86Sim{Command: command, Shell: shell, Workspace: workspace, BuildTailBytes: config.DefaultBuildTailBytes, MCPEventBytes: config.DefaultMCPEventBytes, BootWait: bootWait,
+		automationConfig: config.DefaultWDA(), automationState: filepath.Join(config.Default().Paths.Home, "x86sim", "automation"),
 		homeReadyTimeout: config.Dur(config.DefaultHomeReadyTimeout), homeReadyPoll: config.Dur(config.DefaultHomeReadyPoll), log: logx.For("backend.x86sim")}
 }
 
@@ -321,6 +327,8 @@ func (x *X86Sim) boot(ctx context.Context, d Device, checkIcons bool) error {
 func (x *X86Sim) ConfigureColdStarts(cfg config.Config) {
 	x.coldStarts = coldStartsAt(cfg.Paths.Home)
 	x.coldDeviceMiB = cfg.Panel.PoolMemory.IOSMiB
+	x.automationConfig = cfg.Backend.X86Sim.Automation
+	x.automationState = filepath.Join(cfg.Paths.Home, "x86sim", "automation")
 }
 
 func (x *X86Sim) reserveColdStart(ctx context.Context, phone string, deadline time.Time) (func(), error) {
@@ -740,6 +748,7 @@ func (x *X86Sim) Release(ctx context.Context, d Device) error {
 	if err := validBundleID(d.ID); err != nil {
 		return fmt.Errorf("device %w", err)
 	}
+	x.automationApps.Delete(d.ID)
 	if phone, ok := x.pooledPhone(d.ID); ok {
 		return x.releasePoolDevice(ctx, phone)
 	}
@@ -1379,6 +1388,7 @@ with open(plist, "rb") as f:
 		return res, errors.New("invalid bundle identifier in build product")
 	}
 	res.App, res.BundleID = app, bundle
+	x.rememberWDAApp(ctx, d, app)
 	return res, nil
 }
 
@@ -1449,6 +1459,9 @@ func (w *buildLogWriter) Write(p []byte) (int, error) {
 
 func (x *X86Sim) Install(ctx context.Context, d Device, app string) error {
 	_, err := x.deviceSim(ctx, d, "install", app)
+	if err == nil {
+		x.rememberWDAApp(ctx, d, app)
+	}
 	return err
 }
 

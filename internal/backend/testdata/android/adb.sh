@@ -109,6 +109,23 @@ case "$1" in
 shell)
     [ "$#" = 2 ]
     case "$2" in
+    "'dumpsys' 'package' 'io.appium.uiautomator2.server'"|"'dumpsys' 'package' 'io.appium.uiautomator2.server.test'")
+        pkg=${2##* }; pkg=${pkg#\'}; pkg=${pkg%\'}
+        if [ -f "$root/$pkg-$num" ]; then printf '    versionName=%s\n' "$(cat "$root/$pkg-$num")"; fi;;
+    "'pm' 'path' 'io.appium.uiautomator2.server.test'")
+        [ -f "$root/uia2-runner-$num.apk" ]
+        echo 'package:/data/app/graftdeck-uia2-runner/base.apk';;
+    "'sha256sum' '/data/app/graftdeck-uia2-runner/base.apk'")
+        if command -v sha256sum >/dev/null; then
+            sha256sum "$root/uia2-runner-$num.apk"
+        else
+            shasum -a 256 "$root/uia2-runner-$num.apk"
+        fi;;
+    "'am' 'instrument' '-w' '-e' 'disableAnalytics' 'true' 'io.appium.uiautomator2.server.test/androidx.test.runner.AndroidJUnitRunner'")
+        printf '%s\n' "$$" > "$root/uia2-$num.pid"
+        exec sleep 20;;
+    "'am' 'force-stop' 'io.appium.uiautomator2.server'")
+        touch "$root/uia2-force-stop-$num";;
     "'getprop' 'ro.serialno'")
         if [ -e "$root/wrong-serial" ]; then echo other-device; elif [ "$group" = phone ]; then echo "$serialno"; else echo "$group"; fi;;
     "'getprop' 'sys.boot_completed'")
@@ -258,6 +275,24 @@ shell)
     *) exit 23;;
     esac;;
 install)
+    if [ "$3" = -g ]; then
+        [ "$2" = -r ]
+        if [ "$4" = -t ]; then apk=$5; else apk=$4; fi
+        [ -s "$apk" ]
+        case "${apk##*/}" in
+            appium-uiautomator2-server-v*.apk)
+                [ "$#" = 4 ]
+                version=${apk##*/appium-uiautomator2-server-v}; version=${version%.apk}
+                echo "$version" > "$root/io.appium.uiautomator2.server-$num";;
+            appium-uiautomator2-server-debug-androidTest.apk)
+                [ "$#" = 5 ] && [ "$4" = -t ]
+                echo null > "$root/io.appium.uiautomator2.server.test-$num"
+                cp "$apk" "$root/uia2-runner-$num.apk";;
+            *) exit 27;;
+        esac
+        echo Success
+        exit
+    fi
     # the instrumentation and Maestro installs add -t (test APKs)
     apk=$3; if [ "$apk" = -t ]; then apk=$4; fi
     [ "$2" = -r ] && [ -s "$apk" ]
@@ -279,6 +314,15 @@ uninstall)
     fi
     echo Success;;
 forward)
+    if [ "$2" = --no-rebind ]; then
+        [ "$4" = tcp:6790 ]
+        port=${3#tcp:}
+        if [ "$port" = 0 ]; then port=$(value_or uia2-port 8211); fi
+        if [ -f "$root/forwards" ] && grep -q " tcp:$port " "$root/forwards"; then exit 1; fi
+        printf 'localhost:%s tcp:%s tcp:6790\n' "$((6519+num))" "$port" >> "$root/forwards"
+        if [ "$3" = tcp:0 ]; then echo "$port"; fi
+        exit
+    fi
     [ "$2" = --remove ]
     grep -v " $3 " "$root/forwards" > "$root/forwards.new" || :; mv "$root/forwards.new" "$root/forwards";;
 root)

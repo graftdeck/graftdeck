@@ -17,6 +17,7 @@ type Android struct {
 	Engine        string          `json:"engine"`
 	Emulator      AndroidEmulator `json:"emulator"`
 	Scrcpy        AndroidScrcpy   `json:"scrcpy"`
+	Automation    Automation      `json:"automation"`
 	CVD           []string        `json:"cvd"`
 	ADB           []string        `json:"adb"`
 	Shell         []string        `json:"shell"`
@@ -71,8 +72,8 @@ func (a Android) PoolModel() string {
 func defaultAndroid() Android {
 	return Android{
 		Engine: AndroidCuttlefish, Emulator: defaultAndroidEmulator(),
-		Scrcpy: defaultAndroidScrcpy(),
-		CVD:    []string{"cvd"}, ADB: []string{"adb"}, Shell: []string{"sh", "-c"},
+		Scrcpy: defaultAndroidScrcpy(), Automation: defaultUIA2(),
+		CVD: []string{"cvd"}, ADB: []string{"adb"}, Shell: []string{"sh", "-c"},
 		ImageDir: "~/.local/share/graftdeck/android", Build: DefaultAndroidBuild,
 		Workspace: "~/.local/state/graftdeck/android", MaxInstances: 8, InstanceBase: 1,
 		Capacity: "auto", ReserveMiB: 2048,
@@ -210,5 +211,6 @@ func (a Android) validate() []string {
 		}
 	}
 	a.Scrcpy.validate(add)
+	a.Automation.validate(add)
 	return errs
 }
