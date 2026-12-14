@@ -146,7 +146,7 @@ session_wait {session, timeout_s: 300}                       -> repeat while sta
 session_run  {session}                                        -> {"running": "com.me.MyApp", "build_ms": 14362}
 device_snapshot {session}                                     -> the screen as elements with refs (@e3 button "Save")
 device_tap {session, target: "@e3"} / device_type {...}       -> the screen after it settled
-session_app_log {session, bundle_id}                          -> os_log and the last crash report
+session_app_log {session, bundle_id?}                         -> os_log (every level) and the last crash report; no bundle_id: the app in front
 (edit code) -> upload_start the project again -> session_run {session, upload}
 session_close {session}
 ```

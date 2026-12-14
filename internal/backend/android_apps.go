@@ -306,6 +306,44 @@ func (a *Android) ListApps(ctx context.Context, d Device) ([]App, error) {
 	return apps, nil
 }
 
+// androidResumed is the activity in front in `dumpsys activity activities`: topResumedActivity from Android 10,
+// mResumedActivity before it, "ResumedActivity:" in a task's own lines. Its package is group 1.
+var androidResumed = regexp.MustCompile(`(?m)(?:topResumedActivity|mResumedActivity|ResumedActivity:)\s*[=:]?\s*ActivityRecord\{\S+ u\d+ ([A-Za-z0-9_.]+)/`)
+
+// ForegroundApp reads the activity in front and the home screen's package (the HOME intent's activity): the home
+// screen in front means no app is. The package's process gives the PID.
+func (a *Android) ForegroundApp(ctx context.Context, d Device) (ForegroundApp, error) {
+	t, err := a.transport(ctx, d)
+	if err != nil {
+		return ForegroundApp{}, err
+	}
+	top, err := a.output(ctx, "Android foreground activity", a.guest(t, "dumpsys", "activity", "activities"))
+	if err != nil {
+		return ForegroundApp{}, err
+	}
+	m := androidResumed.FindStringSubmatch(top)
+	if m == nil {
+		return ForegroundApp{}, nil // nothing resumed: the screen is off or the system is between activities
+	}
+	pkg := m[1]
+	home, err := a.output(ctx, "Android home screen", a.guest(t, "cmd", "package", "resolve-activity", "--brief",
+		"-a", "android.intent.action.MAIN", "-c", "android.intent.category.HOME"))
+	if err != nil {
+		return ForegroundApp{}, err
+	}
+	if lines := strings.Split(home, "\n"); strings.HasPrefix(strings.TrimSpace(lines[len(lines)-1]), pkg+"/") {
+		return ForegroundApp{}, nil
+	}
+	if androidPackageError(pkg) != nil {
+		return ForegroundApp{}, nil
+	}
+	app := ForegroundApp{ID: pkg}
+	if pid, err := a.output(ctx, "Android app PID", a.appPID(t, pkg)); err == nil && positiveAndroidNumber(pid) {
+		app.PID, _ = strconv.Atoi(pid)
+	}
+	return app, nil
+}
+
 func (a *Android) AppLog(ctx context.Context, d Device, pkg string, lines int, follow bool, w io.Writer) error {
 	if err := androidPackageError(pkg); err != nil {
 		return err

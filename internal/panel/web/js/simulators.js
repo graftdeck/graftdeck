@@ -614,19 +614,23 @@ function activityDetail(f) {
   return [f.first_error, f.first_error && f.err && f.err.includes(f.first_error) ? "" : f.err, f.reason, f.bundle_id, f.file].filter(Boolean).join(" · ");
 }
 
+const LOG_PAGE_CHARS = 2 << 20;
+
 function paneLogs(id, d, el) {
   const idLabel = d.session.backend === "android" ? "Package name" : "Bundle id";
   const app = S.query.get("app") || d.session.stats?.app || d.session.stats?.prebuilt_bundle || "";
   const streamable = d.session.state === "ready" && d.caps?.applog;
+  // Follow the app in front (however it was opened) unless a link asked for one app's log.
+  const front = streamable && d.caps?.foreground, frontFirst = front && !S.query.get("app");
   const logs = (d.files?.logs || []).slice().sort((a, b) => new Date(b.time) - new Date(a.time));
   const saved = logs.filter(f => /^app-.*\.log$/.test(f.name)), builds = logs.filter(f => /^(build|test)-.*\.log$/.test(f.name));
   const options = (files, withName) => files.map(f => `<option value="${esc(f.name)}">${withName ? esc(f.name) + " · " : ""}${esc(dt(f.time))} · ${bytes(f.bytes)}</option>`).join("");
   el.innerHTML = `<div class="seg" style="margin-bottom:10px"><button type="button" data-lg="app" class="on">App</button><button type="button" data-lg="build">Build</button></div>
-    <div data-lgb="app">${streamable ? `<div style="display:flex;gap:8px;margin-bottom:10px"><input class="input" id="lgB" value="${esc(app)}" placeholder="${idLabel}, e.g. com.example.app" aria-label="${idLabel}"><button class="btn" id="lgShow">Show</button><button class="btn" id="lgFollow">Follow</button></div>` : ""}
+    <div data-lgb="app">${front ? `<label class="check small" style="margin-bottom:10px"><input type="checkbox" id="lgFront"${frontFirst ? " checked" : ""}>Follow the app in front, every log level (debug included)</label>` : ""}${streamable ? `<div id="lgById" style="display:flex;gap:8px;margin-bottom:10px"${frontFirst ? " hidden" : ""}><input class="input" id="lgB" value="${esc(app)}" placeholder="${idLabel}, e.g. com.example.app" aria-label="${idLabel}"><button class="btn" id="lgShow">Show</button><button class="btn" id="lgFollow">Follow</button></div>` : ""}
       ${saved.length ? `<select class="input" id="lgSaved" aria-label="Saved app logs" style="margin-bottom:10px">${streamable ? '<option value="" disabled selected>Saved app logs</option>' : ""}${options(saved, true)}</select>` : streamable ? "" : '<p class="muted">No saved app logs.</p>'}</div>
     <div data-lgb="build" hidden>${builds.length ? `<select class="input" id="lgF" aria-label="Build and test logs" style="margin-bottom:10px">${options(builds, false)}</select>` : `<p class="muted">No build yet.</p>`}</div>
     <pre class="log" id="lgOut" hidden></pre>`;
-  const out = $("#lgOut", el), appFile = $("#lgSaved", el), buildFile = $("#lgF", el), bundle = $("#lgB", el);
+  const out = $("#lgOut", el), appFile = $("#lgSaved", el), buildFile = $("#lgF", el), bundle = $("#lgB", el), frontBox = $("#lgFront", el);
   const base = `/api/sessions/${encodeURIComponent(id)}`;
   let revision = 0;
   const stopStream = () => {
@@ -646,18 +650,32 @@ function paneLogs(id, d, el) {
       if (request === revision) out.textContent = "Could not read the saved log.";
     }
   };
-  const stream = follow => {
-    const b = bundle.value.trim(); if (!b) return toast("Enter the app's " + idLabel.toLowerCase(), "bad");
+  const open = query => {
     stopStream();
     revision++;
     if (appFile) appFile.value = "";
     out.hidden = false; out.textContent = "";
-    const es = S.es = new EventSource(`${base}/applog?bundle=${encodeURIComponent(b)}&lines=400${follow ? "&follow=1" : ""}`);
-    es.onmessage = m => { const atEnd = out.scrollTop + out.clientHeight >= out.scrollHeight - 30; out.textContent += JSON.parse(m.data) + "\n"; if (atEnd) out.scrollTop = out.scrollHeight; };
+    const es = S.es = new EventSource(`${base}/applog?${query}`);
+    es.onmessage = m => {
+      const atEnd = out.scrollTop + out.clientHeight >= out.scrollHeight - 30;
+      out.textContent += JSON.parse(m.data) + "\n";
+      // A debug-level follow can run for hours: keep the newest 2 MB on the page.
+      if (out.textContent.length > LOG_PAGE_CHARS) out.textContent = out.textContent.slice(-LOG_PAGE_CHARS * 3 / 4);
+      if (atEnd) out.scrollTop = out.scrollHeight;
+    };
     es.addEventListener("end", m => { const v = JSON.parse(m.data); if (v !== "end") out.textContent += "\n[" + v + "]\n"; es.close(); });
     es.onerror = () => es.close();
   };
-  const showApp = () => appFile?.value ? showFile(appFile) : bundle?.value.trim() && stream(false);
+  const stream = follow => {
+    const b = bundle.value.trim(); if (!b) return toast("Enter the app's " + idLabel.toLowerCase(), "bad");
+    open(`bundle=${encodeURIComponent(b)}&lines=400${follow ? "&follow=1" : ""}`);
+  };
+  const followFront = () => open("foreground=1&lines=400");
+  const showApp = () => appFile?.value ? showFile(appFile) : frontBox?.checked ? followFront() : bundle?.value.trim() && stream(false);
+  if (frontBox) frontBox.onchange = () => {
+    $("#lgById", el).hidden = frontBox.checked;
+    if (frontBox.checked) followFront(); else { stopStream(); out.hidden = true; }
+  };
   $$("[data-lg]", el).forEach(b => b.onclick = () => {
     $$("[data-lg]", el).forEach(x => x.classList.toggle("on", x === b));
     $$("[data-lgb]", el).forEach(x => { x.hidden = x.dataset.lgb !== b.dataset.lg; });

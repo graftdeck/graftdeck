@@ -67,6 +67,39 @@ func startFakeAndroid(t *testing.T, a *Android, session, model string) Device {
 	return d
 }
 
+// The app in front is the resumed activity's package; the launcher (the HOME intent's activity) in front is the
+// home screen. Activity names as Cuttlefish's Android 17 prints them (Windows test PC, 14 Dec 2026).
+func TestAndroidForegroundApp(t *testing.T) {
+	ctx := t.Context()
+	a, root := androidFixture(t)
+	d := startFakeAndroid(t, a, "one", "")
+	if app, err := a.ForegroundApp(ctx, d); err != nil || app != (ForegroundApp{}) {
+		t.Fatalf("home screen: %+v %v", app, err)
+	}
+	writeAndroidFile(t, filepath.Join(root, "front-app"), []byte(testPackage+"\n"), 0o600)
+	if app, err := a.ForegroundApp(ctx, d); err != nil || app != (ForegroundApp{ID: testPackage, PID: 321}) {
+		t.Fatalf("app in front: %+v %v", app, err)
+	}
+	// a new run of the app is a new PID
+	writeAndroidFile(t, filepath.Join(root, "app-pid"), []byte("654\n"), 0o600)
+	if app, err := a.ForegroundApp(ctx, d); err != nil || app.PID != 654 {
+		t.Fatalf("restarted app: %+v %v", app, err)
+	}
+	// Android 9 and older name the field mResumedActivity
+	writeAndroidFile(t, filepath.Join(root, "old-dumpsys"), nil, 0o600)
+	if app, err := a.ForegroundApp(ctx, d); err != nil || app.ID != testPackage {
+		t.Fatalf("Android 9: %+v %v", app, err)
+	}
+	// in front but its process not found (yet): the app without a PID
+	writeAndroidFile(t, filepath.Join(root, "app-stopped"), nil, 0o600)
+	if app, err := a.ForegroundApp(ctx, d); err != nil || app != (ForegroundApp{ID: testPackage}) {
+		t.Fatalf("no process: %+v %v", app, err)
+	}
+	if _, err := a.ForegroundApp(ctx, Device{ID: "not-ours"}); err == nil {
+		t.Fatal("asked a device of another backend")
+	}
+}
+
 func TestAndroidLifecycleAndApps(t *testing.T) {
 	ctx := t.Context()
 	a, root := androidFixture(t)

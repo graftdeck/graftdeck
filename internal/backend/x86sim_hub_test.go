@@ -75,6 +75,44 @@ JSON`)
 	}
 }
 
+// x86sim 0.13.3 lists SpringBoard as foreground beside the app a person opened (Windows test PC, 14 Dec 2026).
+const appStateFront = `{"schema":1,"phone":"s1","apps":[
+ {"bundle_id":"com.apple.springboard","installed":true,"running":true,"processes":[{"pid":76,"host_pid":1076,"state":"foreground","cpu_pct":1,"memory_mb":80,"uptime_ms":1}]},
+ {"bundle_id":"com.apple.mobilesafari","name":"Safari","installed":true,"running":true,"processes":[{"pid":120,"host_pid":1120,"state":"suspended","cpu_pct":0,"memory_mb":40,"uptime_ms":1}]},
+ {"bundle_id":"com.wuwtv.dev","name":"WUW TV DEV","installed":true,"running":true,"processes":[{"pid":9160,"host_pid":19160,"state":"foreground (inactive)","cpu_pct":3,"memory_mb":300,"uptime_ms":1}]}],"locked":false}`
+
+func TestForegroundAppIsTheAppInFrontNotSpringBoard(t *testing.T) {
+	app, err := parseForegroundApp([]byte(appStateFront))
+	if err != nil || app != (ForegroundApp{ID: "com.wuwtv.dev", PID: 9160, Name: "WUW TV DEV"}) {
+		t.Fatalf("front app: %+v %v", app, err)
+	}
+	// only SpringBoard in front (and an app in the background): the home screen, no app
+	home := `{"schema":1,"apps":[{"bundle_id":"com.apple.springboard","running":true,"processes":[{"pid":76,"state":"foreground"}]},
+ {"bundle_id":"lab.x","running":true,"processes":[{"pid":7,"state":"background"}]}]}`
+	if app, err := parseForegroundApp([]byte(home)); err != nil || app != (ForegroundApp{}) {
+		t.Fatalf("home screen: %+v %v", app, err)
+	}
+	// a system process x86sim marks as such is never the app in front
+	sys := `{"schema":1,"apps":[{"bundle_id":"com.apple.backboardd","system":true,"running":true,"processes":[{"pid":5,"state":"foreground"}]}]}`
+	if app, err := parseForegroundApp([]byte(sys)); err != nil || app.ID != "" {
+		t.Fatalf("system process: %+v %v", app, err)
+	}
+	if _, err := parseForegroundApp([]byte("x86sim: no such phone")); err == nil {
+		t.Fatal("no JSON was read as a front app")
+	}
+	// through the CLI: every running app is asked for (no bundle id), on the session's phone
+	x := hubBackend(t, http.NotFoundHandler(), `[ "$*" = "--phone s1 app-state --json" ] || { echo "bad args: $*"; exit 2; }
+cat <<'JSON'
+`+appStateFront+`
+JSON`)
+	if app, err := x.ForegroundApp(context.Background(), Device{ID: "s1"}); err != nil || app.ID != "com.wuwtv.dev" || app.PID != 9160 {
+		t.Fatalf("cli: %+v %v", app, err)
+	}
+	if _, err := x.ForegroundApp(context.Background(), Device{ID: "s1 $(id)"}); err == nil {
+		t.Error("accepted a device id with shell syntax")
+	}
+}
+
 func TestThumbnailOfARunningDeviceOnly(t *testing.T) {
 	jpeg := []byte("\xff\xd8\xff\xe0 picture")
 	x := hubBackend(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

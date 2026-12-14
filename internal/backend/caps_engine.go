@@ -29,6 +29,19 @@ type AppStater interface {
 	AppState(ctx context.Context, d Device, bundleID string) (AppState, error)
 }
 
+// ForegroundApp is the app in front on a device. An empty ID means no app is: the home screen (or nothing) is.
+type ForegroundApp struct {
+	ID   string `json:"id,omitempty"`   // bundle id (iOS) or package (Android)
+	PID  int    `json:"pid,omitempty"`  // its process on the device; a new PID is a new run of the app
+	Name string `json:"name,omitempty"` // its name when the engine says
+}
+
+// ForegroundApper names the app in front on a device, however it got there: Graftdeck's launch, an agent, or a
+// person who tapped its icon.
+type ForegroundApper interface {
+	ForegroundApp(ctx context.Context, d Device) (ForegroundApp, error)
+}
+
 // Thumbnailer gives a small JPEG of a device's screen for lists. ok is false when the device has none now (it is off).
 type Thumbnailer interface {
 	Thumbnail(ctx context.Context, d Device) (jpeg []byte, ok bool, err error)

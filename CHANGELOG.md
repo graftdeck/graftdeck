@@ -15,6 +15,12 @@ with guidance. Graftdeck is experimental: settings, the panel API and the MCP to
 
 ### Added
 
+- **The Logs pane follows the app in front.** Whichever app is in front, opened by Graftdeck, an agent or a tap on its
+  icon, has its log followed by itself, every level (debug included); a line says when another app comes to the front
+  or the same app starts again (a new process), and its earlier lines come first. Agents get the same:
+  `session_app_log` without `bundle_id`, `GET /api/sessions/{id}/foreground` and `/applog?foreground=1`. It reads
+  `x86sim app-state` and Android's `dumpsys activity` in the shapes x86sim 0.13.3 and Cuttlefish's Android 17 printed
+  on the Windows test PC (14 Dec 2026), where x86sim lists the home screen (SpringBoard) as in front beside the app.
 - **Cuttlefish devices come back from a snapshot.** With an Android pool, a device a session releases is restored from a
   snapshot of its first boot instead of being destroyed and booted again: ready in 12.6–16.0 s instead of 39–41 s at
   about two cores (Windows 11, WSL2), with its clock set to the host's; a session that finds no ready device gets a

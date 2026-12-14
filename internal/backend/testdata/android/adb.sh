@@ -135,7 +135,15 @@ shell)
     "'settings' 'delete' 'global' '"*"_scale'")
         key=${2##* }; key=${key#\'}; key=${key%\'}
         rm -f "$root/$key";;
+    # the home screen's activity, as Cuttlefish's launcher answers it
+    "'cmd' 'package' 'resolve-activity' '--brief' '-a' 'android.intent.action.MAIN' '-c' 'android.intent.category.HOME'")
+        printf 'priority=0 preferredOrder=0 match=0x108000 specificIndex=-1 isDefault=false\ncom.android.launcher3/.uioverrides.QuickstepLauncher\n';;
     "'cmd' 'package' 'resolve-activity' "*) printf 'priority=0\ncom.example.graftdeck/.MainActivity\n';;
+    # front-app: the package whose activity is resumed (the launcher's when absent); old-dumpsys: Android 9's field
+    "'dumpsys' 'activity' 'activities'")
+        pkg=$(value_or front-app com.android.launcher3)
+        if [ -e "$root/old-dumpsys" ]; then field='mResumedActivity:'; else field='topResumedActivity='; fi
+        printf 'ACTIVITY MANAGER ACTIVITIES (dumpsys activity activities)\nDisplay #0 (activities from top to bottom):\n  * Task{c1 #8 type=standard A=10123:%s}\n      %sActivityRecord{243161791 u0 %s/.MainActivity t8}\n' "$pkg" "$field" "$pkg";;
     "'am' 'start' '-W' '-n' 'com.example.graftdeck/.MainActivity'")
         # launch-cut: the ADB connection closed while am waited (a release), so only its first line came
         if [ -e "$root/launch-cut" ]; then
@@ -151,7 +159,7 @@ shell)
         test "$group" = phone
         filter=${2##* }; filter=${filter#\'}; filter=${filter%\'}
         if [ -f "$pkgs" ]; then grep -F -- "$filter" "$pkgs" | sed 's/^/package:/' || :; fi;;
-    "'pidof' '-s' 'com.example.graftdeck'") if [ -e "$root/app-stopped" ]; then exit 1; fi; echo 321;;
+    "'pidof' '-s' 'com.example.graftdeck'") if [ -e "$root/app-stopped" ]; then exit 1; fi; value_or app-pid 321;;
     "'cmd' 'package' 'list' 'packages' '-U' 'com.example.graftdeck'")
         printf 'package:com.example.graftdeck.test uid:10124\npackage:com.example.graftdeck uid:10123\n';;
     "'sh' '-c' "*) printf '%s\n' "$2" >> "$root/awake";;

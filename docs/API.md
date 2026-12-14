@@ -68,7 +68,7 @@ The secrets routes answer 501 when the vault did not open (Graftdeck's log says 
 | GET | `/api/apps` | use | the organization's library: `{apps: [{id, name, title, kind, platform, bundle_id, size, created, last_used, expires, owner_name, mine, can_delete, error}], keep_days, max_mb}` (see below) |
 | POST | `/api/apps/platform` | use | `{upload}` or `{project}` → `{platform}`: advisory platform preview for a finished upload or server project (empty for git or unrecognized sources) |
 | DELETE | `/api/apps/{id}` | use | the uploader or an admin of the organization; 409 while a live session runs from it |
-| GET | `/api/sessions/{id}` · `/timeline` · `/events[?follow=1]` · `/apps` · `/applog?bundle=` · `/files/{kind}/{name}` | watch | |
+| GET | `/api/sessions/{id}` · `/timeline` · `/events[?follow=1]` · `/apps` · `/applog?bundle=` · `/applog?foreground=1` · `/foreground` · `/files/{kind}/{name}` | watch | |
 | GET | `/api/sessions/{id}/export` | watch | `application/zip`: masked session archive (`README.txt`, `activity.txt`, `activity.jsonl`, text logs, terminal recordings, test summaries/JUnit and this session's `graftdeck.jsonl` lines; omits screenshots and recordings). 503 when the secrets vault exists but cannot be read: an export is not sent without masking its stored values |
 | GET | `/api/sessions/{id}/test-export[?format=graftdeck\|maestro]` | watch | the session's recorded device actions as a test: `application/json` replay script (default; `session_replay` runs it) or `application/yaml` Maestro flow, as an attachment. 400 for another format, or for a Maestro flow of a session that launched no app |
 | POST | `/api/sessions/{id}/live` | watch | `{url, expires, control}`: the live frame. Use `?role=view` for a separate watch-only share link |
@@ -277,6 +277,14 @@ APK package names come from the binary manifest. The API keeps the fields `bundl
 `GET /api/sessions/{id}/applog?bundle=com.example.app` or
 `POST /api/sessions/{id}/apps/com.example.app/terminate`. Android app logs follow the running app's PID, and
 non-follow requests fall back to UID-filtered logcat when the app has stopped.
+
+`GET /api/sessions/{id}/foreground` names the app in front however it was opened (Graftdeck's launch, an agent, a
+tap on its icon): `{app: {id, pid, name}}`, `id` empty on the home screen. `GET /api/sessions/{id}/applog?foreground=1`
+follows that app's log until the client goes: each time another app comes to the front, or the same app starts again
+(a new pid), a line `── ID in front (pid N) ──` (or `── no app in front (home screen) ──`) says so and the new app's
+last `lines` lines follow. Every line the engine keeps is sent, debug level included: x86sim writes each process's
+os_log unfiltered (CFPreferences' debug lines are in it), and logcat's default shows every level. The session's
+`caps.foreground` says whether its engine can tell the app in front (x86sim and the Android engines can).
 Use the screenshot route for PNG files.
 
 `POST /api/sessions/{id}/live` returns an expiring browser link through Graftdeck's Android screen relay. By default

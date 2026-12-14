@@ -517,8 +517,8 @@ func Register(s *Server, d Deps) {
 			return nil, m.AppAction(ctx, who(c), id, Str(a, "action"), Str(a, "bundle_id"))
 		}})
 
-	s.Add(Tool{Name: "session_app_log", ReadOnly: true, Description: "The app's log (os_log and print output) and the crash report of its last run, newest lines last.",
-		Schema: Object(map[string]any{"session": sessionArg(), "bundle_id": P("string", "the app's iOS bundle identifier or Android package name"), "lines": P("integer", "how many lines (default 200)")}, "session", "bundle_id"),
+	s.Add(Tool{Name: "session_app_log", ReadOnly: true, Description: "The app's log (os_log on iOS, logcat on Android: every level, debug included) and the crash report of its last run, newest lines last. Without bundle_id: the log of the app in front on the device, however it was opened (a launch, a tap on its icon), named on the first line.",
+		Schema: Object(map[string]any{"session": sessionArg(), "bundle_id": P("string", "the app's iOS bundle identifier or Android package name; leave it out for the app in front"), "lines": P("integer", "how many lines (default 200)")}, "session"),
 		Run: func(ctx context.Context, c Caller, a map[string]any) ([]Content, error) {
 			id, err := own(c, a, false)
 			if err != nil {
@@ -527,10 +527,25 @@ func Register(s *Server, d Deps) {
 			var buf bytes.Buffer
 			lctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 			defer cancel()
-			if err := m.AppLog(lctx, id, Str(a, "bundle_id"), clamp(Int(a, "lines", 200), 1, 5000), false, &buf); err != nil {
+			bundle, head := Str(a, "bundle_id"), ""
+			if bundle == "" {
+				app, err := m.ForegroundApp(lctx, id)
+				if err != nil {
+					return nil, err
+				}
+				if app.ID == "" {
+					return []Content{Text("No app is in front: the device shows its home screen. Pass bundle_id for an app's log.")}, nil
+				}
+				bundle, head = app.ID, "App in front: "+app.ID
+				if app.PID > 0 {
+					head += fmt.Sprintf(" (pid %d)", app.PID)
+				}
+				head += "\n"
+			}
+			if err := m.AppLog(lctx, id, bundle, clamp(Int(a, "lines", 200), 1, 5000), false, &buf); err != nil {
 				return nil, err
 			}
-			return []Content{Text(tail(buf.String(), 60000))}, nil
+			return []Content{Text(head + tail(buf.String(), 60000))}, nil
 		}})
 
 	s.Add(Tool{Name: "session_timeline", ReadOnly: true, Description: "Everything that happened in a session, oldest first: Graftdeck's steps (who did each, how long it took) and the agents' device tool calls.",

@@ -435,6 +435,50 @@ test("a live session can switch between its app stream and a saved log", async (
   assert.equal(streams[1].url, streams[0].url + "&follow=1");
 });
 
+test("a live session follows the app in front by itself, and a link to one app's log still opens that app", () => {
+  const streams = [];
+  const EventSource = class {
+    constructor(url) { this.url = url; streams.push(this); }
+    addEventListener() {}
+    close() { this.closed = true; }
+  };
+  const config = {session: {state: "ready", backend: "android", stats: {app: "lab.x"}}, caps: {applog: true, foreground: true}, files: {logs: []}};
+  const el = {}, out = {}, byId = {}, front = {checked: true}, show = {}, follow = {};
+  const nodes = {"#lgOut": out, "#lgB": {value: "lab.x"}, "#lgShow": show, "#lgFollow": follow, "#lgFront": front, "#lgById": byId};
+  let run = panel({config, el, S: {query: new URLSearchParams()}, dt: String, bytes: String, $: sel => nodes[sel], $$: () => [], EventSource});
+  run('paneLogs("session-1", config, el)');
+  assert.match(el.innerHTML, /id="lgFront" checked/);
+  assert.match(el.innerHTML, /id="lgById"[^>]*hidden/);
+  assert.equal(streams.length, 1);
+  assert.equal(streams[0].url, "/api/sessions/session-1/applog?foreground=1&lines=400");
+  streams[0].onmessage({data: '"── lab.y in front (pid 7) ──"'});
+  streams[0].onmessage({data: '"D lab.y: a debug line"'});
+  assert.equal(out.textContent, "── lab.y in front (pid 7) ──\nD lab.y: a debug line\n");
+  // turning it off stops the stream and shows the app-id row
+  front.checked = false;
+  front.onchange();
+  assert.equal(streams[0].closed, true);
+  assert.equal(byId.hidden, false);
+  assert.equal(out.hidden, true);
+  follow.onclick();
+  assert.equal(streams[1].url, "/api/sessions/session-1/applog?bundle=lab.x&lines=400&follow=1");
+  front.checked = true;
+  front.onchange();
+  assert.equal(streams[1].closed, true);
+  assert.equal(streams[2].url, "/api/sessions/session-1/applog?foreground=1&lines=400");
+  // a page this long keeps its newest part
+  out.textContent = "x".repeat((2 << 20) + 10);
+  streams[2].onmessage({data: '"newest"'});
+  assert.ok(out.textContent.length < 2 << 20 && out.textContent.endsWith("newest\n"));
+  // "Show its log" from Apps names one app: that app, not the one in front
+  streams.length = 0;
+  run = panel({config, el, S: {query: new URLSearchParams("app=lab.x")}, dt: String, bytes: String, $: sel => nodes[sel], $$: () => [], EventSource});
+  front.checked = false;
+  run('paneLogs("session-1", config, el)');
+  assert.doesNotMatch(el.innerHTML, /id="lgFront" checked/);
+  assert.equal(streams[0].url, "/api/sessions/session-1/applog?bundle=lab.x&lines=400");
+});
+
 test("session Tests pane runs tests and escapes failures while keeping artifacts readable", async () => {
   const doc = {
     state: {can_drive: true, session: {state: "ready", backend: "x86sim"}},

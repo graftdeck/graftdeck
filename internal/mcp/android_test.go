@@ -132,6 +132,17 @@ func TestAndroidMCPUploaderSessionAndInput(t *testing.T) {
 			t.Errorf("%s: %s", name, txt)
 		}
 	}
+	// without bundle_id: the app in front, however it was opened; the home screen is said as such
+	if txt, isErr = toolText(t, tool(agent, "session_app_log", map[string]any{"session": id})); isErr || !strings.HasPrefix(txt, "No app is in front") {
+		t.Errorf("session_app_log on the home screen: %s", txt)
+	}
+	if err := os.WriteFile(filepath.Join(localFiles, "front-app"), []byte("com.example.graftdeck\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if txt, isErr = toolText(t, tool(agent, "session_app_log", map[string]any{"session": id})); isErr ||
+		!strings.HasPrefix(txt, "App in front: com.example.graftdeck (pid 321)\n") || !strings.Contains(txt, "App log line") {
+		t.Errorf("session_app_log of the app in front: %s", txt)
+	}
 	shot := tool(agent, "session_screenshot", args)
 	if got := shot["result"].(map[string]any)["content"].([]any)[0].(map[string]any)["mimeType"]; got != "image/png" {
 		t.Errorf("screenshot MIME type: %v", got)

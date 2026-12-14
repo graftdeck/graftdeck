@@ -269,6 +269,7 @@ func (s *Server) Handler() http.Handler {
 	sess(mux, "GET /api/sessions/{id}/apps", false, s.apps)
 	sess(mux, "POST /api/sessions/{id}/apps/{bundle}/{action}", true, s.appAction)
 	sess(mux, "GET /api/sessions/{id}/applog", false, s.appLog)
+	sess(mux, "GET /api/sessions/{id}/foreground", false, s.foregroundApp)
 	sess(mux, "POST /api/sessions/{id}/record/{what}", true, s.record)
 	sess(mux, "POST /api/sessions/{id}/exec", true, s.exec)
 	sess(mux, "POST /api/sessions/{id}/adb", true, s.adbTunnel)

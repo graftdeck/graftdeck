@@ -21,7 +21,7 @@ session_wait    {session, timeout_s: 300}                 -> repeat while state 
 session_run     {session}                                 -> {"running": "com.me.App", "build_ms": ...}
 device_snapshot {session}                                 -> the screen as text: @e3 button "Save" ...
 device_tap      {session, target: "@e3"}                  -> the screen after it settled (iOS)
-session_app_log {session, bundle_id}                      -> os_log/print output and the last crash report
+session_app_log {session, bundle_id?}                     -> os_log/print output and the last crash report (no bundle_id: the app in front)
 (edit code) -> upload_start again -> session_run {session, upload}
 session_test    {session, scheme?, target?, retry_failed?, flow?, env?} -> passed / failed / skipped, failures
 session_close   {session}
@@ -168,7 +168,9 @@ Reading the answer:
 
 ## Logs
 
-- `session_app_log {session, bundle_id, lines?}`: the app's log and the crash report of its last run.
+- `session_app_log {session, bundle_id?, lines?}`: the app's log (every level, debug included) and the crash report of its
+  last run. Leave `bundle_id` out for the app in front, however it was opened (a tap on its icon too); the first line
+  names it.
 - `session_log {session, name?, grep?, tail?}`: a build or test log on the server, the newest by default; `grep`
   returns matching lines with line numbers (try `"error:"`), `tail` the last lines (default 200, at most 2000). An
   answer holds at most 60 KB: narrow it with `grep`.

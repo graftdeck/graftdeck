@@ -32,6 +32,7 @@ func caps(b backend.Backend) map[string]bool {
 	lv, live := b.(backend.LiveViewer)
 	_, audit := b.(backend.Auditor)
 	_, applog := b.(backend.AppLogger)
+	_, front := b.(backend.ForegroundApper)
 	_, rec := b.(backend.Recorder)
 	_, models := b.(backend.Catalog)
 	_, ctl := b.(backend.DeviceControl)
@@ -40,7 +41,7 @@ func caps(b backend.Backend) map[string]bool {
 	_, tests := b.(backend.TestRunner)
 	_, saved := b.(backend.StateSaver)
 	return map[string]bool{"hosted": hosted, "apps": apps, "devices": devs, "live": live && lv.DeviceUI() != "", "audit": audit, "applog": applog,
-		"record": rec, "tests": tests, "models": models, "device_control": ctl, "toolchain": tc, "saved_states": saved}
+		"foreground": applog && front, "record": rec, "tests": tests, "models": models, "device_control": ctl, "toolchain": tc, "saved_states": saved}
 }
 
 func (s *Server) sessions(w http.ResponseWriter, r *http.Request) {
@@ -547,8 +548,9 @@ func (s *Server) appLog(w http.ResponseWriter, r *http.Request) {
 		lines = 300
 	}
 	bundle := q.Get("bundle")
-	if bundle == "" {
-		badRequest(w, "bundle is required")
+	foreground := bundle == "" && q.Get("foreground") == "1"
+	if bundle == "" && !foreground {
+		badRequest(w, "bundle (or foreground=1) is required")
 		return
 	}
 	sse(w)
@@ -571,7 +573,13 @@ func (s *Server) appLog(w http.ResponseWriter, r *http.Request) {
 			<-done
 		}
 	}()
-	err := s.Manager.AppLog(ctx, r.PathValue("id"), bundle, lines, q.Get("follow") == "1", out)
+	var err error
+	if foreground {
+		// whichever app is in front, followed until the client goes; each switch is a line of its own
+		err = s.Manager.FollowForeground(ctx, r.PathValue("id"), lines, out)
+	} else {
+		err = s.Manager.AppLog(ctx, r.PathValue("id"), bundle, lines, q.Get("follow") == "1", out)
+	}
 	msg := "end"
 	if err != nil {
 		msg = err.Error()
@@ -580,6 +588,17 @@ func (s *Server) appLog(w http.ResponseWriter, r *http.Request) {
 	if err := out.send(fmt.Appendf(nil, "event: end\ndata: %s\n\n", b)); err == nil {
 		_ = out.flush()
 	}
+}
+
+// foregroundApp answers which app is in front on the session's device: {app: {id, pid, name}}, id empty on the home
+// screen.
+func (s *Server) foregroundApp(w http.ResponseWriter, r *http.Request) {
+	app, err := s.Manager.ForegroundApp(r.Context(), r.PathValue("id"))
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	writeJSON(w, map[string]any{"app": app})
 }
 
 func (s *Server) record(w http.ResponseWriter, r *http.Request) {

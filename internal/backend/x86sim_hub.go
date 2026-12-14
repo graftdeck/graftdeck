@@ -67,6 +67,56 @@ func parseAppState(b []byte, bundleID string) (AppState, error) {
 	return AppState{}, nil // not installed and not running: x86sim lists nothing for it
 }
 
+// springBoard is iOS's home screen. x86sim lists it as running in the foreground at all times, beside the app a
+// person opened (x86sim 0.13.3 on the Windows test PC, 14 Dec 2026: com.apple.springboard and com.wuwtv.dev both
+// "foreground"), so it is in front only when no other app is.
+const springBoard = "com.apple.springboard"
+
+// ForegroundApp asks `x86sim app-state --json` (every running app) for the one whose process is in the foreground.
+func (x *X86Sim) ForegroundApp(ctx context.Context, d Device) (ForegroundApp, error) {
+	if err := validBundleID(d.ID); err != nil {
+		return ForegroundApp{}, fmt.Errorf("device %w", err)
+	}
+	out, err := x.deviceSim(ctx, d, "app-state", "--json")
+	if err != nil {
+		return ForegroundApp{}, err
+	}
+	return parseForegroundApp([]byte(out))
+}
+
+func parseForegroundApp(b []byte) (ForegroundApp, error) {
+	i := strings.IndexByte(string(b), '{')
+	if i < 0 {
+		return ForegroundApp{}, fmt.Errorf("x86sim app-state answered no JSON: %s", truncate(strings.TrimSpace(string(b)), 200))
+	}
+	var r struct {
+		Apps []struct {
+			BundleID  string `json:"bundle_id"`
+			Name      string `json:"name"`
+			System    bool   `json:"system"`
+			Processes []struct {
+				PID   int    `json:"pid"`
+				State string `json:"state"`
+			} `json:"processes"`
+		} `json:"apps"`
+	}
+	if err := json.Unmarshal(b[i:], &r); err != nil {
+		return ForegroundApp{}, fmt.Errorf("x86sim app-state: %w", err)
+	}
+	for _, a := range r.Apps {
+		if a.System || a.BundleID == springBoard || validBundleID(a.BundleID) != nil {
+			continue
+		}
+		for _, p := range a.Processes {
+			// "foreground" or "foreground (inactive)": an alert or the app switcher over it still leaves it in front
+			if strings.HasPrefix(p.State, "foreground") {
+				return ForegroundApp{ID: a.BundleID, PID: p.PID, Name: a.Name}, nil
+			}
+		}
+	}
+	return ForegroundApp{}, nil
+}
+
 // raw does one GET with the control token and returns the body as it is (pictures); a 401 re-reads the token once.
 func (x *X86Sim) raw(ctx context.Context, p string, limit int64) (status int, contentType string, body []byte, err error) {
 	s, err := x.serve()
