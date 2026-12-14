@@ -22,6 +22,9 @@ with guidance. Graftdeck is experimental: settings, the panel API and the MCP to
 - **Sound from iOS devices.** The device viewer has a Sound button where the engine plays sound (x86sim 0.13: Opus
   through WebCodecs over HTTPS, PCM otherwise); watch-only links get it too. It is off until clicked, as browsers
   require.
+- **Administer Graftdeck through MCP.** Agents with panel permissions can manage engines, Xcode, iOS runtimes,
+  Android images, pre-translation, installation users and organizations, members, invitations and token revocation.
+  Long operations return a job ID for `job_get`, with the same job log the panel shows.
 - **The Logs pane follows the app in front.** Whichever app is in front, opened by Graftdeck, an agent or a tap on its
   icon, has its log followed by itself, every level (debug included); a line says when another app comes to the front
   or the same app starts again (a new process), and its earlier lines come first. Agents get the same:

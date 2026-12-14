@@ -27,7 +27,6 @@ import (
 	"github.com/graftdeck/graftdeck/internal/session"
 	"github.com/graftdeck/graftdeck/internal/store"
 	"github.com/graftdeck/graftdeck/internal/vault"
-	"github.com/graftdeck/graftdeck/internal/xcodes"
 )
 
 // Deps is what the tools act on. Everything comes from the running Graftdeck (serve) or the CLI's config.
@@ -68,7 +67,8 @@ session's own device; pass "session") -> read the app's log with session_app_log
 session_close when done (a session holds a simulator and memory until closed).
 A person can watch and use the same device: session_live_link gives a link for a browser. Every call you make is in
 the session's timeline (session_timeline). Read-only tools change nothing. Admin tools (devices outside sessions,
-configuration, restart) manage the installation itself.`
+configuration, restart) manage the installation itself. Use engine_list, engine_settings_get and xcodes_list to
+inspect an installation. Tools that start installation jobs return an ID; job_get reads their state and log tail.`
 
 func sessionArg() map[string]any {
 	return P("string", "the session id (from session_open or sessions_list)")
@@ -80,14 +80,20 @@ func Register(s *Server, d Deps) {
 	who := func(c Caller) store.Actor {
 		return store.Actor{Kind: "agent", Name: c.Name(), Org: c.sessionOrg(c.P.Org), Owner: c.P.Subject()}
 	}
+	effective := config.Default()
+	cfgLoaded := false
 	stateAudit := d.Audit
-	if stateAudit == nil && d.ConfigFile != "" {
+	if d.ConfigFile != "" {
 		if cfg, _, err := config.Load(d.ConfigFile); err == nil {
-			stateAudit = &audit.Log{Path: filepath.Join(cfg.Paths.Home, "audit.jsonl")}
-		} else {
+			effective, cfgLoaded = cfg, true
+			if stateAudit == nil {
+				stateAudit = &audit.Log{Path: filepath.Join(cfg.Paths.Home, "audit.jsonl")}
+			}
+		} else if stateAudit == nil {
 			logx.For("mcp").Warn("saved state audit path unavailable", "event", "audit.config", "err", err.Error())
 		}
 	}
+	registerLocalAdmin(s, d, effective, cfgLoaded, stateAudit)
 	auditState := func(c Caller, action, id string) {
 		if err := stateAudit.Add(audit.Entry{Org: who(c).Org, Actor: c.P.Subject(), Name: c.Name(), Action: action, Target: id}); err != nil {
 			logx.For("mcp").Warn("audit entry not written", "event", "audit.write", "action", action, "err", err.Error())
@@ -804,16 +810,6 @@ func Register(s *Server, d Deps) {
 				return nil, err
 			}
 			return []Content{JSON(map[string]int{"sent": len(events)})}, nil
-		}})
-
-	s.Add(Tool{Name: "xcodes_list", ReadOnly: true, Admin: true, Description: "Xcode .xip files in the xcodes folder. Listed only: Graftdeck does not prepare them for a backend yet (status \"new\" = not prepared). The Xcode a session builds with is each backend's own: see the backends tool.",
-		Schema: Object(map[string]any{}),
-		Run: func(ctx context.Context, c Caller, a map[string]any) ([]Content, error) {
-			xs, err := xcodes.Scan(d.XcodesDir, d.CacheDir)
-			if err != nil {
-				return nil, err
-			}
-			return []Content{JSON(map[string]any{"folder": d.XcodesDir, "xips": xs})}, nil
 		}})
 
 	s.Add(Tool{Name: "logs_query", ReadOnly: true, Admin: true, Description: "Graftdeck's own log (every component), newest first, filtered.",

@@ -48,8 +48,9 @@ type Tool struct {
 	Schema      map[string]any // JSON schema of the arguments (an object)
 	ReadOnly    bool
 	Destructive bool
-	Admin       bool // changes the installation (config, restart, devices outside sessions): admin scope only
-	Team        bool // sees across sessions (Graftdeck's log): team scope or higher
+	Admin       bool          // installation tool, enabled only when the server allows admin tools
+	Permission  identity.Perm // exact panel permission for tools backed by a panel operation
+	Team        bool          // sees across sessions (Graftdeck's log): team scope or higher
 	Run         func(ctx context.Context, c Caller, args map[string]any) ([]Content, error)
 	// Raw, when set, returns a complete MCP result (device tools pass the backend's answer through as it is).
 	Raw func(ctx context.Context, c Caller, args map[string]any) (json.RawMessage, error)
@@ -81,6 +82,7 @@ func JSON(v any) Content {
 // in as (a user, a token, or this machine) with its organization and role.
 type Caller struct {
 	PanelURL, DeviceURL string // validated addresses of this request (empty on stdio)
+	IP                  string // validated client address for the panel audit log
 	Client              string
 	Transport           string
 	P                   identity.Principal
@@ -105,12 +107,14 @@ func (c Caller) key() string {
 	return fmt.Sprint(c.P.Kind, "|", c.P.Subject(), "|", c.P.Org, "|", c.P.Role, "|", c.P.InstanceAdmin)
 }
 
-// May is true when the caller's role reaches the tool's: installation tools need an instance admin, Team tools an
-// organization admin, changing tools a developer, read-only tools a viewer.
+// May checks the tool's explicit panel permission when set. Otherwise installation tools require an instance
+// admin, Team tools an organization admin, changing tools a developer, and read-only tools a viewer.
 func (c Caller) May(t Tool) bool {
 	switch {
 	case t.Admin:
 		return c.P.Can(identity.PermInstance)
+	case t.Permission != identity.PermPublic:
+		return c.P.Can(t.Permission)
 	case t.Team:
 		return c.P.Can(identity.PermManage)
 	case !t.ReadOnly:
@@ -529,7 +533,7 @@ func (s *Server) HTTP(who func(*http.Request) Caller) http.Handler {
 			w.Header().Set("Mcp-Session-Id", sid)
 		}
 		caller.P, caller.DefaultOrg, caller.Holds = id.P, id.DefaultOrg, id.Holds
-		caller.PanelURL, caller.DeviceURL = id.PanelURL, id.DeviceURL
+		caller.PanelURL, caller.DeviceURL, caller.IP = id.PanelURL, id.DeviceURL, id.IP
 		oldName := caller.Client
 		// A client that accepts an event stream gets progress while a long call runs: the answer switches to
 		// text/event-stream at the first notification; a call that ends before it answers as plain JSON.

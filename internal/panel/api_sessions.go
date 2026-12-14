@@ -18,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/graftdeck/graftdeck/internal/admin"
 	"github.com/graftdeck/graftdeck/internal/backend"
 	"github.com/graftdeck/graftdeck/internal/config"
 	"github.com/graftdeck/graftdeck/internal/projects"
@@ -25,24 +26,7 @@ import (
 	"github.com/graftdeck/graftdeck/internal/store"
 )
 
-// caps says which features a backend has, so the page shows only what works there and says why for the rest.
-func caps(b backend.Backend) map[string]bool {
-	_, apps := b.(backend.AppManager)
-	_, devs := b.(backend.DeviceLister)
-	lv, live := b.(backend.LiveViewer)
-	_, audit := b.(backend.Auditor)
-	_, applog := b.(backend.AppLogger)
-	_, front := b.(backend.ForegroundApper)
-	_, rec := b.(backend.Recorder)
-	_, models := b.(backend.Catalog)
-	_, ctl := b.(backend.DeviceControl)
-	_, tc := b.(backend.Toolchain)
-	_, hosted := b.(backend.HostedOS)
-	_, tests := b.(backend.TestRunner)
-	_, saved := b.(backend.StateSaver)
-	return map[string]bool{"hosted": hosted, "apps": apps, "devices": devs, "live": live && lv.DeviceUI() != "", "audit": audit, "applog": applog,
-		"foreground": applog && front, "record": rec, "tests": tests, "models": models, "device_control": ctl, "toolchain": tc, "saved_states": saved}
-}
+var caps = admin.Caps
 
 func (s *Server) sessions(w http.ResponseWriter, r *http.Request) {
 	all, err := s.Manager.Store.List(r.URL.Query().Get("live") == "1")

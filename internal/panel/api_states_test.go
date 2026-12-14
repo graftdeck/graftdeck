@@ -104,7 +104,7 @@ esac
 		t.Fatal("restore job missing")
 	}
 	select {
-	case <-pending.completed:
+	case <-pending.Done():
 	case <-time.After(3 * time.Second):
 		t.Fatal("restore job timed out")
 	}

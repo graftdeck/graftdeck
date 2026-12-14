@@ -35,15 +35,15 @@ func TestRuntimeFetchMemoryGuard(t *testing.T) {
 		name, action string
 		host         backend.Host
 		cachedMB     float64
-		cacheAge     time.Duration
+		cache        bool
 		disabled     bool
 		wantProbes   int
 		wantConflict string
 		wantLog      []string
 	}{
-		{name: "low_cached", action: "fetch", cachedMB: 6 * 1024, cacheAge: time.Second, wantConflict: conflict + "6.0" + advice},
-		{name: "enough_after_refresh", action: "fetch", cachedMB: 6 * 1024, cacheAge: time.Minute, host: backend.Host{FreeMB: 12 * 1024}, wantProbes: 1, wantLog: []string{"100%", "done"}},
-		{name: "low_after_refresh", action: "fetch", cachedMB: 16 * 1024, cacheAge: time.Minute, host: backend.Host{FreeMB: 6 * 1024}, wantProbes: 1, wantConflict: conflict + "6.0" + advice},
+		{name: "low_cached", action: "fetch", cachedMB: 6 * 1024, cache: true, wantConflict: conflict + "6.0" + advice},
+		{name: "enough_after_refresh", action: "fetch", host: backend.Host{FreeMB: 12 * 1024}, wantProbes: 1, wantLog: []string{"100%", "done"}},
+		{name: "low_after_refresh", action: "fetch", host: backend.Host{FreeMB: 6 * 1024}, wantProbes: 1, wantConflict: conflict + "6.0" + advice},
 		{name: "zero_available", action: "fetch", host: backend.Host{MemoryMB: 23 * 1024}, wantProbes: 1, wantConflict: conflict + "0.0" + advice},
 		{name: "unknown", action: "fetch", wantProbes: 1, wantLog: []string{warning, "100%", "done"}},
 		{name: "disabled", action: "fetch", host: backend.Host{FreeMB: 1}, disabled: true, wantLog: []string{"100%", "done"}},
@@ -61,25 +61,23 @@ func TestRuntimeFetchMemoryGuard(t *testing.T) {
 			}
 
 			const key = "toolchain/x86sim"
-			slow.mu.Lock()
-			if slow.vals == nil {
-				slow.vals = map[string]*cached{}
-			}
-			previous := slow.vals[key]
-			delete(slow.vals, key)
-			if tc.cacheAge > 0 {
-				slow.vals[key] = &cached{Val: backend.ToolchainInfo{Host: backend.Host{FreeMB: tc.cachedMB}}, At: time.Now().Add(-tc.cacheAge)}
-			}
-			slow.mu.Unlock()
-			t.Cleanup(func() {
-				slow.mu.Lock()
-				defer slow.mu.Unlock()
-				if previous != nil {
-					slow.vals[key] = previous
-				} else {
-					delete(slow.vals, key)
+			slow.forget(key)
+			t.Cleanup(func() { slow.forget(key) })
+			if tc.cache {
+				slow.get(key, time.Minute, func(context.Context) (any, error) {
+					return backend.ToolchainInfo{Host: backend.Host{FreeMB: tc.cachedMB}}, nil
+				})
+				deadline := time.Now().Add(time.Second)
+				for {
+					if hit, ok := slow.Lookup(key); ok && !hit.Checking && !hit.At.IsZero() {
+						break
+					}
+					if time.Now().After(deadline) {
+						t.Fatal("toolchain cache did not become ready")
+					}
+					time.Sleep(time.Millisecond)
 				}
-			})
+			}
 
 			w := f.call(http.MethodPost, "/api/engines/x86sim/runtimes/"+build+"/"+tc.action, f.cookie, "")
 			if b.probes != tc.wantProbes {

@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/graftdeck/graftdeck/internal/admin"
 	"github.com/graftdeck/graftdeck/internal/audit"
 	"github.com/graftdeck/graftdeck/internal/backend"
 	"github.com/graftdeck/graftdeck/internal/identity"
@@ -492,7 +493,7 @@ func TestTokensAndLegacyMigration(t *testing.T) {
 	code, b := e.do(t, "POST", "/api/tokens", map[string]any{"kind": "agent", "label": "claude", "role": "developer", "ttl_days": 30})
 	var made struct {
 		Token  string
-		Record tokenView
+		Record admin.TokenView
 	}
 	json.Unmarshal(b, &made)
 	if code != 200 || !strings.HasPrefix(made.Token, "gdk_") || made.Record.Role != identity.Developer {

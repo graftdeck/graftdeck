@@ -16,7 +16,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/graftdeck/graftdeck/internal/audit"
+	"github.com/graftdeck/graftdeck/internal/admin"
 	"github.com/graftdeck/graftdeck/internal/config"
 	"github.com/graftdeck/graftdeck/internal/identity"
 )
@@ -341,13 +341,7 @@ func (s *Server) clearSessionCookie(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) audit(r *http.Request, p identity.Principal, org, action, target string, detail map[string]string) {
-	who, name := p.Subject(), p.Name()
-	if p.Kind == "" {
-		who, name = "anonymous", "anonymous"
-	}
-	if err := s.Audit.Add(audit.Entry{Org: org, Actor: who, Name: name, Action: action, Target: target, Detail: detail, IP: s.clientIP(r)}); err != nil {
-		s.log.Warn("audit entry not written", "event", "audit.write", "action", action, "err", err.Error())
-	}
+	admin.RecordAudit(s.Audit, s.log, admin.Request{Principal: p, IP: s.clientIP(r)}, org, action, target, detail)
 }
 
 // ---------- public: setup, sign-in, invitations, password reset ----------

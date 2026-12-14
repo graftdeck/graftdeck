@@ -1,6 +1,6 @@
 ---
 name: graftdeck
-description: Drive iOS simulators and Android devices on a Graftdeck server through its MCP tools - open a session, build and run an app (Xcode project, Swift package, .app/.ipa, APK, Gradle project), read the screen as text, tap and type, run XCTest/XCUITest or Android instrumentation tests, read build and app logs, save and reuse device states. Use when the graftdeck MCP server is connected and the task is to run, test, debug or look at a mobile app, including on a machine without a Mac.
+description: Drive iOS simulators and Android devices on a Graftdeck server through its MCP tools - open a session, build and run an app (Xcode project, Swift package, .app/.ipa, APK, Gradle project), read the screen as text, tap and type, run XCTest/XCUITest or Android instrumentation tests, read build and app logs, save and reuse device states. Use when the graftdeck MCP server is connected and the task is to run, test, debug or look at a mobile app, including on a machine without a Mac, or to administer a Graftdeck installation.
 ---
 
 # Driving devices with Graftdeck
@@ -12,6 +12,18 @@ which a person may be watching in the panel; they see and can use the same devic
 Start with `status` (`{}`): it names the backends (the default first, and what each can do), the live sessions you can
 see and your role. A viewer only reads; a developer drives its own sessions; an admin drives the organization's.
 `devices_models` lists the models a session can ask for (`{backend: "android"}` for one backend).
+
+## Administering Graftdeck
+
+Use `tools/list` to see what your credential permits. Installation admins can inspect and configure engines
+(`engine_*`), manage Xcode (`xcodes_list`, `xcode_*`), iOS runtimes (`runtime_*`), Android images
+(`android_image_fetch`), pre-translation (`pretranslation_*`), users (`user_*`) and organizations (`org_*`).
+Engine settings return restart information. Use the running panel's HTTP MCP endpoint to call `restart`.
+
+Poll `job_get {"job":"<id>","wait":true}` after an operation returns a job. It returns the state and last log lines.
+An organization admin manages members, invites and agent-token records with `member_*`, `invite_*`, `token_list`
+and `token_revoke`. The current organization's owner can rename it with `org_rename`. Treat reset and invite links
+as credentials. For local stdio, installation tools require `GRAFTDECK_MCP_ADMIN=1`.
 
 ## The loop
 

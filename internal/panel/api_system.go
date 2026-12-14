@@ -12,85 +12,32 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
+	"github.com/graftdeck/graftdeck/internal/admin"
 	"github.com/graftdeck/graftdeck/internal/backend"
 	"github.com/graftdeck/graftdeck/internal/config"
 	"github.com/graftdeck/graftdeck/internal/identity"
 	"github.com/graftdeck/graftdeck/internal/logx"
 	"github.com/graftdeck/graftdeck/internal/store"
-	"github.com/graftdeck/graftdeck/internal/xcodes"
 )
 
-// cache keeps the last answer of a slow backend query (health, toolchain) and refreshes it in the background, so a
-// page load never waits on a remote check.
-type cache struct {
-	mu   sync.Mutex
-	vals map[string]*cached
+type panelQueryCache struct{ admin.Cache }
+
+var slow = panelQueryCache{admin.Cache{Timeout: func() time.Duration { return engineTimeout }}}
+
+func (c *panelQueryCache) get(key string, ttl time.Duration, fn func(context.Context) (any, error)) admin.Cached {
+	return c.Get(key, ttl, fn)
 }
 
-type cached struct {
-	Val      any       `json:"value"`
-	Err      string    `json:"error,omitempty"`
-	At       time.Time `json:"checked"`
-	Checking bool      `json:"checking"`
+func (c *panelQueryCache) forget(prefix string) { c.Forget(prefix) }
+
+func (s *Server) backendHealth(name string, b backend.Backend) admin.Cached {
+	return s.adminService().BackendHealth(name, b)
 }
 
-var slow cache
-
-func (c *cache) get(key string, ttl time.Duration, fn func(ctx context.Context) (any, error)) cached {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.vals == nil {
-		c.vals = map[string]*cached{}
-	}
-	v := c.vals[key]
-	if v == nil {
-		v = &cached{}
-		c.vals[key] = v
-	}
-	if time.Since(v.At) > ttl && !v.Checking {
-		v.Checking = true
-		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), engineTimeout)
-			defer cancel()
-			val, err := fn(ctx)
-			c.mu.Lock()
-			defer c.mu.Unlock()
-			v.Val, v.At, v.Checking, v.Err = val, time.Now().UTC(), false, ""
-			if err != nil {
-				v.Err = err.Error()
-			}
-		}()
-	}
-	return *v
-}
-
-func (c *cache) forget(prefix string) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	for k, v := range c.vals {
-		if strings.HasPrefix(k, prefix) && !v.Checking {
-			delete(c.vals, k)
-		}
-	}
-}
-
-func (s *Server) backendHealth(name string, b backend.Backend) cached {
-	every := s.HealthEvery
-	if every <= 0 {
-		every = defaultHealthEvery
-	}
-	return slow.get("health/"+name, every, func(ctx context.Context) (any, error) { return b.Health(ctx) })
-}
-
-func (s *Server) backendToolchain(name string, b backend.Backend) cached {
-	tc, ok := b.(backend.Toolchain)
-	if !ok {
-		return cached{Err: "not available on this backend"}
-	}
-	return slow.get("toolchain/"+name, 2*time.Minute, func(ctx context.Context) (any, error) { return tc.Toolchain(ctx) })
+func (s *Server) backendToolchain(name string, b backend.Backend) admin.Cached {
+	return s.adminService().BackendToolchain(name, b)
 }
 
 func (s *Server) info(w http.ResponseWriter, r *http.Request) {
@@ -398,51 +345,6 @@ func contains(l []string, s string) bool {
 		}
 	}
 	return false
-}
-
-func (s *Server) xcodes(w http.ResponseWriter, r *http.Request) {
-	xs, err := xcodes.Scan(s.XcodesDir, s.CacheDir)
-	resp := map[string]any{"folder": s.XcodesDir, "xips": xs, "backends": []any{}}
-	if err != nil {
-		resp["error"] = err.Error()
-	}
-	if xs == nil {
-		resp["xips"] = []any{}
-	}
-	var bs []any
-	for _, n := range s.Manager.Names() {
-		b, _ := s.Manager.Backend(n)
-		_, inst := b.(backend.XcodeInstaller)
-		_, acct := b.(backend.AppleAccount)
-		_, rts := b.(backend.RuntimeManager)
-		bs = append(bs, map[string]any{"backend": n, "toolchain": s.backendToolchain(n, b),
-			"can": map[string]bool{"install_xcode": inst, "apple_account": acct, "runtimes": rts}})
-	}
-	resp["backends"] = bs
-	resp["max_xip_mb"] = s.MaxXipBytes >> 20
-	writeJSON(w, resp)
-}
-
-func (s *Server) backends(w http.ResponseWriter, r *http.Request) {
-	c := s.activeConfig()
-	var out []any
-	for _, n := range s.Manager.Names() {
-		b, _ := s.Manager.Backend(n)
-		e := map[string]any{"name": n, "label": kindForBackend(n, c).Label, "default": n == s.Manager.Default, "caps": caps(b), "health": s.backendHealth(n, b),
-			"toolchain": s.backendToolchain(n, b)}
-		s.addPool(e, r, n, b)
-		if lv, ok := b.(backend.LiveViewer); ok && lv.DeviceUI() != "" {
-			if _, local := b.(backend.SessionLiveRelay); !local {
-				e["device_ui"] = lv.DeviceUI()
-			}
-		}
-		out = append(out, e)
-	}
-	if r.URL.Query().Get("refresh") == "1" {
-		slow.forget("health/")
-		slow.forget("toolchain/")
-	}
-	writeJSON(w, out)
 }
 
 // backendUI opens a backend's own device UI (x86sim's hub: every device, runtimes, pools, its settings) through the

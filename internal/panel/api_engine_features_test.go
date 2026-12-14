@@ -419,27 +419,25 @@ func TestEnginePoolOverview(t *testing.T) {
 	if got := read(f.cookie); got["pool"] == nil || got["devices"] == nil || calls != 1 {
 		t.Fatalf("admin overview should reuse the options and viewer cache: calls=%d %s", calls, got)
 	}
-	expire := func() {
-		entry, _ := f.pools.entries.Load("fake")
-		entry.(*poolEntry).at = time.Now().Add(-5 * time.Second)
+	readExpired := func(cookie string) map[string]json.RawMessage {
+		f.PoolStatusTTL = time.Nanosecond
+		defer func() { f.PoolStatusTTL = 0 }()
+		return read(cookie)
 	}
 	err = errors.New("engine failed with private command output")
-	expire()
-	if got := read(f.cookie); got["pool"] != nil || got["pool_off"] != nil || calls != 2 {
+	if got := readExpired(f.cookie); got["pool"] != nil || got["pool_off"] != nil || calls != 2 {
 		t.Fatalf("error should hide the expired pool: calls=%d %s", calls, got)
 	}
 	read(viewer)
 	if calls != 2 {
 		t.Fatalf("error result was not cached: calls=%d", calls)
 	}
-	expire()
-	read(viewer)
+	readExpired(viewer)
 	if calls != 3 || strings.Count(logs.String(), `"event":"pool.status"`) != 1 || strings.Contains(logs.String(), "private command output") {
 		t.Fatalf("repeated error should be logged once without engine output: calls=%d %s", calls, &logs)
 	}
 	want, err = backend.PoolStatus{}, nil
-	expire()
-	if got := read(f.cookie); got["pool"] != nil || string(got["pool_off"]) != "true" {
+	if got := readExpired(f.cookie); got["pool"] != nil || string(got["pool_off"]) != "true" {
 		t.Fatalf("admin disabled pool: %s", got)
 	}
 	if got := read(viewer); len(got) != 1 {

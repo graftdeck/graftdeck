@@ -28,6 +28,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/graftdeck/graftdeck/internal/admin"
 	"github.com/graftdeck/graftdeck/internal/audit"
 	"github.com/graftdeck/graftdeck/internal/backend"
 	"github.com/graftdeck/graftdeck/internal/hoststat"
@@ -117,13 +118,10 @@ type Server struct {
 	routes     []routeInfo
 	limits     throttle
 	oauth      oauthState
-	pretrans   pretransTracker // each engine's last pre-translation answer, and since when a run stands still
-	pools      poolCache
+	pretrans   admin.PretranslationTracker // each engine's last pre-translation answer, and since when a run stands still
+	pools      admin.PoolCache
 	thumbs     thumbCache // device thumbnails, a few seconds each
 }
-
-// defaultHealthEvery is used when HealthEvery is not set.
-const defaultHealthEvery = 2 * time.Minute
 
 // LoadToken reads the panel token, creating a random one (0600) the first time.
 func LoadToken(path string) (string, error) {
@@ -182,6 +180,10 @@ func (s *Server) Handler() http.Handler {
 	s.routes = nil
 	pub, in, sess := identity.PermPublic, identity.PermSignedIn, s.handleSession
 	h := func(pattern string, perm identity.Perm, fn http.HandlerFunc) { s.handle(mux, pattern, perm, fn) }
+	ah := func(route admin.Route) { h(route.Pattern, route.Permission, s.adminHandler(route)) }
+	if s.MCPServer != nil {
+		mcp.RegisterAdmin(s.MCPServer, func(mcp.Caller) (*admin.Service, error) { return s.adminService(), nil }, s.PublicURL)
+	}
 
 	// signing in
 	h("GET /api/auth/state", pub, s.authState)
@@ -210,30 +212,30 @@ func (s *Server) Handler() http.Handler {
 	h("POST /api/me/browsers/{bid}/end", in, browser(s.endBrowser))
 	h("POST /api/me/org", in, browser(s.switchOrg))
 	h("POST /api/me/leave", identity.PermView, browser(s.leaveOrg))
-	h("GET /api/tokens", in, s.tokens)
+	ah(admin.TokenList)
 	h("POST /api/tokens", in, s.createTokenFor)
-	h("POST /api/tokens/{tid}/revoke", in, s.revokeTokenByID)
+	ah(admin.TokenRevoke)
 
 	// the organization
-	h("GET /api/org", identity.PermView, s.orgInfo)
-	h("PUT /api/org", identity.PermOrg, s.renameOrg)
-	h("PUT /api/org/members/{uid}", identity.PermMembers, s.setMemberRole)
-	h("DELETE /api/org/members/{uid}", identity.PermMembers, s.removeMember)
-	h("GET /api/org/invites", identity.PermMembers, s.invites)
-	h("POST /api/org/invites", identity.PermMembers, s.createInvite)
-	h("POST /api/org/invites/{iid}/revoke", identity.PermMembers, s.revokeInvite)
+	ah(admin.MemberList)
+	ah(admin.OrgRename)
+	ah(admin.MemberRole)
+	ah(admin.MemberRemove)
+	ah(admin.InviteList)
+	ah(admin.InviteCreate)
+	ah(admin.InviteRevoke)
 	h("GET /api/audit", identity.PermMembers, s.auditLog)
 
 	// the installation (instance admins)
-	h("GET /api/admin/users", identity.PermInstance, s.adminUsers)
-	h("POST /api/admin/users", identity.PermInstance, s.adminCreateUser)
-	h("PUT /api/admin/users/{uid}", identity.PermInstance, s.adminUpdateUser)
-	h("POST /api/admin/users/{uid}/reset", identity.PermInstance, s.adminResetUser)
+	ah(admin.UserList)
+	ah(admin.UserCreate)
+	ah(admin.UserUpdate)
+	ah(admin.UserReset)
 	h("DELETE /api/admin/users/{uid}", identity.PermInstance, s.adminDeleteUser)
-	h("GET /api/admin/orgs", identity.PermInstance, s.adminOrgs)
-	h("POST /api/admin/orgs", identity.PermInstance, s.adminCreateOrg)
-	h("PUT /api/admin/orgs/{oid}", identity.PermInstance, s.adminSetOrg)
-	h("DELETE /api/admin/orgs/{oid}", identity.PermInstance, s.adminDeleteOrg)
+	ah(admin.OrgList)
+	ah(admin.OrgCreate)
+	ah(admin.OrgLimits)
+	ah(admin.OrgDelete)
 
 	h("GET /api/info", identity.PermView, s.info)
 	h("GET /api/docs", identity.PermView, s.docs)
@@ -276,33 +278,33 @@ func (s *Server) Handler() http.Handler {
 	sess(mux, "POST /api/sessions/{id}/exec", true, s.exec)
 	sess(mux, "POST /api/sessions/{id}/adb", true, s.adbTunnel)
 
-	h("GET /api/xcodes", identity.PermInstance, s.xcodes)
+	ah(admin.XcodeList)
 	h("POST /api/xcodes/uploads", identity.PermInstance, s.xcodeUploadStart)
 	h("GET /api/xcodes/uploads/{uid}", identity.PermInstance, s.xcodeUploadChunk)
 	h("PUT /api/xcodes/uploads/{uid}", identity.PermInstance, s.xcodeUploadChunk)
-	h("POST /api/xcodes/add", identity.PermInstance, s.xcodeFetch)
-	h("DELETE /api/xcodes/files/{file}", identity.PermInstance, s.xcodeDelete)
-	h("POST /api/engines/{name}/xcode/install", identity.PermInstance, s.xcodeInstall)
-	h("POST /api/engines/{name}/xcode/download", identity.PermInstance, s.xcodeDownload)
-	h("GET /api/engines/{name}/account", identity.PermInstance, s.appleAccount)
-	h("GET /api/engine-settings", identity.PermInstance, s.engineSettings)
-	h("POST /api/engine-settings/check", identity.PermInstance, s.checkEngineSettings)
-	h("POST /api/engine-settings", identity.PermInstance, s.addEngine)
-	h("POST /api/engine-settings/remove", identity.PermInstance, s.removeEngine)
-	h("PUT /api/engine-settings/pools", identity.PermInstance, s.setPoolSize)
-	h("PUT /api/engine-settings/defaults", identity.PermInstance, s.setDeviceDefaults)
-	h("POST /api/engines/{name}/image/fetch", identity.PermInstance, s.fetchImage)
-	h("GET /api/engines/{name}/runtimes", identity.PermInstance, s.runtimes)
-	h("POST /api/engines/{name}/runtimes/{build}/{action}", identity.PermInstance, s.runtimeAction)
-	h("GET /api/engines/{name}/pretranslation", identity.PermInstance, s.pretranslation)
-	h("POST /api/engines/{name}/pretranslation/{action}", identity.PermInstance, s.pretranslationAction)
-	h("GET /api/engines/{name}/overview", identity.PermView, s.engineOverview)
-	h("GET /api/jobs/{jid}", identity.PermView, s.jobDetail)
+	ah(admin.XcodeAdd)
+	ah(admin.XcodeDelete)
+	ah(admin.XcodeInstall)
+	ah(admin.XcodeDownload)
+	ah(admin.XcodeAccount)
+	ah(admin.EngineSettings)
+	ah(admin.EngineCheck)
+	ah(admin.EngineAdd)
+	ah(admin.EngineRemove)
+	ah(admin.EnginePool)
+	ah(admin.EngineDefaults)
+	ah(admin.AndroidImageFetch)
+	ah(admin.RuntimeList)
+	ah(admin.RuntimeAction)
+	ah(admin.Pretranslation)
+	ah(admin.PretranslationDo)
+	ah(admin.EngineOverview)
+	ah(admin.JobDetail)
 	h("GET /api/devices", identity.PermInstance, s.devices)
 	h("POST /api/devices/{backend}/{id}/{action}", identity.PermInstance, s.deviceAction)
 	h("GET /api/agents", identity.PermInstance, s.agents)
 	h("GET /api/agents/tools", identity.PermView, s.agentTools)
-	h("GET /api/backends", identity.PermInstance, s.backends)
+	ah(admin.EngineList)
 	h("POST /api/backends/{name}/ui", identity.PermInstance, s.backendUI)
 	h("GET /api/backends/{name}/extras", identity.PermInstance, s.backendExtras)
 	h("GET /api/backends/{name}/screen", identity.PermInstance, s.hostedScreen)
@@ -421,7 +423,7 @@ func (s *Server) mcpAuth(next http.HandlerFunc) http.HandlerFunc {
 			s.challenge401(w, r, msg)
 			return
 		}
-		c := mcp.Caller{P: p, DefaultOrg: s.Identity.LegacyOrg(), PanelURL: s.base(r), DeviceURL: s.deviceBase(r),
+		c := mcp.Caller{P: p, DefaultOrg: s.Identity.LegacyOrg(), PanelURL: s.base(r), DeviceURL: s.deviceBase(r), IP: s.clientIP(r),
 			Holds: func() bool { return s.Identity.Holds(p) }}
 		next(w, r.WithContext(context.WithValue(r.Context(), identityKey{}, c)))
 	}
@@ -462,24 +464,7 @@ func writeJSONStatus(w http.ResponseWriter, code int, v any) {
 
 // fail answers an error with the status its kind calls for and the message in JSON.
 func fail(w http.ResponseWriter, err error) {
-	code := http.StatusInternalServerError
-	var busy store.ErrBusy
-	var ns session.ErrNotSupported
-	var un backend.ErrUnsupported
-	switch {
-	case errors.As(err, &busy), errors.Is(err, backend.ErrSavedStateLimit), errors.Is(err, backend.ErrSavedStateBusy):
-		code = http.StatusConflict
-	case errors.As(err, &ns), errors.As(err, &un):
-		code = http.StatusNotImplemented
-	case errors.Is(err, os.ErrNotExist), errors.Is(err, backend.ErrSavedStateNotFound), strings.HasPrefix(err.Error(), "no session "):
-		code = http.StatusNotFound
-	case errors.Is(err, backend.ErrSavedStateTitle), strings.Contains(err.Error(), " is not enabled"), strings.Contains(err.Error(), "not ready"), strings.Contains(err.Error(), "lost its device"),
-		strings.Contains(err.Error(), "bundle id"), strings.Contains(err.Error(), "unknown app action"), strings.Contains(err.Error(), "already "):
-		code = http.StatusBadRequest
-	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(code)
-	_ = json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+	writeAdminResult(w, admin.Failure(err))
 }
 
 func badRequest(w http.ResponseWriter, msg string) {
@@ -495,7 +480,7 @@ func actor(r *http.Request) store.Actor {
 	return store.Actor{Kind: p.ActorKind(), Name: p.Name(), Org: p.Org, Owner: p.Subject()}
 }
 
-const panelJSONBytes = 1 << 20
+const panelJSONBytes = admin.MaxJSONBytes
 
 func decode(r *http.Request, v any) error {
 	if r.Body == nil {

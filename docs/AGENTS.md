@@ -87,7 +87,7 @@ Revoke button; only its SHA-256 is stored.
 | viewer | read-only tools (`status`, `backends`, `devices_models`, `sessions_list`, `session_wait`, `session_get`, `session_apps`, `session_app_log`, `session_timeline`, `session_log`, `session_export_test`, `states_list`, `secrets_list`, watch-safe device tools) | sees the organization's sessions |
 | developer | + `session_open`, `session_run`, `session_test`, `session_screenshot`, `session_app`, `session_live_link`, `session_record`, `session_close`, `session_replay`, `state_save`, `state_delete`, `upload_start`, `device_type_secret`, device tools that act | drives its own sessions |
 | admin | session tools across the organization | drives every session of the organization |
-| installation admin (personal token of one, or stdio with `GRAFTDECK_MCP_ADMIN=1`) | + `xcodes_list`, `devices_list`, `logs_query`, `config_get`, `config_set`, `restart`, `device_power`, `hosted_screen`, `hosted_input`, and `session_exec` when `panel.allow_exec` is on | every session |
+| installation admin (personal token of one, or stdio with `GRAFTDECK_MCP_ADMIN=1`) | installation tools in [Administering Graftdeck](#administering-graftdeck), plus `devices_list`, `device_power`, `hosted_screen`, `hosted_input` and `session_exec` when `panel.allow_exec` is on | every session |
 
 **Sign in through the browser (MCP authorization).** A client that supports it needs only the address: add
 `http://<panel>/mcp` without a header; on its first call Graftdeck answers 401 with `WWW-Authenticate: Bearer
@@ -137,6 +137,39 @@ in `extraArgs` (Codex ends a tool call after 300 s otherwise), with the same sec
 Other ways to join the two, none tested yet: a Paperclip skill that drives the `graftdeck` command line (no MCP time
 limits), Paperclip's `process` or `http` adapters, a Paperclip routine webhook that Graftdeck calls, or Graftdeck
 opening issues and comments through Paperclip's REST API.
+
+## Administering Graftdeck
+
+Use the running panel's `/mcp` endpoint on your own machine or a remote server. With local stdio, set
+`GRAFTDECK_MCP_ADMIN=1` for installation tools, and set `GRAFTDECK_ORG` to choose an organization. For
+`org_create`, use an installation admin's personal credential over HTTP so its user account becomes the first owner.
+
+| Tools | Permission | What they do |
+|---|---|---|
+| `engine_list` | Installation admin | List enabled engines with their overviews. |
+| `engine_overview` | Viewer | Report engine name and aggregate pool counts. Installation admins also see health, setup, toolchain and device details. |
+| `engine_settings_get`, `engine_settings_check` | Installation admin | Read saved engine settings or check a proposed configuration. |
+| `engine_add`, `engine_switch_android`, `engine_remove`, `engine_pool_set`, `engine_defaults_set` | Installation admin | Add or update an engine, switch the Android engine, remove an idle engine, or save pool sizes and device defaults. The response says whether to restart. |
+| `xcodes_list`, `xcode_account` | Installation admin | List the Xcode library and engine capabilities, or read an engine's Apple Account status. |
+| `xcode_add`, `xcode_install`, `xcode_download` | Installation admin | Copy a host file or fetch an HTTPS URL into the .xip library, install a library .xip on an engine, or download Xcode using its Apple Account. Each returns a job. |
+| `xcode_delete` | Installation admin | Delete a library .xip. |
+| `runtime_list`, `runtime_fetch`, `runtime_check_delete`, `runtime_delete` | Installation admin | Read the iOS runtime catalogue with installed builds marked. Fetch, preview deletion, and delete each return a job. |
+| `android_image_fetch` | Installation admin | Fetch or update the Cuttlefish image and verify scrcpy. On the Emulator and physical engines, verify or fetch scrcpy. Returns a job. |
+| `pretranslation_get`, `pretranslation_start`, `pretranslation_stop` | Installation admin | Read, start or stop an engine's pre-translation. |
+| `job_get` | Viewer for visible session jobs, installation admin for installation jobs | Read the job's state, result and log tail. |
+| `user_list`, `user_create`, `user_update`, `user_reset` | Installation admin | List users, create a user and set-password link, enable or disable accounts, set or clear their installation admin flag, and create reset links. |
+| `org_list`, `org_create`, `org_limits_set`, `org_delete` | Installation admin | List or create organizations, set live-session limits, or delete an organization after its sessions close. |
+| `org_rename` | Organization owner or installation admin | Rename the current organization. |
+| `member_list` | Viewer | List members of the current organization. |
+| `member_role_set`, `member_remove` | Organization admin or installation admin | Set a member's role or remove them. The panel's owner and role limits apply. |
+| `invite_list`, `invite_create`, `invite_revoke` | Organization admin or installation admin | List invites, create a join link, or revoke an invite for the current organization. |
+| `token_list`, `token_revoke` | Signed-in caller, with the panel's token access rules | Organization admins and installation admins can list agent token records and revoke agent tokens. Personal-token access follows the panel rules. MCP exposes no token creation tool. |
+| `logs_query`, `config_get`, `config_set`, `restart` | Installation admin | Query installation logs, read or replace saved configuration, or restart the running panel through HTTP MCP. |
+
+For a returned job, pass its `id` to `job_get {"job":"…","wait":true}`. Poll until `state` is `done` or
+`failed`. A job's ID belongs to the process that started it. With the running panel's MCP endpoint, panel and MCP
+share the same jobs and logs. Finish engine jobs before restarting. Treat set-password, reset and invite links as
+credentials and share them only with their intended recipients.
 
 ## The loop
 
@@ -479,6 +512,6 @@ An installation admin can pass `{"fresh":true}` to refresh the results for every
 
 ## What Graftdeck never does through MCP
 
-No tool takes an Apple ID, a password or signing keys; Apple's licence and sign-in stay with the person at the machine.
-No tool installs Apple software. `config_set` writes only a configuration Graftdeck validates first (the old file is kept
-as `.bak`), and it applies after `restart`.
+Apple Account sign-in stays on the engine. `xcode_install` uses an archive from the installation's library,
+and `xcode_download` uses the engine's existing Apple Account. `config_set` validates the replacement first, keeps
+the old file as `.bak`, and takes effect after `restart`.
