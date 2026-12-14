@@ -15,6 +15,9 @@ func androidBiometricFixture(t *testing.T) (*Android, string, Device) {
 	old := androidBiometricTouchPause
 	androidBiometricTouchPause = time.Millisecond
 	t.Cleanup(func() { androidBiometricTouchPause = old })
+	oldWait := androidWizardOpenWait
+	androidWizardOpenWait = 300 * time.Millisecond
+	t.Cleanup(func() { androidWizardOpenWait = oldWait })
 	a, root := androidEmulatorFixture(t)
 	a.cfg.SnapshotDir = root
 	adbScript, err := os.ReadFile("testdata/android/adb.sh")
@@ -125,6 +128,28 @@ func TestAndroidBiometricRejectsForeignWizard(t *testing.T) {
 	}
 	checkAndroidBiometricCommands(t, root, before, "'dumpsys' 'fingerprint'", "'locksettings' 'set-pin' '1111'",
 		"'locksettings' 'verify' '--old' '1111'", androidFingerprintStartCommand)
+}
+
+// Right after am start the app under test is still in front for a moment: the wizard waits for Settings, and only an
+// app that stays in front stops it.
+func TestAndroidBiometricWaitsForTheWizard(t *testing.T) {
+	for _, tc := range []struct {
+		dumps string
+		ok    bool
+	}{{"2", true}, {"1000", false}} {
+		a, root, d := androidBiometricFixture(t)
+		writeAndroidFile(t, filepath.Join(root, "biometric-app.xml"), []byte(`<hierarchy>
+<node package="com.example.app" bounds="[0,0][1080,2400]"><node package="com.example.app" text="Unlock"/></node>
+</hierarchy>`), 0o600)
+		writeAndroidFile(t, filepath.Join(root, "biometric-app-first"), []byte(tc.dumps+"\n"), 0o600)
+		ans, err := callAndroidTool(t, t.Context(), a, d, "sim_biometric", map[string]any{"action": "enroll", "kind": "touch"})
+		if tc.ok && (err != nil || ans.isErr) {
+			t.Fatalf("app in front for %s dumps: %+v %v", tc.dumps, ans, err)
+		}
+		if !tc.ok && (err == nil || !strings.Contains(err.Error(), `expected Settings in front, found package "com.example.app"`)) {
+			t.Fatalf("app staying in front: %+v %v", ans, err)
+		}
+	}
 }
 
 func TestAndroidBiometricWizardUsesOnlySettingsNodes(t *testing.T) {

@@ -236,6 +236,9 @@ func (a *Android) enrollAndroidFingerprint(ctx context.Context, d Device, t stri
 		return "", errors.New("Android could not open fingerprint enrollment")
 	}
 	logx.For("android").Info("opened Android fingerprint enrollment", "event", "android.biometric.wizard_open", "device", d.ID)
+	if err := a.waitAndroidSettingsInFront(ctx, d); err != nil {
+		return "", err
+	}
 	if err := a.advanceAndroidFingerprintWizard(ctx, d); err != nil {
 		return "", err
 	}
@@ -245,12 +248,46 @@ func (a *Android) enrollAndroidFingerprint(ctx context.Context, d Device, t stri
 	return "fingerprint enrolled", nil
 }
 
+// androidWizardOpenWait bounds the wait for Settings' enrollment screen after am start.
+var androidWizardOpenWait = 10 * time.Second
+
+// waitAndroidSettingsInFront waits until the enrollment screen is in front before the wizard is judged: right after am
+// start the app under test is still on screen, and the UiAutomator2 server of an Appium session answers 500 while the
+// windows change (the Windows test PC, 15 Dec 2026, 00:59 and 01:01: "expected Settings in front, found package
+// dev.graftdeck.helloagent", "could not read the UiAutomator2 hierarchy: HTTP 500"). Another app still in front when
+// the wait ends stops the enrollment.
+func (a *Android) waitAndroidSettingsInFront(ctx context.Context, d Device) error {
+	deadline := time.Now().Add(androidWizardOpenWait)
+	for {
+		screen, err := a.readUI(ctx, d)
+		if err == nil {
+			if err = androidFingerprintWizardPackage(screen); err == nil {
+				return nil
+			}
+		}
+		if ctx.Err() != nil || !time.Now().Before(deadline) {
+			return err
+		}
+		if err := androidFingerprintPause(ctx, androidPollEvery); err != nil {
+			return err
+		}
+	}
+}
+
 func (a *Android) advanceAndroidFingerprintWizard(ctx context.Context, d Device) error {
 	pinEntered := false
+	var readErr error
 	for range androidFingerprintWizardSteps {
 		screen, err := a.readUI(ctx, d)
 		if err != nil {
-			return err
+			// a page of the wizard is changing: read it again on the next step
+			if readErr = err; ctx.Err() != nil {
+				return err
+			}
+			if err := androidFingerprintPause(ctx, androidPollEvery); err != nil {
+				return err
+			}
+			continue
 		}
 		if err := androidFingerprintWizardPackage(screen); err != nil {
 			return err
@@ -280,6 +317,9 @@ func (a *Android) advanceAndroidFingerprintWizard(ctx context.Context, d Device)
 		if err := androidFingerprintPause(ctx, androidPollEvery); err != nil {
 			return err
 		}
+	}
+	if readErr != nil {
+		return fmt.Errorf("Android fingerprint enrollment wizard did not reach Touch the sensor: %w", readErr)
 	}
 	return errors.New("Android fingerprint enrollment wizard did not reach Touch the sensor")
 }

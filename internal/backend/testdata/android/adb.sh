@@ -254,7 +254,10 @@ shell)
     "'uiautomator' 'dump' "*)
         [ -f "$root/biometric-step-$num" ] || exit 23
         eval "set -- $2"
-        cp "$root/biometric-$(cat "$root/biometric-step-$num").xml" "$3";;
+        # biometric-app-first-N: the app under test stays in front for N more dumps (the wizard is still opening)
+        late=$(value_or biometric-app-first '')
+        if [ -n "$late" ] && [ "$late" -gt 0 ]; then echo $((late - 1)) > "$root/biometric-app-first"; cp "$root/biometric-app.xml" "$3"
+        else cp "$root/biometric-$(cat "$root/biometric-step-$num").xml" "$3"; fi;;
     "'rm' '-f' '--' "*)
         [ -f "$root/biometric-step-$num" ] || exit 23
         eval "set -- $2"
