@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"regexp"
 	"strings"
 	"time"
 
@@ -19,10 +20,9 @@ import (
 // TypeSecret types a stored secret into the session's device through the backend's own `type` device tool, only into
 // a field the engine reports as a password field: the focused one, or target (a ref from device_snapshot, id:<id> or
 // the field's label). Typed into a readable field, the value would come back to the driver in its next snapshot.
-// Unlike CallDeviceTool it never records the arguments: the timeline and Graftdeck's log say "typed secret <name>",
-// and the backend's answer is not returned (x86sim's `type` answer names the field "and its value now"). The type
-// call's error is returned only when it shows no part of the value (vault.Leaks); otherwise a fixed text stands for it.
-// An error from before the value went anywhere (refused) is returned as it is.
+// The timeline and Graftdeck's log say "typed secret <name>". TypeSecret keeps successful backend replies private
+// because they can report the field's current value.
+// Unconfirmed x86sim replies get a fixed refusal. Other type errors are screened for secret fragments (vault.Leaks).
 //
 // The event is tool.type, the same as an ordinary device_type call, so the timeline's merge leaves out the engine's
 // own audit entry of this call (Timeline: calls Graftdeck made are not shown twice).
@@ -42,7 +42,7 @@ func (m *Manager) TypeSecret(ctx context.Context, actor store.Actor, id, name, v
 	if target != "" {
 		summary += " target=" + target
 	}
-	err = m.typeSecret(backend.WithLeaseSession(ctx, id), l, summary, id, dt, backend.Device{ID: s.Endpoints["device"]}, value, target)
+	err = m.typeSecret(backend.WithLeaseSession(ctx, id), l, summary, id, dt, backend.Device{ID: s.Endpoints["device"]}, value, target, b.Name() == "x86sim")
 	if err != nil {
 		if r := (refused{}); !errors.As(err, &r) && vault.Leaks(err.Error(), value) {
 			err = errors.New("the device did not take it; its answer is withheld because it shows part of the value (look with device_snapshot)")
@@ -55,9 +55,9 @@ func (m *Manager) TypeSecret(ctx context.Context, actor store.Actor, id, name, v
 	return nil
 }
 
-// refused is an error from before the value went anywhere, in fixed words (no field's text or label, no target): it
-// cannot show the value, so it is returned as it is. Through vault.Leaks a refusal that shares 4 bytes with the value
-// ("pass" of "password field") would come back as "withheld", which would tell a driver pieces of the value.
+// refused carries an error from before the secret is sent, or a fixed message that doesn't use the type answer.
+// Through vault.Leaks a refusal that shares 4 bytes with the value ("pass" of "password field") would come back as
+// "withheld", which would tell a driver pieces of the value.
 type refused struct{ error }
 
 func refuse(format string, args ...any) error { return refused{fmt.Errorf(format, args...)} }
@@ -65,13 +65,29 @@ func refuse(format string, args ...any) error { return refused{fmt.Errorf(format
 // errNoPasswordCheck refuses an engine that cannot show a field is a password field, or cannot type by a ref.
 var errNoPasswordCheck = refuse("this engine cannot show that the field is a password field, so device_type_secret does not type into it")
 
-// typeSecret reads a new snapshot, picks the field there (passwordField) and types into it by that snapshot's ref, in
-// one type call that taps it first: the text goes to the element that was checked, never to one the engines' own
-// target matching would choose (x86sim types into the field beside a matching label, axact.rs find_field; Android
-// matches a label by prefix or part). x86sim leaves a field that already has the focus untapped (axact.rs tap_focus);
-// Android taps it (android_tools_ui.go prepareType). On Android any input or snapshot between the two calls makes the
-// ref stale (forgetUIRefs), so the type call fails instead of typing elsewhere.
-func (m *Manager) typeSecret(ctx context.Context, l *slog.Logger, summary, id string, dt backend.DeviceTools, d backend.Device, value, target string) error {
+// x86sim reports a character count for secure input and quotes the text for ordinary input.
+var secureTypeReply = regexp.MustCompile(`^typed (0|[1-9][0-9]*) characters into \S`)
+
+// x86simTypedCount returns the count from a successful secure type reply. An empty result means no confirmation.
+func x86simTypedCount(raw json.RawMessage, err error) string {
+	var reply struct {
+		IsError bool `json:"isError"`
+	}
+	if err != nil || json.Unmarshal(raw, &reply) != nil || reply.IsError {
+		return ""
+	}
+	if count := secureTypeReply.FindStringSubmatch(resultText(raw)); count != nil {
+		return count[1]
+	}
+	return ""
+}
+
+const secretProbeEvent = "tool.type.probe"
+
+// typeSecret reads a new snapshot, picks the field there and types into it by that snapshot's ref. This bypasses the
+// engines' own matching by label (axact.rs find_field, Android's prefix and substring matches). On Android any input
+// or snapshot between the snapshot and type calls makes the ref stale (forgetUIRefs), so the type call fails.
+func (m *Manager) typeSecret(ctx context.Context, l *slog.Logger, summary, id string, dt backend.DeviceTools, d backend.Device, value, target string, x86sim bool) error {
 	defs, err := dt.DeviceTools(ctx)
 	if err != nil {
 		return refused{err}
@@ -108,18 +124,45 @@ func (m *Manager) typeSecret(ctx context.Context, l *slog.Logger, summary, id st
 		// its text stays out: an answer can hold what other fields show
 		return refuse("reading the screen to check the field failed (look with device_snapshot)")
 	}
-	field, err := m.passwordField(id, resultText(raw), target)
+	field, err := m.resolveSecretField(id, resultText(raw), target)
 	if err != nil {
 		return err
 	}
-	return result(dt.CallDeviceTool(ctx, d, "type", map[string]any{"text": value, "target": "@" + normRef(field.Ref)}))
+	ref := "@" + normRef(field.Ref)
+	if !field.Secure {
+		if !x86sim || !field.Field {
+			return notPasswordField(field.Role)
+		}
+		// On 14 Dec 2026, x86sim v0.13.3 showed SwiftUI SecureField as textfield in its snapshot. In
+		// tools/launcher/core/src/axact.rs, type_into focuses the target and shown reports a character count
+		// for a secure first responder (host/simax/simax_actions.m checks UITextField.secureTextEntry).
+		// Empty input tells us which format applies. Focus or security can still change between calls, so
+		// verify the real reply too, after the secret may already have reached the field.
+		start := time.Now()
+		probe, err := dt.CallDeviceTool(ctx, d, "type", map[string]any{"text": "", "target": ref})
+		secure := x86simTypedCount(probe, err) == "0"
+		l.Info("checked whether the field is secure", "event", secretProbeEvent, "ok", secure, logx.Since(start))
+		if !secure {
+			return notPasswordField(field.Role)
+		}
+	}
+	raw, err = dt.CallDeviceTool(ctx, d, "type", map[string]any{"text": value, "target": ref})
+	if !x86sim {
+		return result(raw, err)
+	}
+	if x86simTypedCount(raw, err) == "" {
+		l.Warn("secret may have reached a non-secure field")
+		return notPasswordField(field.Role)
+	}
+	return nil
 }
 
-// passwordField is the element of a new snapshot's text the secret goes into: target, or with none the focused
-// field. It must be a password field there: x86sim's securefield role (tools/launcher/core/src/ax.rs), Android's
-// password flag (uiautomator's password="true", internal/backend/android_ui.go androidNode). A snapshot that marks
-// neither never passes. Refusals name an element by its role only (refused).
-func (m *Manager) passwordField(id, screen, target string) (*replay.Element, error) {
+func notPasswordField(role string) error {
+	return refuse("device_type_secret types only into a password field, and that %s is not one (the engine does not report it as a secure or password field)", role)
+}
+
+// resolveSecretField resolves the target in a new snapshot, or picks the focused field when target is empty.
+func (m *Manager) resolveSecretField(id, screen, target string) (*replay.Element, error) {
 	els, _ := replay.ParseScreen(screen)
 	var hits []replay.Element
 	switch {
@@ -170,11 +213,7 @@ func (m *Manager) passwordField(id, screen, target string) (*replay.Element, err
 	if len(hits) > 1 {
 		return nil, refuse("%d fields match: name the password field by its ref from device_snapshot", len(hits))
 	}
-	e := hits[0]
-	if !e.Secure {
-		return nil, refuse("device_type_secret types only into a password field, and that %s is not one (the engine does not report it as a secure or password field)", e.Role)
-	}
-	return &e, nil
+	return &hits[0], nil
 }
 
 // result turns a device tool's MCP answer with isError into an error carrying its text.

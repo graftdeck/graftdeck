@@ -1474,11 +1474,19 @@ func (m *Manager) Timeline(ctx context.Context, id string) ([]Entry, error) {
 	// Graftdeck's own device tool calls are already events (tool.<name>, with the agent's name); the backend audits the
 	// same calls under Graftdeck's key, so those are left out: what remains is agents that went to the backend directly
 	mine := map[string][]time.Time{}
+	visible := out[:0]
 	for _, e := range out {
+		if e.Event == secretProbeEvent {
+			// An empty password-field probe is audited as a type call too. The timeline shows the secret call once.
+			mine["type"] = append(mine["type"], e.Time)
+			continue
+		}
+		visible = append(visible, e)
 		if strings.HasPrefix(e.Event, "tool.") {
 			mine[strings.TrimPrefix(e.Event, "tool.")] = append(mine[strings.TrimPrefix(e.Event, "tool.")], e.Time)
 		}
 	}
+	out = visible
 	isMine := func(tool string, t time.Time) bool {
 		for _, x := range mine[tool] {
 			if d := x.Sub(t); d > -5*time.Second && d < 5*time.Second {
