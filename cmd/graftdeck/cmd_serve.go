@@ -58,7 +58,7 @@ func cmdServe(cfg config.Config, _ []string) error {
 	}
 
 	uploads := newUploads(cfg)
-	secrets := openVault(cfg)
+	secrets, secretsErr := openVault(cfg)
 	ms := newMCPServer(cfg)
 	ms.AllowAdmin = true // installation tools need an instance admin's token
 	mcp.Register(ms, mcp.Deps{Manager: m, ConfigFile: cfgFile, LogsDir: cfg.Paths.Logs, XcodesDir: cfg.Paths.Xcodes, CacheDir: cfg.Paths.Cache,
@@ -82,7 +82,7 @@ func cmdServe(cfg config.Config, _ []string) error {
 			"sessions": cfg.Paths.Sessions, "logs": cfg.Paths.Logs}}
 
 	srv.CIAudience = cfg.Agents.CIAudience // GitHub Actions OIDC sign-in ("" = panel.public_url)
-	srv.Secrets = secrets
+	srv.Secrets, srv.SecretsOpenError = secrets, secretsErr
 	m.Admit = func(a store.Actor) error { return srv.AdmitSession(a.Org) }
 	if !ids.NeedsSetup() {
 		srv.MigrateLegacyTokens(ids.LegacyOrg())
@@ -197,10 +197,11 @@ func cmdMCP(cfg config.Config, args []string) error {
 		// as "unknown tool status" (a clean install on the Windows test PC, 13 Dec 2026).
 		return errors.New("Graftdeck has no organization yet: create the owner account in the panel with the setup code the installer printed, then start graftdeck mcp again")
 	}
+	secrets, _ := openVault(cfg)
 	mcp.Register(ms, mcp.Deps{Manager: m, ConfigFile: config.Path(configFlag), LogsDir: cfg.Paths.Logs, XcodesDir: cfg.Paths.Xcodes,
 		CacheDir: cfg.Paths.Cache, ProjectsDir: cfg.Paths.Projects, DefaultDevice: cfg.Session.DefaultDevice,
 		DevicePublicURL: cfg.Panel.DevicePublicURL, PanelURL: cfg.Panel.PublicURL, Host: &hoststat.Reader{Dir: cfg.Paths.Home, TTL: 3 * time.Second},
-		AllowExec: cfg.Panel.AllowExec, Uploads: newUploads(cfg), CheckoutsDir: cfg.Paths.Checkouts, Secrets: openVault(cfg)})
+		AllowExec: cfg.Panel.AllowExec, Uploads: newUploads(cfg), CheckoutsDir: cfg.Paths.Checkouts, Secrets: secrets})
 	// this machine's own agent: an admin of the first organization (GRAFTDECK_ORG picks another); installation tools
 	// only with GRAFTDECK_MCP_ADMIN=1
 	p := identity.Principal{Kind: "local", Org: org, Role: identity.Admin, Via: "stdio"}
@@ -236,13 +237,12 @@ func wireOrganizations(m *session.Manager, ids *identity.Store) {
 
 // openVault opens the organizations' secrets in the Graftdeck home. A vault that does not open (a damaged or too
 // widely readable key file) turns the secret tools off and says why; it never stops Graftdeck.
-func openVault(cfg config.Config) *vault.Vault {
+func openVault(cfg config.Config) (*vault.Vault, error) {
 	v, err := vault.Open(cfg.Paths.Home)
 	if err != nil {
 		logx.For("serve").Warn("secrets vault not open: device_type_secret and the organization's secrets are off", "event", "vault.open", "err", err.Error())
-		return nil
 	}
-	return v
+	return v, err
 }
 
 // openIdentity opens the accounts file in the Graftdeck home.

@@ -399,6 +399,9 @@ func (v *Vault) Value(org, name string) (string, error) {
 }
 
 func (v *Vault) open(x record) (string, error) {
+	if len(x.Nonce) != v.aead.NonceSize() {
+		return "", fmt.Errorf("secret %s has an invalid nonce", x.Name)
+	}
 	b, err := v.aead.Open(nil, x.Nonce, x.Sealed, aad(x.Org, x.Name))
 	if err != nil {
 		return "", fmt.Errorf("secret %s cannot be opened with this secrets key", x.Name)
@@ -407,24 +410,29 @@ func (v *Vault) open(x record) (string, error) {
 }
 
 // Values opens every secret of org ("": of every organization), the replaced and deleted ones it keeps too, for
-// masking text that leaves Graftdeck. Secrets that do not open are left out.
-func (v *Vault) Values(org string) []string {
+// masking text that leaves Graftdeck. An incomplete set cannot safely mask an export.
+func (v *Vault) Values(org string) ([]string, error) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	if v.reload() != nil {
-		return nil
+	if err := v.reload(); err != nil {
+		return nil, err
 	}
 	var out []string
 	seen := map[string]bool{}
 	for _, x := range append(append([]record(nil), v.d.Secrets...), v.d.Retired...) {
-		if org == "" || x.Org == org {
-			if s, err := v.open(x); err == nil && !seen[s] {
-				seen[s] = true
-				out = append(out, s)
-			}
+		if org != "" && x.Org != org {
+			continue
+		}
+		s, err := v.open(x)
+		if err != nil {
+			return nil, err
+		}
+		if !seen[s] {
+			seen[s] = true
+			out = append(out, s)
 		}
 	}
-	return out
+	return out, nil
 }
 
 // Forms are the ways value can be written into text: as it is, inside a JSON string (encoding/json escapes <, > and &

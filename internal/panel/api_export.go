@@ -47,9 +47,15 @@ type exportFile struct {
 }
 
 // masker masks an export: the pattern rules, the setup key, and the stored secrets of org ("": of every organization).
-func (s *Server) masker(org string) *redact.Masker {
+func (s *Server) masker(w http.ResponseWriter, org string) *redact.Masker {
+	literals, err := s.secretLiterals(org)
+	if err != nil {
+		s.log.Warn("export refused because secrets could not be loaded for masking", "event", "export.vault", "err", err.Error())
+		writeError(w, http.StatusServiceUnavailable, "Export unavailable: Graftdeck could not load the secrets vault for masking")
+		return nil
+	}
 	home, _ := os.UserHomeDir()
-	return redact.New(append([]string{s.SetupKey}, s.secretLiterals(org)...)...).WithHomeDir(home)
+	return redact.New(append([]string{s.SetupKey}, literals...)...).WithHomeDir(home)
 }
 
 // ownLogFiles lists Graftdeck's log files oldest first, leaving out those last written before since (they hold only
@@ -218,7 +224,10 @@ func (s *Server) exportSession(w http.ResponseWriter, r *http.Request) {
 	tctx, tcancel := context.WithTimeout(ctx, exportTimeline) // the engine's audit of agent calls can be slow
 	timeline, tlErr := s.Manager.Timeline(tctx, id)
 	tcancel()
-	mask := s.masker(s.secretsOrg(x.Org))
+	mask := s.masker(w, s.secretsOrg(x.Org))
+	if mask == nil {
+		return
+	}
 
 	w.Header().Set("Content-Type", "application/zip")
 	w.Header().Set("Content-Disposition", `attachment; filename="graftdeck-`+id+`.zip"`)
@@ -678,7 +687,10 @@ func (s *Server) exportLogs(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	files := s.ownLogFiles(f.since)
 	keep, left := capFiles(files, exportMaxBytes)
-	mask := s.masker("")
+	mask := s.masker(w, "")
+	if mask == nil {
+		return
+	}
 	now := time.Now().UTC()
 	w.Header().Set("Content-Type", "application/gzip")
 	w.Header().Set("Content-Disposition", `attachment; filename="graftdeck-logs-`+now.Format("20060102-150405")+`.jsonl.gz"`)

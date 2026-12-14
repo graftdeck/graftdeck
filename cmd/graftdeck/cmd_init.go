@@ -318,9 +318,13 @@ func initMCPURL(raw string, insecure bool) (string, error) {
 	if u.Scheme == "http" && !insecure && !loopbackHost(u.Hostname()) {
 		return "", errors.New("--url is http:// on another machine: every client would send the token unencrypted. Use the panel's https address, or pass --insecure on a network you trust")
 	}
-	// the path as it was given, escapes kept: u.Path is decoded, and a %22 or %0A in it would become a quote or a line
-	// break in the settings files (EscapedPath re-escapes what is not valid in a path)
-	path := strings.TrimSuffix(strings.TrimRight(u.EscapedPath(), "/"), "/mcp")
+	// Preserve escapes in the prefix, including escaped slashes that are part of a segment.
+	path := strings.TrimRight(u.EscapedPath(), "/")
+	if slash := strings.LastIndexByte(path, '/'); slash >= 0 {
+		if last, _ := url.PathUnescape(path[slash+1:]); last == "mcp" {
+			path = path[:slash]
+		}
+	}
 	out := u.Scheme + "://" + u.Host + path + "/mcp"
 	// u.Host is decoded as well, and an IPv6 zone may decode to a quote (url.Parse takes "[fe80::1%25%22]")
 	if strings.ContainsFunc(out, func(r rune) bool { return r <= ' ' || r == 0x7f || r == '"' || r == '\\' }) {

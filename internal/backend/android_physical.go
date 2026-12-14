@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -53,6 +54,10 @@ type phoneLease struct {
 
 type phoneLeases map[string]phoneLease
 
+const phoneQuarantineFix = "Verify the original phone's identity and add its ro.serialno to the lease in phones.json before retrying release, or clean the phone manually and remove the lease record"
+
+var errPhoneQuarantined = errors.New("phone is quarantined: its legacy lease has no verified serialno. " + phoneQuarantineFix)
+
 func (a *Android) phoneLeasesPath() string { return filepath.Join(a.state, "phones.json") }
 
 func (a *Android) readPhoneLeases() (phoneLeases, error) {
@@ -69,10 +74,13 @@ func (a *Android) readPhoneLeases() (phoneLeases, error) {
 	}
 	serials, phones := map[string]bool{}, map[string]bool{}
 	for group, l := range leases {
-		if !a.owns(group) || l.Serial == "" || l.SerialNo == "" || l.Org == "" || l.Model == "" || serials[l.Serial] || phones[l.SerialNo] {
+		if !a.owns(group) || l.Serial == "" || l.Org == "" || l.Model == "" || serials[l.Serial] || phones[l.SerialNo] {
 			return nil, errors.New("invalid phone lease")
 		}
-		serials[l.Serial], phones[l.SerialNo] = true, true
+		serials[l.Serial] = true
+		if l.SerialNo != "" {
+			phones[l.SerialNo] = true
+		}
 		for _, pkg := range l.Apps {
 			if !projects.ValidAndroidPackage(pkg) {
 				return nil, errors.New("invalid phone lease app")
@@ -140,6 +148,27 @@ func (a *Android) configuredPhone(serial string) (config.AndroidPhone, bool) {
 		}
 	}
 	return config.AndroidPhone{}, false
+}
+
+// phoneReservations holds leases by ADB endpoint and by phone identity. A legacy endpoint or its configured identity
+// can reserve a phone for quarantine, but neither can supply proof of its historical identity for cleanup.
+func (a *Android) phoneReservations(leases phoneLeases) (bySerial, byIdentity map[string]phoneLease) {
+	bySerial, byIdentity = map[string]phoneLease{}, map[string]phoneLease{}
+	for _, l := range leases {
+		bySerial[l.Serial] = l
+		if l.SerialNo != "" {
+			byIdentity[l.SerialNo] = l
+		}
+	}
+	for _, l := range leases {
+		if l.SerialNo == "" {
+			byIdentity[l.Serial] = l
+			if p, ok := a.configuredPhone(l.Serial); ok {
+				byIdentity[p.PhoneSerialNo()] = l
+			}
+		}
+	}
+	return bySerial, byIdentity
 }
 
 // networkPhone: a paired Wi-Fi phone that adb reaches by host:port, which adb connect can bring back. A USB phone and
@@ -241,15 +270,12 @@ func (a *Android) leasePhone(ctx context.Context, sessionID string, t Target) (D
 	}
 	// A lease holds its phone by ro.serialno as well as by adb serial: a configuration that since lists the phone under
 	// another serial (its Wi-Fi address instead of USB) does not lease it again, nor another phone under its serial.
-	serials, phones := map[string]bool{}, map[string]bool{}
-	for _, l := range leases {
-		serials[l.Serial], phones[l.SerialNo] = true, true
-	}
+	serials, phones := a.phoneReservations(leases)
 	var own, free []config.AndroidPhone
 	for _, p := range a.cfg.Phones {
 		if p.Organization == org && p.Model == t.Device {
 			own = append(own, p)
-			if !serials[p.Serial] && !phones[p.PhoneSerialNo()] {
+			if serials[p.Serial].Serial == "" && phones[p.PhoneSerialNo()].Serial == "" {
 				free = append(free, p)
 			}
 		}
@@ -258,7 +284,7 @@ func (a *Android) leasePhone(ctx context.Context, sessionID string, t Target) (D
 	case len(own) == 0:
 		return Device{}, fmt.Errorf("your organization has no %s phone", t.Device)
 	case len(free) == 0:
-		return Device{}, fmt.Errorf("no free %s phone for your organization: each one is in a session", t.Device)
+		return Device{}, fmt.Errorf("no free %s phone for your organization: each one is leased or quarantined", t.Device)
 	}
 	var problems []string
 	for _, p := range free {
@@ -341,6 +367,9 @@ func (a *Android) releasePhone(ctx context.Context, d Device) error {
 	}
 	var lease phoneLease
 	err := a.updatePhoneLease(ctx, d.ID, func(l *phoneLease) error {
+		if l.SerialNo == "" {
+			return errPhoneQuarantined
+		}
 		l.Ending = true
 		lease = *l
 		return nil
@@ -495,26 +524,44 @@ func (a *Android) phoneChecks(ctx context.Context) []Check {
 	if err != nil {
 		return []Check{{Name: "Phones", Status: "missing", Detail: err.Error()}}
 	}
-	inUse := map[string]phoneLease{}
-	for _, l := range leases {
-		inUse[l.Serial] = l
-	}
+	serials, phones := a.phoneReservations(leases)
+	seen := map[string]bool{}
 	checks := make([]Check, 0, len(a.cfg.Phones))
 	for _, p := range a.cfg.Phones {
 		ok, detail, fix := phoneProblem(p.Serial, states[p.Serial])
+		l, leased := serials[p.Serial]
+		if !leased {
+			l, leased = phones[p.PhoneSerialNo()]
+		}
+		name := "Phone " + p.Model + " " + phoneSerialHint(p.Serial)
+		if leased && l.SerialNo == "" {
+			seen[l.Serial] = true
+			checks = append(checks, quarantinedPhoneCheck(name, l))
+			continue
+		}
 		use := "free"
-		if l, leased := inUse[p.Serial]; leased && l.Ending {
+		if l.Ending {
 			use = fmt.Sprintf("releasing (%d app(s) left to uninstall)", len(l.Apps))
 		} else if leased {
 			use = "in a session"
 		}
-		c := Check{Name: "Phone " + p.Model + " " + phoneSerialHint(p.Serial), Status: "ok", Detail: use + " · " + detail, Fix: fix}
+		c := Check{Name: name, Status: "ok", Detail: use + " · " + detail, Fix: fix}
 		if !ok {
 			c.Status = "check"
 		}
 		checks = append(checks, c)
 	}
+	for _, group := range slices.Sorted(maps.Keys(leases)) {
+		l := leases[group]
+		if l.SerialNo == "" && !seen[l.Serial] {
+			checks = append(checks, quarantinedPhoneCheck("Phone "+l.Model+" "+phoneSerialHint(l.Serial), l))
+		}
+	}
 	return checks
+}
+
+func quarantinedPhoneCheck(name string, l phoneLease) Check {
+	return Check{Name: name, Status: "check", Detail: fmt.Sprintf("quarantined: legacy lease has no verified serialno (%d app(s) left to uninstall)", len(l.Apps)), Fix: phoneQuarantineFix}
 }
 
 // physicalVM is the androidVM of physical phones: the "groups" are the leases, each with its phone as the instance
@@ -534,6 +581,8 @@ func (v physicalVM) list(ctx context.Context) ([]androidVMGroup, error) {
 	for group, l := range leases {
 		status := states[l.Serial]
 		switch {
+		case l.SerialNo == "":
+			status = "quarantined"
 		case l.Ending:
 			status = "releasing"
 		case status == "device":
@@ -589,6 +638,9 @@ func (v physicalVM) verifyTransport(ctx context.Context, group, serial, transpor
 	l, ok := leases[group]
 	if !ok || l.Serial != serial {
 		return errAndroidLeaseEnded
+	}
+	if l.SerialNo == "" {
+		return errPhoneQuarantined
 	}
 	got, err := v.a.output(ctx, "ADB phone serial", v.a.serialProperty(transport))
 	if err != nil {

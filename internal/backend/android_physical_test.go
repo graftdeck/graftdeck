@@ -3,6 +3,7 @@ package backend
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -47,6 +48,68 @@ func leasedSerial(t *testing.T, a *Android, d Device) string {
 		t.Fatal(err)
 	}
 	return leases[d.ID].Serial
+}
+
+func TestLegacyPhysicalLeaseQuarantinesOnlyItsPhone(t *testing.T) {
+	const endpoint = "10.0.0.5:5555"
+	a, root := physicalFixture(t, endpoint+" device 11 WRONG o_a", "BBB2 device 12 BBB2 o_a")
+	// The old address now points to a different phone. Its current configuration is not proof of the old lease's identity.
+	legacy := Device{ID: a.group("legacy")}
+	writeAndroidFile(t, a.phoneLeasesPath(), []byte(fmt.Sprintf(`{%q:{"serial":%q,"org":"o_a","model":"Pixel 8","apps":[%q]}}`, legacy.ID, endpoint, testPackage)), 0o600)
+	pkgs := filepath.Join(root, "pkgs-11")
+	writeAndroidFile(t, pkgs, []byte(testPackage+"\n"), 0o600)
+	ctx := orgCtx(t, "o_a")
+	target := Target{Device: "Pixel 8"}
+	other, err := a.Create(ctx, "other", target)
+	if err != nil {
+		t.Fatalf("the other phone could not be leased: %v", err)
+	}
+	if got := leasedSerial(t, a, other); got != "BBB2" {
+		t.Fatalf("leased the quarantined endpoint instead of the other phone: %s", got)
+	}
+	if _, err := a.Create(ctx, "next", target); err == nil {
+		t.Fatal("leased the quarantined phone")
+	}
+	if err := a.Boot(ctx, legacy); err == nil || !strings.Contains(err.Error(), "quarantined") {
+		t.Fatalf("boot of the quarantined phone: %v", err)
+	}
+	if err := a.Release(ctx, legacy); err == nil || !strings.Contains(err.Error(), "quarantined") {
+		t.Fatalf("release without verified identity: %v", err)
+	}
+	info, err := a.Toolchain(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(info.Checks, func(c Check) bool {
+		return strings.HasSuffix(c.Name, "…5555") && c.Status == "check" && strings.Contains(c.Detail, "quarantined") && c.Fix != ""
+	}) {
+		t.Fatalf("quarantine is missing from the phone's check: %+v", info.Checks)
+	}
+	leases, err := a.readPhoneLeases()
+	if err != nil || !slices.Equal(leases[legacy.ID].Apps, []string{testPackage}) {
+		t.Fatalf("cleanup list after upgrade: %+v, %v", leases[legacy.ID], err)
+	}
+	// An operator verifies the original identity independently and restores it to the record.
+	if err := a.updatePhoneLease(ctx, legacy.ID, func(l *phoneLease) error { l.SerialNo = "ORIGINAL"; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Release(ctx, legacy); err == nil || !strings.Contains(err.Error(), "another ro.serialno") {
+		t.Fatalf("release using a phone at the old address with a different serial: %v", err)
+	}
+	if b, err := os.ReadFile(pkgs); err != nil || string(b) != testPackage+"\n" {
+		t.Fatalf("cleanup touched the wrong phone: %q, %v", b, err)
+	}
+	setPhone(t, root, endpoint, "device 11 ORIGINAL")
+	if err := a.Release(ctx, legacy); err != nil {
+		t.Fatalf("release after verification: %v", err)
+	}
+	if b, err := os.ReadFile(pkgs); err != nil || len(b) != 0 {
+		t.Fatalf("legacy app was left on the verified phone: %q, %v", b, err)
+	}
+	leases, err = a.readPhoneLeases()
+	if _, held := leases[legacy.ID]; err != nil || held || leases[other.ID].Serial != "BBB2" {
+		t.Fatalf("leases after recovery: %+v, %v", leases, err)
+	}
 }
 
 func TestPhysicalPhoneLeasesStayInTheirOrganization(t *testing.T) {

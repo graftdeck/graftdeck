@@ -75,11 +75,11 @@ func TestNamesOnlyAndOrganizationsApart(t *testing.T) {
 	if err := v.Delete("o2", "A_KEY"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("another organization deleted the secret: %v", err)
 	}
-	if vals := v.Values("o1"); len(vals) != 1 || vals[0] != secret {
-		t.Fatalf("values of o1: %q", vals)
+	if vals, err := v.Values("o1"); err != nil || len(vals) != 1 || vals[0] != secret {
+		t.Fatalf("values of o1: %q, %v", vals, err)
 	}
-	if vals := v.Values(""); len(vals) != 2 {
-		t.Fatalf("values of all: %q", vals)
+	if vals, err := v.Values(""); err != nil || len(vals) != 2 {
+		t.Fatalf("values of all: %q, %v", vals, err)
 	}
 	if err := v.Delete("o1", "A_KEY"); err != nil {
 		t.Fatal(err)
@@ -169,8 +169,8 @@ func TestReplacedAndDeletedValuesAreKeptForMasking(t *testing.T) {
 	if got, _ := v.Value("o1", "LOGIN"); got != "second-password" {
 		t.Fatalf("value %q", got)
 	}
-	if vals := v.Values("o1"); strings.Join(vals, ",") != "second-password,first-password" {
-		t.Fatalf("values after a replace: %q", vals)
+	if vals, err := v.Values("o1"); err != nil || strings.Join(vals, ",") != "second-password,first-password" {
+		t.Fatalf("values after a replace: %q, %v", vals, err)
 	}
 	if err := v.Delete("o1", "LOGIN"); err != nil {
 		t.Fatal(err)
@@ -182,8 +182,8 @@ func TestReplacedAndDeletedValuesAreKeptForMasking(t *testing.T) {
 		t.Fatalf("names %+v", names)
 	}
 	// another process reads the same file
-	if vals := open(t, home).Values("o1"); strings.Join(vals, ",") != "first-password,second-password" {
-		t.Fatalf("values after a delete: %q", vals)
+	if vals, err := open(t, home).Values("o1"); err != nil || strings.Join(vals, ",") != "first-password,second-password" {
+		t.Fatalf("values after a delete: %q, %v", vals, err)
 	}
 	raw, _ := os.ReadFile(filepath.Join(home, DataFile))
 	if bytes.Contains(raw, []byte("password")) || bytes.Count(raw, []byte(`"retired":`)) != 3 { // the list and its two records
@@ -195,10 +195,18 @@ func TestReplacedAndDeletedValuesAreKeptForMasking(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	vals := strings.Join(v.Values("o1"), ",")
+	values, err := v.Values("o1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	vals := strings.Join(values, ",")
+	other, err := v.Values("o2")
+	if err != nil || len(other) != 1 {
+		t.Fatalf("other organization's values after rotations: %q, %v", other, err)
+	}
 	// the current value and the last MaxRetired old ones: the two passwords and rotations 0 to 3 went
 	if strings.Count(vals, "rotation-") != MaxRetired+1 || strings.Contains(vals, "password") || strings.Contains(vals, "rotation-003") || !strings.Contains(vals, "rotation-004") ||
-		!strings.Contains(vals, fmt.Sprintf("rotation-%03d", MaxRetired+4)) || len(v.Values("o2")) != 1 {
+		!strings.Contains(vals, fmt.Sprintf("rotation-%03d", MaxRetired+4)) {
 		t.Fatalf("values after %d rotations: %s", MaxRetired+5, vals)
 	}
 }

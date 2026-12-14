@@ -1,6 +1,7 @@
 package panel
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -45,7 +46,11 @@ func (s *Server) hostedStop(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer release()
-	if err := h.StopGuest(r.Context()); err != nil {
+	// The guest can still be shutting down after the client leaves. Keep admission closed through the stop and
+	// its confirmation, with a deadline independent of the request.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), h.HostedStopTimeout())
+	defer cancel()
+	if err := h.StopGuest(ctx); err != nil {
 		var un backend.ErrUnsupported
 		if !errors.As(err, &un) {
 			s.log.Warn("hosted system did not stop", "event", "hosted.stop", "backend", name, "err", err.Error())

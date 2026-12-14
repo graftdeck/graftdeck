@@ -512,6 +512,18 @@ func TestInitKeepsTheAddressEscaped(t *testing.T) {
 	}
 }
 
+func TestInitRecognizesEscapedMCPEndpoint(t *testing.T) {
+	for raw, want := range map[string]string{
+		"https://panel.example/%6Dcp":              "https://panel.example/mcp",
+		"https://panel.example/a%2Fb/%6D%63%70///": "https://panel.example/a%2Fb/mcp",
+		"https://panel.example/a%2Fmcp":            "https://panel.example/a%2Fmcp/mcp",
+	} {
+		if got, err := initMCPURL(raw, false); err != nil || got != want {
+			t.Errorf("initMCPURL(%q) = %q, %v, want %q", raw, got, err, want)
+		}
+	}
+}
+
 // Every client sends the token with each request, so http:// to another machine needs --insecure; this machine's
 // own addresses do not. The refusal does not repeat the address.
 func TestInitRefusesCleartextToAnotherMachine(t *testing.T) {

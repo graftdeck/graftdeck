@@ -282,6 +282,102 @@ func TestExchangeCIPinsTheRepository(t *testing.T) {
 	}
 }
 
+func TestExplicitCIPinBindsOlderRules(t *testing.T) {
+	s := newStore(t)
+	u, o := setup(t, s)
+	other, err := s.CreateOrg("Second", u.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const repo = "octo-org/app"
+	older := trust(t, s, o.ID, "Octo-Org/App", "refs/heads/main", "", "", Developer, 0)
+	trust(t, s, other.ID, repo, "", "", "", Viewer, 0)
+	legitimate := claims(repo)
+	pinned, err := NewTrustRule(o.ID, repo, legitimate.RepositoryID, legitimate.RepositoryOwnerID, "", "production", "", Viewer, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AddTrustRule(pinned, "user:test"); err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range s.TrustRules(o.ID) {
+		if r.RepositoryID != pinned.RepositoryID || r.RepositoryOwnerID != pinned.RepositoryOwnerID {
+			t.Errorf("rule %s still accepts claims by name alone: %+v", r.ID, r)
+		}
+	}
+	if r := s.TrustRules(other.ID)[0]; r.RepositoryID != "" {
+		t.Fatalf("another organization's rule was pinned: %+v", r)
+	}
+	if g, err := s.ExchangeCI(legitimate, o.ID, 0); err != nil || g.Rule.ID != older.ID {
+		t.Fatalf("the original repository's older rule: %s, %v", g.Rule.ID, err)
+	}
+}
+
+func TestCIExchangeProtectsOlderStoresWithMixedPins(t *testing.T) {
+	s := newStore(t)
+	_, o := setup(t, s)
+	const repo = "octo-org/app"
+	pending := trust(t, s, o.ID, repo, "refs/heads/main", "", "", Developer, 0)
+	legitimate := claims(repo)
+	pinned, err := NewTrustRule(o.ID, repo, legitimate.RepositoryID, legitimate.RepositoryOwnerID, "", "production", "", Viewer, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Model the mixed state on disk from before AddTrustRule backfilled older rules.
+	if err := s.write(func(d *Data) error {
+		pinned.ID = "ci_explicit"
+		d.Trusts = append(d.Trusts, pinned)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	foreign := claims(repo)
+	foreign.RepositoryID = "999999"
+	if _, err := s.ExchangeCI(foreign, o.ID, 0); !errors.Is(err, ErrNoTrust) {
+		t.Fatalf("an older name-only rule accepted unpinned IDs: %v", err)
+	}
+	if g, err := s.ExchangeCI(legitimate, o.ID, 0); err != nil || g.Rule.ID != pending.ID || !slices.Equal(g.Pinned, []string{pending.ID}) {
+		t.Fatalf("the older rule did not inherit the existing pin: %+v, %v", g.Rule, err)
+	}
+}
+
+func TestCIExchangeRejectsExpiryInsideWrite(t *testing.T) {
+	s := newStore(t)
+	_, o := setup(t, s)
+	const repo = "octo-org/app"
+	trust(t, s, o.ID, repo, "", "", "", Developer, 0)
+	used, unused := claims(repo), claims(repo)
+	unused.ValidUntil = used.ValidUntil
+	if _, err := s.ExchangeCI(used, o.ID, 0); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		c    CIClaims
+		when time.Time
+	}{
+		{"at the deadline", unused, unused.ValidUntil},
+		{"after a replay record would be pruned", used, used.ValidUntil.Add(time.Nanosecond)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// Model the clock crossing the verifier's deadline while the write lock is acquired.
+			s.Now = func() time.Time {
+				if s.mu.TryLock() {
+					s.mu.Unlock()
+					return tc.c.ValidUntil.Add(-time.Nanosecond)
+				}
+				return tc.when
+			}
+			if g, err := s.ExchangeCI(tc.c, o.ID, 0); !errors.Is(err, ErrOIDC) || !strings.Contains(err.Error(), "expired") || g.Raw != "" {
+				t.Fatalf("an expired assertion was not refused: %v", err)
+			}
+		})
+	}
+	if n := len(s.Tokens(o.ID, Agent, "")); n != 1 {
+		t.Fatalf("expired exchanges left %d tokens, want 1", n)
+	}
+}
+
 // A GitHub token gives one agent token: a copy presented again (from a log, a proxy) gives nothing, whichever
 // organization it names. The record of a token goes once Verify would refuse the token anyway.
 func TestExchangeCIUsesATokenOnce(t *testing.T) {
@@ -316,7 +412,9 @@ func TestExchangeCIUsesATokenOnce(t *testing.T) {
 		t.Fatalf("no assertion digest: %v", err)
 	}
 	now = c.ValidUntil.Add(time.Second)
-	if _, err := s.ExchangeCI(claims("octo-org/app"), "", 0); err != nil {
+	fresh := claims("octo-org/app")
+	fresh.ValidUntil = now.Add(6 * time.Minute)
+	if _, err := s.ExchangeCI(fresh, "", 0); err != nil {
 		t.Fatal(err)
 	}
 	_ = s.read(func(d *Data) error {
@@ -346,7 +444,9 @@ func TestExchangeCIIssuanceIsBounded(t *testing.T) {
 	trust(t, s, o.ID, "octo-org/lib", "", "", "", Developer, 0)
 	trust(t, s, o2.ID, "octo-org/tool", "", "", "", Developer, 0)
 	mint := func(repo string) error {
-		_, err := s.ExchangeCI(claims(repo), "", 0)
+		c := claims(repo)
+		c.ValidUntil = now.Add(6 * time.Minute)
+		_, err := s.ExchangeCI(c, "", 0)
 		return err
 	}
 	for i := range 3 {
@@ -393,7 +493,9 @@ func TestExchangeCIDropsOldCITokens(t *testing.T) {
 	}
 	manual, _, _ := s.CreateToken(Agent, o.ID, "", "manual", Developer, time.Hour)
 	now = now.Add(26 * time.Hour)
-	if _, err := s.ExchangeCI(claims("octo-org/app"), "", 0); err != nil {
+	fresh := claims("octo-org/app")
+	fresh.ValidUntil = now.Add(6 * time.Minute)
+	if _, err := s.ExchangeCI(fresh, "", 0); err != nil {
 		t.Fatal(err)
 	}
 	n := 0

@@ -96,13 +96,20 @@ func (s *Server) secretsOrg(org string) string {
 // secretLiterals are the secret values an export masks (in every form a log line can hold them, vault.Forms): one
 // organization's, or every organization's for org "". Graftdeck never writes them itself; an app under test can print
 // what was typed into it into its own log.
-func (s *Server) secretLiterals(org string) []string {
+func (s *Server) secretLiterals(org string) ([]string, error) {
+	if s.SecretsOpenError != nil {
+		return nil, s.SecretsOpenError
+	}
 	if s.Secrets == nil {
-		return nil
+		return nil, nil
+	}
+	values, err := s.Secrets.Values(org)
+	if err != nil {
+		return nil, err
 	}
 	var out []string
-	for _, v := range s.Secrets.Values(org) {
+	for _, v := range values {
 		out = append(out, vault.Forms(v)...)
 	}
-	return out
+	return out, nil
 }

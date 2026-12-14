@@ -154,6 +154,16 @@ func (x *XNULinux) ensureGuest(ctx context.Context) error {
 	}
 }
 
+// HostedStopTimeout allows time for the remote shutdown, SSH, and confirmation that the boot process has exited.
+func (x *XNULinux) HostedStopTimeout() time.Duration {
+	if v := x.VMApple; v != nil {
+		return v.StopTimeout + v.stopConfirmationTimeout() + time.Minute
+	}
+	return time.Minute
+}
+
+func (v *VMApple) stopConfirmationTimeout() time.Duration { return max(v.Poll*5, 30*time.Second) }
+
 // StopGuest shuts macOS down with vmapple-cli stop and waits for the boot to end. It never kills anything: a stop that
 // fails is reported, and the guest keeps running.
 func (x *XNULinux) StopGuest(ctx context.Context) error {
@@ -174,7 +184,7 @@ func (x *XNULinux) StopGuest(ctx context.Context) error {
 		return fmt.Errorf("vmapple-cli stop: %w (the guest was left running)", err)
 	}
 	// stop returns once QEMU quits; its boot then ends by itself
-	wait, cancel := context.WithTimeout(ctx, max(v.Poll*5, 30*time.Second))
+	wait, cancel := context.WithTimeout(ctx, v.stopConfirmationTimeout())
 	defer cancel()
 	for {
 		st, err := x.vmappleState(wait)
@@ -371,6 +381,7 @@ func errVMAppleUnsupported(op string) error {
 
 // HostedStopper shuts a hosted system down cleanly; it starts again with the next session that needs it.
 type HostedStopper interface {
+	HostedStopTimeout() time.Duration
 	StopGuest(ctx context.Context) error
 }
 

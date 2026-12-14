@@ -4,7 +4,10 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"encoding/json"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,6 +16,7 @@ import (
 	"github.com/graftdeck/graftdeck/internal/backend"
 	"github.com/graftdeck/graftdeck/internal/identity"
 	"github.com/graftdeck/graftdeck/internal/logx"
+	"github.com/graftdeck/graftdeck/internal/session"
 	"github.com/graftdeck/graftdeck/internal/store"
 	"github.com/graftdeck/graftdeck/internal/vault"
 )
@@ -129,6 +133,111 @@ func TestExportsMaskStoredSecrets(t *testing.T) {
 		if bytes.Contains(raw, []byte(form)) {
 			t.Fatalf("log export holds the secret (%s): %s", form, raw)
 		}
+	}
+}
+
+func TestExportsRefuseUnavailableVault(t *testing.T) {
+	for _, failure := range []string{"startup", "reload", "decryption", "malformed nonce"} {
+		t.Run(failure, func(t *testing.T) {
+			home := t.TempDir()
+			v, err := vault.Open(home)
+			if err != nil {
+				t.Fatal(err)
+			}
+			st, err := store.New(filepath.Join(home, "sessions"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			const org = "o_test"
+			m := &session.Manager{Store: st, Backends: map[string]backend.Backend{"fake": &fake{}}}
+			s := &Server{Manager: m, Secrets: v, LogsDir: filepath.Join(home, "logs"), log: logx.For("panel")}
+			if _, err := v.Set(org, "LOGIN_PASSWORD", storedSecret, "user:test"); err != nil {
+				t.Fatal(err)
+			}
+			// The old value can still appear in logs after rotation.
+			if _, err := v.Set(org, "LOGIN_PASSWORD", "new-test-password", "user:test"); err != nil {
+				t.Fatal(err)
+			}
+			sess := &store.Session{ID: "vault-test", Org: org, Backend: "fake", State: store.Closed}
+			if err := st.Create(sess); err != nil {
+				t.Fatal(err)
+			}
+			logs := filepath.Join(st.Dir(sess.ID), "logs")
+			if err := os.MkdirAll(logs, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(logs, "app.log"), []byte(storedSecret+"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.MkdirAll(s.LogsDir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			line, err := json.Marshal(map[string]string{"session_id": sess.ID, "typed": storedSecret})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(s.LogsDir, "graftdeck.jsonl"), append(line, '\n'), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(home, vault.DataFile)
+			var broken []byte
+			switch failure {
+			case "startup":
+				if err := os.Rename(path, path+".original"); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(path+".original", path); err != nil {
+					t.Skipf("symbolic links unavailable: %v", err)
+				}
+			case "reload":
+				broken = []byte("invalid vault document")
+			case "decryption", "malformed nonce":
+				data, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var doc map[string]json.RawMessage
+				if err := json.Unmarshal(data, &doc); err != nil {
+					t.Fatal(err)
+				}
+				var retired []map[string]json.RawMessage
+				if err := json.Unmarshal(doc["retired"], &retired); err != nil || len(retired) != 1 {
+					t.Fatalf("retired entry: %s, %v", doc["retired"], err)
+				}
+				if failure == "decryption" {
+					retired[0]["sealed"] = json.RawMessage(`"AQID"`)
+				} else {
+					retired[0]["nonce"] = json.RawMessage(`"AQID"`)
+				}
+				doc["retired"], err = json.Marshal(retired)
+				if err != nil {
+					t.Fatal(err)
+				}
+				broken, err = json.Marshal(doc)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			if failure == "startup" {
+				s.Secrets, s.SecretsOpenError = vault.Open(home)
+				if s.SecretsOpenError == nil {
+					t.Fatal("the damaged vault opened")
+				}
+			} else if err := os.WriteFile(path, broken, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			mux := http.NewServeMux()
+			mux.HandleFunc("GET /api/sessions/{id}/export", s.exportSession)
+			mux.HandleFunc("GET /api/logs/export", s.exportLogs)
+			for _, endpoint := range []string{"/api/sessions/" + sess.ID + "/export", "/api/logs/export"} {
+				w := httptest.NewRecorder()
+				mux.ServeHTTP(w, httptest.NewRequest(http.MethodGet, endpoint, nil))
+				if w.Code != http.StatusServiceUnavailable || w.Header().Get("Content-Disposition") != "" ||
+					!strings.Contains(w.Body.String(), "could not load the secrets vault for masking") || strings.Contains(w.Body.String(), storedSecret) {
+					t.Errorf("%s: expected vault error before archive headers, got %d %s", endpoint, w.Code, w.Header().Get("Content-Type"))
+				}
+			}
+		})
 	}
 }
 

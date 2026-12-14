@@ -75,7 +75,8 @@ type Server struct {
 	CIAudience string
 	CIVerifier *identity.OIDCVerifier
 	// Secrets: organizations' secrets for device_type_secret (api_secrets.go; nil: the vault is not open)
-	Secrets *vault.Vault
+	Secrets          *vault.Vault
+	SecretsOpenError error // an unavailable vault prevents exports that require masking
 
 	XcodesDir   string // Xcode_*.xip files
 	CacheDir    string // prepared Xcode parts

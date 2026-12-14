@@ -18,9 +18,9 @@ import (
 // RepositoryID and RepositoryOwnerID pin the rule to GitHub's numeric ids. Names are reused: after a rename, transfer
 // or deletion another repository can take owner/name, and its jobs would carry the same repository claim. The ids are
 // never given to another repository or owner, so a pinned rule accepts only the repository it was made for. An admin
-// gives them when making the rule; a rule made without them takes the ids the organization's rules for the name are
-// already pinned to (AddTrustRule); else the first token one of the organization's rules for the repository accepts
-// pins every unpinned rule of the organization for that name (ExchangeCI, audited as ci_trust.pin).
+// can give them when making the rule, which also pins older rules without ids for the same name (AddTrustRule).
+// A rule made without ids inherits an existing unambiguous pin. With no pins yet, the first accepted token pins
+// every rule of the organization for that name (ExchangeCI, audited as ci_trust.pin).
 type TrustRule struct {
 	ID                string     `json:"id"`
 	Org               string     `json:"org"`
@@ -167,6 +167,10 @@ func (r TrustRule) matches(c CIClaims) bool {
 	return r.Workflow == "" || matchValue(r.Workflow, c.JobWorkflowRef)
 }
 
+type repositoryPin struct{ repo, owner string }
+
+func (r TrustRule) pin() repositoryPin { return repositoryPin{r.RepositoryID, r.RepositoryOwnerID} }
+
 func matchValue(rule, value string) bool {
 	if p, ok := strings.CutSuffix(rule, trustMarker); ok {
 		return value != "" && strings.HasPrefix(value, p)
@@ -188,8 +192,7 @@ func (r TrustRule) specificity() int {
 	return n
 }
 
-// AddTrustRule stores a rule made by NewTrustRule; by is who made it (audit subject). A rule without ids takes those
-// the organization's rules for the repository are pinned to: else a repository that took the name since could pin it.
+// AddTrustRule stores a rule made by NewTrustRule and binds any name-only siblings to the chosen pin in the same write.
 func (s *Store) AddTrustRule(r TrustRule, by string) (TrustRule, error) {
 	err := s.write(func(d *Data) error {
 		found := false
@@ -200,27 +203,36 @@ func (s *Store) AddTrustRule(r TrustRule, by string) (TrustRule, error) {
 			return fmt.Errorf("organization %w", ErrNotFound)
 		}
 		n := 0
-		var known *TrustRule // a pinned rule of the organization for this name
+		pin := r.pin()
+		var unpinned []int
 		for i, x := range d.Trusts {
 			if x.Org != r.Org {
 				continue
 			}
 			n++
-			if strings.EqualFold(x.Repository, r.Repository) && x.Ref == r.Ref && strings.EqualFold(x.Environment, r.Environment) && x.Workflow == r.Workflow {
+			if !strings.EqualFold(x.Repository, r.Repository) {
+				continue
+			}
+			if x.Ref == r.Ref && strings.EqualFold(x.Environment, r.Environment) && x.Workflow == r.Workflow {
 				return fmt.Errorf("a rule for the same repository, ref, environment and workflow %w (%s)", ErrExists, x.ID)
 			}
-			if r.RepositoryID == "" && x.RepositoryID != "" && strings.EqualFold(x.Repository, r.Repository) {
-				if known != nil && (known.RepositoryID != x.RepositoryID || known.RepositoryOwnerID != x.RepositoryOwnerID) {
+			if x.RepositoryID == "" {
+				unpinned = append(unpinned, i)
+			} else if r.RepositoryID == "" {
+				if pin.repo != "" && pin != x.pin() {
 					return fmt.Errorf("the organization's rules for %s are pinned to different repositories: give repository_id and repository_owner_id", r.Repository)
 				}
-				known = &d.Trusts[i]
+				pin = x.pin()
 			}
 		}
 		if n >= MaxTrustRules {
 			return fmt.Errorf("an organization has at most %d trust rules", MaxTrustRules)
 		}
-		if known != nil {
-			r.RepositoryID, r.RepositoryOwnerID = known.RepositoryID, known.RepositoryOwnerID
+		r.RepositoryID, r.RepositoryOwnerID = pin.repo, pin.owner
+		if pin.repo != "" {
+			for _, i := range unpinned {
+				d.Trusts[i].RepositoryID, d.Trusts[i].RepositoryOwnerID = pin.repo, pin.owner
+			}
 		}
 		r.ID, r.By, r.Created, r.LastUsed = newID("ci"), by, s.Now(), nil
 		d.Trusts = append(d.Trusts, r)
@@ -290,6 +302,9 @@ func (s *Store) ExchangeCI(c CIClaims, org string, ttl time.Duration) (CIGrant, 
 	raw := Secret("gdk")
 	err := s.write(func(d *Data) error {
 		now := s.Now()
+		if !now.Before(c.ValidUntil) {
+			return refuse("the ID token expired before it could be exchanged")
+		}
 		// the record of a token Verify no longer accepts is dropped: the list holds a few minutes of exchanges
 		d.CIUsed = slices.DeleteFunc(d.CIUsed, func(u CIUse) bool { return now.After(u.Until) })
 		for _, u := range d.CIUsed {
@@ -297,9 +312,25 @@ func (s *Store) ExchangeCI(c CIClaims, org string, ttl time.Duration) (CIGrant, 
 				return ErrCIReplayed
 			}
 		}
+		// Older stores can have both pinned and name-only rules. A name-only rule may inherit a single existing
+		// pin, but an assertion cannot choose between conflicting pins.
+		pins := map[string]repositoryPin{}
+		for _, r := range d.Trusts {
+			if r.RepositoryID != "" && strings.EqualFold(r.Repository, c.Repository) {
+				if prior, ok := pins[r.Org]; ok && prior != r.pin() {
+					pins[r.Org] = repositoryPin{} // conflicting pins
+				} else {
+					pins[r.Org] = r.pin()
+				}
+			}
+		}
+		asserted := repositoryPin{c.RepositoryID, c.RepositoryOwnerID}
 		var match []int
 		orgs := map[string]bool{}
 		for i, r := range d.Trusts {
+			if pin, ok := pins[r.Org]; r.RepositoryID == "" && ok && pin != asserted {
+				continue
+			}
 			if (org == "" || r.Org == org) && r.matches(c) {
 				match = append(match, i)
 				orgs[r.Org] = true
@@ -347,10 +378,12 @@ func (s *Store) ExchangeCI(c CIClaims, org string, ttl time.Duration) (CIGrant, 
 		}
 		// Pin every rule of the organization for this name, not only r: a rule no run has used yet (another ref or
 		// environment) must not be pinned later by a repository that took the name in between.
-		for i := range d.Trusts {
-			if x := &d.Trusts[i]; x.Org == r.Org && x.RepositoryID == "" && strings.EqualFold(x.Repository, r.Repository) {
-				x.RepositoryID, x.RepositoryOwnerID = c.RepositoryID, c.RepositoryOwnerID
-				g.Pinned = append(g.Pinned, x.ID)
+		if pin, exists := pins[r.Org]; !exists || pin == asserted {
+			for i := range d.Trusts {
+				if x := &d.Trusts[i]; x.Org == r.Org && x.RepositoryID == "" && strings.EqualFold(x.Repository, r.Repository) {
+					x.RepositoryID, x.RepositoryOwnerID = c.RepositoryID, c.RepositoryOwnerID
+					g.Pinned = append(g.Pinned, x.ID)
+				}
 			}
 		}
 		label := "GitHub " + c.Repository

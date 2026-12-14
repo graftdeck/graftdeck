@@ -34,7 +34,14 @@ func (a *Android) checkLease(ctx context.Context, id string) error {
 		if err != nil {
 			return err
 		}
-		if l, ok := leases[id]; !ok || l.Ending || (session != "" && id != a.group(session)) {
+		l, ok := leases[id]
+		if !ok || (session != "" && id != a.group(session)) {
+			return errAndroidLeaseEnded
+		}
+		if l.SerialNo == "" {
+			return errPhoneQuarantined
+		}
+		if l.Ending {
 			return errAndroidLeaseEnded
 		}
 		return nil
