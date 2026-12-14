@@ -84,7 +84,7 @@ Appium's drivers do some work themselves rather than on that server; the gateway
 | Deep links (`mobile: deepLink`, `driver.get(url)`) | WebDriverAgent's `/url` | Graftdeck's `open_url`; naming the app package is unsupported |
 | Gestures (`mobile: swipe`, `scroll`, `tap`, `pinch`, `dragFromToForDuration`, `…Gesture`) | WebDriverAgent's gesture routes | The UiAutomator2 server's gesture routes |
 | Clipboard | WebDriverAgent | The UiAutomator2 server; on Android 10 and later reading answers empty text (Appium reads it through its own Settings app, which Graftdeck does not install) |
-| Location, orientation | Graftdeck's `sim_location`, `sim_orientation`; an altitude is ignored (answered as 0) | Same (location on Google's Android Emulator) |
+| Location, orientation | Graftdeck's `sim_location`, `sim_orientation`; an altitude is ignored (answered as 0). Reading the location back answers WebDriverAgent's "location access for WebDriverAgent must be set to Always" | Same (location on Google's Android Emulator) |
 | Hardware buttons (`mobile: pressButton`, `pressKey`) | Graftdeck's `press` | The UiAutomator2 server's key codes |
 | Biometrics | See [Face ID, Touch ID and fingerprint](#face-id-touch-id-and-fingerprint) | Same |
 | Contexts | `NATIVE_APP` only; web views are not reachable through the gateway yet | Same |
