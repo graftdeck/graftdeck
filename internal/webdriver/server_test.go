@@ -605,10 +605,10 @@ func TestBiometrics(t *testing.T) {
 	}{
 		{ios, "/execute/sync", "mobile: enrollBiometric", `{"isEnabled":true}`, "enroll", ""},
 		{ios, "/execute", "mobile: enrollBiometric", `{"isEnabled":false}`, "unenroll", ""},
-		{ios, "/%65xecute/sync", "mobile: sendBiometricMatch", `{"type":"faceId","match":true}`, "match", "faceId"},
-		{ios, "/execute", "mobile: sendBiometricMatch", `{"type":"touchId","match":false}`, "nomatch", "touchId"},
-		{android, "/execute/sync", "mobile: fingerprint", `{"fingerprintId":1}`, "match", "fingerprint"},
-		{android, "/execute", "mobile: fingerprint", `{"fingerprintId":2}`, "nomatch", "fingerprint"},
+		{ios, "/%65xecute/sync", "mobile: sendBiometricMatch", `{"type":"faceId","match":true}`, "match", "face"},
+		{ios, "/execute", "mobile: sendBiometricMatch", `{"type":"touchId","match":false}`, "nomatch", "touch"},
+		{android, "/execute/sync", "mobile: fingerprint", `{"fingerprintId":1}`, "match", "touch"},
+		{android, "/execute", "mobile: fingerprint", `{"fingerprintId":2}`, "nomatch", "touch"},
 	} {
 		path := "/wd/hub/session/" + tc.id + tc.route
 		body := fmt.Sprintf(`{"script":%q,"args":[%s]}`, tc.script, tc.arg)

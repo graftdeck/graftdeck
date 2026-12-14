@@ -47,12 +47,14 @@ func (s *Server) biometric(w http.ResponseWriter, r *http.Request, caller Caller
 		if arg.Match == nil || (arg.Type != "faceId" && arg.Type != "touchId") {
 			return writeError(w, "invalid argument", "type must be faceId or touchId and match must be a boolean"), true
 		}
-		kind, action = arg.Type, matchAction(*arg.Match)
+		// Graftdeck's sim_biometric (x86sim's own) names the kinds face, touch and optic.
+		kind, action = strings.TrimSuffix(arg.Type, "Id"), matchAction(*arg.Match)
 	case "fingerprint":
 		if arg.FingerprintID == nil {
 			return writeError(w, "invalid argument", "fingerprintId must be an integer"), true
 		}
-		kind, action = "fingerprint", matchAction(*arg.FingerprintID == 1)
+		// The Android Emulator's sensor is sim_biometric kind touch; finger 1 is the enrolled one.
+		kind, action = "touch", matchAction(*arg.FingerprintID == 1)
 	}
 	if err := s.broker.Biometric(r.Context(), caller, d.driven.Session, action, kind); err != nil {
 		return writeError(w, "unknown error", "device biometric command failed"), true
