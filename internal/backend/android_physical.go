@@ -255,7 +255,7 @@ func (a *Android) leasePhone(ctx context.Context, sessionID string, t Target) (D
 	if t.Runtime != "" {
 		return Device{}, errors.New("a physical phone runs its own Android version; leave the runtime empty")
 	}
-	unlock, err := a.lock(ctx, "engine", true)
+	unlock, err := a.roomLock(ctx, "engine")
 	if err != nil {
 		return Device{}, err
 	}

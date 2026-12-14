@@ -252,8 +252,8 @@ with guidance. Graftdeck is experimental: settings, the panel API and the MCP to
   found and returned, and the pool's refill also returns leases of sessions that are closed, failed or gone.
 - **Waiting sessions keep their order and their deadlines.** Two Android opens promoted from the organization limit
   together could swap places; both queues now follow arrival order. A busy session record lock or the Android engine
-  lock could hold an open past its `wait_s`; those waits now end at the deadline, while a cold boot that has started is
-  not cut short.
+  lock could hold an open past its `wait_s`; those waits now end at the deadline (physical phones included), while a
+  cold boot that has started is not cut short.
 - **iOS and Android cold starts share one view of host memory.** Two cold starts at the same moment could both use the
   same free memory. Each cold start is now recorded (`paths.home/cold-starts`, entries of stopped processes and old
   entries ignored). Android counts every pending start; an iPhone counts Android's (x86sim already admits its own

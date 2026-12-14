@@ -117,8 +117,27 @@ func WithDeviceLockDeadline(ctx context.Context, deadline time.Time) context.Con
 	return context.WithValue(ctx, deviceLockDeadlineKey{}, deadline)
 }
 
-func (a *Android) Create(ctx context.Context, sessionID string, t Target) (Device, error) {
+// roomLock takes an engine lock for a device request. A request that waits for room (WithDeviceLockDeadline) waits for
+// the lock only until its deadline and then gets a RoomError, so the session manager reports and queues it; the work
+// after the lock keeps ctx's own limits.
+func (a *Android) roomLock(ctx context.Context, name string) (func(), error) {
 	lockDeadline, bounded := ctx.Value(deviceLockDeadlineKey{}).(time.Time)
+	if !bounded {
+		return a.lock(ctx, name, true)
+	}
+	lockCtx, cancel := context.WithDeadline(ctx, lockDeadline)
+	defer cancel()
+	unlock, err := a.lock(lockCtx, name, true)
+	if ctx.Err() == nil && !time.Now().Before(lockDeadline) && (err == nil || errors.Is(err, context.DeadlineExceeded)) {
+		if unlock != nil {
+			unlock()
+		}
+		return nil, RoomError("Android engine is reserving a device or fetching an image")
+	}
+	return unlock, err
+}
+
+func (a *Android) Create(ctx context.Context, sessionID string, t Target) (Device, error) {
 	ctx, cancel := context.WithTimeout(ctx, androidCreateLimit)
 	defer cancel()
 	if t.Device == "" {
@@ -140,29 +159,13 @@ func (a *Android) Create(ctx context.Context, sessionID string, t Target) (Devic
 		}
 		image = t.Runtime
 	}
-	lockCtx := ctx
-	if bounded {
-		var cancelLocks context.CancelFunc
-		lockCtx, cancelLocks = context.WithDeadline(ctx, lockDeadline)
-		defer cancelLocks()
-	}
-	takeLock := func(name string) (func(), error) {
-		unlock, err := a.lock(lockCtx, name, true)
-		if bounded && ctx.Err() == nil && !time.Now().Before(lockDeadline) && (err == nil || errors.Is(err, context.DeadlineExceeded)) {
-			if unlock != nil {
-				unlock()
-			}
-			return nil, RoomError("Android engine is reserving a device or fetching an image")
-		}
-		return unlock, err
-	}
 	// Tell the pool a session is waiting even if this Create came from a separate CLI process.
-	sessionUnlock, err := takeLock("session-create")
+	sessionUnlock, err := a.roomLock(ctx, "session-create")
 	if err != nil {
 		return Device{}, err
 	}
 	defer sessionUnlock()
-	unlock, err := takeLock("engine")
+	unlock, err := a.roomLock(ctx, "engine")
 	if err != nil {
 		return Device{}, err
 	}

@@ -523,3 +523,24 @@ func TestPhysicalPhoneReleaseWaitsForAnInstall(t *testing.T) {
 		})
 	}
 }
+
+// A phone request that waits for room waits for the engine lock only until its room deadline, then gets a RoomError
+// the session manager queues and reports; without a room deadline it waits as before and gets its phone.
+func TestPhysicalPhoneLeaseLockWaitEndsAtTheRoomDeadline(t *testing.T) {
+	a, _ := physicalFixture(t, "AAA1 device 11 AAA1 o_a")
+	unlock, err := a.lock(t.Context(), "engine", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	ctx := WithDeviceLockDeadline(orgCtx(t, "o_a"), time.Now().Add(300*time.Millisecond))
+	_, err = a.Create(ctx, "s1", Target{Device: "Pixel 8"})
+	var room RoomError
+	if !errors.As(err, &room) || time.Since(start) > 5*time.Second {
+		t.Fatalf("lease with the engine busy = %v after %s, want a RoomError at the deadline", err, time.Since(start))
+	}
+	time.AfterFunc(200*time.Millisecond, unlock)
+	if d, err := a.Create(orgCtx(t, "o_a"), "s2", Target{Device: "Pixel 8"}); err != nil || leasedSerial(t, a, d) != "AAA1" {
+		t.Fatalf("lease without a room deadline = %+v, %v", d, err)
+	}
+}

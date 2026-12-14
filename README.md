@@ -320,8 +320,10 @@ Bring your own Xcode and review the terms that apply to your host. The operator 
   app in front on iOS and Android (debug lines included); the admin tools over MCP; an iPhone's sound in the viewer;
   Android's sound with the device playing ringtones (Opus packets of 70–165 bytes on average against 3 bytes in
   silence); devices of the previous Android engine stopped after the switch; and 8 agents at once (see Performance).
-  The Windows installer's tests run on a Windows CI runner. Covered by automated tests only: a pool iPhone returned
-  when its open is cancelled at the moment of the grant, and two controllers sharing one remote Cuttlefish account.
+  The Windows installer's tests run on a Windows CI runner. Also live on the same PC: an iPhone open closed while
+  x86sim's pool grant was still in flight returned the iPhone at once (`pool.take_recovered`), and after an engine
+  switch a Cuttlefish group with this installation's name prefix but none of its records stayed while one of its own
+  older groups was stopped (`android.retire.unowned`, `android.retire.legacy`; real cvd 1.57.15, one controller).
 - **Maestro.** Twice, right after a session opened, Maestro reported the session's device as not connected. Graftdeck
   tries once more and logs `android.maestro_device_missing`; the cause is not known yet.
 - **Release files.** From v0.9.0-rc.8, each release's `SHA256SUMS` is signed with the Graftdeck release key, and the
