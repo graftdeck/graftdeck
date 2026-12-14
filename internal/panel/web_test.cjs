@@ -806,6 +806,21 @@ test("a guide's headings, lists and tables keep their structure", () => {
   assert.match(html, /<blockquote>a note<\/blockquote>/);
 });
 
+test("numbered steps split by code blocks keep their numbers, and <https://...> becomes a link", () => {
+  const run = panel({esc: coreEsc, allowed: () => true});
+  const html = run(`renderGuide(${JSON.stringify([
+    "1. Check", "", "   ```bash", "   graftdeck init", "   ```", "", "2. Preview", "", "   ```bash", "   x", "   ```", "", "3. Apply",
+    "", "Full text (<https://developer.android.com/studio/terms?a=1&b=2>) and `<https://not.a/link>`, not <javascript:alert(1)>.",
+  ].join("\n"))})`);
+  assert.match(html, /<ol><li>Check<\/li><\/ol>/);
+  assert.match(html, /<ol start="2"><li>Preview<\/li><\/ol>/);
+  assert.match(html, /<ol start="3"><li>Apply<\/li><\/ol>/);
+  assert.match(html, /\(<a href="https:\/\/developer.android.com\/studio\/terms\?a=1&amp;b=2" target="_blank" rel="noopener noreferrer">https:\/\/developer.android.com\/studio\/terms\?a=1&amp;b=2<\/a>\)/);
+  assert.match(html, /<code>&lt;https:\/\/not.a\/link&gt;<\/code>/);
+  assert.match(html, /not &lt;javascript:alert\(1\)&gt;/);
+  assert.doesNotMatch(html, /href="javascript/);
+});
+
 test("Platforms offers a guide's Ask-your-agent prompts, copyable as written, with the guide's link", async () => {
   const md = "# Installing Xcode\n\n```bash\nnot a prompt\n```\n\n## Ask your agent\n\nPaste this:\n\n```text\nInstall <the newest> Xcode & tell me\n```\n\nOr:\n\n```text\nSecond prompt\n```\n\n## Later\n\n```text\nnot this either\n```\n";
   const box = {isConnected: true, innerHTML: ""};

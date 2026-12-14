@@ -36,6 +36,11 @@ function docInline(text) {
     if (!l) return `<span class="doc-nolink" title="Needs a role that opens this page">${label}</span>`;
     return `<a href="${esc(l[0])}"${l[1] ? ' target="_blank" rel="noopener noreferrer"' : ""}>${label}</a>`;
   });
+  // <https://...> autolinks (escaped by now): http(s) only, like every other link
+  s = s.replace(/&lt;(https?:\/\/[^\s]+?)&gt;/gi, (_, href) => {
+    const raw = href.replace(/&amp;/g, "&");
+    return `<a href="${esc(raw)}" target="_blank" rel="noopener noreferrer">${href}</a>`;
+  });
   s = s.replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>").replace(/(^|[\s(])\*([^*\s][^*]*)\*/g, "$1<i>$2</i>");
   return s.replace(/\u0000(\d+)\u0000/g, (_, i) => `<code>${codes[+i]}</code>`);
 }
@@ -75,7 +80,8 @@ function renderGuide(md) {
   let para = [], list = null;
   const flush = () => {
     if (para.length) { out.push(`<p>${docInline(para.join(" "))}</p>`); para = []; }
-    if (list) { out.push(`<${list.tag}>${list.items.map(i => `<li>${docInline(i)}</li>`).join("")}</${list.tag}>`); list = null; }
+    // a numbered list that a code block interrupted goes on with its own numbers (start), as on GitHub
+    if (list) { out.push(`<${list.tag}${list.start > 1 ? ` start="${list.start}"` : ""}>${list.items.map(i => `<li>${docInline(i)}</li>`).join("")}</${list.tag}>`); list = null; }
   };
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
@@ -108,7 +114,7 @@ function renderGuide(md) {
       const tag = /\d/.test(item[1]) ? "ol" : "ul";
       if (para.length) { out.push(`<p>${docInline(para.join(" "))}</p>`); para = []; }
       if (list && list.tag !== tag) flush();
-      if (!list) list = {tag, items: []};
+      if (!list) list = {tag, items: [], start: tag === "ol" ? parseInt(item[1], 10) : 0};
       list.items.push(item[2]);
       continue;
     }
