@@ -36,6 +36,7 @@ type Android struct {
 	poolNote           atomic.Pointer[string]
 	uiMu               sync.Mutex
 	uiRefs             map[string]map[string]androidUINode
+	biometricPINs      sync.Map     // device IDs whose lock PIN was set by this backend
 	scrcpyFetching     atomic.Bool  // a background fetch of the pinned scrcpy server runs
 	scrcpyFetchAfter   atomic.Int64 // unix nanoseconds before which a failed fetch is not tried again
 }
@@ -598,6 +599,7 @@ func (a *Android) releaseGroup(ctx context.Context, d Device) error {
 	if err := vm.remove(ctx, d.ID, g != nil); err != nil {
 		return err
 	}
+	a.biometricPINs.Delete(d.ID)
 	a.hostStarts().forget("android:" + d.ID)
 	ownerErr := a.forgetGroupOwner(d.ID)
 	remove := a.workspacePath(d.ID)
@@ -901,6 +903,7 @@ func (a *Android) retire(ctx context.Context, group string) error {
 		break
 	}
 	a.hostStarts().forget("android:" + group)
+	a.biometricPINs.Delete(group)
 	return a.forgetGroupOwner(group)
 }
 

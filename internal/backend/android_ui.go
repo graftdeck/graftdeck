@@ -9,7 +9,6 @@ import (
 	"encoding/xml"
 	"errors"
 	"fmt"
-	"github.com/graftdeck/graftdeck/internal/logx"
 	"image"
 	"io"
 	"net/url"
@@ -21,6 +20,7 @@ import (
 	"time"
 
 	"github.com/graftdeck/graftdeck/internal/config"
+	"github.com/graftdeck/graftdeck/internal/logx"
 )
 
 // androidUINode is one meaningful element of a UI dump: the line the snapshot prints for it and what a target
@@ -105,24 +105,32 @@ func (a *Android) rememberUIRefs(id string, nodes []androidUINode) {
 	a.uiRefs[id] = refs
 }
 
-func (a *Android) androidSnapshot(ctx context.Context, d Device) (json.RawMessage, error) {
-	screen, err := a.readUI(ctx, d)
+func (a *Android) androidSnapshot(ctx context.Context, d Device, includeTree bool) (json.RawMessage, error) {
+	var tree *androidUITree
+	if includeTree {
+		tree = &androidUITree{}
+	}
+	screen, err := a.readUIWithTree(ctx, d, tree)
 	if err != nil {
 		return nil, err
 	}
-	return androidUIText(screen.text)
+	return androidUIResult(screen.text, tree)
 }
 
 // readUI dumps the screen's UI hierarchy and makes its refs the device's current ones (the old ones are forgotten
 // first, also when the dump fails).
 func (a *Android) readUI(ctx context.Context, d Device) (androidUIScreen, error) {
+	return a.readUIWithTree(ctx, d, nil)
+}
+
+func (a *Android) readUIWithTree(ctx context.Context, d Device, tree *androidUITree) (androidUIScreen, error) {
 	// Right after an app's first launch `uiautomator dump` can end without writing its file (Windows test PC, 14 Dec
 	// 2026: the read then said "cat: ...xml: No such file or directory", twice in a row, 3.6 s apart). A dump that is
 	// not a hierarchy is taken again a few times while the call's time lasts; each one is logged.
 	var screen androidUIScreen
 	var err error
 	for try := 1; ; try++ {
-		screen, err = a.readUIOnce(ctx, d)
+		screen, err = a.readUIOnce(ctx, d, tree)
 		if ctx.Err() != nil && errors.Is(err, errAndroidHierarchy) {
 			return androidUIScreen{}, ctx.Err()
 		}
@@ -143,7 +151,7 @@ const androidRedumps = 4
 // androidRedumpAfter is the pause before a UI dump that was not a hierarchy is taken again.
 var androidRedumpAfter = 400 * time.Millisecond
 
-func (a *Android) readUIOnce(ctx context.Context, d Device) (androidUIScreen, error) {
+func (a *Android) readUIOnce(ctx context.Context, d Device, tree *androidUITree) (androidUIScreen, error) {
 	a.forgetUIRefs(d.ID)
 	t, err := a.transport(ctx, d)
 	if err != nil {
@@ -169,7 +177,7 @@ func (a *Android) readUIOnce(ctx context.Context, d Device) (androidUIScreen, er
 	); err != nil {
 		return androidUIScreen{}, err
 	}
-	screen, err := parseAndroidHierarchy(ctx, data, a.cfg.SnapshotRefs)
+	screen, err := parseAndroidHierarchy(ctx, data, a.cfg.SnapshotRefs, tree)
 	if err != nil {
 		trimmed := bytes.TrimSpace(data)
 		// Screen text only appears inside the XML's attributes, so a short answer without any '<' is uiautomator's
@@ -183,6 +191,9 @@ func (a *Android) readUIOnce(ctx context.Context, d Device) (androidUIScreen, er
 			"has_root", bytes.Contains(data, []byte("<hierarchy")), "closed", bytes.HasSuffix(trimmed, []byte("</hierarchy>")),
 			"said", said, "dump_said", strings.ToValidUTF8(string(bytes.TrimSpace(dumpSaid.Bytes()[:min(dumpSaid.Len(), 200)])), "?"))
 		return androidUIScreen{}, err
+	}
+	if tree != nil {
+		tree.screenSize(ctx, a, t)
 	}
 	a.rememberUIRefs(d.ID, screen.nodes)
 	return screen, nil
@@ -207,12 +218,18 @@ func androidUICommandError(action string, err error) error {
 	}
 }
 
-func parseAndroidHierarchy(ctx context.Context, data []byte, maxRefs int) (androidUIScreen, error) {
+func parseAndroidHierarchy(ctx context.Context, data []byte, maxRefs int, tree *androidUITree) (androidUIScreen, error) {
 	dec := xml.NewDecoder(bytes.NewReader(data))
 	var screen androidUIScreen
 	var out strings.Builder
 	depth := 0
 	root, limited := false, false
+	var ancestors []int
+	if tree != nil {
+		// A retried dump starts a new tree, even if the previous XML parsed partway.
+		*tree = androidUITree{Schema: 1, Platform: "android", Nodes: []androidUITreeNode{}}
+		ancestors = []int{-1}
+	}
 	for {
 		if err := ctx.Err(); err != nil {
 			return androidUIScreen{}, err
@@ -231,26 +248,39 @@ func parseAndroidHierarchy(ctx context.Context, data []byte, maxRefs int) (andro
 					return androidUIScreen{}, errAndroidHierarchy
 				}
 				root = true
+				if tree != nil {
+					rotation, _ := strconv.Atoi(nodeAttr(token, "rotation"))
+					tree.Rot = rotation * 90
+				}
 			}
 			depth++
+			var node androidUINode
 			if token.Name.Local == "node" {
-				node, ok := androidNode(token)
+				var ok bool
+				node, ok = androidNode(token)
 				if r, valid := androidBounds(nodeAttr(token, "bounds")); valid {
 					screen.area = screen.area.Union(r)
 				}
-				if !ok {
-					continue
-				}
-				if len(screen.nodes) == maxRefs {
+				if ok && len(screen.nodes) == maxRefs {
 					limited = true
-					continue
+				} else if ok {
+					node.ref = "e" + strconv.FormatUint(androidUIRefBase+androidUIRefSequence.Add(1), 10)
+					fmt.Fprintf(&out, "%s %s\n", node.ref, node.line)
+					screen.nodes = append(screen.nodes, node)
 				}
-				node.ref = "e" + strconv.FormatUint(androidUIRefBase+androidUIRefSequence.Add(1), 10)
-				fmt.Fprintf(&out, "%s %s\n", node.ref, node.line)
-				screen.nodes = append(screen.nodes, node)
+			}
+			if tree != nil {
+				parent := ancestors[len(ancestors)-1]
+				if token.Name.Local == "node" {
+					parent = tree.addNode(token, node, parent)
+				}
+				ancestors = append(ancestors, parent)
 			}
 		case xml.EndElement:
 			depth--
+			if tree != nil {
+				ancestors = ancestors[:len(ancestors)-1]
+			}
 		case xml.CharData:
 			if depth == 0 && len(bytes.TrimSpace(token)) != 0 {
 				return androidUIScreen{}, errAndroidHierarchy
@@ -320,7 +350,7 @@ func androidNode(token xml.StartElement) (androidUINode, bool) {
 	n.editable = n.editable || n.class == "EditText" || n.class == "AutoCompleteTextView" || n.class == "MultiAutoCompleteTextView"
 	n.disabled = enabled == "false"
 	if n.text == "" && n.desc == "" && n.id == "" && !n.clickable && !n.checkable && !n.editable && !n.scrollable {
-		return androidUINode{}, false
+		return n, false
 	}
 	class := n.class
 	if class == "" {
@@ -358,22 +388,30 @@ func androidNode(token xml.StartElement) (androidUINode, bool) {
 }
 
 func androidBounds(bounds string) (image.Rectangle, bool) {
-	matches := androidUIBounds.FindStringSubmatch(bounds)
-	if matches == nil {
+	xy, ok := androidBoundsCoords(androidUIBounds, bounds)
+	if !ok {
 		return image.Rectangle{}, false
-	}
-	var xy [4]int
-	for i, s := range matches[1:] {
-		n, err := strconv.Atoi(s)
-		if err != nil {
-			return image.Rectangle{}, false
-		}
-		xy[i] = n
 	}
 	if _, err := androidPointArgs(nil, &xy[0], &xy[1], &xy[2], &xy[3]); err != nil || xy[0] >= xy[2] || xy[1] >= xy[3] {
 		return image.Rectangle{}, false
 	}
 	return image.Rect(xy[0], xy[1], xy[2], xy[3]), true
+}
+
+func androidBoundsCoords(pattern *regexp.Regexp, bounds string) ([4]int, bool) {
+	matches := pattern.FindStringSubmatch(bounds)
+	if matches == nil {
+		return [4]int{}, false
+	}
+	var xy [4]int
+	for i, s := range matches[1:] {
+		n, err := strconv.Atoi(s)
+		if err != nil {
+			return [4]int{}, false
+		}
+		xy[i] = n
+	}
+	return xy, true
 }
 
 func androidURLArgument(args map[string]any) any {
@@ -425,5 +463,13 @@ func (a *Android) openAndroidURL(ctx context.Context, d Device, raw string) (jso
 }
 
 func androidUIText(value string) (json.RawMessage, error) {
-	return json.Marshal(map[string]any{"content": []map[string]string{{"type": "text", "text": value}}})
+	return androidUIResult(value, nil)
+}
+
+func androidUIResult(value string, tree *androidUITree) (json.RawMessage, error) {
+	result := map[string]any{"content": []map[string]string{{"type": "text", "text": value}}}
+	if tree != nil {
+		result["structuredContent"] = tree
+	}
+	return json.Marshal(result)
 }

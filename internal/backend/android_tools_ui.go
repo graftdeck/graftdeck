@@ -28,8 +28,8 @@ const (
 
 func androidUITools() []androidTool {
 	return []androidTool{
-		{ToolDef{Name: "snapshot", Description: "Read the Android screen as text with element references. Take a snapshot, tap a ref, then take a new snapshot to see the result.",
-			InputSchema: schema(`{"type":"object","properties":{}}`), Annotations: androidReads}, prepareSnapshot},
+		{ToolDef{Name: "snapshot", Description: "Read the Android screen as text with element references. With json=true, also return the full UI tree as structuredContent. Take a snapshot, tap a ref, then take a new snapshot to see the result.",
+			InputSchema: schema(`{"type":"object","properties":{"json":{"type":"boolean"}}}`), Annotations: androidReads}, prepareSnapshot},
 		{ToolDef{Name: "tap", Description: "Touch an Android element by ref from the latest snapshot, or touch pixel coordinates x and y. target also takes id:<resource-id> or label text (found in a new UI dump). hold_ms of 500 or more is a long press. Take another snapshot after tapping.",
 			InputSchema: schema(`{"type":"object","properties":{"ref":{"type":"string"},"target":` + androidTargetSchema + `,"x":{"type":"integer"},"y":{"type":"integer"},"hold_ms":{"type":"integer","minimum":0,"maximum":5000},"after":` + androidAfterSchema + `},"oneOf":[{"required":["ref"],"not":{"anyOf":[{"required":["x"]},{"required":["y"]}]}},{"required":["target"],"not":{"anyOf":[{"required":["x"]},{"required":["y"]}]}},{"required":["x","y"],"not":{"anyOf":[{"required":["ref"]},{"required":["target"]}]}}]}`)}, prepareTap},
 		{ToolDef{Name: "long_press", Description: "Touch and hold an Android element (target as tap) or pixel x, y for ms (default 800, at most 5000): context menus, drag handles.",
@@ -85,9 +85,13 @@ func (a *Android) sendInput(ctx context.Context, d Device, e androidInput) error
 	return a.input(ctx, d, e)
 }
 
-func prepareSnapshot(*Android, map[string]any) (androidStep, error) {
+func prepareSnapshot(_ *Android, args map[string]any) (androidStep, error) {
+	includeTree, _, err := argBool(args, "json")
+	if err != nil {
+		return androidStep{}, err
+	}
 	return androidStep{run: func(ctx context.Context, a *Android, d Device) (json.RawMessage, error) {
-		return a.androidSnapshot(ctx, d)
+		return a.androidSnapshot(ctx, d, includeTree)
 	}}, nil
 }
 

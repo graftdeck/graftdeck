@@ -25,6 +25,8 @@ func androidEnvironmentTools() []androidTool {
 			InputSchema: schema(`{"type":"object","properties":{"zone":{"type":"string"}}}`)}, prepareAndroidTimezone},
 		{ToolDef{Name: "sim_shake", Description: "Simulate a shake by briefly changing acceleration, then restore the prior sensor value. Android Emulator engine only. The app must detect shakes from the accelerometer.",
 			InputSchema: schema(`{"type":"object","properties":{}}`)}, prepareAndroidShake},
+		{ToolDef{Name: "sim_biometric", Description: "Enroll or remove a simulated fingerprint, or send a matching or nonmatching fingerprint to a prompt. Android Emulator engine only. Use kind touch or omit kind.",
+			InputSchema: schema(`{"type":"object","properties":{"action":{"type":"string","enum":["enroll","unenroll","match","nomatch"]},"kind":{"type":"string","enum":["touch","face","optic",""]}},"required":["action"]}`)}, prepareAndroidBiometric},
 	}
 }
 

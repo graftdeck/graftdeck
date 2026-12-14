@@ -15,7 +15,7 @@ func TestAndroidSnapshotMarksPasswordFields(t *testing.T) {
   <node class="android.widget.EditText" resource-id="app:id/user" password="false" bounds="[0,0][100,40]"/>
   <node class="android.widget.EditText" resource-id="app:id/pin" password="true" focused="true" bounds="[0,50][100,90]"/>
 </hierarchy>`
-	screen, err := parseAndroidHierarchy(t.Context(), []byte(xml), 10)
+	screen, err := parseAndroidHierarchy(t.Context(), []byte(xml), 10, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

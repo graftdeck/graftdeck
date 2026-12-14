@@ -63,6 +63,18 @@ forward)
         'emu geo fix '*)
             printf '%s\n' "$*" >> "$root/geo"
             if [ -e "$root/geo-ko" ]; then printf 'KO: bad GPS coordinates\r\n'; else printf 'OK\r\n'; fi;;
+        'emu finger touch '*)
+            [ "$#" = 4 ]
+            printf '%s\n' "$4" >> "$root/biometric-fingers-$port"
+            if [ "$4" = 1 ] && [ "$(value_or "biometric-step-$port" '')" = sensor ]; then
+                n=$(value_or "biometric-touches-$port" 0)
+                echo $((n + 1)) > "$root/biometric-touches-$port"
+                if [ "$n" = 2 ]; then
+                    touch "$root/biometric-enrolled-$port"
+                    if [ -e "$root/biometric-count-first" ]; then echo finishing; else echo added; fi > "$root/biometric-step-$port"
+                fi
+            fi
+            printf 'OK\r\n';;
         'emu sensor get acceleration')
             printf 'acceleration = %s\r\nOK\r\n' "$(value_or acceleration '0:9.8:0')";;
         'emu sensor set acceleration '*)
@@ -175,7 +187,7 @@ shell)
             echo $((n - 1)) > "$root/clock-ignore"; echo 'Sun Dec 13 00:00:00 UTC 2026'; exit 0
         fi
         rm -f "$root/clock-$num";;
-    "'wm' 'size'") printf 'Physical size: 720x1348\n';;
+    "'wm' 'size'") printf '%s\n' "$(value_or wm-size 'Physical size: 720x1348')";;
     # rotation: what `wm user-rotation` answers ("lock N"; free without the file)
     "'wm' 'user-rotation'") if [ -f "$root/rotation" ]; then cat "$root/rotation"; else echo free; fi;;
     "'wm' 'user-rotation' 'lock' '"[0-3]"'") eval "set -- $2"; echo "lock $4" > "$root/rotation";;
@@ -196,7 +208,53 @@ shell)
         eval "set -- $2"
         echo 'Drop box contents: 3 entries'
         if [ -f "$root/dropbox-$4" ]; then cat "$root/dropbox-$4"; else echo '(No entries found.)'; fi;;
-    "'input' "*) sh -c "set -- $2; printf '%s\n' \"\$*\"" >> "$root/input";;
+    "'dumpsys' 'fingerprint'")
+        count=0
+        if [ -e "$root/biometric-enrolled-$num" ]; then count=1; fi
+        printf 'Fingerprint provider\n{"prints":[{"id":0,"count":%s}]}\nHAL deaths since last reboot: 0\n' "$count"
+        if [ "$(value_or "biometric-step-$num" '')" = finishing ]; then echo added > "$root/biometric-step-$num"; fi;;
+    "'locksettings' 'set-pin' '1111'")
+        if [ -e "$root/biometric-pin-$num" ]; then
+            echo "java.lang.IllegalArgumentException: Credential can't be null or empty" >&2
+            exit 255
+        fi
+        echo 1111 > "$root/biometric-pin-$num"
+        echo "Pin set to '1111'";;
+    "'locksettings' 'verify' '--old' '1111'"|"'locksettings' 'clear' '--old' '1111'")
+        case "$(value_or "biometric-pin-$num" '')" in
+            1111) ;;
+            '') echo 'Old password provided but user has no password'; exit 255;;
+            *) echo "Old password '1111' didn't match"; exit 255;;
+        esac
+        case "$2" in
+            *"'verify'"*) echo 'Lock credential verified successfully';;
+            *) rm -f "$root/biometric-pin-$num" "$root/biometric-enrolled-$num" "$root/biometric-touches-$num" "$root/biometric-step-$num"
+               echo 'Lock credential cleared';;
+        esac;;
+    "'am' 'start' '-a' 'android.settings.FINGERPRINT_ENROLL'")
+        [ "$(cat "$root/biometric-pin-$num")" = 1111 ]
+        echo pin > "$root/biometric-step-$num";;
+    "'uiautomator' 'dump' "*)
+        [ -f "$root/biometric-step-$num" ] || exit 23
+        eval "set -- $2"
+        cp "$root/biometric-$(cat "$root/biometric-step-$num").xml" "$3";;
+    "'rm' '-f' '--' "*)
+        [ -f "$root/biometric-step-$num" ] || exit 23
+        eval "set -- $2"
+        rm -f -- "$4";;
+    "'input' "*)
+        input=$(sh -c "set -- $2; printf '%s' \"\$*\"")
+        printf '%s\n' "$input" >> "$root/input"
+        step="$root/biometric-step-$num"
+        if [ -f "$step" ]; then
+            case "$(cat "$step"):$input" in
+                'pin:input text 1111') echo pin-entered > "$step";;
+                'pin-entered:input keyevent 66') echo more > "$step";;
+                'more:input tap 30 30') echo agreement > "$step";;
+                'agreement:input tap 30 90') echo sensor > "$step";;
+                'added:input tap 30 150') echo done > "$step";;
+            esac
+        fi;;
     *) exit 23;;
     esac;;
 install)
@@ -234,6 +292,9 @@ unroot)
     rm -f "$root/rooted-$num"; echo 'restarting adbd as non root';;
 exec-out)
     case "$2" in
+    cat)
+        [ -f "$root/biometric-step-$num" ] || exit 1
+        cat -- "$3";;
     screenrecord)
         [ "$3 $4 $6 $#" = '--output-format=h264 --time-limit=180 - 6' ]
         case "$5" in --bit-rate=[1-9]*) ;; *) exit 25;; esac
