@@ -31,7 +31,7 @@ mkdir -p "$dbg/screenshots" "$tod/takeScreenshot" && printf 'PNG1' > "$dbg/scree
 case "$flow" in
   *broken*) echo "flow file could not be parsed: ${PASSWORD_ECHO:-}" >&2; exit 2;;
   *noreport*) echo "Unknown option: '-e'" >&2; exit 1;;
-  *nodevice*) if [ ! -f "$MAESTRO_TRIED" ]; then touch "$MAESTRO_TRIED"; echo "Device emulator-5554 was requested, but it is not connected."; exit 1; fi
+  *nodevice*) if [ ! -f "$MAESTRO_TRIED" ]; then touch "$MAESTRO_TRIED"; mkdir -p "$dbg"; echo "dadb: no device emulator-5554 in host:devices" > "$dbg/maestro.log"; echo "Device emulator-5554 was requested, but it is not connected."; exit 1; fi
     printf '%s\n' '<?xml version="1.0"?><testsuites><testsuite name="Test Suite" tests="1" failures="0"><testcase name="login" classname="login" time="1"/></testsuite></testsuites>' > "$out";;
   *fail*)
     printf '%s\n' '<?xml version="1.0"?><testsuites><testsuite name="Test Suite" tests="1" failures="1"><testcase name="login" classname="login" time="1.5"><failure>Assertion is false: "Welcome" is visible</failure></testcase></testsuite></testsuites>' > "$out"
@@ -116,8 +116,17 @@ func TestAndroidRunsMaestroFlows(t *testing.T) {
 	t.Setenv("MAESTRO_TRIED", filepath.Join(root, "maestro-tried"))
 	req.Flow = "flows/nodevice.yaml"
 	log.Reset()
-	if out, err := a.Test(ctx, d, req, &log); err != nil || !strings.Contains(string(out.JUnit), `<testcase name="login"`) || !strings.Contains(log.String(), "running the flow again") {
+	if out, err := a.Test(ctx, d, req, &log); err != nil || !strings.Contains(string(out.JUnit), `<testcase name="login"`) || !strings.Contains(log.String(), "running the flow again") ||
+		!strings.Contains(log.String(), "adb listed at that moment:") {
 		t.Fatalf("device not found at first: %v, log %s", err, log.String())
+	}
+	if devices, debug := a.maestroMissingEvidence(ctx, filepath.Join(root, "no-such-run")); devices == "" || debug != "" {
+		t.Fatalf("evidence without a Maestro log: %q, %q", devices, debug)
+	}
+	run := filepath.Join(root, "maestro-run")
+	writeAndroidFile(t, filepath.Join(run, "debug", "maestro.log"), []byte("dadb: no device emulator-5554 in host:devices\n"), 0o600)
+	if _, debug := a.maestroMissingEvidence(ctx, run); !strings.Contains(debug, "dadb: no device emulator-5554") {
+		t.Fatalf("Maestro's debug log was not read: %q", debug)
 	}
 
 	// a flow takes no instrumentation inputs, and its path and variables stay inside their limits

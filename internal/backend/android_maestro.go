@@ -141,7 +141,13 @@ func (a *Android) maestroTest(ctx context.Context, d Device, req TestRequest, lo
 	// had just seen that serial as a device. Why adb's list did not show it to Maestro then is not known: the device is
 	// checked again and the run tried once more, and the event says it happened.
 	if runErr != nil && strings.Contains(said.String(), "was requested, but it is not connected") && ctx.Err() == nil {
-		logx.For("android").Warn("Maestro did not find the device; trying again", "event", "android.maestro_device_missing", "device", d.ID, "serial", serial)
+		// Not seen again in 5 runs right after an open on the Emulator (14 Dec 2026); both times were on Cuttlefish,
+		// whose devices adb reaches over TCP. What adb listed and what Maestro logged at that moment go with the event,
+		// so the next time says why.
+		devices, debug := a.maestroMissingEvidence(ctx, dir)
+		logx.For("android").Warn("Maestro did not find the device; trying again", "event", "android.maestro_device_missing", "device", d.ID, "serial", serial,
+			"adb_devices", devices, "maestro_debug", debug)
+		fmt.Fprintf(log, "adb listed at that moment:\n%s\n", devices)
 		select {
 		case <-ctx.Done():
 		case <-time.After(maestroDeviceRetry):
@@ -259,3 +265,17 @@ func (m *lineMasker) maskBytes(b []byte) []byte {
 }
 
 func (m *lineMasker) mask(s string) string { return string(m.maskBytes([]byte(s))) }
+
+// maestroMissingEvidence: adb's device list and the end of Maestro's own debug log, bounded, for a run where Maestro did
+// not find a device adb had just listed.
+func (a *Android) maestroMissingEvidence(ctx context.Context, dir string) (devices, debug string) {
+	probe, cancel := context.WithTimeout(ctx, a.probeTimeout())
+	defer cancel()
+	if out, err := a.output(probe, "adb devices", a.transports()); err != nil {
+		devices = "adb devices failed: " + err.Error()
+	} else {
+		devices = truncate(strings.TrimSpace(out), 2048)
+	}
+	out, _ := a.output(probe, "read Maestro's debug log", "d="+shellQuote(dir+"/debug")+`; for f in "$d"/*.log; do [ -f "$f" ] && tail -n 40 -- "$f"; done; exit 0`)
+	return devices, truncate(strings.TrimSpace(out), 4096)
+}
