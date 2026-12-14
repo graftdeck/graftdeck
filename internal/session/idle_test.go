@@ -190,7 +190,10 @@ func TestReleaseStopsARunningTest(t *testing.T) {
 		t.Fatal(err)
 	}
 	select {
-	case <-done:
+	case err := <-done:
+		if err == nil || !strings.Contains(err.Error(), "the session was closed while the test ran") {
+			t.Fatalf("stopped run says: %v", err)
+		}
 	case <-time.After(5 * time.Second):
 		close(runner.release)
 		t.Fatal("the test run went on after its session was released")

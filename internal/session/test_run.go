@@ -168,7 +168,11 @@ func (m *Manager) Test(ctx context.Context, actor store.Actor, id string, option
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		runErr = fmt.Errorf("test did not finish within its build deadline (session.timeouts.build): %w", context.DeadlineExceeded)
 	} else if ctx.Err() != nil {
-		runErr = fmt.Errorf("the call that started the test run was closed before the run finished (its client cancelled it or reached its own time limit): %w", ctx.Err())
+		if _, err := m.live(id); err != nil {
+			runErr = fmt.Errorf("the session was closed while the test ran, so the run was stopped: %w", ctx.Err())
+		} else {
+			runErr = fmt.Errorf("the call that started the test run was closed before the run finished (its client cancelled it or reached its own time limit): %w", ctx.Err())
+		}
 	}
 	result.DurationMS = time.Since(start).Milliseconds()
 
