@@ -4,6 +4,9 @@ root=$1
 shift
 if [ "$1" = -H ]; then test "$2" = localhost; shift 2; fi
 printf '%s\n' "adb $*" >> "$root/calls"
+value_or() {
+    if [ -f "$root/$1" ]; then cat "$root/$1"; else printf '%s\n' "$2"; fi
+}
 case "$1" in
 version) echo 'Android Debug Bridge version 1.0.41'; exit;;
 connect)
@@ -60,6 +63,16 @@ forward)
         'emu geo fix '*)
             printf '%s\n' "$*" >> "$root/geo"
             if [ -e "$root/geo-ko" ]; then printf 'KO: bad GPS coordinates\r\n'; else printf 'OK\r\n'; fi;;
+        'emu sensor get acceleration')
+            printf 'acceleration = %s\r\nOK\r\n' "$(value_or acceleration '0:9.8:0')";;
+        'emu sensor set acceleration '*)
+            # sensor-ko: fail on the second pulse, after the first changed the sensor.
+            if [ -e "$root/sensor-ko" ] && [ "$5" = '-30:0:0' ]; then
+                printf 'KO: acceleration unavailable\r\n'
+            else
+                printf '%s\n' "$5" > "$root/acceleration"
+                printf 'OK\r\n'
+            fi;;
         *) exit 26;;
     esac
     exit;;
@@ -88,6 +101,40 @@ shell)
         if [ -e "$root/wrong-serial" ]; then echo other-device; elif [ "$group" = phone ]; then echo "$serialno"; else echo "$group"; fi;;
     "'getprop' 'sys.boot_completed'")
         if [ -e "$root/never-boot" ]; then echo 0; else echo 1; fi;;
+    "'getprop' 'persist.sys.locale'") value_or locale 'en-US';;
+    "'getprop' 'ro.product.locale'") value_or default-locale 'en-GB';;
+    "'settings' 'get' 'system' 'system_locales'") value_or system-locales null;;
+    "'getprop' 'persist.sys.timezone'") value_or timezone 'Etc/UTC';;
+    # alarm-mode: unsupported, missing, or denied. Otherwise set-timezone is advertised and works.
+    "'cmd' 'alarm' 'help'")
+        case "$(value_or alarm-mode supported)" in
+            unsupported) echo 'No commands.';;
+            missing) echo "cmd: Can't find service: alarm" >&2; exit 1;;
+            *) printf 'Alarm manager commands:\n  set-timezone TIMEZONE\n';;
+        esac;;
+    "'cmd' 'alarm' 'set-timezone' '"*"'")
+        if [ "$(value_or alarm-mode supported)" = denied ]; then echo 'Permission denied' >&2; exit 1; fi
+        zone=${2##* }; zone=${zone#\'}; zone=${zone%\'}
+        printf '%s\n' "$zone" > "$root/timezone";;
+    "'setprop' 'persist.sys.timezone' '"*"'")
+        zone=${2##* }; zone=${zone#\'}; zone=${zone%\'}
+        if [ ! -e "$root/timezone-ignore" ]; then printf '%s\n' "$zone" > "$root/timezone"; fi;;
+    "'cmd' 'uimode' 'night'") printf 'Night mode: %s\n' "$(value_or night no)";;
+    "'cmd' 'uimode' 'night' 'yes'") echo yes > "$root/night";;
+    "'cmd' 'uimode' 'night' 'no'") echo no > "$root/night";;
+    "'settings' 'get' 'system' 'font_scale'"|"'settings' 'get' 'global' '"*"_scale'")
+        key=${2##* }; key=${key#\'}; key=${key%\'}
+        value_or "$key" null;;
+    "'settings' 'put' 'system' 'font_scale' "*|"'settings' 'put' 'global' '"*"_scale' "*)
+        key=${2% *}; key=${key##* }; key=${key#\'}; key=${key%\'}
+        val=${2##* }; val=${val#\'}; val=${val%\'}
+        if [ -e "$root/animation-scale-denied" ] && [ "$key:$val" = transition_animation_scale:0 ]; then
+            echo 'Animation scale denied' >&2; exit 1
+        fi
+        printf '%s\n' "$val" > "$root/$key";;
+    "'settings' 'delete' 'global' '"*"_scale'")
+        key=${2##* }; key=${key#\'}; key=${key%\'}
+        rm -f "$root/$key";;
     "'cmd' 'package' 'resolve-activity' "*) printf 'priority=0\ncom.example.graftdeck/.MainActivity\n';;
     "'am' 'start' '-W' '-n' 'com.example.graftdeck/.MainActivity'")
         # launch-cut: the ADB connection closed while am waited (a release), so only its first line came
@@ -128,6 +175,14 @@ shell)
     # pm clear answers Failed with exit status 0 for a package it does not know
     "'pm' 'clear' 'com.example.graftdeck'") echo 'Success'; touch "$root/cleared";;
     "'pm' 'clear' "*) echo 'Failed';;
+    "'pm' 'grant' 'com.example.graftdeck' 'android.permission."*|"'pm' 'revoke' 'com.example.graftdeck' 'android.permission."*)
+        if [ -e "$root/permission-denied" ]; then echo 'Permission not requested by package' >&2; exit 1; fi;;
+    "'pm' 'help'")
+        if [ -e "$root/scoped-permission-reset" ]; then echo '  reset-permissions PACKAGE'
+        else printf '  reset-permissions\n    Revert all runtime permissions to their default state.\n'; fi;;
+    "'pm' 'reset-permissions'"*)
+        if [ ! -e "$root/scoped-permission-reset" ]; then touch "$root/global-permission-reset"; exit; fi
+        [ "$2" = "'pm' 'reset-permissions' 'com.example.graftdeck'" ];;
     # dropbox-TAG: the entries `dumpsys dropbox --print TAG` prints
     "'dumpsys' 'dropbox' '--print' "*)
         eval "set -- $2"

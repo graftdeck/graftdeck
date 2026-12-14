@@ -45,6 +45,7 @@ var androidTools map[string]androidTool
 
 func init() {
 	list := append(androidUITools(), androidSystemTools()...)
+	list = append(list, androidEnvironmentTools()...)
 	androidTools = make(map[string]androidTool, len(list))
 	for _, t := range list {
 		androidTools[t.def.Name] = t
