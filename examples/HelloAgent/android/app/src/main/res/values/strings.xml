@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Hello Agent</string>
+    <string name="hello">Hello, agent</string>
+    <string name="built_on">Built without a Mac</string>
+    <string name="tap_me">Tap me</string>
+    <string name="unlock">Unlock</string>
+    <string name="locked">Locked</string>
+    <plurals name="tapped">
+        <item quantity="one">Tapped %d time</item>
+        <item quantity="other">Tapped %d times</item>
+    </plurals>
+</resources>

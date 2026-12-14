@@ -1,0 +1,10 @@
+appId: dev.graftdeck.helloagent
+---
+- launchApp:
+    clearState: true
+- assertVisible: "Built without a Mac"
+- tapOn: "Tap me"
+- assertVisible: "Tapped 1 time"
+- tapOn: "Tap me"
+- tapOn: "Tap me"
+- assertVisible: "Tapped 3 times"
