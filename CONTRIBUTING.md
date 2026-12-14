@@ -54,8 +54,10 @@ on real devices, install Graftdeck on a host as [docs/INSTALL.md](docs/INSTALL.m
    - **Documentation.** Update `README.md`, `docs/` and the example configuration when behaviour, settings, API or MCP
      tools change. The guides live only in `docs/guide/`: the panel's **Docs** page embeds them and the
      [guide site](https://graftdeck.github.io/graftdeck/) is rebuilt from them on every push to `main`, so edit them
-     there and nowhere else; a new guide also needs its line in `docs/guide/README.md`. Add a line under `## [Unreleased]` in [CHANGELOG.md](CHANGELOG.md) for anything users or agents
-     will notice.
+     there and nowhere else; a new guide also needs its line in `docs/guide/README.md`. The site's front page
+     (`site/site.js`) repeats the README's tagline, install commands and highlights: change them together (a test
+     checks the tagline and the commands). Add a line under `## [Unreleased]` in [CHANGELOG.md](CHANGELOG.md) for
+     anything users or agents will notice.
 4. Run every check before you push:
 
    ```sh

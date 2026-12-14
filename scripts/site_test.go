@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -68,5 +69,37 @@ func TestSiteBuildPutsTheGuidesTogether(t *testing.T) {
 	}
 	if b, err := os.ReadFile(filepath.Join(out, "build.json")); err != nil || strings.TrimSpace(string(b)) != `{"commit":"0123abc"}` {
 		t.Errorf("build.json = %s, %v", b, err)
+	}
+}
+
+// The site's front page repeats the README's install commands and tagline; they must not drift apart (the guides
+// themselves come from docs/guide, see TestSiteBuildPutsTheGuidesTogether).
+func TestSiteOverviewMatchesTheReadme(t *testing.T) {
+	site, err := os.ReadFile("../site/site.js")
+	must(t, err)
+	tagged := regexp.MustCompile(`https://github\.com/graftdeck/graftdeck/releases/download/v[0-9][^/\s]*`)
+	for _, doc := range []string{"../README.md", "../docs/guide/getting-started.md"} {
+		b, err := os.ReadFile(doc)
+		must(t, err)
+		for _, want := range []string{`irm DOWNLOAD/install.ps1 | iex`, `curl -fsSLO DOWNLOAD/install.sh && bash install.sh`} {
+			found := false
+			for _, line := range strings.Split(string(b), "\n") {
+				if tagged.ReplaceAllString(strings.TrimSpace(line), "DOWNLOAD") == want {
+					found = true
+				}
+			}
+			if !found {
+				t.Errorf("%s has no install command %q (with a release's download address)", doc, want)
+			}
+			if !strings.Contains(string(site), "`"+strings.ReplaceAll(want, "DOWNLOAD", "${download}")+"`") {
+				t.Errorf("site/site.js does not offer %q as %s does", want, doc)
+			}
+		}
+	}
+	readme, err := os.ReadFile("../README.md")
+	must(t, err)
+	tagline := regexp.MustCompile(`(?m)^\*\*(.+?)\. No Mac required\.\*\*$`).FindSubmatch(readme)
+	if tagline == nil || !strings.Contains(string(site), "<h1>"+string(tagline[1])+"</h1>") {
+		t.Errorf("the site's heading is not the README's tagline %q", tagline)
 	}
 }
