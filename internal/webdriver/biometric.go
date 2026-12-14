@@ -18,7 +18,9 @@ func (s *Server) biometric(w http.ResponseWriter, r *http.Request, caller Caller
 		return 0, false
 	}
 	name = strings.TrimSpace(name)
-	if (d.driven.Platform != "ios" || (name != "enrollBiometric" && name != "sendBiometricMatch")) &&
+	// enrollBiometric is Appium's on iOS; on Android it is Graftdeck's own (the emulator needs a PIN and the Settings
+	// wizard before mobile: fingerprint can match, which Appium leaves to the test).
+	if name != "enrollBiometric" && (d.driven.Platform != "ios" || name != "sendBiometricMatch") &&
 		(d.driven.Platform != "android" || name != "fingerprint") {
 		return 0, false
 	}

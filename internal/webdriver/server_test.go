@@ -607,6 +607,7 @@ func TestBiometrics(t *testing.T) {
 		{ios, "/execute", "mobile: enrollBiometric", `{"isEnabled":false}`, "unenroll", ""},
 		{ios, "/%65xecute/sync", "mobile: sendBiometricMatch", `{"type":"faceId","match":true}`, "match", "face"},
 		{ios, "/execute", "mobile: sendBiometricMatch", `{"type":"touchId","match":false}`, "nomatch", "touch"},
+		{android, "/execute/sync", "mobile: enrollBiometric", `{"isEnabled":true}`, "enroll", ""},
 		{android, "/execute/sync", "mobile: fingerprint", `{"fingerprintId":1}`, "match", "touch"},
 		{android, "/execute", "mobile: fingerprint", `{"fingerprintId":2}`, "nomatch", "touch"},
 	} {
@@ -629,7 +630,7 @@ func TestBiometrics(t *testing.T) {
 	if strings.Contains(failed.Body.String(), "sensitive backend detail") {
 		t.Error("backend error exposed private details")
 	}
-	if len(inner.requests()) != 2 || len(b.biometrics) != 7 || len(b.records) != 8 {
+	if len(inner.requests()) != 2 || len(b.biometrics) != 8 || len(b.records) != 9 {
 		t.Errorf("inner requests %d, biometric calls %d, records %d", len(inner.requests()), len(b.biometrics), len(b.records))
 	}
 }
