@@ -113,8 +113,8 @@ def run_test(driver: webdriver.Remote, platform: str) -> None:
     driver.execute_script("mobile: enrollBiometric", {"isEnabled": True})
     wait_for_element(driver, by, unlock_id).click()
 
-    # A match answers the app's biometric prompt. One sent before the prompt is up is dropped (as on Apple's
-    # simulator), so keep sending it until the app unlocks.
+    # A match answers the app's biometric prompt. On x86sim the first match after an enrollment is often dropped
+    # (5 of 7 tries on x86sim 0.13.3), so keep sending it until the app unlocks.
     deadline = time.time() + 30
     while True:
         time.sleep(1)

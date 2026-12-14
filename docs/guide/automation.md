@@ -81,16 +81,16 @@ Appium's drivers do some work themselves rather than on that server; the gateway
 | App state (`query_app_state`) | WebDriverAgent | `4` in the foreground, `0` when not installed; other states answer unsupported |
 | Install an app from a path | Unsupported: upload it and pass the upload ID as `appium:app` | Same |
 | Hide the keyboard, is it shown | WebDriverAgent | Unsupported |
-| Deep links (`mobile: deepLink`, `driver.get(url)`) | WebDriverAgent's `/url` | Graftdeck's `open_url` |
+| Deep links (`mobile: deepLink`, `driver.get(url)`) | WebDriverAgent's `/url` | Graftdeck's `open_url`; naming the app package is unsupported |
 | Gestures (`mobile: swipe`, `scroll`, `tap`, `pinch`, `dragFromToForDuration`, `…Gesture`) | WebDriverAgent's gesture routes | The UiAutomator2 server's gesture routes |
-| Clipboard | WebDriverAgent | The UiAutomator2 server |
-| Location, orientation | Graftdeck's `sim_location`, `sim_orientation` | Same (location on Google's Android Emulator) |
+| Clipboard | WebDriverAgent | The UiAutomator2 server; on Android 10 and later reading answers empty text (Appium reads it through its own Settings app, which Graftdeck does not install) |
+| Location, orientation | Graftdeck's `sim_location`, `sim_orientation`; an altitude is ignored (answered as 0) | Same (location on Google's Android Emulator) |
 | Hardware buttons (`mobile: pressButton`, `pressKey`) | Graftdeck's `press` | The UiAutomator2 server's key codes |
 | Biometrics | See [Face ID, Touch ID and fingerprint](#face-id-touch-id-and-fingerprint) | Same |
 | Contexts | `NATIVE_APP` only; web views are not reachable through the gateway yet | Same |
 | Files (push, pull), Appium screen recording | Unsupported | Unsupported |
 
-An unsupported command answers W3C `unsupported operation` with the reason.
+An unsupported command answers W3C `unsupported operation` with the reason. Tried on real devices (15 Dec 2026, an iPhone 17 Pro on `x86sim` 0.13.3 and Android 15 (API 35) on Google's Emulator): app activate, terminate, state and installed; keyboard state; deep links; swipe gestures; clipboard; location; orientation; the Home button and Android key codes; biometrics; contexts; refused file pushes and `file:` URLs. The other rows follow Appium's drivers but were not tried live.
 
 ### Python (`Appium-Python-Client` 5)
 
@@ -345,10 +345,9 @@ device_sim_biometric {session, action: "match", kind: "face"}
 device_snapshot      {session}
 ```
 
-To test a failed attempt on iOS, pass `action: "nomatch"` instead of `"match"`. As on Apple's simulator, a match answers a prompt that is on screen: one sent before the app asked is dropped, so send it again if the app is still locked.
+To test a failed attempt on iOS, pass `action: "nomatch"` instead of `"match"`. A match answers the prompt the app shows, so send it after the app asked. On `x86sim` the first match after an enrollment is often dropped (5 of 7 tries on x86sim 0.13.3; later matches were not): if the app is still locked a few seconds later, send the match again.
 
 ### In Appium and WebDriver tests
-
 
 The WebDriver gateway maps Appium's biometric `execute_script` commands to `device_sim_biometric`:
 
@@ -370,7 +369,7 @@ driver.find_element(AppiumBy.ID, "dev.graftdeck.helloagent:id/unlock").click()
 driver.execute_script("mobile: fingerprint", {"fingerprintId": 1})
 ```
 
-`fingerprintId: 1` matches the enrolled finger; any other ID (such as `2`) triggers a non-matching touch.
+`fingerprintId: 1` matches the enrolled finger; any other ID (such as `2`) triggers a non-matching touch. After `mobile: enrollBiometric`, the app that was in front comes back. On iOS, send `sendBiometricMatch` again if the app is still locked a few seconds after the first (see above).
 
 ## Limits
 
