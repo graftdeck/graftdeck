@@ -231,3 +231,23 @@ func TestWDARefusesAStartWithoutALeaseSession(t *testing.T) {
 		t.Fatalf("start without a lease session: %v", err)
 	}
 }
+
+func TestReserveFreePortRetriesATakenPort(t *testing.T) {
+	calls := 0
+	port, _, err := reserveFreePort(func(p int) (int, func() error, error) {
+		if calls++; p != 0 {
+			t.Fatalf("asked for port %d, want any (0)", p)
+		}
+		if calls == 1 {
+			return 0, nil, syscall.EADDRINUSE
+		}
+		return 9200, func() error { return nil }, nil
+	})
+	if err != nil || port != 9200 || calls != 2 {
+		t.Fatalf("port %d err %v after %d calls, want 9200 on the second", port, err, calls)
+	}
+	calls = 0
+	if _, _, err := reserveFreePort(func(int) (int, func() error, error) { calls++; return 0, nil, syscall.EACCES }); !errors.Is(err, syscall.EACCES) || calls != 1 {
+		t.Fatalf("another error: %v after %d calls, want it at once", err, calls)
+	}
+}

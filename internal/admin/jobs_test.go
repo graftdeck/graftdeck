@@ -22,19 +22,21 @@ func TestJobsNeverDropARunningJob(t *testing.T) {
 	for i := range maxFinishedJobs + 50 {
 		_ = j.Start("runtime.check", "", "Preview", time.Minute, func(context.Context, *Job) (any, error) { return i, nil })
 	}
+	// Wait until every quick job has finished, so none finishes after the pruning Start below (under -race and load
+	// some still ran when 200 had finished, and finished after the prune: "214 finished jobs kept", 15 Dec 2026).
 	deadline := time.Now().Add(5 * time.Second)
 	for {
-		finished := 0
+		running := 0
 		for _, x := range j.Snapshot("") {
-			if x.State != "running" {
-				finished++
+			if x.State == "running" {
+				running++
 			}
 		}
-		if finished >= maxFinishedJobs {
+		if running == 1 { // the long job only
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("only %d jobs finished", finished)
+			t.Fatalf("%d jobs still running", running)
 		}
 		time.Sleep(time.Millisecond)
 	}

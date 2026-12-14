@@ -126,6 +126,17 @@ func (x *X86Sim) stopLeftoverWDA(ctx context.Context, d Device) {
 	}
 }
 
+// reserveFreePort asks for any free port, again when the one it got is taken meanwhile (as the main port does; a full
+// check run under load met it: "reserving WebDriverAgent MJPEG port: address already in use", 15 Dec 2026).
+func reserveFreePort(reserve func(int) (int, func() error, error)) (port int, release func() error, err error) {
+	for range 3 {
+		if port, release, err = reserve(0); !errors.Is(err, syscall.EADDRINUSE) {
+			return port, release, err
+		}
+	}
+	return 0, nil, err
+}
+
 func listenWDAPort(port int) (int, func() error, error) {
 	listener, err := net.Listen("tcp4", net.JoinHostPort("0.0.0.0", strconv.Itoa(port)))
 	if err != nil {
@@ -207,7 +218,7 @@ func (x *X86Sim) launchWDA(start, life context.Context, d Device, o AutomationOp
 		}
 		// WebDriverAgent also serves an MJPEG stream, on 9100 unless told otherwise: two iPhones on one host would
 		// collide there, so each gets its own (a free port, as for the main one)
-		mjpeg, releaseMJPEG, err := reserve(0)
+		mjpeg, releaseMJPEG, err := reserveFreePort(reserve)
 		if err != nil {
 			_ = release()
 			unlockPort()
