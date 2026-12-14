@@ -152,6 +152,27 @@ func TestAndroidBiometricWaitsForTheWizard(t *testing.T) {
 	}
 }
 
+// The app that was in front before the wizard comes back after the enrollment (a test enrolls, then taps its app).
+func TestAndroidBiometricBringsTheAppBack(t *testing.T) {
+	a, root, d := androidBiometricFixture(t)
+	writeAndroidFile(t, filepath.Join(root, "front-app"), []byte("com.example.graftdeck\n"), 0o600)
+	before := len(androidCallLines(t, root))
+	ans := mustAndroidTool(t, a, d, "sim_biometric", map[string]any{"action": "enroll", "kind": "touch"})
+	if ans.isErr || ans.text != "fingerprint enrolled" {
+		t.Fatalf("enroll = %+v", ans)
+	}
+	var starts []string
+	for _, line := range androidCallLines(t, root)[before:] {
+		if command, ok := strings.CutPrefix(line, "adb -t 5554 shell "); ok && strings.HasPrefix(command, "'am' 'start'") {
+			starts = append(starts, command)
+		}
+	}
+	want := []string{androidFingerprintStartCommand, "'am' 'start' '-W' '-n' 'com.example.graftdeck/.MainActivity'"}
+	if !slices.Equal(starts, want) {
+		t.Fatalf("activity starts %q, want the wizard, then the app back %q", starts, want)
+	}
+}
+
 func TestAndroidBiometricWizardUsesOnlySettingsNodes(t *testing.T) {
 	screen, err := parseAndroidHierarchy(t.Context(), []byte(`<hierarchy>
 <node text="Touch the sensor"/>

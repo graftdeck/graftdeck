@@ -227,6 +227,9 @@ func (a *Android) enrollAndroidFingerprint(ctx context.Context, d Device, t stri
 	if err != nil {
 		return "", err
 	}
+	// the wizard takes the screen: the app that was in front comes back afterwards, as a test that enrolls and then taps
+	// its app's Unlock expects (the Windows test PC, 15 Dec 2026 01:10: the enrollment left Settings in front)
+	front, frontErr := a.ForegroundApp(ctx, d)
 	a.forgetUIRefs(d.ID)
 	out, err := a.output(ctx, "open fingerprint enrollment", a.guest(t, "am", "start", "-a", "android.settings.FINGERPRINT_ENROLL", "-p", androidFingerprintSettings)+" 2>&1")
 	if err != nil {
@@ -244,6 +247,14 @@ func (a *Android) enrollAndroidFingerprint(ctx context.Context, d Device, t stri
 	}
 	if err := a.enrollAndroidFingerprintTouches(ctx, d, t); err != nil {
 		return "", err
+	}
+	if frontErr == nil && front.ID != "" && front.ID != androidFingerprintSettings {
+		if err := a.Launch(ctx, d, front.ID); err != nil {
+			// the fingerprint is enrolled: keep it (and its PIN); only the way back failed
+			logx.For("android").Warn("the app did not come back after fingerprint enrollment", "event", "android.biometric.return", "device", d.ID, "package", front.ID, "err", err.Error())
+			return "fingerprint enrolled; " + front.ID + " did not come back to the front", nil
+		}
+		logx.For("android").Info("brought the app back after fingerprint enrollment", "event", "android.biometric.return", "device", d.ID, "package", front.ID)
 	}
 	return "fingerprint enrolled", nil
 }
