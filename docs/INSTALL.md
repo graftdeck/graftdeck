@@ -597,8 +597,10 @@ need read/write `/dev/kvm` on the engine host, either the Linux server or the Wi
 The [Android SDK License Agreement](https://developer.android.com/studio/terms) grants limited use of the SDK for
 development on compatible Android devices and restricts redistribution. The installer links to the agreement
 before asking for consent. After a yes answer or an explicit acceptance flag, it installs Google's SDK command-line
-tools, records consent through `sdkmanager --licenses` (which shows pending licence texts), and installs the
-Emulator, platform-tools and the Google Play system image. On Ubuntu 24.04 the host helper installs
+tools, asks sdkmanager which licences the Emulator, platform-tools and the Google Play system image need, and installs
+them, accepting only Google's Android SDK licence (`android-sdk-license`). It never runs `sdkmanager --licenses`, which
+would accept every pending licence, such as the Google TV, XR and preview licences. If a configured image asks for
+another licence, the installer stops and names it so you can review and accept it yourself. On Ubuntu 24.04 the host helper installs
 `openjdk-17-jre-headless` for sdkmanager. If Linux needs new KVM group membership, log out and back in and rerun
 the installer. On a Linux host without unattended sudo, run `sudo bash install-android.sh "$USER" --emulator`
 first. The SDK defaults to `~/Android/Sdk` under the Graftdeck account, and Graftdeck creates its own AVDs as needed.

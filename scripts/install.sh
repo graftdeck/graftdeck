@@ -815,13 +815,34 @@ install_emulator_sdk() (
     [ -x "$staged/cmdline-tools/bin/sdkmanager" ] || die "Could not find sdkmanager in Google's command-line tools archive"
     mv "$staged/cmdline-tools" "$tools/latest"
   fi
-  say "Recording the accepted Android SDK licences with sdkmanager --licenses."
+  # The consent covers Google's Android SDK licence (android-sdk-license) only. sdkmanager --licenses would accept every
+  # pending licence (Google TV, XR, preview, MIPS images...), so ask an empty SDK root which licences these packages
+  # need, answering no, and accept only those. Licences accepted earlier in this SDK are the user's own.
+  local packages=(emulator platform-tools "$ANDROID_IMAGE") probe check asked licence other="" pending="" manual
+  manual="$sdkmanager --sdk_root=$ANDROID_SDK --install emulator platform-tools '$ANDROID_IMAGE'"
+  say "Checking which licences Android Emulator, platform-tools and $ANDROID_IMAGE ask for."
+  probe=$(mktemp -d)
   # sdkmanager closes its input when it has all its answers. Keep sdkmanager's status, even if yes gets SIGPIPE.
-  (set +o pipefail; yes | timeout --kill-after=15s 600s "$sdkmanager" --sdk_root="$ANDROID_SDK" --licenses) ||
-    die "sdkmanager --licenses failed. See its output above."
+  if ! check=$( (set +o pipefail; yes n | timeout --kill-after=15s 600s "$sdkmanager" --sdk_root="$probe" \
+    --install "${packages[@]}") 2>&1); then
+    rm -rf -- "$probe"
+    printf '%s\n' "$check" | tail -n 40 >&2
+    die "sdkmanager could not list the licences of the Android packages. See its output above."
+  fi
+  rm -rf -- "$probe"
+  asked=$(printf '%s\n' "$check" | grep -o 'License [A-Za-z0-9._-]*:' | sed 's/^License //; s/:$//' | sort -u || true)
+  [ -n "$asked" ] || die "sdkmanager named no licence for the Android packages. Run $manual yourself to see why."
+  for licence in $asked; do
+    [ ! -f "$ANDROID_SDK/licenses/$licence" ] || continue
+    [ "$licence" = android-sdk-license ] || other="$other $licence"
+    pending="$pending $licence"
+  done
+  [ -z "$other" ] ||
+    die "These Android packages also ask for licences that the installer's question did not cover:$other. Review and accept them yourself with $manual, then rerun the installer."
+  [ -z "$pending" ] || say "Accepting Google's Android SDK licence (android-sdk-license) for these packages."
   say "Installing Android Emulator, platform-tools and $ANDROID_IMAGE."
-  timeout --kill-after=15s 1800s "$sdkmanager" --sdk_root="$ANDROID_SDK" \
-    --install emulator platform-tools "$ANDROID_IMAGE" </dev/null || die "sdkmanager package installation failed. See its output above."
+  (set +o pipefail; yes | timeout --kill-after=15s 1800s "$sdkmanager" --sdk_root="$ANDROID_SDK" --install "${packages[@]}") ||
+    die "sdkmanager package installation failed. See its output above."
   [ -x "$ANDROID_SDK/emulator/emulator" ] && [ -x "$ANDROID_SDK/platform-tools/adb" ] &&
     [ -s "$image_dir/system.img" ] && [ -s "$image_dir/ramdisk.img" ] ||
     die "sdkmanager did not install the Emulator, adb and system image in $ANDROID_SDK. See its output above."
@@ -832,7 +853,7 @@ prepare_emulator() {
   [ "$ACCEPT_ANDROID_SDK_LICENSE" = 1 ] || die "Android SDK licence consent is required ($ANDROID_SDK_TERMS)."
   if [ "$DRY" = 1 ]; then
     say "[dry-run] Install Java 17 and Android Emulator host prerequisites if needed, and check /dev/kvm."
-    say "[dry-run] Install Google's Android SDK command-line tools, run sdkmanager --licenses, then install emulator, platform-tools and $ANDROID_DEFAULT_IMAGE."
+    say "[dry-run] Install Google's Android SDK command-line tools, then install emulator, platform-tools and $ANDROID_DEFAULT_IMAGE, accepting only Google's Android SDK licence that these packages ask for."
     say "[dry-run] Set backend.android.engine=emulator and configure the ready-device pool in $CFG."
     return
   fi

@@ -329,7 +329,7 @@ if ($DryRun) {
   $androidEngine = Resolve-Android
   Describe-Android $androidEngine
   if ($androidEngine -eq 'emulator') {
-    Say 'Check /dev/kvm, install Java 17 and the SDK command-line tools, run sdkmanager --licenses, and install emulator, platform-tools and the Android 16 (API 36) Google Play image.'
+    Say 'Check /dev/kvm, install Java 17 and the SDK command-line tools, and install emulator, platform-tools and the Android 16 (API 36) Google Play image, accepting only the Android SDK licence these packages ask for.'
     Say 'Set backend.android.engine=emulator and configure the Android ready-device pool.'
   } elseif ($androidEngine -eq 'cuttlefish') {
     Say 'Check /dev/kvm, install Cuttlefish and adb, and fetch the Cuttlefish image.'

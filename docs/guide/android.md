@@ -30,9 +30,9 @@ Graftdeck **never** accepts the Android SDK License Agreement for you.
 
 ### Interactive installation
 
-From the release after v0.9.0-rc.8, when you run `install.ps1` (Windows) or `install.sh` (Linux) interactively, the installer asks whether to install Android, then shows a short summary of Google's Android SDK License Agreement with a link to the full text (<https://developer.android.com/studio/terms>) and asks whether you accept it:
+From v0.9.0-rc.9, when you run `install.ps1` (Windows) or `install.sh` (Linux) interactively, the installer asks whether to install Android, then shows a short summary of Google's Android SDK License Agreement with a link to the full text (<https://developer.android.com/studio/terms>) and asks whether you accept it:
 
-1. **Accept**: the installer installs Google's Android Emulator (Pixel devices with Google Play Store and the Android 16 system image) and sets it as the Android engine.
+1. **Accept**: the installer installs Google's Android Emulator (Pixel devices with Google Play Store and the Android 16 system image) and sets it as the Android engine. It accepts only the licence these packages ask for, Google's Android SDK licence (`android-sdk-license`). If a configured image asks for another licence, such as a Google TV or XR image, the installer stops and names it so you can review and accept it yourself. (v0.9.0-rc.9's installer ran `sdkmanager --licenses`, which on a new SDK also accepted the other pending licences. Delete the files other than `android-sdk-license` in `~/Android/Sdk/licenses` if you did not mean to accept them.)
 2. **Decline**: the installer installs Cuttlefish (pure AOSP, lighter, no Google apps) instead.
 
 ### Non-interactive installation

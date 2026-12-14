@@ -435,7 +435,7 @@ func TestWindowsInstallerAndroidDryRun(t *testing.T) {
 		fail bool
 	}{
 		{"emulator", []string{"-Android", "emulator", "-AcceptAndroidSdkLicense"},
-			[]string{"this PC's WSL distro", "sdkmanager --licenses", "backend.android.engine=emulator", "ready-device pool"}, false},
+			[]string{"this PC's WSL distro", "Android SDK licence these packages ask for", "backend.android.engine=emulator", "ready-device pool"}, false},
 		{"cuttlefish", []string{"-Android", "cuttlefish"}, []string{"backend.android.engine=cuttlefish", "rerunning the installer"}, false},
 		{"no", []string{"-Android", "no"}, []string{"Skip Android installation"}, false},
 		{"yes", []string{"-Android", "yes"}, []string{"No Android SDK licence prompt", "backend.android.engine=cuttlefish"}, false},
@@ -454,8 +454,11 @@ func TestWindowsInstallerAndroidDryRun(t *testing.T) {
 					t.Errorf("missing %q in\n%s", want, out)
 				}
 			}
-			if tc.name != "emulator" && strings.Contains(out, "sdkmanager --licenses") {
+			if tc.name != "emulator" && strings.Contains(out, "these packages ask for") {
 				t.Errorf("plans licence acceptance without consent:\n%s", out)
+			}
+			if strings.Contains(out, "sdkmanager --licenses") {
+				t.Errorf("plans to accept every pending SDK licence:\n%s", out)
 			}
 		})
 	}
@@ -1530,7 +1533,7 @@ func TestInstallerAndroidDryRun(t *testing.T) {
 		fail bool
 	}{
 		{"emulator", []string{"--android", "emulator", "--accept-android-sdk-license"},
-			[]string{"on this engine host", "sdkmanager --licenses", defaultImage, "backend.android.engine=emulator", "ready-device pool"}, false},
+			[]string{"on this engine host", "Android SDK licence that these packages ask for", defaultImage, "backend.android.engine=emulator", "ready-device pool"}, false},
 		{"cuttlefish", []string{"--android", "cuttlefish"},
 			[]string{"on this engine host", "backend.android.engine=cuttlefish", "rerunning the installer"}, false},
 		{"no", []string{"--android", "no"}, []string{"Skip Android installation"}, false},
@@ -1549,8 +1552,11 @@ func TestInstallerAndroidDryRun(t *testing.T) {
 					t.Errorf("missing %q in\n%s", want, in.out)
 				}
 			}
-			if tc.name != "emulator" && strings.Contains(in.out, "sdkmanager --licenses") {
+			if tc.name != "emulator" && strings.Contains(in.out, "these packages ask for") {
 				t.Errorf("plans licence acceptance without consent:\n%s", in.out)
+			}
+			if strings.Contains(in.out, "sdkmanager --licenses") {
+				t.Errorf("plans to accept every pending SDK licence:\n%s", in.out)
 			}
 			if _, err := os.Stat(in.cfg); !os.IsNotExist(err) {
 				t.Errorf("dry run changed the configuration: %v", err)
@@ -1564,21 +1570,31 @@ func TestInstallerInstallsEmulatorOnlyAfterConsent(t *testing.T) {
 		t.Skip("no python3")
 	}
 	for _, tc := range []struct {
-		name, answer, engine, events, message string
-		flags                                 []string
-		fresh, badChecksum, badLicence, fail  bool
+		name, answer, engine, events, message, extra string
+		flags, accepted                              []string
+		fresh, badChecksum, badProbe, fail           bool
 	}{
 		{name: "flag", engine: "emulator", flags: []string{"emulator", "--accept-android-sdk-license"},
-			fresh: true, events: "download\nlicenses\ninstall\n"},
-		{name: "interactive yes", answer: "yes", engine: "emulator", flags: []string{"yes"}, events: "download\nlicenses\ninstall\n", message: "Accept Google's Android SDK licence"},
+			fresh: true, events: "download\nprobe\naccept android-sdk-license\ninstall\n"},
+		{name: "interactive yes", answer: "yes", engine: "emulator", flags: []string{"yes"},
+			events: "download\nprobe\naccept android-sdk-license\ninstall\n", message: "Accept Google's Android SDK licence"},
+		{name: "licence accepted earlier", engine: "emulator", flags: []string{"emulator", "--accept-android-sdk-license"},
+			accepted: []string{"android-sdk-license"}, events: "download\nprobe\ninstall\n"},
+		// The consent is for Google's Android SDK licence. Another licence a package asks for stops the install,
+		// unless this SDK already holds the user's own acceptance of it.
+		{name: "image asks for another licence", flags: []string{"emulator", "--accept-android-sdk-license"},
+			extra: "android-googletv-license", fail: true, events: "download\nprobe\n", message: "did not cover: android-googletv-license. Review and accept them yourself with "},
+		{name: "other licence accepted earlier", engine: "emulator", flags: []string{"emulator", "--accept-android-sdk-license"},
+			extra: "android-googletv-license", accepted: []string{"android-googletv-license"},
+			events: "download\nprobe\naccept android-sdk-license\ninstall\n"},
 		{name: "interactive decline", answer: "no", engine: "cuttlefish", flags: []string{"emulator"}, message: "Android SDK licence declined"},
 		{name: "noninteractive refusal", flags: []string{"emulator"}, fail: true, message: "--android emulator requires --accept-android-sdk-license"},
 		{name: "cuttlefish with licence flag", engine: "cuttlefish", flags: []string{"cuttlefish", "--accept-android-sdk-license"}},
 		{name: "skip", flags: []string{"no"}},
 		{name: "bad command-line tools checksum", flags: []string{"emulator", "--accept-android-sdk-license"},
 			badChecksum: true, fail: true, events: "download\n", message: "Checksum mismatch"},
-		{name: "sdkmanager licences fail", flags: []string{"emulator", "--accept-android-sdk-license"},
-			badLicence: true, fail: true, events: "download\nlicenses\n", message: "sdkmanager --licenses failed"},
+		{name: "licence check fails", flags: []string{"emulator", "--accept-android-sdk-license"},
+			badProbe: true, fail: true, events: "download\nprobe\n", message: "could not list the licences"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := fakeEngineHost(t)
@@ -1610,37 +1626,55 @@ while [ "$#" -gt 0 ]; do
   shift
 done`)
 			t.Setenv("BAD_SDK_CHECKSUM", fmt.Sprint(tc.badChecksum))
-			t.Setenv("BAD_SDK_LICENCE", fmt.Sprint(tc.badLicence))
+			t.Setenv("BAD_SDK_PROBE", fmt.Sprint(tc.badProbe))
+			t.Setenv("EXTRA_SDK_LICENCE", tc.extra)
+			for _, licence := range tc.accepted {
+				must(t, os.MkdirAll(filepath.Join(dir, "Android", "Sdk", "licenses"), 0o755))
+				must(t, os.WriteFile(filepath.Join(dir, "Android", "Sdk", "licenses", licence), nil, 0o644))
+			}
 			fakeCommand(t, dir, "sha256sum", `
 if [ "$BAD_SDK_CHECKSUM" = true ]; then echo wrong; exit; fi
 [ "$(cat "$1")" = archive ] || exit 1
 echo '4e4c464f145a7512b57d088ac6c278c03c9eea610886b35a5e0804e74eedf583  archive.zip'`)
 			fakeCommand(t, dir, "unzip", `
 mkdir -p "$4/cmdline-tools/bin" && cp "$HOME/fake-sdkmanager" "$4/cmdline-tools/bin/sdkmanager"`)
+			// Like sdkmanager 22.0: --install asks once for each licence its packages need that this SDK has not
+			// accepted, after progress text on the same line, and exits 0 without installing when one is declined.
 			fakeCommand(t, dir, "fake-sdkmanager", `
 set -eu
 sdk="${1#--sdk_root=}"
-[ "$sdk" = "$HOME/Android/Sdk" ]
 shift
-case "$1" in
-  --licenses)
-    [ "$#" = 1 ] && read -r reply && [ "$reply" = y ] || exit 1
-    echo licenses >> "$HOME/actions"
-    if [ "$BAD_SDK_LICENCE" = true ]; then exit 42; fi
-    mkdir -p "$sdk/licenses"
-    touch "$sdk/licenses/android-sdk-license" ;;
-  --install)
-    [ "$#" = 4 ] && [ "$2" = emulator ] && [ "$3" = platform-tools ] && [ "$4" = "$DEFAULT_IMAGE" ] || exit 1
-    [ -f "$sdk/licenses/android-sdk-license" ]
+[ "$1" = --install ] && [ "$#" = 4 ] && [ "$2" = emulator ] && [ "$3" = platform-tools ] && [ "$4" = "$DEFAULT_IMAGE" ] || {
+  echo "unexpected sdkmanager $*" >> "$HOME/actions"; exit 1; }
+if [ "$sdk" != "$HOME/Android/Sdk" ]; then
+  [ -d "$sdk" ] && [ -z "$(ls -A "$sdk")" ] || exit 1
+  echo probe >> "$HOME/actions"
+  printf '%s\n' "$sdk" > "$HOME/probe-root"
+  if [ "$BAD_SDK_PROBE" = true ]; then echo "Failed to fetch the repository" >&2; exit 42; fi
+fi
+declined=
+for licence in android-sdk-license $EXTRA_SDK_LICENCE; do
+  [ ! -f "$sdk/licenses/$licence" ] || continue
+  printf 'Computing updates...   License %s:\n----\nTerms\n----\nAccept? (y/N): ' "$licence"
+  read -r reply || reply=
+  if [ "$reply" = y ]; then
+    mkdir -p "$sdk/licenses" && touch "$sdk/licenses/$licence"
+    echo "accept $licence" >> "$HOME/actions"
+  else
+    declined=1
+  fi
+done
+if [ -n "$declined" ]; then echo "Skipping following packages as the license is not accepted"; exit 0; fi
+[ "$sdk" = "$HOME/Android/Sdk" ] || exit 1
+{
     image=$(printf '%s' "$4" | tr ';' /)
     mkdir -p "$sdk/emulator" "$sdk/platform-tools" "$sdk/$image"
     printf image > "$sdk/$image/system.img"
     printf ramdisk > "$sdk/$image/ramdisk.img"
     touch "$sdk/emulator/emulator" "$sdk/platform-tools/adb"
     chmod +x "$sdk/emulator/emulator" "$sdk/platform-tools/adb"
-    echo install >> "$HOME/actions" ;;
-  *) exit 1 ;;
-esac`)
+    echo install >> "$HOME/actions"
+}`)
 			cfg := config.Default()
 			cfg.Backend.Android.Scrcpy.Enabled = "off"
 			t.Setenv("DEFAULT_IMAGE", cfg.Backend.Android.Emulator.SystemImage)
@@ -1687,6 +1721,17 @@ sys.exit(child.wait(timeout=25))
 			}
 			if string(events) != tc.events {
 				t.Fatalf("SDK actions = %q, want %q\n%s", events, tc.events, out)
+			}
+			if probe, err := os.ReadFile(filepath.Join(dir, "probe-root")); err == nil {
+				if _, err := os.Stat(strings.TrimSpace(string(probe))); !os.IsNotExist(err) {
+					t.Errorf("the licence check left its empty SDK root behind: %v", err)
+				}
+			}
+			licences, _ := os.ReadDir(filepath.Join(dir, "Android", "Sdk", "licenses"))
+			for _, licence := range licences {
+				if name := licence.Name(); name != "android-sdk-license" && !slices.Contains(tc.accepted, name) {
+					t.Errorf("the installer accepted %s\n%s", name, out)
+				}
 			}
 			raw, err := os.ReadFile(configFile)
 			must(t, err)

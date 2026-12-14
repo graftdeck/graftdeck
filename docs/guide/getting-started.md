@@ -38,7 +38,7 @@ irm https://github.com/graftdeck/graftdeck/releases/download/v0.9.0-rc.8/install
 ```
 
 4. If Windows needs to enable WSL2, approve the elevation prompt, restart Windows, and sign in again with the same account. Setup resumes automatically.
-5. When asked about Android, choose whether to install it, then whether to accept Google's Android SDK License Agreement. Accepting installs Google's Android Emulator (Pixel devices with Google Play); declining installs Cuttlefish (pure AOSP). This question comes with the release after v0.9.0-rc.8. See [Android](android.md).
+5. When asked about Android, choose whether to install it, then whether to accept Google's Android SDK License Agreement. Accepting installs Google's Android Emulator (Pixel devices with Google Play); declining installs Cuttlefish (pure AOSP). This question comes with v0.9.0-rc.9. See [Android](android.md).
 6. Wait for the installer to finish. It fetches the newest stable iOS runtime (about 8 GB), sizes the ready-device pools from available memory, and prints the panel address and setup code.
 
 ### On Linux (own PC or server)
@@ -52,7 +52,7 @@ curl -fsSLO https://github.com/graftdeck/graftdeck/releases/download/v0.9.0-rc.8
 ```
 
 4. The Linux installer never runs `sudo`. If a step needs root (such as system packages or Cuttlefish prerequisites), run the exact command the installer prints.
-5. When asked about Android, accept the Android SDK License Agreement for Google's Android Emulator or decline for Cuttlefish (from the release after v0.9.0-rc.8). See [Android](android.md).
+5. When asked about Android, accept the Android SDK License Agreement for Google's Android Emulator or decline for Cuttlefish (from v0.9.0-rc.9). See [Android](android.md).
 6. For iOS on Linux, finish x86sim Setup (Darling installation and host check) using the commands printed by the installer or [INSTALL.md](../INSTALL.md#5-finish-x86sims-setup).
 
 

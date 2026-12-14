@@ -198,7 +198,11 @@ with guidance. Graftdeck is experimental: settings, the panel API and the MCP to
 - **Sessions wait for room.** Android, x86sim and organization limits leave opens in `preparing` with queue status. Android sizes cold starts from host memory and load by default, with an eight-instance ceiling. Agents can cap the wait with `session_open.wait_s`.
 - **Google's Android Emulator is the installers' first choice for Android.** After SDK licence consent, Windows
   and Linux install the Google Play image and enable the Emulator with ready devices when memory allows. Declining
-  selects Cuttlefish. Unattended installs can select either engine or skip Android.
+  selects Cuttlefish. Unattended installs can select either engine or skip Android. The consent covers Google's
+  Android SDK licence only: the installer accepts just the licences the Emulator, platform-tools and the system image
+  ask for, and stops when one of them is another licence. v0.9.0-rc.9's installer ran `sdkmanager --licenses`, which
+  on a new SDK also accepted every other pending licence (Google TV, XR, preview and MIPS image licences); delete the
+  files other than `android-sdk-license` in `~/Android/Sdk/licenses` if you did not mean to accept them.
 - **Releases from before signing.** v0.9.0-rc.1 to v0.9.0-rc.7 have no `SHA256SUMS.sig`; a current `graftdeck update`
   or installer refuses them. Those versions' own `graftdeck update` still updates onto a signed release (tried from
   v0.9.0-rc.7). To install files you checked yourself, `graftdeck update --url file:///PATH/TO/FOLDER` reads a release
