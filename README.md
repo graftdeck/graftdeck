@@ -41,10 +41,10 @@ Graftdeck is a self-hosted layer over x86sim, Android Cuttlefish, Google's Andro
 | Devices | Keep booted devices in ready pools, use touch and keyboard input in the live viewer, and save and restore x86sim device states. A state is saved from a session that does not use the pool (`pool=false`). A session whose device stays lost closes itself after 10 minutes, so it no longer holds a session slot. Android devices come in four screen sizes on one AOSP image, and **New device** names the image's release (for example Android 17 with its security patch date). |
 | Develop | Run a source project or install a prebuilt app: Xcode projects (with the scheme's own build configuration), XcodeGen and Tuist projects, React Native and Expo (Metro starts for the device), Flutter, and Gradle projects with several modules. iPad, Apple TV, Apple Watch and Vision Pro simulators build for their own platform (Apple Watch and Vision Pro are covered by automated tests only). x86sim and Android source builds can reuse work across sessions, and **Run again** can skip an unchanged install. Run XCTest or Android instrumentation tests, export JUnit XML, and use the included [GitHub Action](.github/actions/graftdeck-test/action.yml) in CI. |
 | Agents | Use MCP (2026-07-28 and earlier revisions) with about 100 device tools from x86sim and the same names on Android, subject to role and device capabilities. Read the screen as text on iOS and Android, type encrypted organization secrets into password fields without exposing values to agents (`secrets_list`, `device_type_secret`), connect with browser OAuth or an expiring token, and let a teammate take over the live session. `graftdeck init` connects Claude Code, Codex, Gemini CLI, VS Code and Cursor in one step, and an agent skill and Claude Code and Codex plugins ship with the repository. |
-| Testing | Run XCTest, Android instrumentation tests and [Maestro](https://maestro.dev) flows, retry flaky tests (`retry_failed`), turn an agent's session into a replayable test or a Maestro flow (`session_export_test`, `session_replay`), and point your own adb, Android Studio, Appium or Maestro at a session's device with `graftdeck adb`. In GitHub Actions, sign in without a stored token (OIDC) and post a live preview of a pull request's app. |
+| Testing | Run XCTest, Android instrumentation tests and [Maestro](https://maestro.dev) flows, retry flaky tests (`retry_failed`), record a video of a test run on x86sim (`record: true`), turn an agent's session into a replayable test or a Maestro flow (`session_export_test`, `session_replay`), and point your own adb, Android Studio, Appium or Maestro at a session's device with `graftdeck adb`. In GitHub Actions, sign in without a stored token (OIDC) and post a live preview of a pull request's app. |
 | Teams | Manage organizations and roles, invite teammates by link, manage GitHub Actions OIDC trust rules under **Team › CI sign-in**, store encrypted team secrets under **Team › Secrets** (`PUT /api/org/secrets/{name}`), share watch-only device links, and review session activity and the organization audit log. |
 | Engines | **Engines › Add engine** shows each engine with what it needs and whether it fits this machine, checks the host before saving, switches the Android engine between Cuttlefish, the Emulator and physical phones (experimental), changes the settings of the Android and xnulinux engines from their page (**Settings**), and removes engines. Changes apply after a restart from the panel. |
-| Operations | Install with one command on Windows or Linux. Use `graftdeck update` with a configured release source, `graftdeck update --rollback` to restore the previous binary, and `graftdeck backup` to archive Graftdeck state. **Export** on a device's page downloads its activity, logs and test results as one zip with secrets masked. Read saved app logs under **History › Logs › App**, on Android also for an app that has stopped. Admins export Graftdeck's log from **Settings › Logs**. |
+| Operations | Install with one command on Windows or Linux. Use `graftdeck update` with a configured release source, `graftdeck update --rollback` to restore the previous binary, and `graftdeck backup` to archive Graftdeck state. **Export** on a device's page downloads its activity, logs and test results as one zip with secrets masked. Read saved app logs under **History › Logs › App**, on Android also for an app that has stopped. Admins export Graftdeck's log from **Settings › Logs**. Sessions nobody uses close on their own (`session.idle_timeout`, `session.max_lifetime`), and `GET /metrics` reports sessions, pools and engine health to Prometheus (`panel.metrics`). |
 
 <table>
   <tr>
@@ -162,6 +162,7 @@ session_open → session_wait → device_snapshot → device_tap
 | [Google’s Android Emulator](docs/INSTALL.md#android-emulator-optional-engine) | Optional engine for standard Android Virtual Devices, including Google Play images. The operator installs the SDK, Emulator, platform tools, and images and accepts the SDK license. | Android SDK License |
 | [Android platform tools](https://developer.android.com/tools/releases/platform-tools) | `adb` for app installs, logs, and input. Graftdeck also uses Android’s `uiautomator` for UI snapshots and `screenrecord` as a streaming fallback. | Apache-2.0 (ADB source) |
 | [scrcpy](https://github.com/Genymobile/scrcpy) | The device server for Android live video and input. | Apache-2.0 |
+| [Maestro](https://github.com/mobile-dev-inc/maestro) | Optional: runs Maestro flows against an Android session's device (`backend.android.maestro`). The operator installs it; it is not shipped. | Apache-2.0 |
 | [xnulinux](docs/INSTALL.md#xnulinux-experimental) | An experimental engine that runs macOS and Xcode on arm64 Linux. | See upstream project |
 | [vmapple-cli](https://github.com/Lakr233/vmapple-cli) | Optional: boots xnulinux's hosted macOS under KVM (experimental). Graftdeck runs it on the Linux host; it is not shipped. | MIT |
 | [FEX-Emu](https://github.com/FEX-Emu/FEX) and [Lima](https://github.com/lima-vm/lima) | The experimental setup for running x86sim on arm64 through translation in a Linux VM. | MIT and Apache-2.0, respectively |
@@ -225,8 +226,8 @@ WSL.
 
 ### Tested apps
 
-Run on the test PC with Graftdeck 0.9.0-rc.4 and the development builds around it (12–13 Dec 2026), with 23 GB
-available to WSL2.
+Run on the test PC with Graftdeck 0.9.0-rc.4 and the development builds up to 0.9.0-rc.7 (12–14 Dec 2026), with
+23 GB available to WSL2.
 
 | App | Device | Result |
 | --- | --- | --- |
@@ -240,6 +241,9 @@ available to WSL2.
 | The same app | Google's Emulator, API 35 Google Play image | Builds and runs; 38/38 instrumented tests in 2 min 19 s, then 1 min 13 s. With Gradle's build cache the app builds in 33–40 s after its build output is deleted and 6.6–8.3 s incrementally; install 1.3–1.7 s, launch 4.9–5.1 s |
 | Graftdeck's HelloWorld example, driven by a Paperclip agent (Claude Code) | iPhone 17 Pro | The agent uploaded it, got a pool device ready in 3–7 s by its own count, built it in 4.7 s, saw "Hello, World!" in a screenshot and closed the session |
 | HelloWorld | xnulinux on an arm64 lab host | Builds, installs and opens; the hosted macOS (8 GB, no swap) then ended the simulator |
+| HelloWorld's sign-in form | iPhone | A team secret typed into its SwiftUI password field stayed out of the timeline, snapshots and log; the session, exported as a test, replayed on a new session |
+| [HelloAndroid](examples/HelloAndroid/README.md) | Cuttlefish, Android 17 | Instrumented tests 2/2; a test that fails once came back as `flaky` with `retry_failed`; a secret went only into the password field |
+| The large SwiftUI app's unit tests with `record: true` | iPhone | 16/16 and a 150 s video of the run |
 
 ## Security model
 
@@ -298,6 +302,14 @@ Bring your own Xcode and review the terms that apply to your host. The operator 
   swap ended its stock simulator during builds; with `backend.xnulinux.simslim` the simulator stayed up and used
   632–716 MB ([xnulinux](docs/INSTALL.md#xnulinux-experimental)).
 - **Ubuntu 26.04.** The installation guide records a toolchain blocker for x86sim source builds. [Build prerequisites](docs/INSTALL.md#building-from-source-on-ubuntu-2404)
+- **Not yet tried for real.** Physical Android phones, xnulinux on vmapple, CI sign-in from a real GitHub Actions job,
+  pull request previews, the agent-device provider inside agent-device, and the **Team › CI sign-in** and
+  **Team › Secrets** pages in a browser are covered by automated tests against stand-ins only.
+- **Maestro.** Twice, right after a session opened, Maestro reported the session's device as not connected. Graftdeck
+  tries once more and logs `android.maestro_device_missing`; the cause is not known yet.
+- **Release files.** Each release lists every file's SHA-256 in `SHA256SUMS` and carries GitHub build provenance
+  (`gh attestation verify graftdeck-linux-amd64 --repo graftdeck/graftdeck`). Releases are not yet signed with a
+  Graftdeck release key.
 
 ## Contributing
 
