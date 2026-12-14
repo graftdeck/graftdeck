@@ -44,7 +44,7 @@ Graftdeck is a self-hosted layer over x86sim, Android Cuttlefish, Google's Andro
 | Testing | Run XCTest, Android instrumentation tests and [Maestro](https://maestro.dev) flows, retry flaky tests (`retry_failed`), record a video of a test run on x86sim (`record: true`), turn an agent's session into a replayable test or a Maestro flow (`session_export_test`, `session_replay`), and point your own adb, Android Studio, Appium or Maestro at a session's device with `graftdeck adb`. In GitHub Actions, sign in without a stored token (OIDC) and post a live preview of a pull request's app. |
 | Teams | Manage organizations and roles, invite teammates by link, manage GitHub Actions OIDC trust rules under **Team › CI sign-in**, store encrypted team secrets under **Team › Secrets** (`PUT /api/org/secrets/{name}`), share watch-only device links, and review session activity and the organization audit log. |
 | Engines | **Engines › Add engine** shows each engine with what it needs and whether it fits this machine, checks the host before saving, switches the Android engine between Cuttlefish, the Emulator and physical phones (experimental), changes the settings of the Android and xnulinux engines from their page (**Settings**), and removes engines. Changes apply after a restart from the panel. |
-| Operations | Install with one command on Windows or Linux. Use `graftdeck update` with a configured release source, `graftdeck update --rollback` to restore the previous binary, and `graftdeck backup` to archive Graftdeck state. **Export** on a device's page downloads its activity, logs and test results as one zip with secrets masked. A session's **Logs** follow the app in front however it was opened, every level (debug included), and keep saved app logs, on Android also for an app that has stopped. **Docs** in the panel has step-by-step guides, each with prompts to hand the work to an agent. Admins export Graftdeck's log from **Settings › Logs**. Sessions nobody uses close on their own (`session.idle_timeout`, `session.max_lifetime`), and `GET /metrics` reports sessions, pools and engine health to Prometheus (`panel.metrics`). |
+| Operations | Install with one command on Windows or Linux. Use `graftdeck update` with a configured release source, `graftdeck update --rollback` to restore the previous binary, and `graftdeck backup` to archive Graftdeck state. **Export** on a device's page downloads its activity, logs and test results as one zip with secrets masked. A session's **Logs** follow the app in front however it was opened, every level (debug included), and keep saved app logs, on Android also for an app that has stopped. **Docs** in the panel has step-by-step guides, each with prompts to hand the work to an agent; the same [guides](docs/guide/README.md) are readable here before you install. Admins export Graftdeck's log from **Settings › Logs**. Sessions nobody uses close on their own (`session.idle_timeout`, `session.max_lifetime`), and `GET /metrics` reports sessions, pools and engine health to Prometheus (`panel.metrics`). |
 
 <table>
   <tr>
@@ -58,6 +58,10 @@ Graftdeck is a self-hosted layer over x86sim, Android Cuttlefish, Google's Andro
 </table>
 
 ## Quick start
+
+New to Graftdeck? The [step-by-step guides](docs/guide/README.md) explain, before you install anything, whether to use
+your own PC or a server, what the Android licence question means, how to get Xcode and how to connect an agent. They
+are the same guides as the panel's **Docs** page.
 
 Install a release candidate with its own installer (the [releases page](https://github.com/graftdeck/graftdeck/releases) has the newest):
 
@@ -262,6 +266,7 @@ Bring your own Xcode and review the terms that apply to your host. The operator 
 
 | Guide | Covers |
 | --- | --- |
+| [Step-by-step guides](docs/guide/README.md) | Getting started, running on a server, Xcode, iOS versions, Android, connecting agents, logs; the panel's **Docs** page shows the same guides |
 | [Installation](docs/INSTALL.md) | Host setup, engine configuration, remote access, updates, and backups |
 | [Agent guide](docs/AGENTS.md) | MCP clients, authorization, tools, and test workflows |
 | [Panel API](docs/API.md) | HTTP endpoints, permissions, sessions, and test results |

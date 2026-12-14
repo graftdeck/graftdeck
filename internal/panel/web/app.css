@@ -314,6 +314,7 @@ html.has-max { overflow: hidden; }
 .engine-check .copy { margin-top: 6px; }
 
 /* Docs: the guides of docs/guide */
+.doc-public { margin-top: 12px; font-size: 13px; }
 .doc-layout { display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: 18px; align-items: start; }
 .doc-nav { display: flex; flex-direction: column; gap: 2px; position: sticky; top: 12px; }
 .doc-nav a { padding: 7px 10px; border-radius: 8px; color: var(--text-2); text-decoration: none; }

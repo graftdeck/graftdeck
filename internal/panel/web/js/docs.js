@@ -135,7 +135,9 @@ page("docs", {title: "Docs", perm: "view", async render(parts) {
   const body = $("#docBody");
   const {guides} = await api("/api/docs");
   if (!name) {
-    body.innerHTML = guides.length ? `<div class="list">${guides.map(g => `<a class="row" style="--cols:minmax(0,1fr) auto" href="#/docs/${esc(encodeURIComponent(g.name))}"><div class="main"><div class="t"><b>${esc(g.title)}</b></div></div><div class="act">${ic("book")}</div></a>`).join("")}</div>` : empty("No guides");
+    // the same guides are on GitHub, where someone who has not installed Graftdeck yet (or a colleague) can read them
+    body.innerHTML = (guides.length ? `<div class="list">${guides.map(g => `<a class="row" style="--cols:minmax(0,1fr) auto" href="#/docs/${esc(encodeURIComponent(g.name))}"><div class="main"><div class="t"><b>${esc(g.title)}</b></div></div><div class="act">${ic("book")}</div></a>`).join("")}</div>` : empty("No guides")) +
+      `<p class="muted doc-public">These guides are also <a href="${esc(DOCS_REPO + "guide/README.md")}" target="_blank" rel="noopener noreferrer">on GitHub</a>, for anyone who has not installed Graftdeck yet.</p>`;
     return;
   }
   const g = await api("/api/docs/" + encodeURIComponent(name));

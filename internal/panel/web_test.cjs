@@ -806,6 +806,17 @@ test("a guide's headings, lists and tables keep their structure", () => {
   assert.match(html, /<blockquote>a note<\/blockquote>/);
 });
 
+test("the Docs list says where to read the same guides without Graftdeck installed", async () => {
+  const pages = {}, els = {"#page": {}, "#docBody": {}};
+  panel({
+    page: (name, def) => { pages[name] = def; }, $: sel => els[sel], phead: t => t, skel: () => "", empty: t => t,
+    api: async () => ({guides: [{name: "getting-started", title: "Getting started"}]}),
+  });
+  await pages.docs.render([]);
+  assert.match(els["#docBody"].innerHTML, /href="#\/docs\/getting-started"/);
+  assert.match(els["#docBody"].innerHTML, /<a href="https:\/\/github.com\/graftdeck\/graftdeck\/blob\/main\/docs\/guide\/README.md" target="_blank" rel="noopener noreferrer">on GitHub<\/a>/);
+});
+
 test("numbered steps split by code blocks keep their numbers, and <https://...> becomes a link", () => {
   const run = panel({esc: coreEsc, allowed: () => true});
   const html = run(`renderGuide(${JSON.stringify([
