@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/graftdeck/graftdeck/internal/config"
@@ -116,27 +117,124 @@ func (a *Android) InstalledEmulatorImages(ctx context.Context) ([]Runtime, error
 	return images, ctx.Err()
 }
 
-func (v emulatorVM) sdkManagerCommand(ctx context.Context, args ...string) *exec.Cmd {
-	root := v.sdkPath()
-	tools := filepath.Join(root, "cmdline-tools")
-	bin := filepath.Join(tools, "latest", "bin", "sdkmanager")
-	if emulatorExecutable(bin) != nil {
-		// Manually managed SDKs may have versioned command-line tools or sdkmanager on PATH.
-		bin = "sdkmanager"
-		dirs, _ := os.ReadDir(tools)
-		for i := len(dirs) - 1; i >= 0; i-- {
-			candidate := filepath.Join(tools, dirs[i].Name(), "bin", "sdkmanager")
-			if dirs[i].IsDir() && emulatorExecutable(candidate) == nil {
-				bin = candidate
-				break
-			}
+// sdkManagerTools lists the SDK's sdkmanager binaries: cmdline-tools/latest first, then the versioned folders newest
+// first. Manually managed SDKs may only have sdkmanager on PATH.
+func (v emulatorVM) sdkManagerTools() []string {
+	tools := filepath.Join(v.sdkPath(), "cmdline-tools")
+	found := []string{}
+	if bin := filepath.Join(tools, "latest", "bin", "sdkmanager"); emulatorExecutable(bin) == nil {
+		found = append(found, bin)
+	}
+	dirs, _ := os.ReadDir(tools)
+	for i := len(dirs) - 1; i >= 0; i-- {
+		candidate := filepath.Join(tools, dirs[i].Name(), "bin", "sdkmanager")
+		if dirs[i].IsDir() && dirs[i].Name() != "latest" && emulatorExecutable(candidate) == nil {
+			found = append(found, candidate)
 		}
 	}
-	cmd := exec.CommandContext(ctx, bin, append([]string{"--sdk_root=" + root}, args...)...)
+	if len(found) == 0 {
+		found = append(found, "sdkmanager")
+	}
+	return found
+}
+
+// errAndroidCLIOnly: from Google's command-line tools 24.0, sdkmanager hands every command to Google's Android CLI, which
+// installs a package and records its licence as accepted without showing it or asking. On the test PC (14 Dec 2026,
+// Android CLI 1.1.17205650) `sdkmanager --install platform-tools` answered "n" still wrote licenses/android-sdk-license.
+// Graftdeck never accepts a licence for the operator, so it installs only with an sdkmanager that asks.
+type errAndroidCLIOnly struct{ tool, root string }
+
+func (e errAndroidCLIOnly) Error() string {
+	return fmt.Sprintf("this Android SDK's command-line tools (%s) are Google's Android CLI, which installs packages and accepts their licences without asking. "+
+		"Graftdeck does not accept licences for you: rerun the Graftdeck installer, which adds Google's command-line tools 22.0 (they show each licence and ask) next to them in %s, "+
+		"or review %s and install the image yourself on the engine host", e.tool, filepath.Join(e.root, "cmdline-tools"), androidSDKLicenceURL)
+}
+
+type sdkManagerKind struct {
+	size    int64
+	modTime time.Time
+	cli     bool
+}
+
+var sdkManagerKinds sync.Map // path -> sdkManagerKind
+
+// androidCLI reports whether an sdkmanager is Google's Android CLI in disguise. `sdkmanager --version` prints
+// "1.1.17205650 (Android CLI)" there and a plain version (22.0) in the tools that still ask before accepting licences.
+func androidCLI(ctx context.Context, bin string) (bool, error) {
+	path, err := exec.LookPath(bin)
+	if err != nil {
+		return false, err
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return false, err
+	}
+	if seen, ok := sdkManagerKinds.Load(path); ok {
+		if kind := seen.(sdkManagerKind); kind.size == info.Size() && kind.modTime.Equal(info.ModTime()) {
+			return kind.cli, nil
+		}
+	}
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, path, "--version")
+	cmd.Env = append(cmd.Environ(), "LC_ALL=C")
+	cmd.WaitDelay = 2 * time.Second
+	stdout, stderr := &logx.Tail{Limit: 4096}, &logx.Tail{Limit: 4096}
+	cmd.Stdout, cmd.Stderr = stdout, stderr
+	if err := cmd.Run(); err != nil {
+		return false, fmt.Errorf("%s --version: %w %s", path, err, strings.TrimSpace(stderr.String()))
+	}
+	cli := strings.Contains(stdout.String(), "Android CLI") || strings.Contains(stderr.String(), "Android CLI will be used instead")
+	sdkManagerKinds.Store(path, sdkManagerKind{size: info.Size(), modTime: info.ModTime(), cli: cli})
+	return cli, nil
+}
+
+// sdkManagerCommand prefers an sdkmanager that asks before accepting licences. asks=true requires one (installs);
+// otherwise Google's Android CLI is used when it is all the SDK has (listing and removal accept no licence).
+func (v emulatorVM) sdkManagerCommand(ctx context.Context, asks bool, args ...string) (*exec.Cmd, error) {
+	tools := v.sdkManagerTools()
+	bin, fallback := "", ""
+	var probeErr error
+	for _, tool := range tools {
+		cli, err := androidCLI(ctx, tool)
+		if err != nil {
+			probeErr = cmp.Or(probeErr, err)
+			continue
+		}
+		if !cli {
+			bin = tool
+			break
+		}
+		fallback = cmp.Or(fallback, tool)
+	}
+	switch {
+	case bin != "":
+	case asks && fallback != "":
+		return nil, errAndroidCLIOnly{tool: fallback, root: v.sdkPath()}
+	case asks || fallback == "":
+		return nil, fmt.Errorf("no usable sdkmanager in %s: %w", filepath.Join(v.sdkPath(), "cmdline-tools"), cmp.Or(probeErr, errors.New("none found")))
+	default:
+		bin = fallback
+	}
+	cmd := exec.CommandContext(ctx, bin, append([]string{"--sdk_root=" + v.sdkPath()}, args...)...)
 	cmd.Env = append(cmd.Environ(), "LC_ALL=C")
 	cmd.WaitDelay = 2 * time.Second
 	// A nil Stdin reads from the null device. sdkmanager can never get consent from this process.
-	return cmd
+	return cmd, nil
+}
+
+// sdkListImage reads one package row of `sdkmanager --list`: "path | version | description" from the tools that ask,
+// "path  version  description" with slash-separated paths from Google's Android CLI.
+func sdkListImage(line string) string {
+	spec, _, piped := strings.Cut(line, "|")
+	if !piped {
+		fields := strings.Fields(line)
+		if len(fields) < 2 {
+			return ""
+		}
+		spec = strings.ReplaceAll(fields[0], "/", ";")
+	}
+	return strings.TrimSpace(spec)
 }
 
 func (a *Android) AvailableEmulatorImages(ctx context.Context) ([]Runtime, error) {
@@ -145,7 +243,10 @@ func (a *Android) AvailableEmulatorImages(ctx context.Context) ([]Runtime, error
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	cmd := (emulatorVM{a}).sdkManagerCommand(ctx, "--list")
+	cmd, err := (emulatorVM{a}).sdkManagerCommand(ctx, false, "--list")
+	if err != nil {
+		return nil, err
+	}
 	var stdout bytes.Buffer
 	capture := &androidOutput{out: &stdout, left: androidStreamBytes, cancel: cancel}
 	stderr := &logx.Tail{Limit: 4096}
@@ -161,18 +262,20 @@ func (a *Android) AvailableEmulatorImages(ctx context.Context) ([]Runtime, error
 	images := []Runtime{}
 	seen := map[string]bool{}
 	available := false
+rows:
 	for line := range strings.SplitSeq(strings.ReplaceAll(stdout.String(), "\r", "\n"), "\n") {
 		line = strings.TrimSpace(line)
-		if line == "Available Packages:" {
+		switch strings.ToLower(line) {
+		case "available packages:":
 			available = true
 			continue
+		case "available updates:", "installed packages:":
+			if available {
+				break rows
+			}
+			continue
 		}
-		if line == "Available Updates:" {
-			break
-		}
-		spec, _, row := strings.Cut(line, "|")
-		spec = strings.TrimSpace(spec)
-		if available && row && emulatorImageAPI(spec) >= 30 && !seen[spec] {
+		if spec := sdkListImage(line); available && emulatorImageAPI(spec) >= 30 && !seen[spec] {
 			images = append(images, emulatorRuntime(spec))
 			seen[spec] = true
 		}
@@ -332,14 +435,17 @@ func (w *emulatorSDKOutput) Write(p []byte) (int, error) {
 func (v emulatorVM) changeSDKImage(ctx context.Context, action, spec string, out io.Writer) error {
 	procCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	cmd := v.sdkManagerCommand(procCtx, action, spec)
+	cmd, err := v.sdkManagerCommand(procCtx, action == "--install", action, spec)
+	if err != nil {
+		return err
+	}
 	if out == nil {
 		out = io.Discard
 	}
 	output := &emulatorSDKOutput{tail: logx.Tail{Limit: 4096}, out: out, cancel: cancel}
 	capture := &androidOutput{out: output, left: androidStreamBytes, cancel: cancel}
 	cmd.Stdout, cmd.Stderr = capture, capture
-	err := cmd.Run()
+	err = cmd.Run()
 	switch {
 	case action == "--install" && output.licence:
 		manual := shellQuote(cmd.Path) + " --sdk_root=" + shellQuote(v.sdkPath()) + " --licenses"

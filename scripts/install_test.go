@@ -412,7 +412,9 @@ func windowsInstallerDryRun(t *testing.T) func(...string) (string, error) {
 		t.Skip("Windows PowerShell not installed")
 	}
 	dir := t.TempDir()
-	binary, xip := filepath.Join(dir, "graftdeck"), filepath.Join(dir, "Xcode.xip")
+	// LOCALAPPDATA is dir, where the installer keeps its graftdeck folder: the fake binary must not take that name.
+	binary, xip := filepath.Join(dir, "bin", "graftdeck"), filepath.Join(dir, "Xcode.xip")
+	must(t, os.MkdirAll(filepath.Dir(binary), 0o700))
 	must(t, os.WriteFile(binary, nil, 0o600))
 	must(t, os.WriteFile(xip, nil, 0o600))
 	return func(flags ...string) (string, error) {
@@ -1572,7 +1574,8 @@ func TestInstallerInstallsEmulatorOnlyAfterConsent(t *testing.T) {
 	for _, tc := range []struct {
 		name, answer, engine, events, message, extra string
 		flags, accepted                              []string
-		fresh, badChecksum, badProbe, fail           bool
+		fresh, badChecksum, badProbe, fail, cli      bool
+		classic                                      bool
 	}{
 		{name: "flag", engine: "emulator", flags: []string{"emulator", "--accept-android-sdk-license"},
 			fresh: true, events: "download\nprobe\naccept android-sdk-license\ninstall\n"},
@@ -1593,6 +1596,12 @@ func TestInstallerInstallsEmulatorOnlyAfterConsent(t *testing.T) {
 		{name: "skip", flags: []string{"no"}},
 		{name: "bad command-line tools checksum", flags: []string{"emulator", "--accept-android-sdk-license"},
 			badChecksum: true, fail: true, events: "download\n", message: "Checksum mismatch"},
+		// Command-line tools 24.0 are Google's Android CLI, which accepts licences without asking: the installer puts
+		// the pinned 22.0 beside them (or uses one already there) and never asks the Android CLI to install.
+		{name: "Android CLI tools", engine: "emulator", flags: []string{"emulator", "--accept-android-sdk-license"},
+			cli: true, events: "download\nprobe\naccept android-sdk-license\ninstall\n", message: "Adding command-line tools 22.0 beside them"},
+		{name: "Android CLI tools with 22.0 beside them", engine: "emulator", flags: []string{"emulator", "--accept-android-sdk-license"},
+			cli: true, classic: true, events: "probe\naccept android-sdk-license\ninstall\n"},
 		{name: "licence check fails", flags: []string{"emulator", "--accept-android-sdk-license"},
 			badProbe: true, fail: true, events: "download\nprobe\n", message: "could not list the licences"},
 	} {
@@ -1628,6 +1637,17 @@ done`)
 			t.Setenv("BAD_SDK_CHECKSUM", fmt.Sprint(tc.badChecksum))
 			t.Setenv("BAD_SDK_PROBE", fmt.Sprint(tc.badProbe))
 			t.Setenv("EXTRA_SDK_LICENCE", tc.extra)
+			tools := filepath.Join(dir, "Android", "Sdk", "cmdline-tools")
+			if tc.cli {
+				must(t, os.MkdirAll(filepath.Join(tools, "latest", "bin"), 0o755))
+				fakeCommand(t, filepath.Join(tools, "latest", "bin"), "sdkmanager", `
+if [ "$1" = --version ]; then echo "1.1.17205650 (Android CLI)"; exit 0; fi
+echo "android cli $*" >> "$HOME/actions"`)
+			}
+			if tc.classic {
+				must(t, os.MkdirAll(filepath.Join(tools, "22.0", "bin"), 0o755))
+				fakeCommand(t, filepath.Join(tools, "22.0", "bin"), "sdkmanager", `exec "$HOME/fake-sdkmanager" "$@"`)
+			}
 			for _, licence := range tc.accepted {
 				must(t, os.MkdirAll(filepath.Join(dir, "Android", "Sdk", "licenses"), 0o755))
 				must(t, os.WriteFile(filepath.Join(dir, "Android", "Sdk", "licenses", licence), nil, 0o644))
@@ -1642,6 +1662,8 @@ mkdir -p "$4/cmdline-tools/bin" && cp "$HOME/fake-sdkmanager" "$4/cmdline-tools/
 			// accepted, after progress text on the same line, and exits 0 without installing when one is declined.
 			fakeCommand(t, dir, "fake-sdkmanager", `
 set -eu
+# sdkmanager 22.0 warns about the Android CLI but is not it.
+if [ "$1" = --version ]; then echo "WARNING: The SDK Manager CLI tool (sdkmanager) is deprecated. Use Android CLI instead." >&2; echo 22.0; exit 0; fi
 sdk="${1#--sdk_root=}"
 shift
 [ "$1" = --install ] && [ "$#" = 4 ] && [ "$2" = emulator ] && [ "$3" = platform-tools ] && [ "$4" = "$DEFAULT_IMAGE" ] || {
@@ -2026,7 +2048,8 @@ func TestWindowsInstallerWritesATranscript(t *testing.T) {
 		t.Skip("Windows PowerShell not installed")
 	}
 	dir := t.TempDir()
-	binary := filepath.Join(dir, "graftdeck")
+	binary := filepath.Join(dir, "bin", "graftdeck")
+	must(t, os.MkdirAll(filepath.Dir(binary), 0o700))
 	must(t, os.WriteFile(binary, nil, 0o600))
 	cmd := exec.CommandContext(t.Context(), powershell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "install.ps1", "-DryRun", "-From", binary)
 	cmd.Env = append(os.Environ(), "LOCALAPPDATA="+dir)

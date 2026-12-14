@@ -92,6 +92,7 @@ func TestAndroidEmulatorSDKManagerCatalogueAndJobs(t *testing.T) {
 	tool := filepath.Join(sdk, "cmdline-tools", "latest", "bin", "sdkmanager")
 	writeAndroidFile(t, tool, []byte(`#!/bin/sh
 set -eu
+if [ "$1" = --version ]; then echo 22.0; exit 0; fi
 printf '%s\n' "$@" >> "$FAKE_ANDROID_ROOT/sdkmanager-calls"
 sdk=${1#--sdk_root=}
 case "$2" in
@@ -212,5 +213,82 @@ esac
 	if !strings.Contains(calls, "--sdk_root="+sdk+"\n--install\n"+testEmulatorAPI34+"\n") ||
 		!strings.HasSuffix(calls, "--sdk_root="+sdk+"\n--uninstall\n"+testEmulatorAPI34+"\n") {
 		t.Fatalf("incorrect sdkmanager arguments: %s", calls)
+	}
+}
+
+// Google's command-line tools 24.0 hand sdkmanager to the Android CLI, which installs a package and records its licence
+// as accepted without asking (seen on the test PC with Android CLI 1.1.17205650). Graftdeck lists with it, but installs
+// only with tools that ask, and says how to get them when the SDK has none.
+func TestAndroidEmulatorNeverInstallsThroughTheAndroidCLI(t *testing.T) {
+	a, root := androidEmulatorFixture(t)
+	sdk := (emulatorVM{a}).sdkPath()
+	cli := `#!/bin/sh
+set -eu
+if [ "$1" = --version ]; then
+  echo "WARNING: The SDK Manager CLI tool (sdkmanager) is deprecated. Android CLI will be used instead." >&2
+  echo "1.1.17205650 (Android CLI)"; exit 0
+fi
+printf '%s\n' "$@" >> "$FAKE_ANDROID_ROOT/cli-calls"
+sdk=${1#--sdk_root=}
+case "$2" in
+--list)
+  echo "WARNING: The SDK Manager CLI tool (sdkmanager) is deprecated. Android CLI will be used instead." >&2
+  cat <<'LIST'
+Installed packages:
+  system-images/android-36/google_apis_playstore/x86_64    7.0.0    Google Play Intel x86_64 Atom System Image
+Available packages:
+  add-ons/addon-google_apis-google-10                      2.0.0    Google APIs
+  system-images/android-35/google_apis_playstore/x86_64    9.0.0    Google Play Intel x86_64 Atom System Image
+  system-images/android-34/google_apis/x86_64              14.0.0   Google APIs Intel x86_64 Atom System Image
+  system-images/android-36/android-tv/arm64-v8a            4.0.0    Android TV ARM 64 v8a System Image
+LIST
+  ;;
+--install)
+  mkdir -p "$sdk/licenses" && touch "$sdk/licenses/android-sdk-license" ;;
+*) ;;
+esac
+`
+	writeAndroidFile(t, filepath.Join(sdk, "cmdline-tools", "latest", "bin", "sdkmanager"), []byte(cli), 0o700)
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	available, err := a.AvailableEmulatorImages(ctx)
+	var builds []string
+	for _, image := range available {
+		builds = append(builds, image.Build)
+	}
+	if want := []string{"system-images;android-35;google_apis_playstore;x86_64", testEmulatorAPI34}; err != nil || !slices.Equal(builds, want) {
+		t.Fatalf("available from the Android CLI = %v, %v, want %v", builds, err, want)
+	}
+	var out bytes.Buffer
+	err = a.InstallEmulatorImage(ctx, testEmulatorAPI34, &out)
+	var only errAndroidCLIOnly
+	if !errors.As(err, &only) || !strings.Contains(err.Error(), androidSDKLicenceURL) || !strings.Contains(err.Error(), "22.0") {
+		t.Fatalf("install through the Android CLI = %v", err)
+	}
+	if calls := emulatorTestRead(t, filepath.Join(root, "cli-calls")); strings.Contains(calls, "--install") {
+		t.Fatalf("the Android CLI was asked to install: %s", calls)
+	}
+	if _, err := os.Stat(filepath.Join(sdk, "licenses", "android-sdk-license")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a licence was recorded: %v", err)
+	}
+	// With tools that ask beside it (what the installer adds), the install goes through them.
+	writeAndroidFile(t, filepath.Join(sdk, "cmdline-tools", "22.0", "bin", "sdkmanager"), []byte(`#!/bin/sh
+set -eu
+if [ "$1" = --version ]; then echo "WARNING: The SDK Manager CLI tool (sdkmanager) is deprecated. Use Android CLI instead." >&2; echo 22.0; exit 0; fi
+printf '%s\n' "$@" >> "$FAKE_ANDROID_ROOT/classic-calls"
+sdk=${1#--sdk_root=}
+dir="$sdk/system-images/android-34/google_apis/x86_64"
+mkdir -p "$dir" && cd "$dir"
+for file in system.img ramdisk.img kernel-ranchu userdata.img; do echo fake > "$file"; done
+printf 'SystemImage.Abi=x86_64\nAndroidVersion.ApiLevel=34\n' > source.properties
+`), 0o700)
+	if err := a.InstallEmulatorImage(ctx, testEmulatorAPI34, &out); err != nil {
+		t.Fatalf("install with tools that ask = %v, output %q", err, &out)
+	}
+	if calls := emulatorTestRead(t, filepath.Join(root, "classic-calls")); !strings.Contains(calls, "--install\n"+testEmulatorAPI34) {
+		t.Fatalf("classic sdkmanager calls = %q", calls)
+	}
+	if calls := emulatorTestRead(t, filepath.Join(root, "cli-calls")); strings.Contains(calls, "--install") {
+		t.Fatalf("the Android CLI was asked to install: %s", calls)
 	}
 }

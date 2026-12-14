@@ -792,19 +792,38 @@ emulator_prerequisites() {
   fi
 }
 
+# android_cli SDKMANAGER: true when this sdkmanager is Google's Android CLI (command-line tools 24.0 and later), whose
+# --version prints "1.1.17205650 (Android CLI)". Version 22.0 prints its own number and only warns "Use Android CLI".
+android_cli() {
+  local out
+  out=$(LC_ALL=C timeout --kill-after=10s 120s "$1" --version 2>&1 </dev/null) || true
+  case "$out" in *"(Android CLI)"* | *"Android CLI will be used instead"*) return 0 ;; esac
+  return 1
+}
+
 install_emulator_sdk() (
   # Google's Linux command-line tools 22.0 and published SHA-256 (developer.android.com/studio).
   local archive=commandlinetools-linux-15859902_latest.zip
   local checksum=4e4c464f145a7512b57d088ac6c278c03c9eea610886b35a5e0804e74eedf583
-  local tools="$ANDROID_SDK/cmdline-tools" sdkmanager staged image_dir
+  local tools="$ANDROID_SDK/cmdline-tools" sdkmanager staged="" dest image_dir
   sdkmanager="$tools/latest/bin/sdkmanager"
   image_dir="$ANDROID_SDK/${ANDROID_IMAGE//;//}"
   mkdir -p "$tools"
   exec 9>"$ANDROID_SDK/.graftdeck-install.lock"
   flock -w 60 9 || die "Another installer is using $ANDROID_SDK. Try again after it finishes."
+  dest="$tools/latest"
+  if [ -x "$sdkmanager" ] && android_cli "$sdkmanager"; then
+    # Google's command-line tools 24.0 hand sdkmanager to the Android CLI, which installs packages and records their
+    # licences as accepted without showing them or asking (seen on the test PC, Android CLI 1.1.17205650). Put the
+    # pinned 22.0, which shows each licence and asks, beside them; Graftdeck's engine also prefers tools that ask.
+    say "$ANDROID_SDK's command-line tools are Google's Android CLI, which accepts licences without asking. Adding command-line tools 22.0 beside them."
+    dest="$tools/22.0" sdkmanager="$tools/22.0/bin/sdkmanager"
+    ! { [ -x "$sdkmanager" ] && android_cli "$sdkmanager"; } ||
+      die "$tools/22.0 holds the Android CLI too. Move it away and rerun the installer."
+  fi
   if [ ! -x "$sdkmanager" ]; then
-    [ ! -e "$tools/latest" ] && [ ! -L "$tools/latest" ] ||
-      die "The existing $tools/latest has no executable sdkmanager. Repair it and rerun the installer."
+    [ ! -e "$dest" ] && [ ! -L "$dest" ] ||
+      die "The existing $dest has no executable sdkmanager. Repair it and rerun the installer."
     staged=$(mktemp -d "$tools/.graftdeck.XXXXXX")
     trap 'rm -rf -- "$staged"' EXIT
     say "Downloading Google's Android SDK command-line tools."
@@ -813,7 +832,7 @@ install_emulator_sdk() (
     [ "$(sha256_of "$staged/$archive")" = "$checksum" ] || die "Checksum mismatch for Google's $archive"
     unzip -q "$staged/$archive" -d "$staged"
     [ -x "$staged/cmdline-tools/bin/sdkmanager" ] || die "Could not find sdkmanager in Google's command-line tools archive"
-    mv "$staged/cmdline-tools" "$tools/latest"
+    mv "$staged/cmdline-tools" "$dest"
   fi
   # The consent covers Google's Android SDK licence (android-sdk-license) only. sdkmanager --licenses would accept every
   # pending licence (Google TV, XR, preview, MIPS images...), so ask an empty SDK root which licences these packages
