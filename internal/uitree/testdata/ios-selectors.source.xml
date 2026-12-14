@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<XCUIElementTypeApplication type="XCUIElementTypeApplication" name="test.app" label="test.app" enabled="true" visible="true" accessible="false" x="0" y="0" width="402" height="874" index="0">
+  <XCUIElementTypeWindow type="XCUIElementTypeWindow" enabled="true" visible="true" accessible="false" x="0" y="0" width="402" height="874" index="0">
+    <XCUIElementTypeButton type="XCUIElementTypeButton" name="repeat" label="Café &amp; &#34;tea&#34; &#39;☕&#39;" enabled="true" visible="true" accessible="true" x="0" y="2" width="21" height="21" index="0"/>
+    <XCUIElementTypeButton type="XCUIElementTypeButton" name="repeat" label="Again" enabled="false" visible="false" accessible="true" x="0" y="0" width="0" height="0" index="1"/>
+    <XCUIElementTypeStaticText type="XCUIElementTypeStaticText" name="Café" label="Café" enabled="true" visible="true" accessible="true" x="0" y="0" width="0" height="0" index="2"/>
+    <XCUIElementTypeTabBar type="XCUIElementTypeTabBar" name="main-tabs" enabled="true" visible="true" accessible="true" x="0" y="0" width="0" height="0" index="3">
+      <XCUIElementTypeButton type="XCUIElementTypeButton" name="Home" label="Home" enabled="true" visible="true" accessible="true" x="0" y="0" width="0" height="0" index="0"/>
+      <XCUIElementTypeButton type="XCUIElementTypeButton" name="Settings" label="Settings" enabled="true" visible="true" accessible="true" x="0" y="0" width="0" height="0" index="1"/>
+    </XCUIElementTypeTabBar>
+    <XCUIElementTypeTextField type="XCUIElementTypeTextField" name="input" label="Input" value="A &lt; B" enabled="true" visible="true" accessible="true" x="0" y="0" width="0" height="0" index="4"/>
+    <XCUIElementTypeSecureTextField type="XCUIElementTypeSecureTextField" name="Password" label="Password" enabled="true" visible="true" accessible="true" x="0" y="0" width="0" height="0" index="5"/>
+    <XCUIElementTypeCell type="XCUIElementTypeCell" name="cell`&#39;&#34;" label="Row" enabled="true" visible="true" accessible="true" x="0" y="0" width="0" height="0" index="6"/>
+    <XCUIElementTypeSearchField type="XCUIElementTypeSearchField" name="Search" label="Search" value="foo" enabled="true" visible="false" accessible="true" x="0" y="0" width="0" height="0" index="7"/>
+    <XCUIElementTypeButton type="XCUIElementTypeButton" name="alert" label="Allow" enabled="true" visible="true" accessible="true" x="0" y="0" width="0" height="0" index="8"/>
+  </XCUIElementTypeWindow>
+</XCUIElementTypeApplication>

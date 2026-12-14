@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<XCUIElementTypeApplication type="XCUIElementTypeApplication" name="Example" label="Example" enabled="true" visible="true" accessible="false" x="0" y="0" width="40" height="80" index="0">
+  <XCUIElementTypeWindow type="XCUIElementTypeWindow" enabled="true" visible="true" accessible="false" x="0" y="0" width="40" height="80" index="0">
+    <XCUIElementTypeButton type="XCUIElementTypeButton" name="café`&#39;​&#34;&amp;" label="Café &lt;&amp;&gt; &#34;it&#39;s&#34; 👆" enabled="true" visible="false" accessible="true" x="-1" y="2" width="3" height="3" index="0"/>
+    <XCUIElementTypeTextField type="XCUIElementTypeTextField" name="Input" label="Input" value="Café&#xA;Δ" enabled="false" visible="true" accessible="true" x="0" y="0" width="0" height="0" index="1"/>
+    <XCUIElementTypeSecureTextField type="XCUIElementTypeSecureTextField" name="pin" label="PIN" enabled="true" visible="false" accessible="true" x="0" y="0" width="0" height="0" index="2"/>
+    <XCUIElementTypeStaticText type="XCUIElementTypeStaticText" name="Section" label="Section" enabled="true" visible="true" accessible="true" x="0" y="0" width="0" height="0" index="3"/>
+    <XCUIElementTypeTabBar type="XCUIElementTypeTabBar" name="Tabs" label="Tabs" enabled="true" visible="true" accessible="true" x="0" y="0" width="0" height="0" index="4">
+      <XCUIElementTypeButton type="XCUIElementTypeButton" name="One" label="One" enabled="true" visible="true" accessible="true" x="0" y="0" width="0" height="0" index="0"/>
+      <XCUIElementTypeButton type="XCUIElementTypeButton" name="Two" label="Two" enabled="true" visible="true" accessible="true" x="0" y="0" width="0" height="0" index="1"/>
+    </XCUIElementTypeTabBar>
+    <XCUIElementTypeButton type="XCUIElementTypeButton" name="Dismiss" label="Dismiss" enabled="true" visible="true" accessible="true" x="0" y="0" width="0" height="0" index="5"/>
+  </XCUIElementTypeWindow>
+</XCUIElementTypeApplication>

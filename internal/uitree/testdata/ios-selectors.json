@@ -1,0 +1,18 @@
+{
+  "schema": 1, "platform": "ios", "front": ["test.app"], "screen": [402, 874],
+  "elements": [
+    {"role":"button","ref":"e1","id":"alert","label":"Allow","layer":"system","app":"com.apple.springboard"},
+    {"role":"button","ref":"e2","id":"repeat","label":"Café & \"tea\" '☕'","layer":"app","app":"test.app","frame":[-0.4,1.5,21.4,20.5],"selected":true},
+    {"role":"button","ref":"e3","id":"repeat","label":"Again","layer":"app","app":"test.app","enabled":false,"covered":true},
+    {"role":"heading","ref":"e4","label":"Café","layer":"app","app":"test.app"},
+    {"role":"tabbar","ref":"e5","id":"main-tabs","layer":"app","app":"test.app","window":"UIWindow"},
+    {"role":"tab","ref":"e6","label":"Home","layer":"app","app":"test.app","window":"UIWindow"},
+    {"role":"tab","ref":"e7","label":"Settings","layer":"app","app":"test.app","window":"UIWindow"},
+    {"role":"textfield","ref":"e8","label":"Input","value":"A < B","id":"input","focused":true,"layer":"app","app":"test.app"},
+    {"role":"securefield","ref":"e9","label":"Password","value":"redact-me","layer":"app","app":"test.app"},
+    {"role":"cell","ref":"e10","id":"cell`'\"","label":"Row","layer":"app","app":"test.app"},
+    {"role":"button","ref":"e11","label":"Other app","layer":"app","app":"test.other"},
+    {"role":"button","ref":"e12","label":"Status","layer":"status","app":"com.apple.springboard"},
+    {"role":"searchfield","ref":"@e13","label":"Search","value":"foo","layer":"app","app":"test.app","offscreen":true}
+  ]
+}

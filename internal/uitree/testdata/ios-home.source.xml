@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<XCUIElementTypeApplication type="XCUIElementTypeApplication" name="com.apple.springboard" label="com.apple.springboard" enabled="true" visible="true" accessible="false" x="0" y="0" width="402" height="874" index="0">
+  <XCUIElementTypeWindow type="XCUIElementTypeWindow" enabled="true" visible="true" accessible="false" x="0" y="0" width="402" height="874" index="0">
+    <XCUIElementTypeIcon type="XCUIElementTypeIcon" name="Fitness" label="Fitness" enabled="true" visible="true" accessible="true" x="28" y="88" width="68" height="91" index="0"/>
+    <XCUIElementTypeIcon type="XCUIElementTypeIcon" name="Watch" label="Watch" enabled="true" visible="true" accessible="true" x="121" y="88" width="68" height="91" index="1"/>
+    <XCUIElementTypeIcon type="XCUIElementTypeIcon" name="Reminders" label="Reminders" enabled="true" visible="true" accessible="true" x="207" y="88" width="81" height="91" index="2"/>
+    <XCUIElementTypeIcon type="XCUIElementTypeIcon" name="Files" label="Files" enabled="true" visible="true" accessible="true" x="306" y="88" width="68" height="91" index="3"/>
+    <XCUIElementTypeIcon type="XCUIElementTypeIcon" name="Preview" label="Preview" enabled="true" visible="true" accessible="true" x="28" y="188" width="68" height="91" index="4"/>
+    <XCUIElementTypeIcon type="XCUIElementTypeIcon" name="Utilities" label="Utilities folder" value="2 apps" enabled="true" visible="true" accessible="true" x="121" y="188" width="68" height="91" index="5"/>
+    <XCUIElementTypeIcon type="XCUIElementTypeIcon" name="Contacts" label="Contacts" enabled="true" visible="true" accessible="true" x="211" y="188" width="72" height="91" index="6"/>
+    <XCUIElementTypeIcon type="XCUIElementTypeIcon" name="Hello Agent" label="Hello Agent" enabled="true" visible="true" accessible="true" x="296" y="188" width="87" height="91" index="7"/>
+    <XCUIElementTypeOther type="XCUIElementTypeOther" name="spotlight-pill" label="Search" value="Page 2 of 2" enabled="true" visible="true" accessible="true" x="162" y="704" width="78" height="30" index="8"/>
+    <XCUIElementTypeIcon type="XCUIElementTypeIcon" name="Safari" label="Safari" enabled="true" visible="true" accessible="true" x="123" y="771" width="68" height="68" index="9"/>
+    <XCUIElementTypeIcon type="XCUIElementTypeIcon" name="Messages" label="Messages" enabled="true" visible="true" accessible="true" x="211" y="771" width="68" height="68" index="10"/>
+  </XCUIElementTypeWindow>
+</XCUIElementTypeApplication>

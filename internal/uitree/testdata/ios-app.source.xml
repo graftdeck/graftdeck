@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<XCUIElementTypeApplication type="XCUIElementTypeApplication" name="Hello Agent" label="Hello Agent" enabled="true" visible="true" accessible="false" x="0" y="0" width="402" height="874" index="0">
+  <XCUIElementTypeWindow type="XCUIElementTypeWindow" enabled="true" visible="true" accessible="false" x="0" y="0" width="402" height="874" index="0">
+    <XCUIElementTypeImage type="XCUIElementTypeImage" name="hand.tap.fill" label="Hand Tapping, Filled" enabled="true" visible="true" accessible="true" x="162" y="246" width="83" height="93" index="0"/>
+    <XCUIElementTypeStaticText type="XCUIElementTypeStaticText" name="Hello, agent" label="Hello, agent" enabled="true" visible="true" accessible="true" x="108" y="374" width="186" height="41" index="1"/>
+    <XCUIElementTypeStaticText type="XCUIElementTypeStaticText" name="status" label="Built on a Windows PC" enabled="true" visible="true" accessible="true" x="94" y="443" width="214" height="26" index="2"/>
+    <XCUIElementTypeButton type="XCUIElementTypeButton" name="tap" label="Tap me" enabled="true" visible="true" accessible="true" x="144" y="497" width="114" height="56" index="3"/>
+    <XCUIElementTypeButton type="XCUIElementTypeButton" name="unlock" label="Unlock" enabled="true" visible="true" accessible="true" x="163" y="581" width="77" height="34" index="4"/>
+    <XCUIElementTypeStaticText type="XCUIElementTypeStaticText" name="lock" label="Failed (-4)" enabled="true" visible="true" accessible="true" x="161" y="644" width="79" height="20" index="5"/>
+  </XCUIElementTypeWindow>
+</XCUIElementTypeApplication>

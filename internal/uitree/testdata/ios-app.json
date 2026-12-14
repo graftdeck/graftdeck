@@ -1,0 +1,193 @@
+{
+ "elements": [
+  {
+   "app": "dev.graftdeck.helloagent",
+   "frame": [
+    161.7,
+    245.7,
+    82.7,
+    93.0
+   ],
+   "id": "hand.tap.fill",
+   "label": "Hand Tapping, Filled",
+   "layer": "app",
+   "oid": "30221aae0",
+   "pid": 2607,
+   "ref": "e5",
+   "role": "image",
+   "window": "UIWindow"
+  },
+  {
+   "app": "dev.graftdeck.helloagent",
+   "frame": [
+    108.0,
+    373.8,
+    186.0,
+    40.7
+   ],
+   "label": "Hello, agent",
+   "layer": "app",
+   "oid": "30221d4c0",
+   "pid": 2607,
+   "ref": "e6",
+   "role": "text",
+   "window": "UIWindow"
+  },
+  {
+   "app": "dev.graftdeck.helloagent",
+   "frame": [
+    94.0,
+    442.5,
+    214.0,
+    26.3
+   ],
+   "id": "status",
+   "label": "Built on a Windows PC",
+   "layer": "app",
+   "oid": "30221d380",
+   "pid": 2607,
+   "ref": "e7",
+   "role": "text",
+   "window": "UIWindow"
+  },
+  {
+   "app": "dev.graftdeck.helloagent",
+   "frame": [
+    144.3,
+    497.0,
+    113.7,
+    56.3
+   ],
+   "id": "tap",
+   "label": "Tap me",
+   "layer": "app",
+   "oid": "30221a400",
+   "pid": 2607,
+   "ref": "e8",
+   "role": "button",
+   "window": "UIWindow"
+  },
+  {
+   "app": "dev.graftdeck.helloagent",
+   "frame": [
+    162.7,
+    581.3,
+    77.0,
+    34.3
+   ],
+   "id": "unlock",
+   "label": "Unlock",
+   "layer": "app",
+   "oid": "302214960",
+   "pid": 2607,
+   "ref": "e9",
+   "role": "button",
+   "window": "UIWindow"
+  },
+  {
+   "app": "dev.graftdeck.helloagent",
+   "frame": [
+    161.3,
+    643.5,
+    79.3,
+    20.3
+   ],
+   "id": "lock",
+   "label": "Failed (-4)",
+   "layer": "app",
+   "oid": "30221a680",
+   "pid": 2607,
+   "ref": "e10",
+   "role": "text",
+   "window": "UIWindow"
+  },
+  {
+   "app": "com.apple.springboard",
+   "container": "Hello Agent",
+   "frame": [
+    52.7,
+    22.3,
+    43.0,
+    20.3
+   ],
+   "hint": "Swipe down with three fingers to reveal notifications., Swipe up with three fingers to reveal the control center, Double-tap to scroll to top",
+   "label": "11:09\u202fPM",
+   "layer": "status",
+   "oid": "3028fb680",
+   "pid": 75,
+   "ref": "e29",
+   "role": "text",
+   "window": "SBMainSwitcherWindow"
+  },
+  {
+   "app": "com.apple.springboard",
+   "container": "Hello Agent",
+   "frame": [
+    288.0,
+    25.7,
+    19.3,
+    13.0
+   ],
+   "hint": "Swipe down with three fingers to reveal notifications., Swipe up with three fingers to reveal the control center, Double-tap to scroll to top",
+   "label": "Cellular",
+   "layer": "status",
+   "oid": "343110900",
+   "pid": 75,
+   "ref": "e2",
+   "role": "element",
+   "value": "No signal",
+   "window": "SBMainSwitcherWindow"
+  },
+  {
+   "app": "com.apple.springboard",
+   "container": "Hello Agent",
+   "frame": [
+    314.7,
+    26.3,
+    17.0,
+    12.3
+   ],
+   "hint": "Swipe down with three fingers to reveal notifications., Swipe up with three fingers to reveal the control center, Double-tap to scroll to top",
+   "id": "3 of 3 Wi-Fi bars",
+   "layer": "status",
+   "oid": "302865400",
+   "pid": 75,
+   "ref": "e3",
+   "role": "icon",
+   "value": "SSID, 3 of 3 Wi-Fi bars",
+   "window": "SBMainSwitcherWindow"
+  },
+  {
+   "app": "com.apple.springboard",
+   "container": "Hello Agent",
+   "frame": [
+    339.0,
+    26.3,
+    27.7,
+    13.0
+   ],
+   "hint": "Swipe down with three fingers to reveal notifications., Swipe up with three fingers to reveal the control center, Double-tap to scroll to top",
+   "label": "100% battery power",
+   "layer": "status",
+   "oid": "343103c00",
+   "pid": 75,
+   "ref": "e4",
+   "role": "element",
+   "value": "Not charging",
+   "window": "SBMainSwitcherWindow"
+  }
+ ],
+ "front": [
+  "dev.graftdeck.helloagent"
+ ],
+ "ms": 34,
+ "overlay": false,
+ "phone": "gd556298531105-1",
+ "platform": "ios",
+ "rev": "1d10a56eb6af709b",
+ "schema": 1,
+ "screen": [
+  402.0,
+  874.0
+ ]
+}

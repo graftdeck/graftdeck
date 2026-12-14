@@ -1,0 +1,7 @@
+e149310150179418 FrameLayout resource-id="android:id/content" bounds=[0,0][1080,2400]
+e149310150179419 TextView text="👆" resource-id="dev.graftdeck.helloagent:id/icon" bounds=[422,732][657,984]
+e149310150179420 TextView text="Hello, agent" bounds=[300,1047][780,1166]
+e149310150179421 TextView text="Built on a Windows PC" resource-id="dev.graftdeck.helloagent:id/status" bounds=[250,1208][830,1286]
+e149310150179422 Button text="Tap me" resource-id="dev.graftdeck.helloagent:id/tap" clickable bounds=[413,1360][667,1488]
+e149310150179423 Button text="Unlock" resource-id="dev.graftdeck.helloagent:id/unlock" clickable bounds=[424,1530][655,1656]
+e149310150179424 TextView text="Locked" resource-id="dev.graftdeck.helloagent:id/lock" bounds=[463,1677][616,1740]

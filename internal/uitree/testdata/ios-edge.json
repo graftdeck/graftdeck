@@ -1,0 +1,15 @@
+{
+  "schema": 1, "platform": "ios", "screen": [40, 80], "front": ["dev.example"],
+  "elements": [
+    {"ref": "e8", "role": "button", "label": "Dismiss", "app": "com.apple.springboard", "layer": "system"},
+    {"ref": "e1", "role": "button", "id": "café`'​\"&", "label": "Café <&> \"it's\" 👆", "app": "dev.example", "layer": "app", "frame": [-0.5, 1.5, 2.5, 3.4], "covered": true},
+    {"ref": "e2", "role": "textfield", "label": "Input", "value": "Café\nΔ", "app": "dev.example", "layer": "app", "enabled": false, "focused": true, "hint": "type"},
+    {"ref": "e3", "role": "securefield", "id": "pin", "label": "PIN", "value": "secret", "app": "dev.example", "layer": "app", "offscreen": true},
+    {"ref": "e4", "role": "heading", "label": "Section", "app": "dev.example", "layer": "app"},
+    {"role": "tabbar", "label": "Tabs", "app": "dev.example", "layer": "app"},
+    {"ref": "@e6", "role": "tab", "label": "One", "selected": true, "app": "dev.example", "layer": "app"},
+    {"ref": "e7", "role": "tab", "label": "Two", "app": "dev.example", "layer": "app"},
+    {"role": "button", "label": "Background", "app": "dev.other", "layer": "app"},
+    {"role": "text", "label": "Clock", "app": "com.apple.springboard", "layer": "status", "window": "SBMainSwitcherWindow", "container": "Example"}
+  ]
+}

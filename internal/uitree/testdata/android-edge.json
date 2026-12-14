@@ -1,0 +1,10 @@
+{
+  "schema": 1, "platform": "android", "package": "dev.example", "screen": [30, 40], "rot": 90,
+  "nodes": [
+    {"index": 0, "parent": -1, "sibling": 0, "class": "android.widget.FrameLayout", "package": "dev.example", "bounds": [0, 0, 30, 40], "enabled": true, "displayed": true, "scrollable": true},
+    {"index": 1, "parent": 0, "sibling": 0, "class": "android.widget.Button", "package": "dev.example", "text": "Café <&> \"it's\" 👆", "desc": "Café \"OK\"", "id": "dev.example:id/tap", "ref": "e1", "bounds": [-2, 1, 15, 17], "checkable": true, "checked": true, "clickable": true, "enabled": true, "focusable": true, "focused": true, "long_clickable": true, "selected": true, "displayed": true},
+    {"index": 2, "parent": 0, "sibling": 1, "class": "android.widget.Button", "package": "dev.example", "text": "Café <&> \"it's\" 👆", "desc": "Café \"OK\"", "id": "dev.example:id/tap", "ref": "@e2", "bounds": [15, 1, 27, 17], "checkable": true, "checked": true, "clickable": true, "enabled": true, "focusable": true, "focused": true, "long_clickable": true, "selected": true, "displayed": true},
+    {"index": 3, "parent": 0, "sibling": 2, "class": "android.widget.EditText", "package": "dev.example", "text": "secret", "id": "android:id/pin", "bounds": [3, 18, 28, 32], "password": true},
+    {"index": 4, "parent": -1, "sibling": 1, "class": "android.widget.Button", "package": "dev.example", "text": "说 \"hi\"\\ 👆", "desc": "Other", "bounds": [2, 34, 25, 39], "enabled": true, "displayed": true}
+  ]
+}

@@ -1,0 +1,11 @@
+{
+  "schema": 1, "platform": "android", "package": "test.app", "screen": [120, 240], "rot": 90,
+  "nodes": [
+    {"index":10,"parent":-1,"sibling":0,"class":"android.widget.FrameLayout","package":"test.app","bounds":[0,0,120,240],"enabled":true,"displayed":true,"scrollable":true},
+    {"index":15,"parent":10,"sibling":0,"ref":"e1","class":"android.widget.Button","package":"test.app","text":"Café & \"tea\" '☕'","desc":"Open \"tea\" & go","id":"test.app:id/tap","bounds":[1,2,21,32],"clickable":true,"enabled":true,"displayed":true,"focusable":true,"focused":true,"long_clickable":true},
+    {"index":16,"parent":10,"sibling":1,"ref":"e2","class":"android.widget.Button","package":"test.other","text":"Café & \"tea\" '☕'","id":"test.other:id/tap","bounds":[1,32,21,62],"clickable":true,"enabled":true,"displayed":true,"selected":true,"checkable":true,"checked":true},
+    {"index":17,"parent":10,"sibling":2,"ref":"e3","class":"android.widget.EditText","package":"test.app","text":"redact-me","id":"test.app:id/secret","bounds":[0,62,90,100],"enabled":false,"displayed":false,"password":true},
+    {"index":20,"parent":-1,"sibling":1,"class":"test.app.Example$Inner","package":"test.app","bounds":[0,100,120,240],"enabled":true,"displayed":true},
+    {"index":21,"parent":20,"sibling":0,"ref":"e4","class":"android.widget.Button","package":"test.app","text":"Go\nnow","bounds":[0,100,20,125],"clickable":true,"enabled":true,"displayed":true}
+  ]
+}

@@ -1,0 +1,280 @@
+{
+ "elements": [
+  {
+   "app": "com.apple.springboard",
+   "frame": [
+    28.3,
+    88.0,
+    68.0,
+    90.7
+   ],
+   "id": "Fitness",
+   "label": "Fitness",
+   "layer": "home",
+   "oid": "300633600",
+   "pid": 75,
+   "ref": "e17",
+   "role": "icon",
+   "window": "SBHomeScreenWindow"
+  },
+  {
+   "app": "com.apple.springboard",
+   "frame": [
+    120.7,
+    88.0,
+    68.0,
+    90.7
+   ],
+   "id": "Watch",
+   "label": "Watch",
+   "layer": "home",
+   "oid": "30062f400",
+   "pid": 75,
+   "ref": "e18",
+   "role": "icon",
+   "window": "SBHomeScreenWindow"
+  },
+  {
+   "app": "com.apple.springboard",
+   "frame": [
+    206.7,
+    88.0,
+    81.3,
+    90.7
+   ],
+   "id": "Reminders",
+   "label": "Reminders",
+   "layer": "home",
+   "oid": "30062b200",
+   "pid": 75,
+   "ref": "e19",
+   "role": "icon",
+   "window": "SBHomeScreenWindow"
+  },
+  {
+   "app": "com.apple.springboard",
+   "frame": [
+    306.0,
+    88.0,
+    68.0,
+    90.7
+   ],
+   "id": "Files",
+   "label": "Files",
+   "layer": "home",
+   "oid": "300632400",
+   "pid": 75,
+   "ref": "e20",
+   "role": "icon",
+   "window": "SBHomeScreenWindow"
+  },
+  {
+   "app": "com.apple.springboard",
+   "frame": [
+    28.3,
+    188.3,
+    68.0,
+    90.7
+   ],
+   "id": "Preview",
+   "label": "Preview",
+   "layer": "home",
+   "oid": "30062e200",
+   "pid": 75,
+   "ref": "e21",
+   "role": "icon",
+   "window": "SBHomeScreenWindow"
+  },
+  {
+   "app": "com.apple.springboard",
+   "frame": [
+    120.7,
+    188.3,
+    68.0,
+    90.7
+   ],
+   "id": "Utilities",
+   "label": "Utilities folder",
+   "layer": "home",
+   "oid": "300639600",
+   "pid": 75,
+   "ref": "e22",
+   "role": "icon",
+   "value": "2 apps",
+   "window": "SBHomeScreenWindow"
+  },
+  {
+   "app": "com.apple.springboard",
+   "frame": [
+    211.3,
+    188.3,
+    72.3,
+    90.7
+   ],
+   "id": "Contacts",
+   "label": "Contacts",
+   "layer": "home",
+   "oid": "30062a000",
+   "pid": 75,
+   "ref": "e23",
+   "role": "icon",
+   "window": "SBHomeScreenWindow"
+  },
+  {
+   "app": "com.apple.springboard",
+   "frame": [
+    296.3,
+    188.3,
+    87.0,
+    90.7
+   ],
+   "id": "Hello Agent",
+   "label": "Hello Agent",
+   "layer": "home",
+   "oid": "300635400",
+   "pid": 75,
+   "ref": "e24",
+   "role": "icon",
+   "window": "SBHomeScreenWindow"
+  },
+  {
+   "app": "com.apple.springboard",
+   "frame": [
+    162.0,
+    703.7,
+    78.0,
+    30.0
+   ],
+   "hint": "Activate to open Spotlight.",
+   "id": "spotlight-pill",
+   "label": "Search",
+   "layer": "home",
+   "oid": "3028b6300",
+   "pid": 75,
+   "ref": "e25",
+   "role": "adjustable",
+   "value": "Page 2 of 2",
+   "window": "SBHomeScreenWindow"
+  },
+  {
+   "app": "com.apple.springboard",
+   "container": "Dock",
+   "frame": [
+    123.0,
+    771.3,
+    68.0,
+    68.0
+   ],
+   "id": "Safari",
+   "label": "Safari",
+   "layer": "home",
+   "oid": "300632a00",
+   "pid": 75,
+   "ref": "e26",
+   "role": "icon",
+   "window": "SBHomeScreenWindow"
+  },
+  {
+   "app": "com.apple.springboard",
+   "container": "Dock",
+   "frame": [
+    211.0,
+    771.3,
+    68.0,
+    68.0
+   ],
+   "id": "Messages",
+   "label": "Messages",
+   "layer": "home",
+   "oid": "30062e800",
+   "pid": 75,
+   "ref": "e27",
+   "role": "icon",
+   "window": "SBHomeScreenWindow"
+  },
+  {
+   "app": "com.apple.springboard",
+   "frame": [
+    52.7,
+    22.3,
+    43.0,
+    20.3
+   ],
+   "hint": "Swipe down with three fingers to reveal notifications., Swipe up with three fingers to reveal the control center, Double-tap to scroll to top",
+   "label": "11:09\u202fPM",
+   "layer": "status",
+   "oid": "343130e80",
+   "pid": 75,
+   "ref": "e29",
+   "role": "text",
+   "window": "SBStatusBarWindow"
+  },
+  {
+   "app": "com.apple.springboard",
+   "frame": [
+    288.0,
+    25.7,
+    19.3,
+    13.0
+   ],
+   "hint": "Swipe down with three fingers to reveal notifications., Swipe up with three fingers to reveal the control center, Double-tap to scroll to top",
+   "label": "Cellular",
+   "layer": "status",
+   "oid": "30287e400",
+   "pid": 75,
+   "ref": "e2",
+   "role": "element",
+   "value": "No signal",
+   "window": "SBStatusBarWindow"
+  },
+  {
+   "app": "com.apple.springboard",
+   "frame": [
+    314.7,
+    26.3,
+    17.0,
+    12.3
+   ],
+   "hint": "Swipe down with three fingers to reveal notifications., Swipe up with three fingers to reveal the control center, Double-tap to scroll to top",
+   "id": "3 of 3 Wi-Fi bars",
+   "layer": "status",
+   "oid": "30287e680",
+   "pid": 75,
+   "ref": "e3",
+   "role": "icon",
+   "value": "SSID, 3 of 3 Wi-Fi bars",
+   "window": "SBStatusBarWindow"
+  },
+  {
+   "app": "com.apple.springboard",
+   "frame": [
+    339.0,
+    26.3,
+    27.7,
+    13.0
+   ],
+   "hint": "Swipe down with three fingers to reveal notifications., Swipe up with three fingers to reveal the control center, Double-tap to scroll to top",
+   "label": "100% battery power",
+   "layer": "status",
+   "oid": "34312e180",
+   "pid": 75,
+   "ref": "e4",
+   "role": "element",
+   "value": "Not charging",
+   "window": "SBStatusBarWindow"
+  }
+ ],
+ "front": [
+  "com.apple.springboard"
+ ],
+ "ms": 40,
+ "overlay": false,
+ "phone": "gd556298531105-1",
+ "platform": "ios",
+ "rev": "9473398afe453f15",
+ "schema": 1,
+ "screen": [
+  402.0,
+  874.0
+ ]
+}
