@@ -327,6 +327,8 @@ Bring your own Xcode and review the terms that apply to your host. The operator 
   x86sim's pool grant was still in flight returned the iPhone at once (`pool.take_recovered`), and after an engine
   switch a Cuttlefish group with this installation's name prefix but none of its records stayed while one of its own
   older groups was stopped (`android.retire.unowned`, `android.retire.legacy`; real cvd 1.57.15, one controller).
+- **Screen recording.** `session_record` records x86sim sessions only; on Android it answers that screen recording is
+  not available. The live view in the browser works on both.
 - **Maestro.** Twice, right after a session opened on Cuttlefish, Maestro reported the session's device as not
   connected; five runs right after an open on the Emulator did not show it. Graftdeck tries once more and logs
   `android.maestro_device_missing` with adb's device list and the end of Maestro's debug log; the cause is not known
