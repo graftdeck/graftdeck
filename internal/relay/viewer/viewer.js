@@ -62,12 +62,23 @@
   }
 
   // ---- the bar
-  function setBar(on, platform) {
+  // A control link gets the device buttons; anyone gets Sound when the device server's engine plays sound (x86sim
+  // 0.13 and later: soundStart / soundStop).
+  function setBar(control, platform) {
+    const sound = !!engine && typeof engine.soundStart === "function";
+    const on = control || sound;
     bar.hidden = !on;
     document.body.classList.toggle("has-bar", on);
     // Home, the volume keys and Rotate are an iPhone's and an iPad's; other devices keep "Type text"
-    bar.querySelectorAll("[data-ios]").forEach(b => { b.hidden = platform !== "ios"; });
+    bar.querySelectorAll("[data-ios]").forEach(b => { b.hidden = !control || platform !== "ios"; });
+    bar.querySelectorAll("[data-control]:not([data-sound])").forEach(b => { b.hidden = !control; });
+    bar.querySelectorAll("[data-sound]").forEach(b => { b.hidden = !sound || (b.hasAttribute("data-control") && !control); });
     if (engine) engine.fit();
+  }
+  function setSound(on) {
+    const b = el("soundBtn"), label = on ? "Sound off" : "Sound on";
+    b.setAttribute("aria-pressed", on ? "true" : "false");
+    b.title = label; b.setAttribute("aria-label", label);
   }
   function bindBar() {
     bar.querySelectorAll("[data-hold]").forEach(b => {
@@ -80,6 +91,11 @@
     });
     bar.querySelectorAll("[data-rotate]").forEach(b => b.addEventListener("click", () => { if (engine) engine.send({t: "rotate", dir: b.dataset.rotate}); }));
     el("typeBtn").addEventListener("click", () => (el("type").hidden ? openType() : closeType()));
+    el("soundBtn").addEventListener("click", () => {
+      if (!engine) return;
+      if (engine.soundOn) engine.soundStop(); else engine.soundStart();
+      if (canvas.tabIndex === 0) canvas.focus({preventScroll: true});
+    });
     el("typeCancel").addEventListener("click", () => { closeType(); canvas.focus({preventScroll: true}); });
     el("type").addEventListener("submit", e => { e.preventDefault(); sendType(); });
     el("typeText").addEventListener("keydown", e => {
@@ -111,6 +127,7 @@
       id: phone || me.phone, canvas, stage, wrap, overlay, dots: el("dots"), control,
       toolsWidth: () => (bar.hidden || narrow.matches ? 0 : bar.offsetWidth),
       onScreen: show,
+      onAudio: on => setSound(on),
       onHello: info => {
         const name = info.model || "Device";
         document.title = name; canvas.setAttribute("aria-label", name + " screen");

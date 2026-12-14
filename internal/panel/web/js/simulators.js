@@ -454,7 +454,8 @@ function liveScreen(el, id, device) {
       if (!(left > 0)) throw new Error("The live link expired.");
       const frame = document.createElement("iframe");
       frame.title = "Screen of " + device;
-      frame.allow = "clipboard-read; clipboard-write; fullscreen";
+      // autoplay: the screen's Sound button starts the device's audio inside the frame (it may be another origin)
+      frame.allow = "clipboard-read; clipboard-write; fullscreen; autoplay";
       frame.referrerPolicy = "no-referrer";
       frame.src = r.url + (theme() ? (r.url.includes("?") ? "&" : "?") + "theme=" + encodeURIComponent(theme()) : "");
       // Keep the same dimensions for the decoder without hiding the outgoing screen.

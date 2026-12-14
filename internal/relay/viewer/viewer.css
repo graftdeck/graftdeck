@@ -52,6 +52,8 @@ canvas { display: block; outline: none; touch-action: none; -webkit-user-select:
 .bar button.down { background: var(--accent-soft); color: var(--accent); }
 .bar button:disabled { opacity: .4; cursor: default; pointer-events: none; }
 .bar .sep { height: 1px; margin: 3px 6px; background: var(--line); }
+#soundBtn[aria-pressed="false"] .wave, #soundBtn[aria-pressed="true"] .mute { display: none; }
+#soundBtn[aria-pressed="true"] { color: var(--accent); }
 
 .pill { position: fixed; top: 8px; left: 50%; transform: translateX(-50%); height: 24px; padding: 0 10px; display: flex; align-items: center; border: 1px solid var(--line);
   border-radius: 12px; background: var(--surface); color: var(--text-2); font-size: 12px; font-weight: 550; white-space: nowrap; }
