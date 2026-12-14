@@ -488,14 +488,24 @@ func (a *Android) bootedTransport(ctx context.Context, group, serial string) (st
 
 // androidAwake keeps a test device usable from the panel: no lock screen (a still device locked itself and a swipe
 // through the live screen did not open it; a Windows 11 test PC, 12 Dec 2026), the screen always on, and awake now.
-const androidAwake = "locksettings set-disabled true; svc power stayon true; " +
-	"settings put system screen_off_timeout 2147483647; input keyevent KEYCODE_WAKEUP; wm dismiss-keyguard"
+// Each step reports its own exit status, since the script's is only its last one's: once (15 Dec 2026, a Windows
+// 11 test PC, a fresh emulator) it ended with 255 after "Lock screen disabled set to true" and did not say which step.
+const androidAwake = "locksettings set-disabled true; echo locksettings=$?; svc power stayon true; echo stayon=$?; " +
+	"settings put system screen_off_timeout 2147483647; echo timeout=$?; input keyevent KEYCODE_WAKEUP; echo wakeup=$?; " +
+	"wm dismiss-keyguard; echo keyguard=$?"
 
 func (a *Android) keepAwake(ctx context.Context, d Device, transport string) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	if _, err := a.output(ctx, "Android keep awake", a.guest(transport, "sh", "-c", androidAwake)); err != nil {
-		logx.For("android").Warn("could not keep the device awake", "event", "android.awake", "device", d.ID, "err", err.Error())
+	out, err := a.output(ctx, "Android keep awake", a.guest(transport, "sh", "-c", androidAwake))
+	var failed []string
+	for _, line := range strings.Split(out, "\n") {
+		if step, code, ok := strings.Cut(strings.TrimSpace(line), "="); ok && code != "0" && strings.IndexFunc(step, func(r rune) bool { return r < 'a' || r > 'z' }) < 0 {
+			failed = append(failed, step+"="+code)
+		}
+	}
+	if err != nil || len(failed) > 0 {
+		logx.For("android").Warn("could not keep the device awake", "event", "android.awake", "device", d.ID, "failed_steps", strings.Join(failed, " "), "err", errString(err))
 	}
 }
 
