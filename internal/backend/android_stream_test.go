@@ -253,7 +253,9 @@ func TestAndroidLiveStreamEndIsLogged(t *testing.T) {
 	writeAndroidFile(t, filepath.Join(root, "stream.h264"), joined(sps, pps, idr, slice), 0o600)
 	link, err := a.LiveLink(t.Context(), d, "session-share", time.Hour, false)
 	must(err)
-	r, _ := androidStreamTestGet(t, NewAndroid(a.cfg, a.state, false, 4096).LiveRelay(nil), link.Path)
+	relay := NewAndroid(a.cfg, a.state, false, 4096)
+	t.Cleanup(func() { waitScrcpyFetch(t, relay) })
+	r, _ := androidStreamTestGet(t, relay.LiveRelay(nil), link.Path)
 	_, _ = io.Copy(io.Discard, r.Body)
 	r.Body.Close()
 	var line string

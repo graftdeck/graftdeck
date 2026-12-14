@@ -43,7 +43,24 @@ func androidFixture(t *testing.T) (*Android, string) {
 		t.Fatal(err)
 	}
 	writeAndroidFile(t, filepath.Join(root, "frame.png"), frame.Bytes(), 0o600)
-	return NewAndroid(cfg, filepath.Join(root, "local"), false, 4096), root
+	// A live screen that finds no scrcpy server fetches it in the background. In a test that fetch goes nowhere (it
+	// reached GitHub from CI and wrote the server into root after the test had ended, so removing the test's folders
+	// failed with "directory not empty", Security workflow, 14 Dec 2026), and it is over before the folders go.
+	cfg.Scrcpy.URL = "http://127.0.0.1:1/scrcpy-server-v{version}"
+	a := NewAndroid(cfg, filepath.Join(root, "local"), false, 4096)
+	t.Cleanup(func() { waitScrcpyFetch(t, a) })
+	return a, root
+}
+
+// waitScrcpyFetch waits for a background fetch of the scrcpy server to end.
+func waitScrcpyFetch(t *testing.T, a *Android) {
+	t.Helper()
+	for deadline := time.Now().Add(10 * time.Second); a.scrcpyFetching.Load(); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Error("the background fetch of the scrcpy server did not finish")
+			return
+		}
+	}
 }
 
 func androidAutoFixture(t *testing.T) (*Android, string) {

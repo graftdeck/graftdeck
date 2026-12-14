@@ -15,6 +15,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/graftdeck/graftdeck/internal/config"
 )
 
 type scrcpyRoundTrip func(*http.Request) (*http.Response, error)
@@ -23,6 +25,7 @@ func (fn scrcpyRoundTrip) RoundTrip(r *http.Request) (*http.Response, error) { r
 
 func TestAndroidScrcpyDownloadVerifiesBeforeAtomicReplace(t *testing.T) {
 	a, root := androidFixture(t)
+	a.cfg.Scrcpy.URL = config.Default().Backend.Android.Scrcpy.URL // the published address; the client below answers it
 	data := []byte("test scrcpy server")
 	a.cfg.Scrcpy.SHA256 = fmt.Sprintf("%x", sha256.Sum256(data))
 	a.cfg.Scrcpy.ServerMaxBytes = 32
@@ -263,13 +266,7 @@ func TestAndroidScrcpyMissingServerIsFetchedInTheBackground(t *testing.T) {
 	}
 	idle := func(a *Android) {
 		t.Helper()
-		deadline := time.Now().Add(5 * time.Second)
-		for a.scrcpyFetching.Load() {
-			if time.Now().After(deadline) {
-				t.Fatal("the background fetch did not finish")
-			}
-			time.Sleep(10 * time.Millisecond)
-		}
+		waitScrcpyFetch(t, a)
 	}
 
 	a := setup()
