@@ -240,6 +240,15 @@ with guidance. Graftdeck is experimental: settings, the panel API and the MCP to
 
 ### Fixed
 
+- **iOS tests run the scheme's test plan.** A test run without a scheme now tests the project's own scheme (named
+  after the project, else the first), as a run builds it: without `-scheme`, x86sim tested every target once and left
+  the plan's configurations out. On the Windows test PC a plan with two configurations ran both (4 passed, JUnit
+  suites named after each configuration).
+- **x86sim 0.13.3 keeps a project's dSYM setting in tests.** Graftdeck builds tests with `DEBUG_INFORMATION_FORMAT=dwarf`
+  only on x86sim before 0.13.3, which signs around a test bundle's dSYM since x86sim/x86sim#357. A test plan's StoreKit
+  file is still left out for every x86sim: 0.13.3 misses the plan in schemes XcodeGen writes (x86sim/x86sim#561).
+- **Maestro's missing device leaves evidence.** When Maestro says the session's device is not connected,
+  `android.maestro_device_missing` and the test log carry adb's device list and the end of Maestro's debug log.
 - **Graftdeck never installs SDK packages through Google's Android CLI.** From Google's command-line tools 24.0,
   `sdkmanager` hands every command to the Android CLI, which installs a package and records its licence as accepted
   without showing it or asking (an `--install` answered "n" still wrote `licenses/android-sdk-license` on the Windows
@@ -261,6 +270,8 @@ with guidance. Graftdeck is experimental: settings, the panel API and the MCP to
 - **Switching engines only stops this installation's devices.** Two controllers with the same state path and the same
   remote Cuttlefish account share a device name prefix; Graftdeck now records which groups it made (and recognises
   its own older ones by their spare record or live-link folder) and leaves the rest.
+- **A public guide site.** `site/` and `scripts/site-build.sh` build the step-by-step guides into a static site with
+  the panel's own renderer, for GitHub Pages.
 - **Docs pages number steps across code blocks and link `<https://...>` addresses.** The guides are also linked from
   the README and from the panel's Docs page to GitHub, so they can be read before installing.
 - **The Windows installer's tests run.** They only run on Windows and the test package did not build there, so they

@@ -303,15 +303,18 @@ Bring your own Xcode and review the terms that apply to your host. The operator 
   install (13 Dec) took 30 minutes, and HelloWorld then ran on a pool device ready in 2.0 s.
 - **Engine switch and removal.** The switch from Cuttlefish to the Emulator ran on the WSL2 host (12 Dec 2026); turning
   the ready-device pool back on after a switch, and removal, are covered by automated tests only.
-- **Device isolation testing.** Real-host verification that an already-open iOS stream loses access before the next session is pending.
+- **Device isolation.** Checked live on the Windows test PC (14 Dec 2026): an iOS live view open in a browser lost its
+  stream about one second after its session closed, every reconnect was refused, and when the next session took the
+  same pool iPhone, the old link answered 403 while the new session's link showed the phone.
 - **Saved device states.** Verified on the WSL2 host (save 109 s with a 1.5 GB copy; a session from the state 146 s with the app installed). Opening from a state is a cold boot; one earlier save failed for a reason the logs did not yet capture.
 - **Experimental hosts.** xnulinux and x86sim on arm64 through FEX are experimental. A hosted macOS with 8 GB and no
   swap ended its stock simulator during builds; with `backend.xnulinux.simslim` the simulator stayed up and used
   632–716 MB ([xnulinux](docs/INSTALL.md#xnulinux-experimental)).
 - **Ubuntu 26.04.** The installation guide records a toolchain blocker for x86sim source builds. [Build prerequisites](docs/INSTALL.md#building-from-source-on-ubuntu-2404)
 - **Not yet tried for real.** Physical Android phones, xnulinux on vmapple, CI sign-in from a real GitHub Actions job,
-  pull request previews, the agent-device provider inside agent-device, and the **Team › CI sign-in** and
-  **Team › Secrets** pages in a browser are covered by automated tests against stand-ins only.
+  pull request previews and the agent-device provider inside agent-device are covered by automated tests against
+  stand-ins only. The **Team › CI sign-in** and **Team › Secrets** pages were used in a browser (a rule and a secret
+  added, listed and deleted; the secret's value appeared nowhere in the page).
 - **New in v0.9.0-rc.9 and rc.10.** Checked live on the Windows test PC (14 Dec 2026): a clean install that asks the
   Android licence question (rc.9: 33 minutes to two iPhones and an Android 16 device ready; it accepted every pending
   SDK licence, which rc.10 fixes); the installer and Platforms on an SDK whose command-line tools are Google's Android
@@ -324,8 +327,10 @@ Bring your own Xcode and review the terms that apply to your host. The operator 
   x86sim's pool grant was still in flight returned the iPhone at once (`pool.take_recovered`), and after an engine
   switch a Cuttlefish group with this installation's name prefix but none of its records stayed while one of its own
   older groups was stopped (`android.retire.unowned`, `android.retire.legacy`; real cvd 1.57.15, one controller).
-- **Maestro.** Twice, right after a session opened, Maestro reported the session's device as not connected. Graftdeck
-  tries once more and logs `android.maestro_device_missing`; the cause is not known yet.
+- **Maestro.** Twice, right after a session opened on Cuttlefish, Maestro reported the session's device as not
+  connected; five runs right after an open on the Emulator did not show it. Graftdeck tries once more and logs
+  `android.maestro_device_missing` with adb's device list and the end of Maestro's debug log; the cause is not known
+  yet.
 - **Release files.** From v0.9.0-rc.8, each release's `SHA256SUMS` is signed with the Graftdeck release key, and the
   installers and `graftdeck update` install nothing without that signature ([SECURITY.md](SECURITY.md#release-signatures));
   each release also carries GitHub build provenance (`gh attestation verify graftdeck-linux-amd64 --repo
