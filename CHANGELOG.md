@@ -15,12 +15,12 @@ with guidance. Graftdeck is experimental: settings, the panel API and the MCP to
 
 ### Added
 
-- **Cuttlefish devices come back from a snapshot.** With an Android pool, a device a session releases is restored from
-  a snapshot of its first boot instead of being destroyed and booted again: ready in 12.6–16.0 s instead of 39–41 s at
+- **Cuttlefish devices come back from a snapshot.** With an Android pool, a device a session releases is restored from a
+  snapshot of its first boot instead of being destroyed and booted again: ready in 12.6–16.0 s instead of 39–41 s at
   about two cores (Windows 11, WSL2), with its clock set to the host's; a session that finds no ready device gets a
-  parked one back the same way, and after a restart of WSL the pool restores its devices too. In the end-to-end run after
-  that last fix, ten iPhone and ten Android sessions passed every step and each Android session was ready in 2.1–2.5 s
-  (the run before it had two waiting 43–45 s, which the fix removed). On by default
+  parked one back the same way, and after a restart of WSL the pool restores its devices too. In the end-to-end run
+  after that last fix, ten iPhone and ten Android sessions passed every step and each Android session was ready in
+  2.1–2.5 s (the run before it had two waiting 43–45 s, which the fix removed). On by default
   (`backend.android.snapshot_reset`); each pool slot keeps one snapshot about the size of the device's memory.
 - **Ready device pools.** iOS (x86sim) and Android (Cuttlefish) keep booted devices waiting; a session is ready in
   0.3–0.9 s instead of a 40–220 s boot (Windows 11, Ryzen 9 5900X, WSL2).
@@ -79,11 +79,11 @@ with guidance. Graftdeck is experimental: settings, the panel API and the MCP to
   every changed file is backed up first, a different existing entry is replaced only with `--force`, and the token is
   never printed.
 - An agent skill (`skills/graftdeck/SKILL.md`) that teaches the session loop, reading the screen as text, refs and
-  labels, long calls, test results (partial runs included), saved states and Android differences. `graftdeck init --skill`
-  installs it for Claude Code and Codex; `npx skills add graftdeck/graftdeck` installs it for other agents.
-- Claude Code plugin and marketplace (`/plugin marketplace add graftdeck/graftdeck`, `/plugin install graftdeck@graftdeck`):
-  the skill and the MCP server from `GRAFTDECK_URL` and `GRAFTDECK_TOKEN`. Codex plugin and marketplace with the skill
-  (`codex plugin marketplace add graftdeck/graftdeck`).
+  labels, long calls, test results (partial runs included), saved states and Android differences. `graftdeck init
+  --skill` installs it for Claude Code and Codex; `npx skills add graftdeck/graftdeck` installs it for other agents.
+- Claude Code plugin and marketplace (`/plugin marketplace add graftdeck/graftdeck`, `/plugin install
+  graftdeck@graftdeck`): the skill and the MCP server from `GRAFTDECK_URL` and `GRAFTDECK_TOKEN`. Codex plugin and
+  marketplace with the skill (`codex plugin marketplace add graftdeck/graftdeck`).
 - **agent-device provider.** `integrations/agent-device` is a provider plugin for
   [agent-device](https://github.com/callstack/agent-device): `agent-device connect graftdeck --platform ios|android`
   leases a Graftdeck session per agent-device lease (opened with `POST /api/sessions`, closed on release) and drives it
@@ -100,16 +100,17 @@ with guidance. Graftdeck is experimental: settings, the panel API and the MCP to
   screenshot of it.
 - **Android snapshots mark password fields** (`password`), as uiautomator reports them.
 - **Android device tools match iOS.** Android sessions gain `device_long_press`, `device_scroll`, `device_scroll_to`,
-  `device_wait_for`, `device_expect`, `device_wait`, `device_batch`, `device_press` (home, back, recents, power,
-  volume, enter …), `device_screenshot` (crop, scale, JPEG), `device_screen_compare` (pixel diff against a baseline
-  with tolerance, threshold, masks and a diff image), `device_sim_orientation`, `device_sim_location` (Android Emulator
+  `device_wait_for`, `device_expect`, `device_wait`, `device_batch`, `device_press` (home, back, recents, power, volume,
+  enter …), `device_screenshot` (crop, scale, JPEG), `device_screen_compare` (pixel diff against a baseline with
+  tolerance, threshold, masks and a diff image), `device_sim_orientation`, `device_sim_location` (Android Emulator
   only), `device_app_clear_data` and `device_app_logs` (crash and ANR reports from Android's dropbox, plus the app's
-  log). They take the same names and arguments as the iOS tools. Element targets work as on iOS: a ref, `id:<resource-id>`
-  or label text.
-- **MCP 2026-07-28.** A client that speaks the stateless revision (Claude Code 2.1.319 did against the Windows test PC's panel on 14 Dec 2026: `server/discover`, then `status` without `initialize`) is served
-  without `initialize` or a session: `server/discover`, the protocol version and client in each request, and a
-  `resultType` on each result. Clients of 2025-11-25 and earlier are served as before (Codex 0.177.1 started with
-  `initialize` and its `status` call worked the same day).
+  log). They take the same names and arguments as the iOS tools. Element targets work as on iOS: a ref,
+  `id:<resource-id>` or label text.
+- **MCP 2026-07-28.** A client that speaks the stateless revision (Claude Code 2.1.319 did against the Windows test PC's
+  panel on 14 Dec 2026: `server/discover`, then `status` without `initialize`) is served without `initialize` or a
+  session: `server/discover`, the protocol version and client in each request, and a `resultType` on each result.
+  Clients of 2025-11-25 and earlier are served as before (Codex 0.177.1 started with `initialize` and its `status` call
+  worked the same day).
 - **Long calls as tasks.** A 2026-07-28 client that supports the tasks extension gets `session_run`, `session_test`,
   `session_wait` and `state_save` back at once as a task and polls `tasks/get` for the result; the work goes on if the
   connection drops, `tasks/cancel` stops it, and a finished task's result is kept for an hour, readable only by the
@@ -126,10 +127,10 @@ with guidance. Graftdeck is experimental: settings, the panel API and the MCP to
 - **Pull request previews.** The GitHub Action's `preview: true` builds and launches the pull request's app, makes an
   expiring live link to its screen (watch only by default, `preview-access: touch` for touch and keys) and posts or
   updates one comment on the pull request with the link and its expiry.
-- **Secrets for agents.** Organization admins store named secrets (passwords, API keys) in an encrypted vault
-  (`PUT /api/org/secrets/{name}`); agents type them into a device with `device_type_secret {session, name, target?}` (only into a password field: iOS `securefield`, Android `password`)
-  and list their names with `secrets_list`. Agents never see a value: the answer and the timeline say
-  "typed secret NAME".
+- **Secrets for agents.** Organization admins store named secrets (passwords, API keys) in an encrypted vault (`PUT
+  /api/org/secrets/{name}`); agents type them into a device with `device_type_secret {session, name, target?}` (only
+  into a password field: iOS `securefield`, Android `password`) and list their names with `secrets_list`. Agents never
+  see a value: the answer and the timeline say "typed secret NAME".
 - **Maestro flows on Android.** `session_test {flow, env, app}` runs a Maestro flow file or folder of the upload or
   project with `maestro test` against the session's device, with the flow's variables kept out of the test log, and
   reads its JUnit report and screenshots. It needs `backend.android.maestro` and the source-build permission (a flow's
@@ -140,10 +141,10 @@ with guidance. Graftdeck is experimental: settings, the panel API and the MCP to
   panel (`POST /api/sessions/{id}/adb`) to the device, for Android Studio, `adb reverse`, Appium or Maestro. Only a
   token that may drive the session gets a tunnel. The panel checks the lease again once it has connected, checks the
   caller's token or sign-in and role every second (a revoked or expired one ends the tunnel), and closes the session's
-  tunnels before its device is released. An engine reached over ssh gets no tunnel (its loopback is not the panel's). On the Windows test PC
-  (Cuttlefish, 14 Dec 2026) a separate adb connected through it and ran `shell`, `screencap` and `adb reverse` while
-  Graftdeck's own tools kept working, and the device went offline when the session closed. Not yet tried with Google's
-  Emulator engine.
+  tunnels before its device is released. An engine reached over ssh gets no tunnel (its loopback is not the panel's). On
+  the Windows test PC (Cuttlefish, 14 Dec 2026) a separate adb connected through it and ran `shell`, `screencap` and
+  `adb reverse` while Graftdeck's own tools kept working, and the device went offline when the session closed. Not yet
+  tried with Google's Emulator engine.
 - **Flaky tests are retried and reported.** `session_test` and `POST /api/sessions/{id}/test` take `retry_failed`
   (0–3), and the GitHub Action `retry-failed`: each failed test runs again alone, and one that passes on a retry
   counts as passed and is listed under `retries` and `flaky`.
@@ -251,10 +252,10 @@ with guidance. Graftdeck is experimental: settings, the panel API and the MCP to
   sends a progress notification every 15 s (Streamable HTTP switches that answer to an event stream; stdio adds
   lines); short calls answer as before. Codex ends a call at 300 s even with progress, so the Codex settings that
   **Agents → Connect an agent** makes now set `tool_timeout_sec = 3600`.
-- **A test run that stops early keeps the tests that had finished.** When the MCP call that started it is closed
-  (its client cancelled it or reached its own time limit), the deadline passes or the engine dies, the result lists
-  the passed, failed and skipped tests that had finished (read from the run's log when the engine wrote no report),
-  with `partial: true`, and says why it stopped. A tvOS run stopped at 40 minutes reported 0/0 although 734 tests had passed.
+- **A test run that stops early keeps the tests that had finished.** When the MCP call that started it is closed (its
+  client cancelled it or reached its own time limit), the deadline passes or the engine dies, the result lists the
+  passed, failed and skipped tests that had finished (read from the run's log when the engine wrote no report), with
+  `partial: true`, and says why it stopped. A tvOS run stopped at 40 minutes reported 0/0 although 734 tests had passed.
 - **`graftdeck update` reads a version with build metadata** (`0.9.0-rc.4-dev+4f36185`, as a development build
   carries), and `--force` installs over a version it cannot read; both stopped the update before.
 - **MCP actions are checked before they act.** `session_record` and `device_power` accept only `start` and `stop`
@@ -300,8 +301,8 @@ with guidance. Graftdeck is experimental: settings, the panel API and the MCP to
 - **CI trust rules follow the repository, not its name.** A GitHub Actions trust rule is pinned to GitHub's
   `repository_id` and `repository_owner_id`. An admin can give them when making the rule (`POST /api/org/ci-trusts`).
   Otherwise the first run that signs in pins every rule of the organization for that repository (audited as
-  `ci_trust.pin`), and rules added later for it take the same ids. A repository that later takes the name after a rename, transfer or deletion is refused, and so is
-  an ID token without these ids.
+  `ci_trust.pin`), and rules added later for it take the same ids. A repository that later takes the name after a
+  rename, transfer or deletion is refused, and so is an ID token without these ids.
 - **A GitHub ID token signs in once.** `POST /oauth/ci/github` exchanges each ID token once. A replay is refused with
   401 and counts toward the address's throttle. A trust rule gives at most 256 tokens an hour and an organization at
   most 1024 (429 with `Retry-After`).
@@ -346,10 +347,11 @@ with guidance. Graftdeck is experimental: settings, the panel API and the MCP to
   release ran included); live links and live screens carry the session they were made for, and a reset drops the
   device's ADB connection before it stops the device, so a command that picked it earlier cannot reach the device
   afterwards. Releases of a pool device run one at a time; a retried or late one leaves a device that is no longer the
-  session's alone, and fails instead of removing one when the pool's records cannot be read. After a restart the pool does not take over a device it finds in the middle of a restore, with adbd
-  running as root or with its clock off. A session that gets a parked device back no longer leaves records that stop
-  every Android session when its restore fails, and its device is leased only once it is ready. On the test PC an app
-  a session had installed, its files and a setting it changed were gone after the restore.
+  session's alone, and fails instead of removing one when the pool's records cannot be read. After a restart the pool
+  does not take over a device it finds in the middle of a restore, with adbd running as root or with its clock off. A
+  session that gets a parked device back no longer leaves records that stop every Android session when its restore
+  fails, and its device is leased only once it is ready. On the test PC an app a session had installed, its files and a
+  setting it changed were gone after the restore.
 - **MCP over HTTP** takes only string or number progress tokens of up to 256 bytes (each notification repeats the
   token), refuses a request body above 32 MiB with 413 instead of cutting it, and a client that stops reading its
   event stream no longer holds the call. A test run that stops early keeps at most 256 bytes of each class, test and
