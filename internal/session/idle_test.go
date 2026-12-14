@@ -2,6 +2,8 @@ package session
 
 import (
 	"context"
+	"errors"
+	"io"
 	"strings"
 	"testing"
 	"time"
@@ -167,14 +169,28 @@ func TestConfirmADBEndpointNoticesAMove(t *testing.T) {
 	}
 }
 
-// Closing a session stops its running test run before the device is released (a Maestro flow addresses the device
-// by its adb serial, which answers again for the next session).
+// slowStopRunner's test run takes a moment to return after its context ends, as an engine's command does.
+type slowStopRunner struct {
+	fakeBackend
+	started chan struct{}
+}
+
+func (r *slowStopRunner) Test(ctx context.Context, _ backend.Device, _ backend.TestRequest, _ io.Writer) (backend.TestOutput, error) {
+	close(r.started)
+	<-ctx.Done()
+	time.Sleep(150 * time.Millisecond)
+	r.add("test returned")
+	return backend.TestOutput{}, ctx.Err()
+}
+
+// Closing a session stops its running test run, and the device is released only after the run has returned (a
+// Maestro flow addresses the device by its adb serial, which answers again for the next session).
 func TestReleaseStopsARunningTest(t *testing.T) {
 	st, err := store.New(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	runner := &fakeTestRunner{started: make(chan backend.TestRequest, 1), release: make(chan struct{})}
+	runner := &slowStopRunner{started: make(chan struct{})}
 	m := &Manager{Store: st, Backends: map[string]backend.Backend{"fake": runner}, Default: "fake", InspectBytes: 2048, Timeouts: Timeouts{Build: time.Minute}}
 	s, err := m.Up(t.Context(), store.Actor{}, "", backend.Target{}, t.TempDir())
 	if err != nil {
@@ -195,8 +211,45 @@ func TestReleaseStopsARunningTest(t *testing.T) {
 			t.Fatalf("stopped run says: %v", err)
 		}
 	case <-time.After(5 * time.Second):
-		close(runner.release)
 		t.Fatal("the test run went on after its session was released")
+	}
+	calls := strings.Join(runner.got(), ",")
+	if i, j := strings.Index(calls, "test returned"), strings.LastIndex(calls, "release"); i < 0 || j < i {
+		t.Fatalf("the device was released before the test run returned: %s", calls)
+	}
+}
+
+// An operation that registers just after a release collected the session's operations is cancelled at once.
+func TestOperationStartingAfterReleaseIsCancelled(t *testing.T) {
+	fb := &fakeBackend{}
+	m := newTestManager(t, fb)
+	s := up(t, m)
+	if _, err := m.Store.Update(s.ID, func(x *store.Session) error { x.State = store.Releasing; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	ctx, end := m.endsWithSession(context.Background(), s.ID)
+	defer end()
+	if ctx.Err() == nil {
+		t.Fatal("an operation of a releasing session was let run")
+	}
+}
+
+// A device tool call under way keeps the session from being closed as unused.
+func TestIdleCloseKeepsASessionWithAToolCallUnderWay(t *testing.T) {
+	fb := &fakeBackend{}
+	m := newTestManager(t, fb)
+	s := up(t, m)
+	if _, err := m.Store.Update(s.ID, func(x *store.Session) error { x.LastActive = time.Now().Add(-3 * time.Hour).UTC(); return nil }); err != nil {
+		t.Fatal(err)
+	}
+	m.IdleTimeout = 2 * time.Hour
+	stop := m.toolStarted(s.ID)
+	if n, _ := m.Reap(context.Background(), time.Hour); n != 0 {
+		t.Fatal("a session with a device tool call under way was closed")
+	}
+	stop()
+	if n, _ := m.Reap(context.Background(), time.Hour); n != 1 {
+		t.Fatal("the session stayed open after the call ended")
 	}
 }
 
@@ -219,5 +272,26 @@ func TestIdleCloseKeepsASessionWithAnADBTunnel(t *testing.T) {
 	untrack()
 	if n, _ := m.Reap(context.Background(), time.Hour); n != 1 {
 		t.Fatal("the session stayed open after its tunnel ended")
+	}
+}
+
+// A caller that stops a test run with a reason (an MCP task whose credential was revoked) gets that reason, not a
+// build timeout or a closed call.
+func TestTestRunStoppedWithACauseSaysIt(t *testing.T) {
+	st, err := store.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	runner := &fakeTestRunner{started: make(chan backend.TestRequest, 1), release: make(chan struct{})}
+	m := &Manager{Store: st, Backends: map[string]backend.Backend{"fake": runner}, Default: "fake", InspectBytes: 2048, Timeouts: Timeouts{Build: time.Minute}}
+	s, err := m.Up(t.Context(), store.Actor{}, "", backend.Target{}, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancelCause(context.Background())
+	go func() { <-runner.started; cancel(errors.New("the token that started this task was revoked")) }()
+	_, err = m.Test(ctx, store.Actor{}, s.ID, TestOptions{}, nil)
+	if err == nil || !strings.Contains(err.Error(), "the token that started this task was revoked") {
+		t.Fatalf("stopped run says: %v", err)
 	}
 }

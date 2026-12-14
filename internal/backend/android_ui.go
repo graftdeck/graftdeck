@@ -123,12 +123,15 @@ func (a *Android) readUI(ctx context.Context, d Device) (androidUIScreen, error)
 	var err error
 	for try := 1; ; try++ {
 		screen, err = a.readUIOnce(ctx, d)
-		if !errors.Is(err, errAndroidHierarchy) || ctx.Err() != nil || try == androidRedumps {
+		if ctx.Err() != nil && errors.Is(err, errAndroidHierarchy) {
+			return androidUIScreen{}, ctx.Err()
+		}
+		if !errors.Is(err, errAndroidHierarchy) || try == androidRedumps {
 			return screen, err
 		}
 		select {
 		case <-ctx.Done():
-			return screen, err
+			return androidUIScreen{}, ctx.Err() // the call ended: say so, not the dump it was waiting to retry
 		case <-time.After(androidRedumpAfter):
 		}
 	}

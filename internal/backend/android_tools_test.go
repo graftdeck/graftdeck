@@ -661,3 +661,18 @@ func TestAndroidToolInputDoesNotStartScrcpy(t *testing.T) {
 		t.Fatal("an agent's tap tried to start scrcpy")
 	}
 }
+
+// A call that ends while it waits to take a bad UI dump again says it ended, not that the dump was bad.
+func TestAndroidUIDumpRetryEndsWithTheCall(t *testing.T) {
+	a, root := androidUIFixture(t)
+	d := startFakeAndroid(t, a, "redump-cancel", "")
+	old := androidRedumpAfter
+	androidRedumpAfter = 5 * time.Second
+	t.Cleanup(func() { androidRedumpAfter = old })
+	queueAndroidScreens(t, root, "", "")
+	ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
+	defer cancel()
+	if _, err := a.readUI(ctx, d); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("ended call: %v", err)
+	}
+}

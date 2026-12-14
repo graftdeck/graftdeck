@@ -165,7 +165,10 @@ func (m *Manager) Test(ctx context.Context, actor store.Actor, id string, option
 	}
 	result.LogTruncated = capped.truncated
 	stopped := ctx.Err() != nil
-	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+	if cause := context.Cause(ctx); stopped && cause != nil && !errors.Is(cause, context.Canceled) && !errors.Is(cause, context.DeadlineExceeded) {
+		// a caller that ended the run with a reason (an MCP task whose credential expired or was revoked) says why
+		runErr = fmt.Errorf("the test run was stopped: %w", cause)
+	} else if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		runErr = fmt.Errorf("test did not finish within its build deadline (session.timeouts.build): %w", context.DeadlineExceeded)
 	} else if ctx.Err() != nil {
 		if _, err := m.live(id); err != nil {

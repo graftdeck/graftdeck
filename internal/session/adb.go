@@ -131,46 +131,95 @@ func (m *Manager) closeADBTunnels(id string) int {
 	return len(open)
 }
 
-// opCancels are the running operations (runs and test runs) of each session in this process. A release cancels them
-// before the engine resets or frees the device: a Maestro flow is addressed by the device's adb serial, which answers
-// again for the next session once the device is restored, and a build's install would land there too.
+// opCancels are the running operations (runs and test runs) of each session in this process, and its device tool
+// calls under way. A release cancels the operations and waits (opStopWait at most) until they have returned before
+// the engine resets or frees the device: a Maestro flow is addressed by the device's adb serial, which answers again
+// for the next session once the device is restored, and a build's install would land there too.
 type opCancels struct {
-	mu      sync.Mutex
-	running map[string]map[*context.CancelFunc]struct{}
+	mu       sync.Mutex
+	running  map[string]map[*opEntry]struct{}
+	inflight map[string]int
 }
 
+type opEntry struct {
+	cancel context.CancelFunc
+	done   chan struct{}
+}
+
+// opStopWait bounds how long a release waits for the session's operations to return after cancelling them.
+var opStopWait = 20 * time.Second
+
 // endsWithSession returns a context that ends when the session is released (and the func that ends its tracking).
+// It registers first and then checks the session: a release that collected the operations just before this one
+// registered finds it gone from ready here, and the operation is cancelled at once.
 func (m *Manager) endsWithSession(ctx context.Context, id string) (context.Context, func()) {
 	ctx, cancel := context.WithCancel(ctx)
-	key := &cancel
+	e := &opEntry{cancel: cancel, done: make(chan struct{})}
 	m.ops.mu.Lock()
 	if m.ops.running == nil {
-		m.ops.running = map[string]map[*context.CancelFunc]struct{}{}
+		m.ops.running = map[string]map[*opEntry]struct{}{}
 	}
 	if m.ops.running[id] == nil {
-		m.ops.running[id] = map[*context.CancelFunc]struct{}{}
+		m.ops.running[id] = map[*opEntry]struct{}{}
 	}
-	m.ops.running[id][key] = struct{}{}
+	m.ops.running[id][e] = struct{}{}
 	m.ops.mu.Unlock()
+	if _, err := m.live(id); err != nil {
+		cancel()
+	}
 	return ctx, func() {
 		m.ops.mu.Lock()
-		delete(m.ops.running[id], key)
+		delete(m.ops.running[id], e)
 		if len(m.ops.running[id]) == 0 {
 			delete(m.ops.running, id)
 		}
 		m.ops.mu.Unlock()
 		cancel()
+		close(e.done)
 	}
 }
 
-// cancelOps stops the session's running operations.
+// cancelOps stops the session's running operations and waits until they have returned (opStopWait at most).
 func (m *Manager) cancelOps(id string) int {
 	m.ops.mu.Lock()
 	running := m.ops.running[id]
 	delete(m.ops.running, id)
 	m.ops.mu.Unlock()
-	for c := range running {
-		(*c)()
+	for e := range running {
+		e.cancel()
+	}
+	deadline := time.NewTimer(opStopWait)
+	defer deadline.Stop()
+	for e := range running {
+		select {
+		case <-e.done:
+		case <-deadline.C:
+			logx.For("session").Warn("an operation did not return after its session was released", "event", "session.ops_slow", "session_id", id, "waited", opStopWait.String())
+			return len(running)
+		}
 	}
 	return len(running)
+}
+
+// toolStarted counts a device tool call under way (the idle check leaves such a session alone); the func ends it.
+func (m *Manager) toolStarted(id string) func() {
+	m.ops.mu.Lock()
+	if m.ops.inflight == nil {
+		m.ops.inflight = map[string]int{}
+	}
+	m.ops.inflight[id]++
+	m.ops.mu.Unlock()
+	return func() {
+		m.ops.mu.Lock()
+		if m.ops.inflight[id]--; m.ops.inflight[id] <= 0 {
+			delete(m.ops.inflight, id)
+		}
+		m.ops.mu.Unlock()
+	}
+}
+
+func (m *Manager) toolsInFlight(id string) bool {
+	m.ops.mu.Lock()
+	defer m.ops.mu.Unlock()
+	return m.ops.inflight[id] > 0
 }

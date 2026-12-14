@@ -109,23 +109,7 @@ func (a *Android) acquireScrcpy(ctx context.Context, d Device, start scrcpyStart
 		s.idle = nil
 	}
 	m.Unlock()
-	release := func() {
-		m.Lock()
-		defer m.Unlock()
-		s.refs--
-		if s.refs != 0 || s.ctx.Err() != nil {
-			return
-		}
-		var idle *time.Timer
-		idle = time.AfterFunc(config.Dur(cfg.IdleGrace), func() {
-			m.Lock()
-			defer m.Unlock()
-			if s.idle == idle && s.refs == 0 {
-				s.cancel()
-			}
-		})
-		s.idle = idle
-	}
+	release := s.releaser(cfg)
 	select {
 	case <-ctx.Done():
 		release()
@@ -377,4 +361,57 @@ func minTime(a, b time.Time) time.Time {
 
 func (s *androidScrcpySession) send(ctx context.Context, wire []byte, check func() bool) error {
 	return s.withControl(ctx, func() error { return s.writeControl(ctx, wire, check) })
+}
+
+// releaser gives back one reference to the session; the last one starts its idle grace.
+func (s *androidScrcpySession) releaser(cfg config.AndroidScrcpy) func() {
+	m := &androidScrcpySessions
+	return func() {
+		m.Lock()
+		defer m.Unlock()
+		s.refs--
+		if s.refs != 0 || s.ctx.Err() != nil {
+			return
+		}
+		var idle *time.Timer
+		idle = time.AfterFunc(config.Dur(cfg.IdleGrace), func() {
+			m.Lock()
+			defer m.Unlock()
+			if s.idle == idle && s.refs == 0 {
+				s.cancel()
+			}
+		})
+		s.idle = idle
+	}
+}
+
+// acquireReadyScrcpy takes a reference to the device's scrcpy session only when one is already up for this lease, in
+// one step under the sessions' lock: an agent's input never starts scrcpy, also when a live screen's session ends
+// between a check and the input (review of 14 Dec 2026).
+func (a *Android) acquireReadyScrcpy(ctx context.Context, d Device) (*androidScrcpySession, func(), bool) {
+	cfg := a.cfg.Scrcpy
+	if cfg.Enabled != "on" && cfg.Enabled != "auto" || a.checkLease(ctx, d.ID) != nil {
+		return nil, nil, false
+	}
+	m := &androidScrcpySessions
+	m.Lock()
+	defer m.Unlock()
+	s := m.devices[scrcpyDeviceKey{a.state, d.ID}]
+	if s == nil || s.lease != leaseSession(ctx) || s.ctx.Err() != nil {
+		return nil, nil, false
+	}
+	select {
+	case <-s.ready:
+		if s.startErr != nil {
+			return nil, nil, false
+		}
+	default:
+		return nil, nil, false
+	}
+	s.refs++
+	if s.idle != nil {
+		s.idle.Stop()
+		s.idle = nil
+	}
+	return s, s.releaser(cfg), true
 }

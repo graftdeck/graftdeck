@@ -1257,8 +1257,8 @@ func (m *Manager) closeIdle(ctx context.Context) (int, []error) {
 		}
 		var why string
 		switch {
-		case m.hasADBTunnel(s.ID) && (m.MaxLifetime <= 0 || now.Sub(s.Created) <= m.MaxLifetime):
-			continue // a developer's adb is using the device
+		case (m.hasADBTunnel(s.ID) || m.toolsInFlight(s.ID)) && (m.MaxLifetime <= 0 || now.Sub(s.Created) <= m.MaxLifetime):
+			continue // a developer's adb, or a device tool call under way, is using the device
 		case m.MaxLifetime > 0 && now.Sub(s.Created) > m.MaxLifetime:
 			why = fmt.Sprintf("closed: open longer than session.max_lifetime (%s)", m.MaxLifetime)
 		case m.IdleTimeout > 0 && now.Sub(s.LastActive) > m.IdleTimeout:
@@ -1649,6 +1649,7 @@ func (m *Manager) CallDeviceTool(ctx context.Context, actor store.Actor, id, too
 	if !ok {
 		return nil, ErrNotSupported{b.Name(), "device tools (tap, type, snapshot)"}
 	}
+	defer m.toolStarted(id)()
 	l, done := m.logger(s, actor)
 	defer done()
 	start := time.Now()
