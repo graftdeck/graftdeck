@@ -1,7 +1,7 @@
 # @graftdeck/agent-device-provider
 
 Use your own [Graftdeck](https://github.com/graftdeck/graftdeck) panel's iOS simulators (x86sim) and
-Android devices (Cuttlefish or the Google Emulator) from [agent-device](https://github.com/callstack/agent-device),
+Android devices (Cuttlefish, the Google Emulator or physical phones) from [agent-device](https://github.com/callstack/agent-device),
 beside the cloud providers it supports. Each agent-device lease opens one Graftdeck session; closing
 the lease closes the session. Everything the plugin does shows up in the session's timeline on the
 panel, where a person can watch it.
@@ -86,11 +86,13 @@ place Graftdeck offers its device tools; the session lifecycle uses the panel's 
   plus agent-device's packed-install smoke.
 - **No DeviceRouter booking.** The plugin declares no `hostedAttachment`: Graftdeck is self-hosted, so
   there is no cloud booking to attach to.
-- **No lease renewal on Graftdeck.** A ready Graftdeck session stays until someone closes it:
-  housekeeping (`internal/panel/panel.go` `Housekeeping` -> `session.Manager.Reap` ->
-  `store.Stale`) closes only sessions stuck preparing or closing, and lost ones after
-  `session.lost_close`. A daemon killed before `release` leaves its session open until the next
-  daemon's `recoverRental` or a person closes it on the panel.
+- **No lease renewal on Graftdeck.** Housekeeping (`internal/panel/panel.go` `Housekeeping` ->
+  `session.Manager.Reap`) closes sessions stuck preparing or closing (`store.Stale`), lost ones after
+  `session.lost_close` (default `10m`), and—via `closeIdle`—ready sessions unused past
+  `session.idle_timeout` (default `2h`: no tool call, run, test, app action or live screen opened or
+  renewed) or open longer than `session.max_lifetime` (default `12h`). A daemon killed before
+  `release` leaves its session open until the next daemon's `recoverRental`, a person closes it on the
+  panel, or housekeeping closes it after `session.idle_timeout` / `session.max_lifetime`.
 - **No idempotent open.** `POST /api/sessions` takes no client key, so a session whose open request
   was sent but never answered cannot be found again (`release` reports it `unknown`).
 - **Android:** `fill` is refused (Graftdeck's Android tools cannot empty a field); typing is printable

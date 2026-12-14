@@ -29,7 +29,7 @@ How the panel is laid out and why. The code follows this file: when a screen cha
 Devices         what is ready, running, and in history          everyone
 Apps            what the team uploaded, run it again          members who may run apps
 Agents          connect an AI agent, its tokens               everyone
-Team            members, invitations, activity                everyone (changes: admins)
+Team            members, invitations, activity, CI sign-in, secrets   everyone (changes: admins)
 ── Admin ──                                                  admins of the installation
 Platforms       Xcode, simulator runtimes and Android images, one engine at a time
 Engines         health, capacity, devices, what only that engine has
@@ -113,13 +113,21 @@ installation defaults and remembers the last successful platform, engine and mod
 - Agents that sign in by themselves (OAuth) are approved on their own consent page and appear in the same list.
 
 ### Team
-- Header: `Team` · `[+ Invite]`.
+- Header: `Team` · primary action top right: `[+ Invite]` on Members/Activity/Settings (when allowed), `[+ Add rule]`
+  on CI sign-in, and `[+ Add or replace]` on Secrets.
 - **Invite**, field by field: e-mail (optional: with one, only that person can use the link) · role, four choices with
   one line each · how long the link works. The result: the link with a copy button, until when it works, and
   "Write an e-mail" when an address was given.
-- `Members | Activity | Settings`. Members and open invitations are one list; a member's role is changed in place,
-  removing them or revoking an invitation is in `⋯`. Activity reads as sentences. Settings holds the team's name and
-  "Leave this team".
+- `Members | Activity | CI sign-in | Secrets | Settings` (`Activity` for member admins; `CI sign-in` and `Secrets` for
+  organization admins with token-management permission). Members and open invitations are one list; a member's role is
+  changed in place, removing them or revoking an invitation is in `⋯`. Activity reads as sentences. Settings holds the
+  team's name and "Leave this team".
+- `CI sign-in`: shows the OIDC audience, exchange URL and issuer (with copy buttons), lists GitHub Actions trust rules
+  (repository, repository/owner ID pin state, ref/environment/workflow scope, role, max lifetime, created, `Delete`),
+  and `[+ Add rule]` adds a rule.
+- `Secrets`: lists stored organization secret names (added by, created, updated; `Replace` and `Delete`; values are
+  never shown) for agents to type into password fields with `device_type_secret`, and `[+ Add or replace]` stores an
+  encrypted secret (8 to 4096 bytes).
 
 ### Platforms (admin)
 - Header **Platforms** at `#/versions`. With two or more engines, tabs below the header identify the configured engines.
@@ -138,7 +146,8 @@ installation defaults and remembers the last successful platform, engine and mod
 - Running downloads and installs show as a strip at the top, with progress and their log on request.
 
 ### Engines (admin)
-- `[+ Add engine]` opens a sheet with iOS · x86sim, Android · Cuttlefish, Android · Emulator and macOS · xnulinux.
+- `[+ Add engine]` opens a sheet with iOS · x86sim, Android · Cuttlefish, Android · Emulator, Android · Physical phones
+  and macOS · xnulinux.
   The selected kind supplies the settings and read-only host checks, with commands to copy. Android has one engine slot.
   Saving keeps the previous config as `.bak` and records the change in Activity. Restart Graftdeck from the result or
   copy the host command.
@@ -153,8 +162,9 @@ installation defaults and remembers the last successful platform, engine and mod
     with the line that adds it.
   - Devices: every device with its state, CPU and memory, who uses it, `Start` / `Stop`.
   - xnulinux › macOS: the hosted macOS's screen. Click it and the mouse and the keyboard go to macOS; `Type text` and
-    `Send keys` cover what a browser keeps for itself (⌘ Space, ⌘ Tab, ⌘ W, ⌘ Q). The picture follows about a second
-    behind (the hosted kernel renews it once a second).
+    `Send keys` cover what a browser keeps for itself (⌘ Space, ⌘ Tab, ⌘ W, ⌘ Q). When the engine can stop its guest
+    (`hosted.stop`, vmapple mode), `Stop macOS` shuts it down cleanly once no sessions are open. The picture follows
+    about a second behind (the hosted kernel renews it once a second).
   - xnulinux › Log: the host kernel's log about the hosted system.
   - x86sim › "Its own console": x86sim's page over the whole window, for its inspector and network tools. Its
     Versions, Pre-translate and Settings pages stay closed there: x86sim opens them only to its owner.
@@ -187,4 +197,4 @@ installation defaults and remembers the last successful platform, engine and mod
 
 ## Not built yet
 - The device's environment in one place (dark mode, language, location, permissions).
-- A faster macOS picture (the hosted kernel's `fb_dump_ms`), text beyond the US layout, an agent tool for macOS input.
+- A faster macOS picture (the hosted kernel's `fb_dump_ms`), text beyond the US layout.

@@ -47,10 +47,10 @@ Secrets travel in bodies, never in paths (the access log records paths).
 | GET | `/api/audit[?all=1][&limit=N]` | members | the organization's activity (`all`: installation admins) |
 | GET | `/api/org/ci-trusts` | tokens (admin) | `{rules, issuer, audience, exchange}`: the organization's GitHub Actions trust rules, the `aud` a workflow must request and the exchange URL |
 | POST | `/api/org/ci-trusts` | tokens (admin), a person signed in or the setup key (not a token) | `{repository: "owner/name", repository_id?, repository_owner_id?, ref?, environment?, workflow?, role?: viewer|developer (developer), max_ttl_seconds?: 300–86400 (10800)}` → `{rule, audience}`. `ref` and `workflow` (`job_workflow_ref`) may end in `*`. `repository_id` and `repository_owner_id` (GitHub's numeric ids, numbers or strings, both or neither; `gh api repos/OWNER/NAME --jq '.id, .owner.id'`) pin the rule to that repository at once; without them the rule takes the ids the organization's rules for the repository are already pinned to (400 when those disagree), else the first run that signs in pins every rule of the organization for the repository (audit `ci_trust.pin`). A pinned rule refuses another repository that later takes the name. 409 for a rule with the same repository, ref, environment and workflow |
-| DELETE | `/api/org/ci-trusts/{rid}` | tokens (admin) | deletes the rule and revokes the tokens it gave → `{revoked_tokens}` |
+| DELETE | `/api/org/ci-trusts/{rid}` | tokens (admin) | deletes the rule and revokes the tokens it gave → `{ok: true, revoked_tokens}` (404 when absent) |
 | GET | `/api/org/secrets` | tokens (admin) | `{secrets: [{name, by, created, updated}]}`: names only, never values |
-| PUT | `/api/org/secrets/{name}` | tokens (admin) | `{value}` (1–4096 bytes of text) → `{name, replaced}`. Names: a letter, then up to 63 letters, digits, `_ . -`. At most 200 per organization |
-| DELETE | `/api/org/secrets/{name}` | tokens (admin) | removes it |
+| PUT | `/api/org/secrets/{name}` | tokens (admin) | `{value}` (8–4096 bytes of text, not counting spaces at either end) → `{ok: true, name, replaced}`. Names: a letter, then up to 63 letters, digits, `_ . -`. At most 200 per organization |
+| DELETE | `/api/org/secrets/{name}` | tokens (admin) | removes it → `{ok: true}`; 404 when absent |
 
 The secrets routes answer 501 when the vault did not open (Graftdeck's log says why).
 
@@ -59,25 +59,28 @@ The secrets routes answer 501 when the vault did not open (Graftdeck's log says 
 | Method | Path | Needs | |
 |---|---|---|---|
 | GET | `/api/sessions[?live=1]` | view | the organization's sessions with `can_drive` and `mine` |
-| POST | `/api/sessions` | use | `{backend, device, runtime, run, scheme}` and one of `{upload}`, `{git, git_ref}`, `{project}` → 202 job. For x86sim use an installed runtime build (e.g. `24B8117`) or version. Android uses its configured Cuttlefish or Emulator image. Omit `runtime` for the engine's default. `scheme` applies to source builds with `run: true`. On x86sim, scheme selection is supported for builds that use its Xcode project or workspace builder. |
+| POST | `/api/sessions` | use | `{backend, device, runtime, ready, pool, state, run, scheme}` and one of `{upload}`, `{git, git_ref}`, `{project}` → 202 job. For x86sim use an installed runtime build (e.g. `24B8117`) or version. Android uses its configured Cuttlefish or Emulator image (leave `runtime` empty for physical phones). Omit `runtime` for the engine's default. `scheme` applies to source builds with `run: true`. On x86sim, scheme selection is supported for builds that use its Xcode project or workspace builder. |
 | GET | `/api/states` | view | `{states: [{id, title, backend, model, runtime, ios_version, size_bytes, saved_by, saved_at}]}` for the current organization |
 | POST | `/api/sessions/{id}/state` | drive | `{title}` → 201 saved state. The request waits for x86sim to copy the device and restart it to the home screen. |
 | DELETE | `/api/states/{state}` | use | 200 `{ok: true}` after deleting a state in the current organization |
 | POST | `/api/uploads` | use | `{name, size}` → `{upload: {id, size, received, done, …}, url, chunk}`: PUT the bytes to `url` (`/api/uploads/{upload.id}`) in parts of at most `chunk` bytes; `upload.id` is what `POST /api/sessions {upload}` takes |
 | PUT, GET | `/api/uploads/{uid}` | use | PUT a chunk with `Upload-Offset: <bytes sent>` (409 + the right offset when it differs); GET where to resume |
 | GET | `/api/apps` | use | the organization's library: `{apps: [{id, name, title, kind, platform, bundle_id, size, created, last_used, expires, owner_name, mine, can_delete, error}], keep_days, max_mb}` (see below) |
+| POST | `/api/apps/platform` | use | `{upload}` or `{project}` → `{platform}`: advisory platform preview for a finished upload or server project (empty for git or unrecognized sources) |
 | DELETE | `/api/apps/{id}` | use | the uploader or an admin of the organization; 409 while a live session runs from it |
 | GET | `/api/sessions/{id}` · `/timeline` · `/events[?follow=1]` · `/apps` · `/applog?bundle=` · `/files/{kind}/{name}` | watch | |
+| GET | `/api/sessions/{id}/export` | watch | `application/zip`: masked session archive (`README.txt`, `activity.txt`, `activity.jsonl`, text logs, terminal recordings, test summaries/JUnit and this session's `graftdeck.jsonl` lines; omits screenshots and recordings) |
 | GET | `/api/sessions/{id}/test-export[?format=graftdeck\|maestro]` | watch | the session's recorded device actions as a test: `application/json` replay script (default; `session_replay` runs it) or `application/yaml` Maestro flow, as an attachment. 400 for another format, or for a Maestro flow of a session that launched no app |
 | POST | `/api/sessions/{id}/live` | watch | `{url, expires, control}`: the live frame. Use `?role=view` for a separate watch-only share link |
 | GET | `/api/sessions/{id}/thumb` | watch | `image/jpeg`: a small picture of the device's screen for lists (kept 3 s); 404 when the engine has none or the session is not ready |
 | POST | `/api/sessions/{id}/run` · `/screenshot` · `/record/{start\|stop}` · `/apps/{bundle}/{action}` · `/down` | drive | |
-| POST | `/api/sessions/{id}/test` | drive | `{scheme, target, app, test_bundle, component, retry_failed}` → 202 test job; `retry_failed` (0–3) runs each failed test again, alone |
-| POST | `/api/sessions/{id}/adb` | drive | Android only: with `Connection: Upgrade` and `Upgrade: graftdeck-adb`, 101 and the connection becomes a raw TCP tunnel to the device's adbd (what `graftdeck adb` uses); 426 without the upgrade. It closes when the session stops being ready |
+| POST | `/api/sessions/{id}/test` | drive | `{scheme, target, app, test_bundle, component, retry_failed, flow, env}` → 202 test job; `retry_failed` (0–3) runs each failed test again, alone; `flow` and `env` run an Android Maestro flow |
+| POST | `/api/sessions/{id}/adb` | drive | Android only: with `Connection: Upgrade` and `Upgrade: graftdeck-adb`, 101 and the connection becomes a raw TCP tunnel to the device's adbd (what `graftdeck adb` uses); 426 without the upgrade, 409 if the session stops being ready before tracking, 501 if unsupported, 502 if adbd is unreachable. Closes when the session stops being ready |
 | GET | `/api/sessions/{id}/test` | watch | `{result, job}` with the latest saved summary and the panel job log |
 | GET | `/api/sessions/{id}/test/{run}/{file}` | watch | `junit.xml`, `summary.json` or an image named in the summary |
 | POST | `/api/sessions/{id}/exec` | drive + instance | `{cmd}` (only with `panel.allow_exec`) |
 | GET | `/api/options` | view | engine labels, platforms and aggregate pools. Callers with `use` also receive `default_platform`, engine/model defaults, installed versions and app sources. `?ready=1` returns the engine list with pool summaries only. |
+| GET | `/api/engines/{name}/overview` | view | one engine on one screen (below) |
 | GET | `/api/jobs` · `/api/jobs/{jid}[?wait=1]` | view | jobs of sessions you see (and installation jobs for admins), one with its log. `wait=1` waits up to `panel.refresh` for a running job to finish |
 | GET | `/api/info` | view | name, version, the current process stamp (`started`), engine health and session counts of your organization |
 | GET | `/api/agents/tools` | view | the MCP tools an agent with your role gets |
@@ -121,19 +124,20 @@ organizations.
 | POST | `/api/engines/{name}/xcode/download` | `{version}` → 202 job |
 | GET | `/api/engines/{name}/runtimes[?fresh=1]` | the runtime catalogue (installed marked) |
 | POST | `/api/engines/{name}/runtimes/{build}/{fetch\|check-delete\|delete}` | → 202 job |
-| POST | `/api/engines/android/image/fetch` | fetch or update the configured AOSP Cuttlefish image → 202 job with kind `image.fetch` |
+| POST | `/api/engines/{name}/image/fetch` | fetch or update the Cuttlefish AOSP image and fetch/verify the scrcpy server (on `emulator` and `physical`, fetches/verifies the scrcpy server only) → 202 job with kind `image.fetch` |
 | GET | `/api/engines/{name}/pretranslation` | the engine's pre-translation (below); `{"supported": false}` for an engine without one |
 | POST | `/api/engines/{name}/pretranslation/{action}` | one of the `actions` the GET lists (x86sim: `start`, `stop`) → the new state |
-| GET | `/api/engines/{name}/overview` | one engine on one screen (below) |
 | GET | `/api/devices` · POST `/api/devices/{backend}/{id}/{start\|stop}` | every engine's devices |
 | GET | `/api/backends` · `/api/backends/{name}/extras` · `/screen` · `/log` | engine health, state, hosted screen and kernel log |
 | POST | `/api/backends/{name}/ui` | creates a console link and ends the previous one |
-| GET | `/api/backends/{name}/hosted` | what the engine's hosted system offers a page: `{screen, frame, input}` |
+| GET | `/api/backends/{name}/hosted` | what the engine's hosted system offers a page: `{screen, frame, input, stop}` |
 | GET | `/api/backends/{name}/hosted/frame?q=70` | the hosted screen as `image/jpeg` (quality 30 to 90), never cached |
 | POST | `/api/backends/{name}/hosted/input` | mouse and keyboard into the hosted system (below) → `{"sent": N}` |
+| POST | `/api/backends/{name}/hosted/stop` | shut down the hosted system cleanly (xnulinux in vmapple mode) → `{"stopped": true}`; 400 if sessions are open, 409 if already stopping, 501 if unsupported |
 | POST | `/api/backends/{name}/links/{id}/revoke` | revoke an engine access link |
 | GET | `/api/agents` | agents seen in the engines' MCP audits |
 | GET | `/api/logs?q=&level=&component=&session=&limit=` | Graftdeck's own log, newest first |
+| GET | `/api/logs/export?q=&level=&component=&session=&since=&until=` | `application/gzip`: masked lines of Graftdeck's log matching the filters, oldest first |
 | GET | `/api/engine-settings` | supported engine kinds, enabled or blocked choices, form settings, pool sizes, memory estimate inputs, `host_arch` and `open_devices` per engine |
 | POST | `/api/engine-settings/check` | the Add engine payload → read-only host checks with operator commands |
 | POST | `/api/engine-settings` | enable one engine kind and save its settings; with `"switch": true`, replace the other Android engine. For the engine in use it changes the given settings, once nothing of that engine runs; a request that changes nothing is refused |
@@ -150,10 +154,11 @@ Omitted fields retain their configured values.
 | `x86sim` | Uses the existing x86sim command and workspace. A configured loopback engine listener can supply the live viewer URL when the relay is enabled. |
 | `cuttlefish` | `build`, `image_dir`, `sdk_dir` |
 | `emulator` | `sdk_root`, `system_image`, `sdk_dir` |
+| `physical` | `sdk_dir` (configure `backend.android.phones` in `graftdeck.json`; `pool.size` stays 0) |
 | `xnulinux` | `host`, `user`, `key_file`, `jump`, `linux_host` |
 
-Cuttlefish and Emulator use the same `backend.enabled` entry, `android`, so an installation runs one of them. Adding
-the other is refused; send `"switch": true` to replace the enabled one. A switch, like a removal, is refused while the
+Cuttlefish, Emulator and physical phones use the same `backend.enabled` entry, `android`, so an installation runs one of them. Adding
+another is refused; send `"switch": true` to replace the enabled one. A switch, like a removal, is refused while the
 engine has open sessions, a pool size above zero in the file, or (Android) devices that still run: after the restart
 nothing would own them. Turn the pool off, restart, then switch or remove. A removal also refuses the last engine and
 moves `backend.kind`, `session.default_ios_engine` and `session.default_platform` off the removed engine. Nothing on the
@@ -162,7 +167,7 @@ runs the suggested setup commands and handles licence acceptance.
 
 Mutations accept only the listed fields, reject writes controlled by environment overrides and validate the resulting
 configuration. The previous file is saved as `.bak` before replacing it. The installation audit records
-`config.engine.add`, `config.engine.switch`, `config.engine.remove`, `config.pool.set` and `config.device.defaults`. Successful saves return
+`config.engine.add`, `config.engine.update`, `config.engine.switch`, `config.engine.remove`, `config.pool.set` and `config.device.defaults`. Successful saves return
 `{saved, restart_required, can_restart, restart_command}`. Call `POST /api/restart` to apply when `can_restart` is true,
 or run `restart_command` on the host. Compare the returned `started` stamp with `/api/info` to confirm the restart.
 The defaults write `session.default_platform`, `session.default_ios_engine`, `session.default_device` and
@@ -210,7 +215,14 @@ with an empty object or the options for the engine. This operation takes the ses
   path as `test_bundle`. Both APKs are installed before running instrumentation. Graftdeck discovers the
   runner declared by the test APK for that app. Use `component` (for example
   `com.example.app.test/androidx.test.runner.AndroidJUnitRunner`) when there are several matching runners.
+- **Android Maestro flows** pass `flow` (a flow file or folder inside the upload or project), optional `env`
+  (`${NAME}` variables whose values never reach the test log), and optional `app` (an APK to install first). Leave
+  `scheme`, `target`, `test_bundle` and `component` empty. Requires `backend.android.maestro` and permission under
+  `backend.android.source_builds`.
 - For either prebuilt format, pass `app` to select the main app if the upload contains multiple apps.
+- Pass `retry_failed` (0–3) to rerun each failed test alone up to that many times (at most 20 failed tests per run). A
+  test that passes on a retry counts as passed, appears under `retries`, and increments `flaky`. The JUnit report stays
+  the first run's.
 
 Poll `GET /api/jobs/{jid}?wait=1` for the log and final result. A job in state `done` has a completed
 test run. Use `result.failed` for the test verdict. State `failed` is a build, runner, or infrastructure
@@ -230,7 +242,7 @@ error and may still include a partial report. A completed report looks like this
 }
 ```
 
-`file`, `line` and screenshots appear when the engine provides them. `error` describes an
+`file`, `line`, `screenshots`, `retries` (`[{class, test, attempts, passed, skipped?}]`) and `flaky` appear when applicable. `error` describes an
 interrupted or unsuccessful run and starts with the log's first error lines, which `errors` lists. A run that stopped
 before it finished (the call that started it was closed, the deadline passed, the engine died) has `partial: true`:
 its counts and failures are the tests that had finished, from the engine's report or else read from its log. `log_truncated`
@@ -256,15 +268,19 @@ Upload an APK with its original `.apk` extension, then open with
 used about 200 % CPU for the first minutes after boot and 11–14 % at rest six minutes later; Settings opened cold in
 1.2 s (Phone), 1.3 s (Tablet) and 1.7 s (Phone (Full HD)), one run each. `/api/options` gives
 each model's size in `model_notes` and the image's release in `runtime_note` ("Android 17 · security patch
-2026-12-05"). A session owns a fresh one-instance Cuttlefish group. Closing that session stops and removes its group.
+2026-12-05"). A non-pooled session (or one with `snapshot_reset: "off"`) owns a fresh one-instance Cuttlefish group
+that is stopped and removed on close; with the default `snapshot_reset: "on"` and `pool.size` above 0, a released pool
+device is restored from its snapshot instead.
 APK package names come from the binary manifest. The API keeps the fields `bundle_id`, `bundle` and
 `prebuilt_bundle`; for Android they carry the package name. For example use
 `GET /api/sessions/{id}/applog?bundle=com.example.app` or
-`POST /api/sessions/{id}/apps/com.example.app/terminate`. Android app logs follow the running app's PID.
+`POST /api/sessions/{id}/apps/com.example.app/terminate`. Android app logs follow the running app's PID, and
+non-follow requests fall back to UID-filtered logcat when the app has stopped.
 Use the screenshot route for PNG files.
 
-`POST /api/sessions/{id}/live` returns an expiring browser link through Graftdeck's Android screen relay. The
-viewer refreshes PNG frames from ADB and sends touch, swipe, key and printable ASCII text input for drive
+`POST /api/sessions/{id}/live` returns an expiring browser link through Graftdeck's Android screen relay. By default
+the viewer streams H.264 video through the scrcpy device server (falling back to screenrecord or PNG screenshots over
+ADB) and sends touch, swipe, key and printable ASCII text input for drive
 links. A share link made with `?role=view` carries watch permission. The viewer is served under
 `/android-live/` on the panel by default. An optional `backend.android.live_screen_url` sets a public base
 URL for the viewer when a reverse proxy forwards requests to that route.
@@ -340,4 +356,4 @@ a device has `id, model, os, state, running, cpu_pct, memory_mb, home, build, wa
 | GET | `/oauth/authorize` | checks the request, then the consent page (`/#/authorize?…`) |
 | POST | `/oauth/token` | `authorization_code` (PKCE, resource) and `refresh_token` (rotating) |
 | POST | `/api/oauth/consent` · `/api/oauth/decide` | the consent page's calls (signed in) |
-| POST | `/oauth/ci/github` | `{token: <GitHub Actions OIDC ID token>, org?, ttl_seconds?}` → `{token, expires, ttl_seconds, org, role, rule, label}`. No cookie or Origin needed. 401: the token was refused (signature, issuer, audience, expiry, no `repository_id`/`repository_owner_id`) or was already exchanged (each ID token signs in once); 403: no trust rule accepts it (the answer names the token's repository, its ids, ref, environment and workflow); 409: rules of several organizations accept it, name `org`; 429 after 5 refusals from one address, or when the rule gave 256 tokens or the organization 1024 in the last hour (`Retry-After` says when); 502: GitHub's keys could not be read (cached keys verify for at most 24 h after the last successful fetch) |
+| POST | `/oauth/ci/github` | `{token: <GitHub Actions OIDC ID token>, org?, ttl_seconds?}` → `{token, expires, ttl_seconds, org, role, rule, label}`. No cookie or Origin needed. 400: bad body, missing `token`, or invalid `ttl_seconds`; 401: the token was refused (signature, issuer, audience, expiry, no `repository_id`/`repository_owner_id`) or was already exchanged (each ID token signs in once); 403: no trust rule accepts it (the answer names the token's repository, its ids, ref, environment and workflow); 409: rules of several organizations accept it, name `org`; 429 after 5 refusals from one address, or when the rule gave 256 tokens or the organization 1024 in the last hour (`Retry-After` says when); 502: GitHub's keys could not be read (cached keys verify for at most 24 h after the last successful fetch); 503: no OIDC audience configured (set `panel.public_url` or `agents.ci_audience`) |

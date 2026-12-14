@@ -591,8 +591,8 @@ merge these fields into `backend.android` in your configuration.
 }
 ```
 
-- With an empty `sdk_root`, Graftdeck uses `ANDROID_SDK_ROOT`, then `ANDROID_HOME`, then
-  `~/Android/Sdk`. Graftdeck writes its own AVDs under `<paths.home>/android/avd` by default.
+- With an empty `sdk_root`, Graftdeck uses `backend.android.sdk_dir` when set, then `ANDROID_SDK_ROOT`, then
+  `ANDROID_HOME`, then `~/Android/Sdk`. Graftdeck writes its own AVDs under `<paths.home>/android/avd` by default.
   Use a dedicated directory owned by the service account on a filesystem that supports hard links.
   Drain old Emulator sessions before upgrading. Graftdeck preserves older reservations and AVDs with
   missing or mismatched ownership records for manual reconciliation.
@@ -637,9 +637,10 @@ printf '%s  %s\n' '7adb82c9634e015df3b34d7eef44a2a0fde4cd2a5d302a886e438e47f15c1
 ```
 
 Before switching engines, set `pool.size` to zero, restart to drain the old engine's spares,
-and close its Android sessions. Select `emulator` or `cuttlefish` and restart again. The switch in **Engines** sets
-`pool.size` back to one when the memory estimate (`panel.pool_memory`) has room for a ready device; edit it if you want
-another size. When switching to Cuttlefish, follow the Cuttlefish setup above if its image is missing.
+and close its Android sessions. Select `emulator`, `cuttlefish` or `physical` and restart again. When switching to
+`emulator` or `cuttlefish`, the switch in **Engines** sets `pool.size` back to one when the memory estimate
+(`panel.pool_memory`) has room for a ready device; edit it if you want another size. When switching to Cuttlefish,
+follow the Cuttlefish setup above if its image is missing.
 
 ### Maestro flows (optional)
 
@@ -726,7 +727,7 @@ On a native install, x86sim runs under the same OS account as Graftdeck by defau
 
 Android source projects run their own Gradle wrapper as the Android host account. With the local Emulator this is Graftdeck's account, which can read service keys and other teams' AVDs. Private directory permissions and Gradle SDK settings cannot isolate builds under the same account. Builds also share the account's Gradle home: downloaded dependencies and Gradle's build cache, which Graftdeck turns on (`--build-cache`) so a project built before rebuilds from cached task outputs. Use separate installations and OS accounts for teams that do not trust each other.
 
-`backend.android.source_builds` applies to both Android engines. The default `single-team` permits Gradle only when Graftdeck can confirm exactly one organization at build time. Use `off` to disable it, or `on` only if you trust every contributor with the host account. Prebuilt APKs work in all three modes. Drain builds and clean the host before adding an untrusted team.
+`backend.android.source_builds` applies to all three Android engines (Cuttlefish, Emulator and physical phones). The default `single-team` permits Gradle only when Graftdeck can confirm exactly one organization at build time. Use `off` to disable it, or `on` only if you trust every contributor with the host account. Prebuilt APKs work in all three modes. Drain builds and clean the host before adding an untrusted team.
 
 Use a panel hostname on which browsers cannot reach the engine's raw port, or block browser access to that port entirely. Browsers send cookies to every port on the same host.
 
@@ -885,7 +886,10 @@ graftdeck users enable EMAIL
 - **x86sim (x86-64 Linux):** Ubuntu 24.04 or later, Debian 13, or Fedora 39 or later (glibc 2.39 or newer), kernel 6.11 or newer recommended, dedicated vCPUs, 16 GB RAM or more recommended (about 6 GB idle, 2.5–3 GB per running simulator; a session peaks near 14 GB under FEX), 60 GB or more free disk space (about 45 GB free while a runtime unpacks and about 27 GB per runtime, plus room for an Xcode `.xip` and its unpacked copy if building from source). A GPU with Vulkan is optional; without one, the simulator draws on the CPU. No KVM or nested virtualization is needed.
 - **Windows:** Windows 11, or Windows 10 version 2004 or later, with WSL2 and systemd (`install.ps1` turns systemd on).
 - **Android (Cuttlefish):** x86-64 Linux or WSL2 with read/write `/dev/kvm`, Debian or Ubuntu, 4 GB RAM and 2 CPUs per device (configurable), about 3 GB of disk for the image.
+- **Android (Google's Emulator):** Linux host (including WSL2) with read/write `/dev/kvm`, plus your own licensed Android SDK command-line tools, Emulator, platform tools and system image (about 3.5 GB RAM per running device).
+- **Android (physical phones, experimental):** `adb` on the engine host, USB or paired Wi-Fi phones with USB/Wireless debugging authorized (udev rule and `plugdev` group on Linux), each assigned to one organization.
 - **xnulinux (experimental):** arm64 Linux with pointer authentication (PAC), 4K pages, and the kernel at EL1; at least 16 GB RAM (24 GB for the hosted macOS with a simulator and a build); a macOS system disk made on a Mac.
+- **xnulinux on vmapple (experimental):** bare-metal arm64 Linux 6.4+ at EL2 with read/write `/dev/kvm`, pointer authentication, a 16 KiB stage 1 granule, NVIDIA's Vulkan driver, about 100 GiB free disk, and `vmapple-cli` with its patched QEMU, Reims, metal2vulkan and OpenAVB ROM.
 
 ## xnulinux (experimental)
 
@@ -948,8 +952,9 @@ Graftdeck key in the user's `authorized_keys`, Xcode and a simulator runtime ins
 ```
 
 Graftdeck boots the guest with the first session that needs it (`vmapple-cli boot`, detached, its output in
-`<vm_dir>/graftdeck-boot.log`) and waits up to `boot_timeout` for macOS to answer over SSH. An admin stops it with
-`POST /api/backends/xnulinux/hosted/stop` once no session is open (`vmapple-cli stop`). From that check until the guest has
+`<vm_dir>/graftdeck-boot.log`) and waits up to `boot_timeout` for macOS to answer over SSH. An admin stops it from
+**Engines › xnulinux › macOS** (`Stop macOS`) or with `POST /api/backends/xnulinux/hosted/stop` once no session is open
+(`vmapple-cli stop`). From that check until the guest has
 stopped, Graftdeck opens no session on xnulinux (409: try again when it has stopped), and a second stop gets 409 too. Graftdeck never kills QEMU
 or the boot: vmapple-cli counts that as a failed boot, and after a few the guest starts in recovery. A guest that
 does not answer in time is left running and reported.

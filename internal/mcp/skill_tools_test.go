@@ -14,6 +14,7 @@ import (
 	"github.com/graftdeck/graftdeck/internal/projects"
 	"github.com/graftdeck/graftdeck/internal/session"
 	"github.com/graftdeck/graftdeck/internal/store"
+	"github.com/graftdeck/graftdeck/internal/vault"
 	"github.com/graftdeck/graftdeck/skills"
 )
 
@@ -75,10 +76,15 @@ func TestSkillNamesOnlyRealTools(t *testing.T) {
 		"android": backend.NewAndroid(acfg, filepath.Join(files, "state"), false, 4096)}}
 	s := New("graftdeck", "test", Instructions)
 	s.AllowAdmin = true
+	secrets, err := vault.Open(t.TempDir()) // the secrets tools are offered when the vault opened
+	if err != nil {
+		t.Fatal(err)
+	}
 	Register(s, Deps{Manager: m, ProjectsDir: t.TempDir(), DefaultDevice: "iPhone 17 Pro", ConfigFile: filepath.Join(files, "graftdeck.json"),
-		Uploads: &projects.Store{Root: t.TempDir(), Limits: projects.DefaultLimits}, Restart: func() error { return nil }, AllowExec: true})
+		Uploads: &projects.Store{Root: t.TempDir(), Limits: projects.DefaultLimits}, Restart: func() error { return nil }, AllowExec: true,
+		Secrets: secrets})
 	known := toolNames(t, s, local("skill-test"))
-	for _, n := range []string{"upload_start", "restart", "session_exec", "device_snapshot", "device_tap", "device_fill", "device_key"} {
+	for _, n := range []string{"upload_start", "restart", "session_exec", "device_snapshot", "device_tap", "device_fill", "device_key", "device_type_secret", "session_replay"} {
 		if known[n] == nil {
 			t.Fatalf("the full tool list lacks %s: the test does not see every tool", n)
 		}

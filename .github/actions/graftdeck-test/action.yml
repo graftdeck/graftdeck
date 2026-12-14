@@ -10,7 +10,7 @@ inputs:
       needs `permissions: id-token: write` and an organization admin's trust rule for this repository in Graftdeck.
     required: false
   oidc-audience:
-    description: Audience of the GitHub OIDC token. Defaults to the panel URL (Graftdeck's agents.ci_audience if set).
+    description: Audience of the GitHub OIDC token. Defaults to the panel URL; pass Graftdeck's agents.ci_audience explicitly when set.
   oidc-org:
     description: Graftdeck organization id, when trust rules of several organizations accept this repository.
   preview:
@@ -41,7 +41,7 @@ inputs:
   scheme:
     description: Shared Xcode test scheme.
   target:
-    description: Optional iOS test target or test identifier.
+    description: Optional iOS XCTest target or test identifier, or Android test class, class#method or package.
   app:
     description: App path in a prebuilt upload when the upload contains multiple apps.
   test-bundle:

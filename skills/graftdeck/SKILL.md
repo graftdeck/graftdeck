@@ -5,9 +5,9 @@ description: Drive iOS simulators and Android devices on a Graftdeck server thro
 
 # Driving devices with Graftdeck
 
-Graftdeck runs iOS simulators (x86sim) and Android devices (Cuttlefish or the Android Emulator) on a server and gives
-you one MCP server for them. Everything you do lands in the session's timeline, which a person may be watching in the
-panel; they see and can use the same device.
+Graftdeck runs iOS simulators (`x86sim` or `xnulinux`) and Android devices (Cuttlefish, the Android Emulator or
+physical phones) on a server and gives you one MCP server for them. Everything you do lands in the session's timeline,
+which a person may be watching in the panel; they see and can use the same device.
 
 Start with `status` (`{}`): it names the backends (the default first, and what each can do), the live sessions you can
 see and your role. A viewer only reads; a developer drives its own sessions; an admin drives the organization's.
@@ -23,7 +23,7 @@ device_snapshot {session}                                 -> the screen as text:
 device_tap      {session, target: "@e3"}                  -> the screen after it settled (iOS)
 session_app_log {session, bundle_id}                      -> os_log/print output and the last crash report
 (edit code) -> upload_start again -> session_run {session, upload}
-session_test    {session, scheme?, target?}               -> passed / failed / skipped, failures
+session_test    {session, scheme?, target?, retry_failed?, flow?, env?} -> passed / failed / skipped, failures
 session_close   {session}
 ```
 
@@ -34,8 +34,9 @@ session_close   {session}
   object shows engine progress.
 - `session_run` builds for the session's own device, installs and launches the app (as Xcode's Run). An unchanged app
   is not installed again (`install_skipped`). `run: true` on `session_open` does this as soon as the device is up.
-- Always `session_close` when you are done: a session holds a device and its memory until it is closed. Its timeline,
-  logs and media stay readable afterwards.
+- Always `session_close` when you are done: a session holds a device and its memory until it is closed (housekeeping
+  also closes ready sessions unused past `session.idle_timeout`, default 2 h, or open longer than
+  `session.max_lifetime`, default 12 h). Its timeline, logs and media stay readable afterwards.
 
 ## Getting the app onto the server
 
@@ -62,8 +63,8 @@ position. Use it to decide every action. Take a picture only when the text canno
 colours, images, a game or canvas the snapshot does not describe, or to show a person what happened):
 
 - `session_screenshot` returns a PNG on every backend and saves it in the session's screenshots.
-- On iOS, `device_screenshot` can draw each element's ref on the picture (`marks: true`) or crop to one element
-  (`target`) or `region`.
+- `device_screenshot` crops to one element (`target`) or `region` on both iOS and Android (on Android, also `scale`,
+  `format` `png`/`jpeg`, `quality` 1–100; on iOS, `marks: true` draws each element's ref on the picture).
 - On iOS, `device_snapshot` takes `diff: true` (only what changed since the last snapshot) and `all: true` (also
   elements scrolled out of view).
 
@@ -96,47 +97,69 @@ host or delete devices are not offered.
 
 ## Android
 
-Android sessions have six device tools: `device_snapshot`, `device_tap`, `device_swipe`, `device_key`, `device_type`
-and `device_open_url`. Any other `device_*` tool answers that it is not available on Android.
+Android sessions offer 20 device tools: `device_snapshot`, `device_tap`, `device_long_press`, `device_swipe`,
+`device_scroll`, `device_scroll_to`, `device_wait_for`, `device_expect`, `device_wait`, `device_key`, `device_press`,
+`device_type`, `device_open_url`, `device_batch`, `device_screenshot`, `device_screen_compare`,
+`device_sim_orientation`, `device_sim_location` (Android Emulator only), `device_app_clear_data` and `device_app_logs`.
+Any other `device_*` tool answers that it is not available on Android.
 
-- `device_snapshot` shows labels, resource ids, state and pixel bounds, with refs.
-- `device_tap {session, target: "@e3"}` (or `ref`) taps an element from the **latest** snapshot, or `{session, x, y}`
-  taps pixel coordinates. Labels are not targets on Android.
-- Input answers only "Input sent", and every input forgets the refs: take a new snapshot after each action. If
-  Android reports a stale reference, take a new snapshot.
-- `device_swipe {session, x1, y1, x2, y2, duration_ms}`, `device_key {session, key}` (`"Back"`, `"Home"`, `"Enter"`
-  or a keycode such as `"66"`), `device_type {session, text}` (printable ASCII only).
+- `device_snapshot` shows labels, resource ids, state and pixel bounds, with refs. Coordinates are device pixels.
+- A target is a ref from the **latest** snapshot (`@e3`), `id:<resource-id>` (in full or just the name after `:id/`),
+  or label text (text or content description: exact, then prefix, then substring). `device_tap` also takes `ref` or
+  pixel coordinates `{session, x, y}` and `hold_ms` (500 or more is a long press).
+- Input actions forget the refs: take a new snapshot after acting (`after` is accepted and ignored). Most input actions
+  answer `"Input sent"`; `device_type` with `target` answers `"Input sent into a password field"` or `"Input sent into
+  a text field"`, `device_open_url` answers `"URL opened"`, `device_scroll_to` and `device_wait_for` answer with the
+  screen, `device_expect` answers `PASS` or `FAIL`, and `device_wait` answers `"waited <duration>"`. If Android reports
+  a stale reference, take a new snapshot.
+- `device_swipe` takes `direction` (`up`, `down`, `left`, `right`) or `x1, y1, x2, y2` with `duration_ms` (or `ms`).
+  `device_type {session, text, target?, submit?}` types printable ASCII only (`clear` and `keys` are refused).
+  `device_key {session, key}` (`"Back"`, `"Home"`, `"Enter"` or a keycode such as `"66"`) refuses `hold_ms` and
+  `action` (`down`/`up`); use `device_press {session, button, ms?}` for hardware buttons and long presses (`ms` ≥ 500).
 - `session_apps`, `session_app` and `session_app_log` take the package name (`com.example.app`) in `bundle_id`.
 - Open with `session_open {backend: "android", device: "Phone", upload}`. A source project needs its Gradle wrapper
   and an administrator who enabled SDK builds; otherwise upload a prebuilt APK. Saved states are not supported yet.
 
 ## Long calls and progress
 
-`session_run`, `session_test` and `state_save` can take many minutes; they block until done.
+`session_run`, `session_test`, `session_wait` and `state_save` can take many minutes.
 
-- If your client sends a progress token (Claude Code does), Graftdeck sends a progress notification every 15 s, so
+- On MCP 2026-07-28, a client that declares `io.modelcontextprotocol/tasks` gets these four calls back at once as a
+  task and polls `tasks/get` until `completed` or `failed` (`tasks/cancel` stops the work; the call runs independently
+  of the request). Other clients block until the call finishes.
+- When blocking, a client that sends a progress token (Claude Code does) gets a progress notification every 15 s, so
   the call is not cut off for silence. Codex ends a call after 300 s unless its settings have
   `tool_timeout_sec = 3600` (`graftdeck init` and the panel's Connect an agent dialog write it).
 - One operation runs per session at a time: a second `session_run` during a build is refused with the running
   operation's name. Device tools still work during a build.
-- Closing a call stops its run. If a call ended on your side (a client timeout), read `session_get` or
+- Closing a blocking call stops its run. If a call ended on your side (a client timeout), read `session_get` or
   `session_timeline` before starting it again rather than starting a second run.
 
 ## Tests
 
 Open a session with the project (or built app plus test bundle), wait for `ready`, then:
 
-- iOS: `session_test {session, scheme, target?}`. A source project uses a shared Xcode scheme or its Swift package.
-  A prebuilt upload is an app zip with hosted XCTest tests, or the app plus an XCUITest `-Runner.app` or logic
-  `.xctest` named in `test_bundle`.
-- Android source: `session_test {session, target?}` (Gradle wrapper; leave `scheme` empty).
-- Android prebuilt: a zip with both APKs, `session_test {session, test_bundle: "test.apk", app?, component?, target?}`.
+- iOS: `session_test {session, scheme, target?, retry_failed?}`. A source project uses a shared Xcode scheme or its
+  Swift package. A prebuilt upload is an app zip with hosted XCTest tests, or the app plus an XCUITest `-Runner.app`
+  or logic `.xctest` named in `test_bundle`.
+- Android source: `session_test {session, target?, retry_failed?}` (Gradle wrapper; leave `scheme` empty).
+- Android prebuilt: a zip with both APKs, `session_test {session, test_bundle: "test.apk", app?, component?, target?,
+  retry_failed?}`.
+- Android Maestro flows: `session_test {session, flow: "flows/login.yaml", env?: {"PASSWORD": "..."}, app?}` runs
+  `maestro test` against the session's device when `backend.android.maestro` and `backend.android.source_builds` allow
+  it; `env` values never reach the test log. Leave `scheme`, `target`, `test_bundle` and `component` empty.
 - `target` narrows the run: a class (`com.example.LoginTest`), a method (`com.example.LoginTest#signsIn`), a package
   (`com.example.*`) or an iOS test target or identifier. Omit it for the whole suite.
+- `retry_failed` (0–3) reruns each failed test alone up to that many times (at most 20 failed tests). A test that passes
+  on a retry counts as passed, is listed in `retries`, and increments `flaky`.
+- `session_export_test {session, format?: "graftdeck"|"maestro"}` turns a session's recorded device actions into a
+  replay script or Maestro flow (password-field text becomes `${NAME}` variables). `session_replay {session, script,
+  vars?, wait_s?}` runs a Graftdeck replay script on a session.
 
 Reading the answer:
 
 - `failed` > 0 is a test failure; `failures` has the assertion messages with file and line when available.
+- `retries` lists retried tests and `flaky` counts those that passed on a retry.
 - `error` means the run gave no verdict; `errors` holds the test log's first error lines and `log_url` the log.
   `session_log` reads it.
 - `partial: true` means the run stopped early (the call was closed, a deadline passed, the engine died). The counts
@@ -181,5 +204,9 @@ Prepare a device once (sign in, accept prompts, seed data), then reuse it:
 
 - `session_live_link {session}` gives an expiring browser link to the live screen with touch and keys, for a person
   to watch or take over. `session_record {session, action: "start"|"stop"}` records an MP4 (at most 300 s).
-- No tool takes an Apple ID, a password or signing keys, and none installs Apple software. Do not ask for them; a
-  sign-in on the device is something the person does on the live screen.
+- For a password or API key an app needs, use your organization's stored secrets: `secrets_list` lists their names
+  (an admin stores them under **Team › Secrets** or `PUT /api/org/secrets/{name}`), and `device_type_secret {session,
+  name, target?}` types one into a password field only (iOS `securefield`, Android `password`) without showing you the
+  value.
+- No tool takes an Apple ID, a raw password or signing keys, and none installs Apple software. Do not ask for them;
+  if no stored secret covers a sign-in, the person signs in on the live screen.

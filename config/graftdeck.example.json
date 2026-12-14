@@ -79,6 +79,7 @@
       "release": "5m"
     },
     "device_check": "15s",
+    "lost_close": "10m",
     "launch_check": "5s"
   },
   "backend": {
@@ -187,6 +188,7 @@
       "tools_dir": "/usr/share/xnulinux/tools/hosted",
       "service": "xnulinux",
       "workspace": "/var/root/graftdeck/sessions",
+      "simslim": "",
       "stderr_ignore": [
         "^XnuCpuMetal: ",
         "^metal2vulkan: "
@@ -209,6 +211,7 @@
       // A cold device is ready when its home screen exposes labelled app icons.
       "home_ready_timeout": "20s",
       "home_ready_poll": "500ms",
+      "runtime_fetch_min_free_gb": 12,
       "fidelity": "high",
       "shell_bin": "x86sim",
       "mcp_event_bytes": 67108864,
@@ -323,7 +326,7 @@
     "health_every": "2m",
     "engine_timeout": "3m",
     "engine_check_bytes": 4096,
-    "pool_memory": {"ios_mib": 3584, "android_mib": 3072, "reserve_mib": 6144},
+    "pool_memory": {"ios_mib": 3584, "android_mib": 3584, "reserve_mib": 6144},
     // On macOS the default is launchctl kickstart -k gui/$(id -u)/dev.graftdeck.serve.
     "restart_command": "systemctl --user restart graftdeck",
     "pretranslation_stall": "5m",

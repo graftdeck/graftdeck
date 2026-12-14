@@ -49,12 +49,15 @@ the same.
 **Tasks.** A 2026-07-28 client that declares the tasks extension (`io.modelcontextprotocol/tasks`) gets
 `session_run`, `session_test`, `session_wait` and `state_save` back at once as a task. It polls `tasks/get` (every
 5 s is suggested) until the task is `completed` (the call's normal result, an error result included) or `failed`;
-`tasks/cancel` stops the work. The work does not depend on the connection, and the result is kept for an hour after
-the task ends. Only the token that started a task can read or cancel it, and a Graftdeck restart forgets running
-tasks. A principal has at most 8 tasks running; a further call answers in its request as before. A task's work ends with the token that started it: at the token's expiry (for a browser sign-in of the MCP client,
-at the end of that sign-in, since refreshes keep it going), and within 30 s once the token is revoked or its user
-is disabled or loses the role (the task is then `cancelled`). A result too large to keep (over 16 MiB) comes back as
-an error result that names its size; `session_get` and `session_log` read the run's files.
+`tasks/cancel` stops the work, and `tasks/update` is acknowledged as a no-op (Graftdeck tasks never ask for input).
+The work does not depend on the connection, and the result is kept for an hour after the task ends. Only the token
+that started a task can read or cancel it, and a Graftdeck restart forgets running tasks. A principal has at most 8
+tasks running; a further call answers in its request as before. A task's work ends with the token that started it: at
+the token's expiry (for a browser sign-in of the MCP client, at the end of that sign-in, since refreshes keep it
+going), and within 30 s once the token is revoked or its user is disabled or loses the role (the task is then
+`cancelled`). Stored results are capped at 16 MiB per principal and 128 MiB across all principals; a result that does
+not fit (even if ≤ 16 MiB when other principals' stored results leave too little room) comes back as an error result
+that names its size, and `session_get` and `session_log` read the run's files.
 
 Graftdeck speaks MCP 2026-07-28 and the earlier revisions 2025-11-25, 2025-06-18, 2025-03-26 and 2024-11-05. A
 client that sends its protocol version with each request (2026-07-28) needs no `initialize` and gets no session:
@@ -81,10 +84,10 @@ Revoke button; only its SHA-256 is stored.
 
 | Role | Tools | Sessions |
 |---|---|---|
-| viewer | read-only tools (status, sessions_list, session_get, session_timeline, watch-safe device tools) | sees the organization's sessions |
-| developer | + session_open, session_run, session_screenshot, upload_start, device tools that act | drives its own sessions |
+| viewer | read-only tools (`status`, `backends`, `devices_models`, `sessions_list`, `session_wait`, `session_get`, `session_apps`, `session_app_log`, `session_timeline`, `session_log`, `session_export_test`, `states_list`, `secrets_list`, watch-safe device tools) | sees the organization's sessions |
+| developer | + `session_open`, `session_run`, `session_test`, `session_screenshot`, `session_app`, `session_live_link`, `session_record`, `session_close`, `session_replay`, `state_save`, `state_delete`, `upload_start`, `device_type_secret`, device tools that act | drives its own sessions |
 | admin | session tools across the organization | drives every session of the organization |
-| installation admin (personal token of one, or stdio with `GRAFTDECK_MCP_ADMIN=1`) | + `xcodes_list`, `devices_list`, `logs_query`, `config_get`, `config_set`, `restart`, `device_power`, `hosted_screen`, `hosted_input` | every session |
+| installation admin (personal token of one, or stdio with `GRAFTDECK_MCP_ADMIN=1`) | + `xcodes_list`, `devices_list`, `logs_query`, `config_get`, `config_set`, `restart`, `device_power`, `hosted_screen`, `hosted_input`, and `session_exec` when `panel.allow_exec` is on | every session |
 
 **Sign in through the browser (MCP authorization).** A client that supports it needs only the address: add
 `http://<panel>/mcp` without a header; on its first call Graftdeck answers 401 with `WWW-Authenticate: Bearer
@@ -174,7 +177,7 @@ session_close {session}
   **lost** past `session.lost_close` (default `10m`, disabled by `"0"` or an empty string).
 - One operation runs per session at a time (a second `session_run` during a build is refused with the running
   operation's name); device tools are not blocked by a build.
-- For a password or API key, ask an admin to store it (`PUT /api/org/secrets/{name}`) and call
+- For a password or API key, ask an admin to store it under **Team › Secrets** (or `PUT /api/org/secrets/{name}`) and call
   `device_type_secret {session, name, target?}`. You never see the value. It types only into a password
   field: the focused field, or `target` (a ref from `device_snapshot`, `id:<identifier>` or the field's
   label). Graftdeck reads the screen first and refuses any field the engine does not report as a
@@ -203,7 +206,7 @@ Use `session_screenshot` to get the Android screen in pixels. Android input tool
 `device_key {session,key}` (for example `"Back"`, `"Enter"` or `"66"`), and `device_type {session,text}`
 (printable ASCII). `session_live_link` gives a person a browser link with touch and keys.
 `session_apps`, `session_app` and `session_app_log` preserve the `bundle_id` field. Pass the Android package
-name, such as `com.example.app`. Close the session to release its Cuttlefish instance.
+name, such as `com.example.app`. Close the session to release its Android device (Cuttlefish, Emulator or physical phone).
 
 Android has most iOS device tools, with the same arguments. Coordinates are pixels, and a target is a ref from the
 latest snapshot (`@e3`), `id:<resource-id>` (in full or just the name after `:id/`), or label text matched against
@@ -226,9 +229,10 @@ text or content description: exact first, then prefix, then substring.
 - `device_wait {session,seconds}`: lets time pass.
 - `device_batch {session,steps,stop_on_error}`: checks every step before the first one runs. A batch holds the
   device for at most 90 s, and a step that alone needs longer (such as `wait` of 120 s) is refused up front.
-- `device_press {session,button,ms}`: home, back, recents, power, volup, voldown, mute, enter, menu, playpause
-  or select. `ms` ≥ 500 sends a long press.
-- `device_screenshot {session,target|region,scale,format}`: returns the picture in the answer.
+- `device_press {session,button,ms}`: `home`, `back`, `recents` (`app_switch`), `power` (`lock`, `side`), `volup`,
+  `voldown`, `mute`, `enter`, `menu`, `playpause` or `select`. `ms` ≥ 500 sends a long press.
+- `device_screenshot {session,target|region,scale,format,quality}`: returns the picture in the answer (`format` `png` or
+  `jpeg`, `quality` 1–100, default 80).
 - `device_screen_compare {session,baseline,tolerance,threshold,masks,mask_elements,diff,record_missing}`:
   baselines are kept per session under their file name (a path's folders are ignored) and removed when the
   session closes.
@@ -237,7 +241,10 @@ text or content description: exact first, then prefix, then substring.
 - `device_app_clear_data {session,bundle_id}`: runs `pm clear`.
 - `device_app_logs {session,bundle_id,lines}`: crash and ANR reports, then the app's last log lines.
 
-Android action tools answer "Input sent". Take a snapshot to see the result; `after` is accepted but ignored.
+Most Android input tools answer `"Input sent"`. `device_type` with `target` answers `"Input sent into a password
+field"` or `"Input sent into a text field"`, `device_open_url` answers `"URL opened"`, `device_scroll_to` and
+`device_wait_for` answer with the screen, `device_expect` answers `PASS` or `FAIL`, and `device_wait` answers
+`"waited <duration>"`. Take a snapshot to see the screen after input; `after` is accepted but ignored.
 
 For an Android source project, supply the Gradle wrapper. Source builds are enabled when the administrator
 installs Android SDK components on the engine host, accepts the SDK licences themselves and sets
@@ -245,7 +252,7 @@ installs Android SDK components on the engine host, accepts the SDK licences the
 
 ### Your own adb on a session's device
 
-`graftdeck adb SESSION` on your computer opens a local port that tunnels to the session's Android device through the
+`graftdeck adb SESSION` on your computer opens a local port (`-listen`, default `127.0.0.1:0`) that tunnels to the session's Android device through the
 panel, so Android Studio, `adb reverse`, an Appium or Maestro suite or any other adb tool uses it like a device
 plugged in. Set `GRAFTDECK_URL` (or `-url`) to the panel's address and `GRAFTDECK_TOKEN` (or `-token-file`) to a token from
 the **AI agents** page whose role may drive the session, run the `adb connect` line it prints, and stop it with Ctrl-C. The
@@ -303,7 +310,7 @@ stopped one, is not retried.
 ### GitHub Actions
 
 Sign in either way. **Without a stored secret (recommended):** an organization admin adds a trust rule for the
-repository under the organization's CI trust (`POST /api/org/ci-trusts {repository, role, ref?, environment?,
+repository under **Team › CI sign-in** (or `POST /api/org/ci-trusts {repository, role, ref?, environment?,
 workflow?, max_ttl_seconds?}`), and the job grants `permissions: id-token: write` (plus `contents: read`); leave
 `agent-token` out. The action asks GitHub for an ID token with the panel URL as its audience (or `oidc-audience`,
 which must equal the panel's `agents.ci_audience` when that is set) and exchanges it for an agent token that lasts the
@@ -399,8 +406,8 @@ commands), and a step whose link or app id holds `${` is left out with a note. A
 
 `session_replay {session, script, vars, wait_s}` runs a replay script on a session you may drive, step by step
 through the same device tools (the session's lease, your role and the timeline apply to every step). It looks for a
-step's element for up to `wait_s` seconds (default 5, at most 60): x86sim finds it by `id:` or label itself, and on
-Android Graftdeck reads new snapshots and taps the element's fresh ref. It stops at the first failing step and
+step's element for up to `wait_s` seconds (default 5, at most 60): engines with `wait_for` (both x86sim and Android)
+find it by `id:` or label themselves, and other engines read new snapshots and tap the element's fresh ref. It stops at the first failing step and
 answers each step's result (`ok`, `attempts`, `ms`, `error`), the failure and a screenshot of it (`file`, and `url`
 your token can GET). A replayed session is recorded too, with the same variables.
 
@@ -433,14 +440,15 @@ RevenueCat, test plans) on 12 Dec 2026:
 
 ## Tools
 
-Graftdeck's own tools: `status`, `backends`, `sessions_list`, `session_open`, `session_wait`, `session_get`,
-`session_run`, `session_test`, `session_screenshot` (PNG), `session_apps`, `session_app` (launch, terminate, uninstall),
-`session_app_log`, `session_timeline`, `session_export_test`, `session_replay`, `device_type_secret` (types a stored
-secret of the session's organization into a password field only (the focused one or `target`); the answer and the timeline say only "typed
+Graftdeck's own tools: `status`, `backends`, `sessions_list`, `session_open`, `states_list`, `state_save`,
+`state_delete`, `upload_start`, `session_wait`, `session_get`, `session_run`, `session_test`, `session_screenshot`
+(PNG), `session_apps`, `session_app` (launch, terminate, uninstall), `session_app_log`, `session_timeline`,
+`session_log`, `session_export_test`, `session_replay`, `device_type_secret` (types a stored secret of the session's
+organization into a password field only (the focused one or `target`); the answer and the timeline say only "typed
 secret NAME"), `secrets_list` (names only), `session_live_link` (a browser link to the live screen for a person),
-`session_record` (MP4), `session_close`, `devices_models`, `devices_list`, `device_power`, `hosted_screen` and `hosted_input` (the macOS that xnulinux hosts: its screen as a
-picture, and mouse and keyboard events into it), `xcodes_list`,
-`logs_query`, `config_get`, `config_set`, `restart`, and `session_exec` when `panel.allow_exec` is on.
+`session_record` (MP4), `session_close`, `devices_models`, `devices_list`, `device_power`, `hosted_screen` and
+`hosted_input` (the macOS that xnulinux hosts: its screen as a picture, and mouse and keyboard events into it),
+`xcodes_list`, `logs_query`, `config_get`, `config_set`, `restart`, and `session_exec` when `panel.allow_exec` is on.
 
 Device tools (`device_*`): the backend's own MCP tools that act on one device (x86sim: about a hundred: `snapshot`,
 `tap`, `type`, `swipe`, `scroll`, `wait_for`, `expect`, `batch`, `app_logs`, `screenshot`, `open_url`, `sim_location`,
