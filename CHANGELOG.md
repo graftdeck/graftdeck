@@ -17,8 +17,8 @@ with guidance. Graftdeck is experimental: settings, the panel API and the MCP to
 
 - **Keep the app after an iOS Appium session.** The gateway passes `appium:shouldTerminateApp` and
   `appium:forceAppLaunch` to WebDriverAgent, so a test attached to a working session (`graftdeck:session`) can leave
-  the app open (checked live). A WebDriver session on x86sim still starts with a fresh app: WebDriverAgent's test run
-  installs the app again.
+  the app open, and with `forceAppLaunch: false` find it as the session left it. Checked live on x86sim: HelloAgent
+  kept its process and its state ("Tapped 1 time") through a WebDriver session.
 - **Test automation through MCP.** Agents set up and look after Appium testing: `webdriver_info` (the gateway's
   URLs, authentication, capabilities, server versions and the Appium commands it serves, from its own tables),
   `session_inspect` (elements with verified locators and page source, all of them, one by ref or those an Appium
@@ -264,6 +264,23 @@ with guidance. Graftdeck is experimental: settings, the panel API and the MCP to
 
 ### Fixed
 
+- **x86sim no longer restarts the app under test for each WebDriver session.** WebDriverAgent's UI target is now its
+  own runner: x86sim installs the UI target at every test start, which restarted the session's app even with
+  `appium:forceAppLaunch: false`.
+- **A pool iPhone no longer keeps the previous session's app.** x86sim's `apps` reset removes only the apps installed
+  during the lease it ends, so an app left behind once stayed installed, and running, on every later lease (seen on
+  the Windows test PC: HelloAgent still running on a free member hours later). The release now uninstalls the lease's
+  apps before returning the member, a take removes any user app an earlier lease left, and a member whose apps cannot
+  be removed is erased.
+- **Appium can read an iPhone's location.** WebDriverAgent gets "Always" location access when it starts; before, a
+  location read failed with "location access for WebDriverAgent must be set to Always".
+- **Android fingerprint enrollment only types into Settings.** The wizard checks the focused window before every PIN
+  entry, key, tap and sensor touch and stops if another window came to the front; enroll and unenroll take the
+  device's lock across processes. The lock PIN it sets is recorded (device, lease, emulator, Android user) before it
+  is set, an interrupted `set-pin` is verified and rolled back, and after a restart `unenroll` clears only a PIN that
+  record names, never an independently set 1111.
+- A release that another process (such as `graftdeck down`) is running is no longer logged as a failed retry.
+
 - **iOS tests run the scheme's test plan.** A test run without a scheme now tests the project's own scheme (named
   after the project, else the first), as a run builds it: without `-scheme`, x86sim tested every target once and left
   the plan's configurations out. On the Windows test PC a plan with two configurations ran both (4 passed, JUnit
@@ -416,6 +433,21 @@ with guidance. Graftdeck is experimental: settings, the panel API and the MCP to
   command that fetches them.
 
 ### Security
+
+- **Android Emulator guests can no longer reach the host's loopback.** With the Emulator's user networking,
+  `10.0.2.2` is the host's loopback, so an app under test could reach the host's adb server (and through it every
+  device on the host, other teams' emulators included), other sessions' UiAutomator2 and scrcpy forwards, and
+  WebDriverAgent ports. Each Emulator now runs in its own rootless network namespace (pasta, from the `passt`
+  package, which the installer adds) with only its console and ADB ports forwarded in; guests keep Internet access
+  and `adb reverse` still reaches a development server on the host. Checked live with two sessions on the Windows test
+  PC. `backend.android.emulator.isolate_host_loopback: false` restores the old networking. **Upgrading:** install
+  `passt` (`sudo apt install passt`) or turn the setting off; an isolated Emulator does not start without it.
+- **Git sources cannot reach private addresses.** A session's app from an https repository is cloned only when every
+  address of its host is public: loopback, private, link-local (cloud metadata), CGNAT and other reserved addresses
+  are refused, the clone is pinned to the checked address (Git 2.37 or newer), redirects are refused and proxies and
+  inherited Git settings are ignored. `uploads.git_allowed_hosts` lists hosts or CIDRs of an internal git server.
+- Automation archives (WebDriverAgent, UiAutomator2) are limited to 32 KiB of tar headers per entry, PAX and GNU
+  metadata included, and sparse entries are refused.
 
 - **Signed releases.** From v0.9.0-rc.8, every release's `SHA256SUMS` is signed with the Graftdeck release key
   (`SHA256SUMS.sig`, `ssh-keygen -Y sign` in the namespace `release@graftdeck`, key fingerprint

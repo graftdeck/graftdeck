@@ -188,8 +188,8 @@ Graftdeck is an Appium server and device farm: clients connect to the panel's `/
   source. Android refs change with every snapshot and input: select with `using: "id", value: "<resource id>"`.
 - `session_locate {session, using, value}`: how many elements an Appium locator matches now; check each one you use.
 - `device_sim_biometric {session, action, kind?}`: enroll / unenroll / match / nomatch (iOS face, touch, optic;
-  Android fingerprint on the Emulator, PIN 1111). On x86sim the first match after an enrollment is often dropped:
-  match again if the app stays locked.
+  Android fingerprint on the Emulator, PIN 1111). Match once the app's prompt is up (on x86sim 2 s after the tap
+  that asks); match again if the app stays locked.
 - `session_export_test {session, format: "appium"}`: the session as a Python Appium test for the gateway.
 - `webdriver_sessions {}` lists running WebDriver sessions; `webdriver_end {session}` stops one (the session stays).
 

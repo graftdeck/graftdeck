@@ -514,15 +514,16 @@ webdriver_end {session}                             -> stop the WebDriver sessio
 - An exported Appium test restarts the app at its launch step (terminate, then activate), so it does not inherit
   the state the session left; repeated biometric matches become one `match_biometric` call, which retries until the
   prompt answers.
-- Biometrics: on x86sim the first match after an enrollment is often dropped (5 of 7 tries on x86sim 0.13.3): if the
-  app is still locked a few seconds later, send the match again. Android enrollment sets PIN 1111, walks Settings
-  and brings the app back; `unenroll` clears the PIN.
+- Biometrics: a match answers the prompt the app shows, so send it once the prompt is up. On x86sim a match sent within
+  a second of the tap that asks for Face ID was dropped and one sent 2 s or more later unlocked (8 of 8): wait 2 s,
+  and if the app is still locked, match again. Android enrollment sets PIN 1111 (recorded, so `unenroll` clears only
+  that PIN), walks Settings, stops if another window comes to the front, and brings the app back.
 - A WebDriver session ends when its client deletes it, after `appium:newCommandTimeout` (default 300 s, at most an
   hour), or when its Graftdeck session closes; attached sessions (`graftdeck:session`) stay open. On iOS a
-  WebDriver session starts with a fresh app (x86sim installs it again when WebDriverAgent's test run starts, so
-  `appium:forceAppLaunch: false` changes nothing there yet) and closes the app when it ends, as Appium does; pass
-  `appium:shouldTerminateApp: false` to keep working in the app after an attached test. Every WebDriver command
-  lands in `session_timeline`.
+  WebDriver session relaunches the app when it starts and closes it when it ends, as Appium does; pass
+  `appium:forceAppLaunch: false` to find the app as the session left it and `appium:shouldTerminateApp: false` to
+  keep working in it after an attached test (both checked live on x86sim). Appium's location read works on iPhones
+  (WebDriverAgent gets "Always" location access). Every WebDriver command lands in `session_timeline`.
 
 ## What differs from Xcode on a Mac
 

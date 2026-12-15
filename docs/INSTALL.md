@@ -663,6 +663,14 @@ merge these fields into `backend.android` in your configuration.
   Startup diagnostics are capped by `log_max_bytes` in `<avd_home>/.graftdeck/<device-id>/startup.log`.
   `extra_args` supports `-verbose`, `-no-skin`, `-feature -Vulkan`, and `-netdelay` or
   `-netspeed` with a value. Graftdeck controls device storage and port flags.
+- `isolate_host_loopback` (default `true`) starts each Emulator in its own rootless network namespace with pasta
+  (the `passt` package; `install.sh` installs it). With the Emulator's user networking, `10.0.2.2` is the host's
+  loopback: without isolation an app under test reaches the host's adb server (and through it every device on the
+  host) and other sessions' forwarded ports. Isolated, only the device's console and ADB ports are forwarded in, the
+  guest uses the host's upstream DNS servers (not a loopback resolver) and has Internet access, and a development
+  server on the host is reached with `adb reverse` (for example `adb reverse tcp:8081 tcp:8081` for Metro). An
+  isolated Emulator does not start without pasta; `false` restores the old networking. The setting applies to devices
+  started after a restart; ready spares started under the other setting are replaced.
 - On **WSL2**, enable nested virtualization in WSL Settings or set `nestedVirtualization=true`
   under `[wsl2]` in `%UserProfile%\.wslconfig`. After changing it, run `wsl --shutdown` from
   PowerShell and reopen the distro. Check that the service account can open `/dev/kvm` read/write.
@@ -826,6 +834,11 @@ an unknown key id), so the panel host needs outbound HTTPS to it. A token must c
 - **Check the link address** on Agents and in the Invite dialog. An explicit `panel.public_url` wins for invitations, password resets, MCP sign-in and agent uploads. Set it to the address remote clients can reach. With it unset, the panel uses a matching request address on its own port, including a wildcard listener's actual destination IP. A local panel with no public URL accepts `localhost`, `127.0.0.1` and `[::1]` as frame ancestors on that port. Set `panel.device_public_url` for a proxied relay, including its path prefix. The proxy must also route the engine's WebSocket traffic to the relay.
 - **Live screens renew automatically.** Control links last `panel.control_ttl` (15 minutes by default). Watch-only frames and shares use `backend.x86sim.serve.link_ttl` (2 hours). The panel keeps the current screen while the next connects. The bundled viewer signals when video is live. An engine's own page switches when it finishes loading.
 - **Builds no longer receive `.git` by default.** If version stamping runs Git during a build, set `"sync_git": true` inside `session` and restart. This sends Git metadata to both kinds of build host for all projects. Enable it only for trusted sources and engines. Redacting a cloned origin leaves other settings, credentials, hooks and history in server folders and uploaded repositories. A shallow clone still has limited history.
+- **Git sources must be on public addresses.** A session's app from an https repository is cloned only when every
+  address of its host is public; loopback, private, link-local, CGNAT and other reserved addresses are refused (the
+  error names the class). For an internal git server, list its host name or network in `uploads.git_allowed_hosts`
+  (for example `["git.internal.example", "10.20.0.0/16"]`). Clones are pinned to the checked address (Git 2.37 or
+  newer), do not follow redirects and ignore proxy variables and the server's Git configuration.
 - **Check source limits.** Panel and restricted MCP projects must resolve inside `paths.projects`. Move externally linked repositories inside that folder or use a Git source. Only installation admins can use outside paths in MCP, including local stdio with `GRAFTDECK_MCP_ADMIN=1`. Dangling internal archive links are allowed. Directories, symlinks and skipped metadata count toward `uploads.max_files`. The tar byte budget includes headers and padding. Increase `uploads.max_unpacked_mb` for archives close to that limit. Git has a separate `uploads.checkout_bytes` budget (8 GiB, including `.git` and temporary packs). `uploads.max_clones` defaults to two per serving process across all teams. A busy request waits up to five seconds for a slot before asking you to retry.
 - **Recover pending releases locally.** Graftdeck retries `release_pending` sessions and keeps their slots reserved. If the engine has been removed, first verify that the device is gone and its links are invalid. Only then run the command below with the exact `pending_device` from the session record. This records your confirmation and frees the slot without contacting the engine.
 

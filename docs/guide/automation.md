@@ -61,7 +61,7 @@ Pass standard W3C / Appium capabilities and optional `graftdeck:*` capabilities 
 | `appium:appPackage` | No | Android app package name (for example `dev.graftdeck.helloagent`). |
 | `appium:appActivity` | No | Android launch activity (for example `.MainActivity`). |
 | `appium:shouldTerminateApp` | No | iOS: `false` keeps the app open when the WebDriver session ends. Default `true`, as in Appium: WebDriverAgent closes the app it drove (the Graftdeck session stays open either way). |
-| `appium:forceAppLaunch` | No | iOS: passed to WebDriverAgent (default `true`, as in Appium). On x86sim a session still starts with a fresh app: WebDriverAgent's test run installs the app again, which restarts it. |
+| `appium:forceAppLaunch` | No | iOS: passed to WebDriverAgent (default `true`, as in Appium: the session relaunches the app). `false` keeps the app as the session left it (checked live on x86sim: same process, same state). |
 | `appium:newCommandTimeout` | No | Idle seconds before Graftdeck deletes the WebDriver session. Default `300`, at most `3600`; `0` means `3600` (a shared farm never holds a device forever). |
 
 The created session's response capabilities include:
@@ -370,7 +370,7 @@ device_sim_biometric {session, action: "match", kind: "face"}
 device_snapshot      {session}
 ```
 
-To test a failed attempt on iOS, pass `action: "nomatch"` instead of `"match"`. A match answers the prompt the app shows, so send it after the app asked. On `x86sim` the first match after an enrollment is often dropped (5 of 7 tries on x86sim 0.13.3; later matches were not): if the app is still locked a few seconds later, send the match again.
+To test a failed attempt on iOS, pass `action: "nomatch"` instead of `"match"`. A match answers the prompt the app shows, so send it once the prompt is up. On `x86sim` a match sent within a second of the tap that asks for Face ID was dropped, and one sent 2 s or more later unlocked (8 of 8 tries): wait 2 s after the app asks, and if it is still locked, send the match again.
 
 ### In Appium and WebDriver tests
 
