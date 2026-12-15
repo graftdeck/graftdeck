@@ -617,11 +617,15 @@ func TestAndroidBiometricRereadsTheScreenAfterATouch(t *testing.T) {
 		failing string
 		ok      bool
 	}{{"2", true}, {"100", false}} {
+		logs := androidSnapshotLogs(t)
 		a, root, d := androidBiometricFixture(t)
 		writeAndroidFile(t, filepath.Join(root, "biometric-dump-fail-after-touch"), []byte(tc.failing+"\n"), 0o600)
 		ans, err := callAndroidTool(t, t.Context(), a, d, "sim_biometric", map[string]any{"action": "enroll", "kind": "touch"})
 		if tc.ok && (err != nil || ans.isErr || ans.text != "fingerprint enrolled") {
 			t.Fatalf("%s failed reads after each touch: %+v %v", tc.failing, ans, err)
+		}
+		if rescued := logs("android.biometric.reread"); tc.ok && (len(rescued) == 0 || rescued[0]["retries"] != float64(2) || rescued[0]["first_err"] == "") {
+			t.Fatalf("a rescued read is not logged with its retries and first error: %v", rescued)
 		}
 		if !tc.ok && err == nil {
 			t.Fatalf("an unreadable screen after a touch was taken for progress: %+v", ans)
@@ -636,11 +640,19 @@ func TestAndroidBiometricRereadsAnUnknownFocus(t *testing.T) {
 		nulls string
 		ok    bool
 	}{{"2", true}, {"100", false}} {
+		logs := androidSnapshotLogs(t)
 		a, root, d := androidBiometricFixture(t)
 		writeAndroidFile(t, filepath.Join(root, "biometric-focus-null"), []byte(tc.nulls+"\n"), 0o600)
 		ans, err := callAndroidTool(t, t.Context(), a, d, "sim_biometric", map[string]any{"action": "enroll", "kind": "touch"})
 		if tc.ok && (err != nil || ans.isErr || ans.text != "fingerprint enrolled") {
 			t.Fatalf("%s dumps without a focus: %+v %v", tc.nulls, ans, err)
+		}
+		if rescued := logs("android.biometric.focus_reread"); tc.ok && (len(rescued) == 0 || rescued[0]["retries"] != float64(2) ||
+			!strings.Contains(fmt.Sprint(rescued[0]["first_focus"]), "mCurrentFocus=null")) {
+			t.Fatalf("a rescued focus check is not logged with its retries and first dump: %v", rescued)
+		}
+		if unknown := logs("android.biometric.focus_unknown"); !tc.ok && (len(unknown) == 0 || !strings.Contains(fmt.Sprint(unknown[0]["focus"]), "mCurrentFocus=null")) {
+			t.Fatalf("an unknown focus is not logged with the dump's focus lines: %v", unknown)
 		}
 		if !tc.ok && (err == nil || !strings.Contains(err.Error(), "could not confirm Settings owns the focused window")) {
 			t.Fatalf("a focus that stays unknown: %+v %v", ans, err)

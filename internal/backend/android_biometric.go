@@ -358,22 +358,31 @@ func (a *Android) requireAndroidFingerprintFocus(ctx context.Context, t, user st
 	if err != nil {
 		return androidUICommandError("verify the Settings UID before fingerprint enrollment input", err)
 	}
-	// No focused window can be confirmed while a page of the wizard changes; on the Windows test PC (15 Dec 2026 11:19)
-	// that stopped an enrollment right after the first sensor touch. Read again before giving up; a window of another
-	// app still stops the enrollment at once.
-	var out, pkg, focusedUser, uid string
-	for try := 0; ; try++ {
+	// On the Windows test PC (15 Dec 2026 11:19, the published v0.9.0-rc.13) this check found no focused window it
+	// could match before an input after the first sensor touch, and the enrollment stopped. The dump was not kept, so
+	// why is not known (a page of the wizard changing is one possibility). Read again before giving up and log what the
+	// unconfirmed dumps showed; a window of another app still stops the enrollment at once.
+	var out, pkg, focusedUser, uid, firstFocus string
+	try := 0
+	for ; ; try++ {
 		out, err = a.output(ctx, "read fingerprint wizard focus", a.guest(t, "dumpsys", "window"))
 		if err != nil {
 			return androidUICommandError("read the focused window before fingerprint enrollment input", err)
 		}
 		pkg, focusedUser, uid = androidFingerprintFocusedWindow(out)
+		if pkg == "" && try == 0 {
+			firstFocus = androidFocusLines(out)
+		}
 		if pkg != "" || try >= androidWizardReadRetries || ctx.Err() != nil {
 			break
 		}
 		if err := androidFingerprintPause(ctx, androidPollEvery); err != nil {
 			return err
 		}
+	}
+	if pkg != "" && try > 0 {
+		logx.For("android").Info("confirmed the fingerprint wizard's focus after reading it again", "event", "android.biometric.focus_reread",
+			"retries", try, "first_focus", firstFocus)
 	}
 	switch {
 	case pkg == "":
@@ -438,11 +447,16 @@ func (a *Android) enrollAndroidFingerprintTouches(ctx context.Context, d Device,
 		if err := a.touchAndroidFingerprint(ctx, d, t, "1", user); err != nil {
 			return err
 		}
-		// A touch animates the wizard's page, and a read during it can fail as one does while the wizard opens: the
-		// Windows test PC's Emulator answered "could not read the UiAutomator2 hierarchy: HTTP 500" right after the
-		// first touch (15 Dec 2026 10:44, and 14 Dec 21:59; 2 of 63 enrollments). Read again before giving up.
+		// The Windows test PC's Emulator answered "could not read the UiAutomator2 hierarchy: HTTP 500" to the read
+		// after the first touch (15 Dec 2026 10:44 and 14 Dec 21:59, 2 of 63 enrollments); why was not captured (the
+		// wizard's page may still be changing, as when it opens). Read again before giving up, and log a rescue.
 		screen, err := a.readUI(ctx, d)
-		for retry := 0; err != nil && retry < androidWizardReadRetries; retry++ {
+		var first error
+		retry := 0
+		for ; err != nil && retry < androidWizardReadRetries; retry++ {
+			if first == nil {
+				first = err
+			}
 			if ctx.Err() != nil {
 				return err
 			}
@@ -453,6 +467,10 @@ func (a *Android) enrollAndroidFingerprintTouches(ctx context.Context, d Device,
 		}
 		if err != nil {
 			return err
+		}
+		if first != nil {
+			logx.For("android").Info("read the fingerprint wizard again after a touch", "event", "android.biometric.reread",
+				"device", d.ID, "retries", retry, "first_err", truncate(first.Error(), 300))
 		}
 		if err := androidFingerprintWizardPackage(screen); err != nil {
 			return err

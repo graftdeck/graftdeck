@@ -295,14 +295,17 @@ with guidance. Graftdeck is experimental: settings, the panel API and the MCP to
   with x86sim's `listapps`, which needs a running device; the template is off between refills, so the call gave up
   after 60 s, every release erased its phone and the next session booted a new one (163 s on the Windows test PC). The
   template's apps are now read from its bundle folder.
-- **Android fingerprint enrollment reads the focused window again when it cannot be confirmed.** Right after a sensor
-  touch the published v0.9.0-rc.13 stopped an enrollment with "could not confirm Settings owns the focused window" on
-  the Windows test PC. The focus is now read again (up to 3 times) before the enrollment stops, a window of another app
-  still stops it at once, and the log records the dump's focus lines (`android.biometric.focus_unknown`).
-- **Android fingerprint enrollment survives a failed screen read after a touch.** The Emulator's UiAutomator2 server
-  answered HTTP 500 right after a sensor touch in 2 of 63 enrollments on the Windows test PC, and the enrollment
-  stopped; it now reads the screen again (up to 3 times) before giving up. HelloAgent's Appium test says which apps
-  and texts were on screen when an element does not appear.
+- **Android fingerprint enrollment reads the focused window again when it cannot be confirmed.** The published
+  v0.9.0-rc.13 stopped one Emulator enrollment on the Windows test PC with "could not confirm Settings owns the focused
+  window", at the focus check before an input after the first sensor touch; the window dump was not kept, so the cause
+  is not known. The focus is now read again (up to 3 times) before the enrollment stops, a window of another app still
+  stops it at once, and the log records the unconfirmed dump's focus lines (`android.biometric.focus_unknown`, or
+  `android.biometric.focus_reread` when a later read confirmed it).
+- **Android fingerprint enrollment reads the screen again after a failed read.** The Emulator's UiAutomator2 server
+  answered HTTP 500 to the read after a sensor touch in 2 of 63 enrollments on the Windows test PC, and the enrollment
+  stopped; why was not captured. It now reads the screen again (up to 3 times) before giving up and logs a rescued read
+  (`android.biometric.reread`). HelloAgent's Appium test says which apps and texts were on screen when an element does
+  not appear.
 - **Appium biometric commands say why Graftdeck refused, and engine errors count as failures.** On Cuttlefish (no
   fingerprint sensor) `mobile: fingerprint` answered only "device biometric command failed"; it now adds Graftdeck's
   reason, as MCP does. A biometric tool that the engine answered with an error (`isError`) was reported to the Appium
