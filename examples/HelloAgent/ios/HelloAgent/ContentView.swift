@@ -41,8 +41,10 @@ struct ContentView: View {
             return
         }
         context.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, localizedReason: "Unlock the demo") { ok, err in
+            // A failure names its domain and description too: a test log then says why, not only a code.
+            let e = err as NSError?
             Task { @MainActor in
-                lock = ok ? "Unlocked" : "Failed (\((err as NSError?)?.code ?? 0))"
+                lock = ok ? "Unlocked" : "Failed (\(e?.code ?? 0)) \(e?.domain ?? ""): \(e?.localizedDescription ?? "")"
             }
         }
     }
