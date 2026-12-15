@@ -1,0 +1,4 @@
+robotframework==7.4
+robotframework-appiumlibrary==3.2.1
+Appium-Python-Client==5.3.1
+selenium==4.34.0

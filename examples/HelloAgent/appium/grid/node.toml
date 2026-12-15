@@ -1,0 +1,16 @@
+[server]
+host = "127.0.0.1"
+port = 5555
+
+[node]
+detect-drivers = false
+max-sessions = 1
+session-timeout = 600
+
+[relay]
+url = "https://graftdeck:YOUR_TOKEN@YOUR_PANEL/wd/hub"
+protocol-version = "HTTP/1.1"
+configs = [
+    "1", '{"platformName":"Android","appium:automationName":"UiAutomator2"}',
+    "1", '{"platformName":"iOS","appium:automationName":"XCUITest"}',
+]

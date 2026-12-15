@@ -15,11 +15,11 @@ Inspect, Biometrics and NFC are on each device's page.
 
 | Tool | Status | How to use it with Graftdeck |
 | --- | --- | --- |
-| Appium / W3C WebDriver clients | Works through Graftdeck's WebDriver gateway on iOS and Android (tested with the Python client); other languages' clients speak the same protocol but are not tried yet | Point the client at `https://<panel>/wd/hub` or `https://<panel>` with a Graftdeck token. On Android you can also run your own Appium server over `graftdeck adb`. |
+| Appium / W3C WebDriver clients | Works through Graftdeck's WebDriver gateway on iOS and Android: checked live (15 Dec 2026) with the Python client 5.3.1 and the Java client 9.5.0 (Selenium 4.34.0, `examples/HelloAgent/appium/java`: tap counter, Face ID / fingerprint unlock, page source, screenshot on both platforms) | Point the client at `https://<panel>/wd/hub` or `https://<panel>` with a Graftdeck token. On Android you can also run your own Appium server over `graftdeck adb`. |
 | WebdriverIO | Works through Graftdeck's WebDriver gateway (tested with WebdriverIO 9); on Android also through your own Appium server | Set `hostname`, `port`, `path` (`/wd/hub` or `/`) and `headers: { Authorization: 'Bearer <token>' }` in `wdio.conf.js`. |
-| Robot Framework (`AppiumLibrary`) | Not tried yet; it uses the Python client, which works through the gateway | Pass `https://graftdeck:<token>@<panel>/wd/hub` as `remote_url` to `Open Application`. |
+| Robot Framework (`AppiumLibrary`) | Works: checked live (15 Dec 2026) with Robot Framework 7.4 and AppiumLibrary 3.2.1 on iOS and Android (`examples/HelloAgent/appium/robot`: counter, biometric unlock, source, screenshot) | Pass `https://graftdeck:<token>@<panel>/wd/hub` as `remote_url` to `Open Application` (the token as the Basic password). |
 | Appium Inspector | Not tried yet; it speaks the same protocol as the clients above | Set Remote Host to `<panel>`, Remote Path to `/wd/hub` or `/`, and add header `Authorization: Bearer <token>`. For quick inspection without installing Appium Inspector, use Graftdeck's built-in **Inspect** tab. |
-| Selenium Grid relay | Not tried yet | Point a Grid node's `relay` config at Graftdeck's WebDriver gateway URL with a Graftdeck token. |
+| Selenium Grid relay | Works: checked live (15 Dec 2026) with Grid 4.34.0 on iOS and Android (`examples/HelloAgent/appium/grid`) | Grid makes its own `POST /session` upstream and forwards no client header, so put the token in the relay URL as the Basic password: `[relay] url = "https://graftdeck:<token>@<panel>/wd/hub"`, and start the node with `-Dwebdriver.http.factory=jdk-http-client`. |
 | Maestro | Works on Android; not supported on iOS | Run flows on the engine with `session_test {session, flow: "..."}` (needs `backend.android.maestro` and `backend.android.source_builds`), or from your machine over `graftdeck adb`. You can still export a Maestro flow from an iOS or Android session. |
 | XCTest / XCUITest | Works on iOS | Run from the session's **Tests** tab, MCP `session_test`, or the included GitHub Action. Runs on one simulator (xcodebuild parallel testing is kept off on `x86sim`). |
 | Android instrumentation (Espresso, UiAutomator) | Works on Android | Run from the session's **Tests** tab, MCP `session_test`, or the GitHub Action, from a Gradle source project or a zip with the app and test APKs. |
@@ -152,7 +152,6 @@ import io.appium.java_client.ios.IOSDriver;
 import io.appium.java_client.ios.options.XCUITestOptions;
 import java.net.URI;
 import java.time.Duration;
-import org.openqa.selenium.UsernameAndPassword;
 
 String url = System.getenv("GRAFTDECK_URL").replaceAll("/+$", "") + "/wd/hub";
 String token = System.getenv("GRAFTDECK_TOKEN");
@@ -167,8 +166,11 @@ options.setCapability("graftdeck:project", "HelloAgent/ios");
 
 AppiumClientConfig clientConfig = AppiumClientConfig.defaultConfig()
     .baseUri(URI.create(url))
-    .authenticateAs(new UsernameAndPassword("graftdeck", token))
-    .readTimeout(Duration.ofMinutes(5));
+    .readTimeout(Duration.ofMinutes(5))
+    .withFilter(next -> request -> {   // the token on every request, session creation and quit included
+        request.setHeader("Authorization", "Bearer " + token);
+        return next.execute(request);
+    });
 
 IOSDriver driver = new IOSDriver(clientConfig, options);
 try {
