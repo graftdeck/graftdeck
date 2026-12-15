@@ -37,7 +37,6 @@ type Android struct {
 	poolNote           atomic.Pointer[string]
 	uiMu               sync.Mutex
 	uiRefs             map[string]map[string]androidUINode
-	biometricPINs      sync.Map     // device IDs whose lock PIN was set by this backend
 	scrcpyFetching     atomic.Bool  // a background fetch of the pinned scrcpy server runs
 	scrcpyFetchAfter   atomic.Int64 // unix nanoseconds before which a failed fetch is not tried again
 	automationHTTP     http.RoundTripper
@@ -611,9 +610,8 @@ func (a *Android) releaseGroup(ctx context.Context, d Device) error {
 	if err := vm.remove(ctx, d.ID, g != nil); err != nil {
 		return err
 	}
-	a.biometricPINs.Delete(d.ID)
 	a.hostStarts().forget("android:" + d.ID)
-	ownerErr := a.forgetGroupOwner(d.ID)
+	ownerErr := errors.Join(a.forgetGroupOwner(d.ID), a.forgetAndroidFingerprintPINs(d.ID))
 	remove := a.workspacePath(d.ID)
 	if g != nil && !a.cfg.IsEmulator() {
 		// A snapshot is bound to its group (a removed group's snapshot could not open the group's home), so the slot's
@@ -915,8 +913,7 @@ func (a *Android) retire(ctx context.Context, group string) error {
 		break
 	}
 	a.hostStarts().forget("android:" + group)
-	a.biometricPINs.Delete(group)
-	return a.forgetGroupOwner(group)
+	return errors.Join(a.forgetGroupOwner(group), a.forgetAndroidFingerprintPINs(group))
 }
 
 // stoppedAnyway reads the fleet again after a stop that failed: cvd 1.57.15 stopped the device and then aborted writing

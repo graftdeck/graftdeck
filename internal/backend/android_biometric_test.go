@@ -1,7 +1,13 @@
 package backend
 
 import (
+	"bufio"
+	"context"
+	"errors"
+	"fmt"
+	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -20,22 +26,6 @@ func androidBiometricFixture(t *testing.T) (*Android, string, Device) {
 	t.Cleanup(func() { androidWizardOpenWait = oldWait })
 	a, root := androidEmulatorFixture(t)
 	a.cfg.SnapshotDir = root
-	adbScript, err := os.ReadFile("testdata/android/adb.sh")
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Extend the shared fake ADB for the scoped intent and for failure paths.
-	script := strings.NewReplacer(
-		`"'am' 'start' '-a' 'android.settings.FINGERPRINT_ENROLL'")`,
-		`"'am' 'start' '-a' 'android.settings.FINGERPRINT_ENROLL' '-p' 'com.android.settings'")
-        if [ -e "$root/biometric-fail-open" ]; then echo 'Error: Settings unavailable'; exit 1; fi`,
-		`[ -e "$root/biometric-enrolled-$num" ]; then count=1;`,
-		`[ -e "$root/biometric-enrolled-$num" ] && [ ! -e "$root/biometric-report-zero" ]; then count=1;`,
-	).Replace(string(adbScript))
-	path := filepath.Join(root, "biometric-adb.sh")
-	writeAndroidFile(t, path, []byte(script), 0o600)
-	writeAndroidFile(t, (emulatorVM{a}).adbPath(),
-		[]byte("#!/bin/sh\nexec sh "+shellQuote(path)+" "+shellQuote(root)+" \"$@\"\n"), 0o700)
 
 	d := startFakeAndroid(t, a, "biometric", "")
 	for stage, nodes := range map[string]string{
@@ -52,7 +42,13 @@ func androidBiometricFixture(t *testing.T) (*Android, string, Device) {
 	return a, root, d
 }
 
-const androidFingerprintStartCommand = "'am' 'start' '-a' 'android.settings.FINGERPRINT_ENROLL' '-p' 'com.android.settings'"
+const (
+	androidFingerprintStartCommand = "'am' 'start' '--user' '0' '-a' 'android.settings.FINGERPRINT_ENROLL' '-p' 'com.android.settings'"
+	androidFingerprintCheckEmpty   = "'locksettings' 'verify' '--user' '0'"
+	androidFingerprintSetPIN       = "'locksettings' 'set-pin' '--user' '0' '1111'"
+	androidFingerprintVerifyPIN    = "'locksettings' 'verify' '--user' '0' '--old' '1111'"
+	androidFingerprintClearPIN     = "'locksettings' 'clear' '--user' '0' '--old' '1111'"
+)
 
 func TestAndroidSimBiometricEnrollment(t *testing.T) {
 	for _, countFirst := range []bool{false, true} {
@@ -80,7 +76,7 @@ func TestAndroidSimBiometricEnrollment(t *testing.T) {
 				}
 				checkAndroidBiometricCommands(t, root, before, commands...)
 			}
-			enrollCommands := []string{status, "'locksettings' 'set-pin' '1111'",
+			enrollCommands := []string{status, androidFingerprintCheckEmpty, androidFingerprintSetPIN,
 				androidFingerprintStartCommand, "'input' 'text' '1111'", "'input' 'keyevent' '66'",
 				"'input' 'tap' '30' '30'", "'input' 'tap' '30' '90'", touch1, status, touch1, status, touch1, status}
 			call("enroll", "fingerprint enrolled", append(enrollCommands, "'input' 'tap' '30' '150'")...)
@@ -90,7 +86,7 @@ func TestAndroidSimBiometricEnrollment(t *testing.T) {
 			call("enroll", "fingerprint already enrolled", status)
 			call("match", "matching fingerprint sent", status, touch1)
 			call("nomatch", "nonmatching fingerprint sent", touch2)
-			call("unenroll", "fingerprint removed", "'locksettings' 'clear' '--old' '1111'")
+			call("unenroll", "fingerprint removed", androidFingerprintVerifyPIN, androidFingerprintClearPIN)
 			for _, file := range []string{"biometric-pin-5554", "biometric-enrolled-5554"} {
 				if _, err := os.Stat(filepath.Join(root, file)); !os.IsNotExist(err) {
 					t.Errorf("unenroll left %s: %v", file, err)
@@ -107,14 +103,13 @@ func TestAndroidSimBiometricEnrollment(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), "no Graftdeck-owned lock credential") {
 				t.Fatalf("unenroll after forgetting PIN: %v", err)
 			}
-			checkAndroidBiometricCommands(t, root, before, "'locksettings' 'verify' '--old' '1111'")
+			checkAndroidBiometricCommands(t, root, before)
 		})
 	}
 }
 
 func TestAndroidBiometricRejectsForeignWizard(t *testing.T) {
 	a, root, d := androidBiometricFixture(t)
-	writeAndroidFile(t, filepath.Join(root, "biometric-pin-5554"), []byte("1111\n"), 0o600)
 	writeAndroidFile(t, filepath.Join(root, "biometric-pin.xml"), []byte(`<hierarchy>
 <node package="com.example.app" bounds="[0,0][1080,2400]">
   <node package="com.example.app" text="Enter your PIN to continue"/>
@@ -126,8 +121,146 @@ func TestAndroidBiometricRejectsForeignWizard(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), `expected Settings in front, found package "com.example.app"`) {
 		t.Fatalf("enroll with another app in front: %v", err)
 	}
-	checkAndroidBiometricCommands(t, root, before, "'dumpsys' 'fingerprint'", "'locksettings' 'set-pin' '1111'",
-		"'locksettings' 'verify' '--old' '1111'", androidFingerprintStartCommand)
+	checkAndroidBiometricCommands(t, root, before, "'dumpsys' 'fingerprint'", androidFingerprintCheckEmpty, androidFingerprintSetPIN,
+		androidFingerprintStartCommand, androidFingerprintVerifyPIN, androidFingerprintClearPIN)
+}
+
+func TestAndroidBiometricStopsWhenFocusedWindowChanges(t *testing.T) {
+	const touch = "adb -s emulator-5554 emu finger touch 1"
+	for _, tc := range []struct {
+		stage, touches string
+		allowed        []string
+	}{
+		{stage: "pin"},
+		{stage: "pin-entered", allowed: []string{"'input' 'text' '1111'"}},
+		{stage: "more", allowed: []string{"'input' 'text' '1111'", "'input' 'keyevent' '66'"}},
+		{stage: "sensor", allowed: []string{"'input' 'text' '1111'", "'input' 'keyevent' '66'", "'input' 'tap' '30' '30'", "'input' 'tap' '30' '90'"}},
+		{stage: "sensor", touches: "1", allowed: []string{"'input' 'text' '1111'", "'input' 'keyevent' '66'", "'input' 'tap' '30' '30'", "'input' 'tap' '30' '90'", touch}},
+		{stage: "added", touches: "3", allowed: []string{"'input' 'text' '1111'", "'input' 'keyevent' '66'", "'input' 'tap' '30' '30'", "'input' 'tap' '30' '90'", touch, touch, touch}},
+	} {
+		t.Run(tc.stage+tc.touches, func(t *testing.T) {
+			a, root, d := androidBiometricFixture(t)
+			writeAndroidFile(t, filepath.Join(root, "biometric-steal-focus"), []byte(tc.stage), 0o600)
+			if tc.touches != "" {
+				writeAndroidFile(t, filepath.Join(root, "biometric-steal-after-touches"), []byte(tc.touches), 0o600)
+			}
+			before := len(androidCallLines(t, root))
+			_, err := callAndroidTool(t, t.Context(), a, d, "sim_biometric", map[string]any{"action": "enroll"})
+			if err == nil || !strings.Contains(err.Error(), `lost Settings focus for user 0: focused package "com.example.app"`) {
+				t.Fatalf("enroll after focus changes: %v", err)
+			}
+			lines := androidCallLines(t, root)[before:]
+			var actions []string
+			for i, line := range lines {
+				input, _ := strings.CutPrefix(line, "adb -t 5554 shell ")
+				if strings.HasPrefix(input, "'input'") || line == touch {
+					if i == 0 || lines[i-1] != "adb -t 5554 shell 'dumpsys' 'window'" {
+						t.Fatalf("input without immediately preceding focus check: %s", line)
+					}
+					if line == touch {
+						input = line
+					}
+					actions = append(actions, input)
+				}
+			}
+			if !slices.Equal(actions, tc.allowed) {
+				t.Fatalf("inputs = %q, want %q", actions, tc.allowed)
+			}
+			checkAndroidFingerprintRecords(t, a, "")
+			if _, err := os.Stat(filepath.Join(root, "biometric-pin-5554")); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("focus loss left a PIN: %v", err)
+			}
+		})
+	}
+}
+
+func TestAndroidBiometricFocusedWindowParsing(t *testing.T) {
+	const settings = "mCurrentFocus=Window{a4f u10 com.android.settings/.Biometrics}"
+	for _, tc := range []struct {
+		name, dump, pkg, user string
+	}{
+		{"settings", "  " + settings + "\r\n", "com.android.settings", "10"},
+		{"other package", "mCurrentFocus=Window{a4f u10 com.android.settings.extra/.Dialog}", "com.android.settings.extra", "10"},
+		{"activity only", "mFocusedApp=ActivityRecord{abc u10 com.android.settings/.Biometrics t3}", "", ""},
+		{"no focus", "mCurrentFocus=null\n" + settings, "", ""},
+		{"opaque dialog", "mCurrentFocus=Window{a4f u10 Permission dialog}\n" + settings, "", ""},
+		{"invalid component", "mCurrentFocus=Window{a4f u10 com.android.settings/}", "", ""},
+		{"multiple displays", settings + "\n" + settings, "", ""},
+		{"secondary display", settings + "\nmTopFocusedDisplayId=1", "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if pkg, user := androidFingerprintFocusedWindow(tc.dump); pkg != tc.pkg || user != tc.user {
+				t.Fatalf("focus = %q user %q, want %q user %q", pkg, user, tc.pkg, tc.user)
+			}
+		})
+	}
+}
+
+func TestAndroidBiometricDeviceFileLock(t *testing.T) {
+	if state := os.Getenv("GRAFTDECK_TEST_BIOMETRIC_LOCK_STATE"); state != "" {
+		holder := &Android{state: state}
+		unlock, err := holder.lock(t.Context(), os.Getenv("GRAFTDECK_TEST_BIOMETRIC_LOCK_DEVICE"), false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer unlock()
+		if _, err := fmt.Fprintln(os.Stdout, "locked"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := io.Copy(io.Discard, os.Stdin); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	a, root, d := androidBiometricFixture(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+	defer cancel()
+	child := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestAndroidBiometricDeviceFileLock$")
+	child.Env = append(os.Environ(), "GRAFTDECK_TEST_BIOMETRIC_LOCK_STATE="+a.state, "GRAFTDECK_TEST_BIOMETRIC_LOCK_DEVICE="+d.ID)
+	child.Stderr = os.Stderr
+	in, err := child.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := child.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := child.Start(); err != nil {
+		t.Fatal(err)
+	}
+	waited := false
+	defer func() {
+		in.Close()
+		if !waited {
+			child.Wait()
+		}
+	}()
+	if line, err := bufio.NewReader(out).ReadString('\n'); line != "locked\n" || err != nil {
+		t.Fatalf("subprocess lock = %q, %v", line, err)
+	}
+	otherProcess := NewAndroid(a.cfg, a.state, false, 0)
+	before := len(androidCallLines(t, root))
+	for _, action := range []string{"enroll", "unenroll"} {
+		blocked, cancel := context.WithTimeout(ctx, 180*time.Millisecond)
+		_, err := callAndroidTool(t, blocked, otherProcess, d, "sim_biometric", map[string]any{"action": action})
+		cancel()
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("%s while another process holds the device lock: %v", action, err)
+		}
+	}
+	if after := len(androidCallLines(t, root)); after != before {
+		t.Fatalf("biometrics reached adb while locked: %q", androidCallLines(t, root)[before:])
+	}
+	in.Close()
+	err = child.Wait()
+	waited = true
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := mustAndroidTool(t, otherProcess, d, "sim_biometric", map[string]any{"action": "enroll"}); got.text != "fingerprint enrolled" {
+		t.Fatalf("enroll after lock release: %+v", got)
+	}
 }
 
 // Right after am start the app under test is still in front for a moment: the wizard waits for Settings, and only an
@@ -214,11 +347,146 @@ func TestAndroidBiometricRollsBackNewPIN(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "could not open fingerprint enrollment") {
 		t.Fatalf("enrollment with unavailable Settings: %v", err)
 	}
-	checkAndroidBiometricCommands(t, root, before, "'dumpsys' 'fingerprint'", "'locksettings' 'set-pin' '1111'",
-		androidFingerprintStartCommand, "'locksettings' 'clear' '--old' '1111'")
+	checkAndroidBiometricCommands(t, root, before, "'dumpsys' 'fingerprint'", androidFingerprintCheckEmpty, androidFingerprintSetPIN,
+		androidFingerprintStartCommand, androidFingerprintVerifyPIN, androidFingerprintClearPIN)
 	if _, err := os.Stat(filepath.Join(root, "biometric-pin-5554")); !os.IsNotExist(err) {
 		t.Fatalf("failed enrollment left a PIN: %v", err)
 	}
+}
+
+func TestAndroidBiometricReconcilesAmbiguousSetPIN(t *testing.T) {
+	for _, mode := range []string{"interrupted", "error", "unexpected", "uncommitted"} {
+		t.Run(mode, func(t *testing.T) {
+			a, root, d := androidBiometricFixture(t)
+			writeAndroidFile(t, filepath.Join(root, "biometric-set-pin-mode"), []byte(mode), 0o600)
+			writeAndroidFile(t, filepath.Join(root, "biometric-check-pending"), nil, 0o600)
+			before := len(androidCallLines(t, root))
+			ctx, cancel := context.WithTimeout(t.Context(), 6*time.Second)
+			defer cancel()
+			pin := filepath.Join(root, "biometric-pin-5554")
+			if mode == "interrupted" {
+				done := make(chan struct{})
+				defer func() { cancel(); <-done }()
+				go func() {
+					defer close(done)
+					poll := time.NewTicker(10 * time.Millisecond)
+					defer poll.Stop()
+					for {
+						select {
+						case <-ctx.Done():
+							return
+						case <-poll.C:
+							if _, err := os.Stat(pin); err == nil {
+								cancel()
+								return
+							}
+						}
+					}
+				}()
+			}
+			_, err := callAndroidTool(t, ctx, a, d, "sim_biometric", map[string]any{"action": "enroll"})
+			if err == nil || (mode == "interrupted" && !errors.Is(err, context.Canceled)) {
+				t.Fatalf("enroll after %s set-pin: %v", mode, err)
+			}
+			if _, err := os.Stat(filepath.Join(root, "biometric-no-pending")); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("set-pin started without durable pending ownership: %v", err)
+			}
+			if _, err := os.Stat(pin); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("ambiguous set-pin left a PIN: %v", err)
+			}
+			want := []string{"'dumpsys' 'fingerprint'", androidFingerprintCheckEmpty, androidFingerprintSetPIN, androidFingerprintVerifyPIN}
+			if mode != "uncommitted" {
+				want = append(want, androidFingerprintClearPIN)
+			}
+			checkAndroidBiometricCommands(t, root, before, want...)
+			checkAndroidFingerprintRecords(t, a, "")
+		})
+	}
+}
+
+func TestAndroidBiometricDoesNotClaimPINSetAfterPreflight(t *testing.T) {
+	a, root, d := androidBiometricFixture(t)
+	writeAndroidFile(t, filepath.Join(root, "biometric-foreign-at-set"), nil, 0o600)
+	before := len(androidCallLines(t, root))
+	_, err := callAndroidTool(t, t.Context(), a, d, "sim_biometric", map[string]any{"action": "enroll"})
+	if !errors.Is(err, errAndroidForeignCredential) {
+		t.Fatalf("enroll on a rejected set-pin: %v", err)
+	}
+	checkAndroidBiometricCommands(t, root, before, "'dumpsys' 'fingerprint'", androidFingerprintCheckEmpty, androidFingerprintSetPIN)
+	checkAndroidFingerprintRecords(t, a, "")
+	if got := emulatorTestRead(t, filepath.Join(root, "biometric-pin-5554")); got != "1111\n" {
+		t.Fatalf("external PIN changed to %q", got)
+	}
+}
+
+func TestAndroidBiometricRecoversPendingPINAfterRestart(t *testing.T) {
+	a, root, d := androidBiometricFixture(t)
+	writeAndroidFile(t, filepath.Join(root, "biometric-set-pin-mode"), []byte("unexpected"), 0o600)
+	failVerify := filepath.Join(root, "biometric-fail-verify")
+	writeAndroidFile(t, failVerify, nil, 0o600)
+	_, err := callAndroidTool(t, t.Context(), a, d, "sim_biometric", map[string]any{"action": "enroll"})
+	if err == nil || !strings.Contains(err.Error(), "rolling back the Android fingerprint PIN") {
+		t.Fatalf("enroll with unresolved set-pin: %v", err)
+	}
+	checkAndroidFingerprintRecords(t, a, androidPINPending)
+
+	if err := os.Remove(failVerify); err != nil {
+		t.Fatal(err)
+	}
+	restarted := NewAndroid(a.cfg, a.state, false, 0)
+	before := len(androidCallLines(t, root))
+	if ans := mustAndroidTool(t, restarted, d, "sim_biometric", map[string]any{"action": "unenroll"}); ans.isErr || ans.text != "fingerprint removed" {
+		t.Fatalf("unenroll with pending ownership after restart: %+v", ans)
+	}
+	checkAndroidBiometricCommands(t, root, before, androidFingerprintVerifyPIN, androidFingerprintClearPIN)
+	checkAndroidFingerprintRecords(t, restarted, "")
+	if _, err := os.Stat(filepath.Join(root, "biometric-pin-5554")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("restart recovery left a PIN: %v", err)
+	}
+}
+
+func TestAndroidBiometricOwnershipRequiresSameUserAndLease(t *testing.T) {
+	a, root, d := androidBiometricFixture(t)
+	spares := androidSpares{d.ID: {Model: d.Name, Runtime: d.Runtime, Session: a.group("first"), Ready: true}}
+	if err := a.writeSpareRecords(spares); err != nil {
+		t.Fatal(err)
+	}
+	first := WithLeaseSession(t.Context(), "first")
+	if ans, err := callAndroidTool(t, first, a, d, "sim_biometric", map[string]any{"action": "enroll"}); err != nil || ans.text != "fingerprint enrolled" {
+		t.Fatalf("enroll on a leased device: %+v %v", ans, err)
+	}
+	checkAndroidFingerprintRecords(t, a, androidPINConfirmed)
+	restarted := NewAndroid(a.cfg, a.state, false, 0)
+
+	user := filepath.Join(root, "biometric-user-5554")
+	pin10 := filepath.Join(root, "biometric-pin-5554-u10")
+	writeAndroidFile(t, user, []byte("10"), 0o600)
+	writeAndroidFile(t, pin10, []byte("1111\n"), 0o600)
+	refuse := func(ctx context.Context) {
+		t.Helper()
+		before := len(androidCallLines(t, root))
+		_, err := callAndroidTool(t, ctx, restarted, d, "sim_biometric", map[string]any{"action": "unenroll"})
+		if err == nil || !strings.Contains(err.Error(), "no Graftdeck-owned lock credential") {
+			t.Fatalf("unenroll outside the recorded user and lease: %v", err)
+		}
+		checkAndroidBiometricCommands(t, root, before)
+	}
+	refuse(first)
+	if got := emulatorTestRead(t, pin10); got != "1111\n" {
+		t.Fatalf("another Android user's PIN changed to %q", got)
+	}
+	writeAndroidFile(t, user, []byte("0"), 0o600)
+	spare := spares[d.ID]
+	spare.Session = a.group("second")
+	spares[d.ID] = spare
+	if err := a.writeSpareRecords(spares); err != nil {
+		t.Fatal(err)
+	}
+	refuse(WithLeaseSession(t.Context(), "second"))
+	if got := emulatorTestRead(t, filepath.Join(root, "biometric-pin-5554")); got != "1111\n" {
+		t.Fatalf("another lease's PIN changed to %q", got)
+	}
+	checkAndroidFingerprintRecords(t, restarted, androidPINConfirmed)
 }
 
 func TestAndroidSimBiometricRefusals(t *testing.T) {
@@ -236,37 +504,66 @@ func TestAndroidSimBiometricRefusals(t *testing.T) {
 		androidEnvironmentRefusal{map[string]any{"action": "enroll", "kind": "face"}, unsupported},
 		androidEnvironmentRefusal{map[string]any{"action": "enroll", "kind": "optic"}, unsupported})
 	pin := filepath.Join(root, "biometric-pin-5554")
-	for _, external := range []string{"1234"} {
+	for _, external := range []string{"1111", "1234"} {
 		writeAndroidFile(t, pin, []byte(external+"\n"), 0o600)
 		before := len(androidCallLines(t, root))
 		if _, err := callAndroidTool(t, t.Context(), a, d, tool, args); err == nil || !strings.Contains(err.Error(), "lock credential that Graftdeck did not set") {
 			t.Fatalf("enroll with an externally set PIN: %v", err)
 		}
-		if _, err := callAndroidTool(t, t.Context(), a, d, tool, map[string]any{"action": "unenroll"}); err == nil || !strings.Contains(err.Error(), "lock credential that Graftdeck did not set") {
+		restarted := NewAndroid(a.cfg, a.state, false, 0)
+		if _, err := callAndroidTool(t, t.Context(), restarted, d, tool, map[string]any{"action": "unenroll"}); err == nil || !strings.Contains(err.Error(), "no Graftdeck-owned lock credential") {
 			t.Fatalf("unenroll with an externally set PIN: %v", err)
 		}
-		checkAndroidBiometricCommands(t, root, before, "'dumpsys' 'fingerprint'", "'locksettings' 'set-pin' '1111'",
-			"'locksettings' 'verify' '--old' '1111'", "'locksettings' 'verify' '--old' '1111'")
+		checkAndroidBiometricCommands(t, root, before, "'dumpsys' 'fingerprint'", androidFingerprintCheckEmpty)
 		if got := emulatorTestRead(t, pin); got != external+"\n" {
 			t.Fatalf("external PIN changed to %q", got)
 		}
+		checkAndroidFingerprintRecords(t, a, "")
 	}
 }
 
 func TestAndroidBiometricUnenrollAfterRestart(t *testing.T) {
 	a, root, d := androidBiometricFixture(t)
-	writeAndroidFile(t, filepath.Join(root, "biometric-pin-5554"), []byte("1111\n"), 0o600)
-	writeAndroidFile(t, filepath.Join(root, "biometric-enrolled-5554"), nil, 0o600)
+	mustAndroidTool(t, a, d, "sim_biometric", map[string]any{"action": "enroll"})
+	checkAndroidFingerprintRecords(t, a, androidPINConfirmed)
 	restarted := NewAndroid(a.cfg, a.state, false, 0)
 	before := len(androidCallLines(t, root))
 	if ans := mustAndroidTool(t, restarted, d, "sim_biometric", map[string]any{"action": "unenroll"}); ans.isErr || ans.text != "fingerprint removed" {
 		t.Fatalf("unenroll after restarting: %+v", ans)
 	}
-	checkAndroidBiometricCommands(t, root, before, "'locksettings' 'verify' '--old' '1111'", "'locksettings' 'clear' '--old' '1111'")
+	checkAndroidBiometricCommands(t, root, before, androidFingerprintVerifyPIN, androidFingerprintClearPIN)
+	checkAndroidFingerprintRecords(t, restarted, "")
 	for _, file := range []string{"biometric-pin-5554", "biometric-enrolled-5554"} {
 		if _, err := os.Stat(filepath.Join(root, file)); !os.IsNotExist(err) {
 			t.Errorf("unenroll left %s: %v", file, err)
 		}
+	}
+}
+
+func TestAndroidBiometricDiscardsRecordsWithTheAVD(t *testing.T) {
+	a, _, d := androidBiometricFixture(t)
+	mustAndroidTool(t, a, d, "sim_biometric", map[string]any{"action": "enroll"})
+	checkAndroidFingerprintRecords(t, a, androidPINConfirmed)
+	if err := a.Release(t.Context(), d); err != nil {
+		t.Fatal(err)
+	}
+	checkAndroidFingerprintRecords(t, a, "")
+}
+
+func checkAndroidFingerprintRecords(t *testing.T, a *Android, state string) {
+	t.Helper()
+	paths, err := filepath.Glob(filepath.Join(a.state, "*.fingerprint-pins", "*.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state == "" {
+		if len(paths) != 0 {
+			t.Fatalf("found biometric PIN records after cleanup: %q", paths)
+		}
+		return
+	}
+	if len(paths) != 1 || !strings.Contains(emulatorTestRead(t, paths[0]), `"state":"`+state+`"`) {
+		t.Fatalf("want one %q biometric PIN record, found %q", state, paths)
 	}
 }
 

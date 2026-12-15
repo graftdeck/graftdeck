@@ -225,31 +225,79 @@ shell)
         eval "set -- $2"
         echo 'Drop box contents: 3 entries'
         if [ -f "$root/dropbox-$4" ]; then cat "$root/dropbox-$4"; else echo '(No entries found.)'; fi;;
+    "'am' 'get-current-user'") value_or "biometric-user-$num" 0;;
+    "'dumpsys' 'window'")
+        step=$(value_or "biometric-step-$num" '')
+        user=$(value_or "biometric-user-$num" 0)
+        printf 'mTopFocusedDisplayId=0\n  mFocusedApp=ActivityRecord{abcd u%s com.android.settings/.Biometrics t3}\n' "$user"
+        if [ "$step" = "$(value_or biometric-steal-focus '')" ] && [ -n "$step" ] &&
+           [ "$(value_or "biometric-touches-$num" 0)" = "$(value_or biometric-steal-after-touches 0)" ]; then
+            printf '  mCurrentFocus=Window{abcd u%s com.example.app/.Dialog}\n' "$user"
+        else
+            printf '  mCurrentFocus=Window{abcd u%s com.android.settings/.Biometrics}\n' "$user"
+        fi;;
     "'dumpsys' 'fingerprint'")
         count=0
-        if [ -e "$root/biometric-enrolled-$num" ]; then count=1; fi
+        if [ -e "$root/biometric-enrolled-$num" ] && [ ! -e "$root/biometric-report-zero" ]; then count=1; fi
         printf 'Fingerprint provider\n{"prints":[{"id":0,"count":%s}]}\nHAL deaths since last reboot: 0\n' "$count"
         if [ "$(value_or "biometric-step-$num" '')" = finishing ]; then echo added > "$root/biometric-step-$num"; fi;;
-    "'locksettings' 'set-pin' '1111'")
-        if [ -e "$root/biometric-pin-$num" ]; then
-            echo "java.lang.IllegalArgumentException: Credential can't be null or empty" >&2
-            exit 255
-        fi
-        echo 1111 > "$root/biometric-pin-$num"
-        echo "Pin set to '1111'";;
-    "'locksettings' 'verify' '--old' '1111'"|"'locksettings' 'clear' '--old' '1111'")
-        case "$(value_or "biometric-pin-$num" '')" in
-            1111) ;;
-            '') echo 'Old password provided but user has no password'; exit 255;;
-            *) echo "Old password '1111' didn't match"; exit 255;;
-        esac
+    "'locksettings' "*)
+        eval "set -- ${2% 2>&1}"
+        [ "$3" = --user ]
+        suffix=$num
+        if [ "$4" != 0 ]; then suffix="$num-u$4"; fi
+        pin="$root/biometric-pin-$suffix"
         case "$2" in
-            *"'verify'"*) echo 'Lock credential verified successfully';;
-            *) rm -f "$root/biometric-pin-$num" "$root/biometric-enrolled-$num" "$root/biometric-touches-$num" "$root/biometric-step-$num"
-               echo 'Lock credential cleared';;
+            set-pin)
+                [ "$#" = 5 ] && [ "$5" = 1111 ]
+                if [ -e "$root/biometric-foreign-at-set" ]; then echo 1111 > "$pin"; fi
+                if [ -e "$pin" ]; then
+                    echo "java.lang.IllegalArgumentException: Credential can't be null or empty" >&2
+                    exit 255
+                fi
+                if [ -e "$root/biometric-check-pending" ] &&
+                   ! grep -q '"state":"pending"' "$root"/state/*.fingerprint-pins/*.json; then
+                    touch "$root/biometric-no-pending"
+                    exit 24
+                fi
+                mode=$(value_or biometric-set-pin-mode '')
+                if [ "$mode" = uncommitted ]; then exit 1; fi
+                echo 1111 > "$pin"
+                case "$mode" in
+                    interrupted) exec sleep 8;;
+                    error) exit 1;;
+                    unexpected) echo 'Unknown set-pin response';;
+                    *) echo "Pin set to '1111'";;
+                esac;;
+            verify|clear)
+                action=$2
+                if [ "$#" = 4 ]; then
+                    [ "$action" = verify ]
+                    if [ -e "$pin" ]; then echo "Credential can't be null or empty"; exit 255; fi
+                    echo 'Lock credential verified successfully'
+                else
+                    [ "$#" = 6 ] && [ "$5" = --old ] && [ "$6" = 1111 ]
+                    if [ "$action" = verify ] && [ -e "$root/biometric-fail-verify" ]; then exit 1; fi
+                    case "$(value_or "biometric-pin-$suffix" '')" in
+                        1111) ;;
+                        '') echo 'Old password provided but user has no password'; exit 255;;
+                        *) echo "Old password '1111' didn't match"; exit 255;;
+                    esac
+                    if [ "$action" = verify ]; then
+                        echo 'Lock credential verified successfully'
+                    else
+                        rm -f "$pin" "$root/biometric-enrolled-$num" "$root/biometric-touches-$num" "$root/biometric-step-$num"
+                        echo 'Lock credential cleared'
+                    fi
+                fi;;
+            *) exit 23;;
         esac;;
-    "'am' 'start' '-a' 'android.settings.FINGERPRINT_ENROLL'")
-        [ "$(cat "$root/biometric-pin-$num")" = 1111 ]
+    "'am' 'start' '--user' "*" '-a' 'android.settings.FINGERPRINT_ENROLL' '-p' 'com.android.settings'")
+        if [ -e "$root/biometric-fail-open" ]; then echo 'Error: Settings unavailable'; exit 1; fi
+        eval "set -- ${2% 2>&1}"
+        suffix=$num
+        if [ "$4" != 0 ]; then suffix="$num-u$4"; fi
+        [ "$(cat "$root/biometric-pin-$suffix")" = 1111 ]
         echo pin > "$root/biometric-step-$num";;
     "'uiautomator' 'dump' "*)
         [ -f "$root/biometric-step-$num" ] || exit 23
