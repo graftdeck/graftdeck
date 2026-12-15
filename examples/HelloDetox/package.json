@@ -10,8 +10,8 @@
     "react-native": "0.81.6"
   },
   "devDependencies": {
-    "@babel/core": "7.28.3",
-    "@babel/runtime": "7.25.0",
+    "@babel/core": "7.29.19",
+    "@babel/runtime": "7.29.19",
     "@react-native/babel-preset": "0.81.6",
     "@react-native/metro-config": "0.81.6",
     "@react-native-community/cli": "20.0.0",
