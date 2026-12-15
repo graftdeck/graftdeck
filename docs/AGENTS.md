@@ -507,8 +507,10 @@ webdriver_end {session}                             -> stop the WebDriver sessio
 - `session_inspect` and `session_locate` take a new snapshot (as `device_snapshot` does: they need drive rights and
   refresh the session's refs). Locators are checked against the whole screen: each matches only its element. Password
   fields never show their text or value.
-- Refs on Android change with every snapshot, so a ref from one `session_inspect` is gone in the next: select an
-  element there with a locator (`using: "id", value: "<resource id>"`). iOS refs (`@e8`) stay while the UI does.
+- Refs on Android change with every snapshot and are forgotten after every input, so a ref from one
+  `session_inspect` is gone in the next: select an element there with a locator (`using: "id", value: "<resource
+  id>"`) and act on it with `target: "id:<resource id>"` or its label, which stay valid. iOS refs (`@e8`) stay while
+  the UI does.
 - An exported Appium test restarts the app at its launch step (terminate, then activate), so it does not inherit
   the state the session left; repeated biometric matches become one `match_biometric` call, which retries until the
   prompt answers.
