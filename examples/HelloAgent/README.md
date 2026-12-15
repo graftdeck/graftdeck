@@ -97,6 +97,10 @@ python test_hello.py ios
 python test_hello.py android
 ```
 
+Fingerprints exist on Google's Android Emulator only. On Cuttlefish or a physical phone, set
+`GRAFTDECK_SKIP_BIOMETRICS=1` to check the tap counter alone. Without a server project (Cuttlefish does not build
+Android apps from source), upload the APK and pass its upload ID with `--app` or `GRAFTDECK_APP`.
+
 ### WebdriverIO 9
 
 Requires Node.js 20 or newer:

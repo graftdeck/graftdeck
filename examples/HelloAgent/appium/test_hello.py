@@ -89,7 +89,7 @@ def wait_for_text(driver: webdriver.Remote, by: str, locator: str, expected: str
     return last_text
 
 
-def run_test(driver: webdriver.Remote, platform: str) -> None:
+def run_test(driver: webdriver.Remote, platform: str, skip_biometrics: bool = False) -> None:
     if platform == "ios":
         by = AppiumBy.ACCESSIBILITY_ID
         tap_id = "tap"
@@ -110,12 +110,18 @@ def run_test(driver: webdriver.Remote, platform: str) -> None:
     status_text = wait_for_text(driver, by, status_id, "Tapped 3 times")
     assert status_text == "Tapped 3 times"
 
+    if skip_biometrics:
+        # Fingerprints exist on Google's Android Emulator only (not Cuttlefish or physical phones).
+        print("Biometric unlock skipped (GRAFTDECK_SKIP_BIOMETRICS=1).")
+        return
+
     driver.execute_script("mobile: enrollBiometric", {"isEnabled": True})
     wait_for_element(driver, by, unlock_id).click()
 
-    # A match answers the app's biometric prompt. On x86sim the first match after an enrollment is often dropped
-    # (5 of 7 tries on x86sim 0.13.3), so keep sending it until the app unlocks.
+    # A match answers the app's biometric prompt, so it has to come once the prompt is up: on x86sim a match sent
+    # within a second of the tap was dropped and one 2 s later unlocked (8 of 8). Keep sending until the app unlocks.
     deadline = time.time() + 30
+    time.sleep(1)
     while True:
         time.sleep(1)
         if platform == "ios":
@@ -172,8 +178,9 @@ def main() -> int:
         session_url = driver.capabilities.get("graftdeck:sessionUrl")
         if session_url:
             print(f"Watch live: {session_url}")
-        run_test(driver, args.platform)
-        print(f"PASS ({args.platform}): tap counter and biometric unlock verified.")
+        skip = os.environ.get("GRAFTDECK_SKIP_BIOMETRICS") == "1"
+        run_test(driver, args.platform, skip)
+        print(f"PASS ({args.platform}): tap counter{'' if skip else ' and biometric unlock'} verified.")
     finally:
         driver.quit()
     return 0
