@@ -733,3 +733,29 @@ func TestAndroidToolchainNamesAPoolThatIsOff(t *testing.T) {
 		}
 	}
 }
+
+// An isolated Emulator's own post-boot adb commands fail (its adb never starts a server), so Graftdeck runs the ones
+// that matter itself: the 2 MiB logcat buffer and auto-rotation (a Windows 11 test PC, 15 Dec 2026).
+func TestAndroidIsolatedEmulatorGetsItsPostBootSetup(t *testing.T) {
+	for _, isolated := range []bool{false, true} {
+		a, root := androidEmulatorFixture(t)
+		name := "isolated-setup-off"
+		if isolated {
+			name = "isolated-setup-on"
+		}
+		d := startFakeAndroid(t, a, name, "")
+		transport, err := a.transport(t.Context(), d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		awake := filepath.Join(root, "awake")
+		_ = os.Remove(awake)
+		a.cfg.Emulator.IsolateHostLoopback = isolated
+		a.keepAwake(t.Context(), d, transport)
+		got, _ := os.ReadFile(awake)
+		has := strings.Contains(string(got), "logcat -G 2M") && strings.Contains(string(got), "settings put system accelerometer_rotation 1")
+		if has != isolated || !strings.Contains(string(got), "svc power stayon true") {
+			t.Errorf("isolated=%v: post-boot commands %q", isolated, got)
+		}
+	}
+}

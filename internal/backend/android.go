@@ -494,10 +494,20 @@ const androidAwake = "locksettings set-disabled true; echo locksettings=$?; svc 
 	"settings put system screen_off_timeout 2147483647; echo timeout=$?; input keyevent KEYCODE_WAKEUP; echo wakeup=$?; " +
 	"wm dismiss-keyguard; echo keyguard=$?"
 
+// androidIsolatedSetup is what an isolated Emulator cannot do for itself: it runs these through adb after boot, and
+// its adb (-adb-path /bin/false, so no server starts inside its namespace) fails them ("adb command '/bin/false -s
+// emulator-5558 shell logcat -G 2M' failed" in its startup log; a Windows 11 test PC, 15 Dec 2026), which left the
+// logcat buffer at 256 KiB. The screen timeout is in androidAwake already.
+const androidIsolatedSetup = "; logcat -G 2M; echo logbuffer=$?; settings put system accelerometer_rotation 1; echo rotation=$?"
+
 func (a *Android) keepAwake(ctx context.Context, d Device, transport string) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	out, err := a.output(ctx, "Android keep awake", a.guest(transport, "sh", "-c", androidAwake))
+	script := androidAwake
+	if a.cfg.IsEmulator() && a.cfg.Emulator.IsolateHostLoopback {
+		script += androidIsolatedSetup
+	}
+	out, err := a.output(ctx, "Android keep awake", a.guest(transport, "sh", "-c", script))
 	var failed []string
 	for _, line := range strings.Split(out, "\n") {
 		if step, code, ok := strings.Cut(strings.TrimSpace(line), "="); ok && code != "0" && strings.IndexFunc(step, func(r rune) bool { return r < 'a' || r > 'z' }) < 0 {
