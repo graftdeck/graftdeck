@@ -291,6 +291,12 @@ with guidance. Graftdeck is experimental: settings, the panel API and the MCP to
   pre-translation, and the failed pool was then refused as "in use". A new pool now uses the newest installed runtime
   that x86sim accepts for the model, an empty pool left by a failed start is made again, pre-translation names the
   pool's device, and the installers no longer say "iOS is installed" when no iPhone became ready: they print why.
+- **A pool phone is reused, not erased, after each lease.** The cleanup added in this release read the template's apps
+  with x86sim's `listapps`, which needs a running device; the template is off between refills, so the call gave up
+  after 60 s, every release erased its phone and the next session booted a new one (163 s on the Windows test PC). The
+  template's apps are now read from its bundle folder.
+- **A failed WebDriver close says why in the log.** The client still gets a plain 500; the server log now records the
+  cause (`webdriver.close_failed`), including the automation server's HTTP status and the release error.
 - **Face ID and Touch ID matches on x86sim wait for the prompt.** x86sim drops a match sent before its prompt is up:
   on the Windows test PC a match 2 s after the app's tap was dropped 4 of 4 times, and twice in five test runs the
   prompt then ended with the undocumented LocalAuthentication code -1000. Graftdeck now holds a `match` or `nomatch`

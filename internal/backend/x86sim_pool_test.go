@@ -75,8 +75,8 @@ case "$1 $2" in
   "gpu list") echo '0 cpu llvmpipe [auto]' ;;
   "--phone gdprobe-template")
     if test "$3" = listapps; then
-      if test -f template_apps; then cat template_apps; else echo '{"apps":{}}'; fi
-      exit
+      # The template is off between refills, and x86sim's listapps needs a running device.
+      echo 'x86sim listapps: no answer in 60 s (is the device booted?)' >&2; exit 1
     fi
     test "$3" = fidelity || exit 89
     if test -n "$4"; then
@@ -1046,9 +1046,17 @@ func TestX86SimPoolWeakCleanupPreservesTemplateUserApps(t *testing.T) {
 	f.pool.Reset = "apps"
 	f.SetPoolSingleOrganization(func() string { return "first" })
 	f.markOwned(t)
-	// The operator added the fixture after adoption, without replacing the template.
+	// The operator added the fixture after adoption, without replacing the template; the template is off, so its apps
+	// are read from its bundle folder.
+	bundle := filepath.Join(f.dir, "device-a64-gdprobe-template", "data", "Containers", "Bundle", "Application", "6F1C", "Fixture.app")
+	if err := os.MkdirAll(bundle, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	plist := `<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>org.fixture</string></dict></plist>`
+	if err := os.WriteFile(filepath.Join(bundle, "Info.plist"), []byte(plist), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	fixture := `"org.fixture":{"ApplicationType":"User","CFBundleIdentifier":"org.fixture"}`
-	f.write(t, "template_apps", `{"apps":{`+fixture+`}}`)
 	f.write(t, "apps", `{"apps":{`+fixture+`,"org.lease":{"ApplicationType":"User","CFBundleIdentifier":"org.lease"}}}`)
 	f.write(t, "status", strings.Replace(leasedProbePool("first"), `"reset":"erase"`, `"reset":"apps"`, 1))
 	if err := f.markPoolWeak("gdprobe-1", "first"); err != nil {

@@ -549,7 +549,7 @@ func (x *X86Sim) removeUserApps(ctx context.Context, d Device) ([]string, error)
 	if !ok {
 		return nil, errors.New(poolAdoption)
 	}
-	baseline, err := x.poolUserApps(ctx, owner.Template)
+	baseline, err := x.templateUserApps(ctx, owner.Template)
 	if err != nil {
 		return nil, fmt.Errorf("reading template app inventory: %w", err)
 	}
@@ -575,6 +575,32 @@ func (x *X86Sim) removeUserApps(ctx context.Context, d Device) ([]string, error)
 		}
 	}
 	return found, errors.Join(errs...)
+}
+
+// templateUserApps reads the user apps installed on the pool's template from its bundle folder. The template is off
+// between refills, and x86sim's listapps needs a running device: on the Windows test PC it gave up after 60 s ("is the
+// device booted?"), so every release erased its member and the next session booted a new phone (15 Dec 2026).
+func (x *X86Sim) templateUserApps(ctx context.Context, template string) (map[string]bool, error) {
+	out, code, err := x.poolCommand(ctx, x.pool.quick, "device", "path", template)
+	dir := strings.TrimSuffix(out, "\n")
+	if err != nil || code != 0 || !filepath.IsAbs(dir) || filepath.Clean(dir) != dir || strings.ContainsAny(dir, "\r\n\x00") || filepath.Base(dir) != "device-a64-"+template {
+		return nil, fmt.Errorf("x86sim device path %s: exit %d %v", template, code, err)
+	}
+	const read = `import glob, os, plistlib, sys
+for p in sorted(glob.glob(os.path.join(sys.argv[1], "data/Containers/Bundle/Application/*/*.app/Info.plist"))):
+    with open(p, "rb") as f:
+        print(plistlib.load(f).get("CFBundleIdentifier", ""))`
+	out, code, err = x.poolRun(ctx, x.pool.quick, x.Shell, "test ! -L "+shellQuote(dir)+" && python3 -c "+shellQuote(read)+" "+shellQuote(dir))
+	if err != nil || code != 0 {
+		return nil, fmt.Errorf("listing the template's app bundles: exit %d %v", code, err)
+	}
+	ids := make(map[string]bool)
+	for _, id := range strings.Split(out, "\n") {
+		if id = strings.TrimSpace(id); id != "" {
+			ids[id] = true
+		}
+	}
+	return ids, nil
 }
 
 func (x *X86Sim) poolUserApps(ctx context.Context, phone string) (map[string]bool, error) {
