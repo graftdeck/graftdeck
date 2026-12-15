@@ -628,3 +628,22 @@ func TestAndroidBiometricRereadsTheScreenAfterATouch(t *testing.T) {
 		}
 	}
 }
+
+// No focused window right after a sensor touch (a page of the wizard changing; Windows test PC, 15 Dec 2026 11:19)
+// is read again before the enrollment gives up; it stops when the focus stays unknown.
+func TestAndroidBiometricRereadsAnUnknownFocus(t *testing.T) {
+	for _, tc := range []struct {
+		nulls string
+		ok    bool
+	}{{"2", true}, {"100", false}} {
+		a, root, d := androidBiometricFixture(t)
+		writeAndroidFile(t, filepath.Join(root, "biometric-focus-null"), []byte(tc.nulls+"\n"), 0o600)
+		ans, err := callAndroidTool(t, t.Context(), a, d, "sim_biometric", map[string]any{"action": "enroll", "kind": "touch"})
+		if tc.ok && (err != nil || ans.isErr || ans.text != "fingerprint enrolled") {
+			t.Fatalf("%s dumps without a focus: %+v %v", tc.nulls, ans, err)
+		}
+		if !tc.ok && (err == nil || !strings.Contains(err.Error(), "could not confirm Settings owns the focused window")) {
+			t.Fatalf("a focus that stays unknown: %+v %v", ans, err)
+		}
+	}
+}

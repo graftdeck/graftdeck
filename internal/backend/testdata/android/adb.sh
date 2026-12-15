@@ -283,6 +283,12 @@ shell)
             if [ ! -f "$root/biometric-spoof-package" ]; then owner=com.example.app; fi
             uid=10002
         fi
+        # biometric-focus-null: N, the window dumps after the first touch that show no focused window (a page changing)
+        nulls=$(value_or biometric-focus-null 0)
+        if [ "$nulls" -gt 0 ] && [ "$(value_or "biometric-touches-$num" 0)" -gt 0 ]; then
+            echo $((nulls - 1)) > "$root/biometric-focus-null"
+            printf '  mCurrentFocus=null\n'; exit 0
+        fi
         printf '  mCurrentFocus=Window{abcd u%s com.android.settings/.Biometrics}\n' "$user"
         printf '  Window #0 Window{deff u%s com.android.settings/.Other}:\n    mOwnerUid=%s package=com.android.settings appop=NONE\n' "$user" "$((user*100000+10001))"
         printf '  Window #1 Window{abcd u%s com.android.settings/.Biometrics}:\n    mOwnerUid=%s showForAllUsers=false package=%s appop=NONE\n' "$user" "$((user*100000+uid))" "$owner";;

@@ -293,6 +293,18 @@ func androidFingerprintWizardPackage(screen androidUIScreen) error {
 // WindowState header. Its title is app-controlled and carries no ownership information.
 var androidFingerprintWindow = regexp.MustCompile(`^Window\{([[:xdigit:]]+)\s`)
 
+// androidFocusLines keeps the lines of a window dump that say which window has the focus, for the log.
+func androidFocusLines(dump string) string {
+	var keep []string
+	for line := range strings.SplitSeq(dump, "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "mCurrentFocus=") || strings.HasPrefix(line, "mFocusedApp=") || strings.HasPrefix(line, "mTopFocusedDisplayId=") {
+			keep = append(keep, line)
+		}
+	}
+	return truncate(strings.Join(keep, "; "), 600)
+}
+
 func androidFingerprintFocusedWindow(dump string) (pkg, user, ownerUID string) {
 	var focus string
 	for line := range strings.SplitSeq(dump, "\n") {
@@ -346,13 +358,27 @@ func (a *Android) requireAndroidFingerprintFocus(ctx context.Context, t, user st
 	if err != nil {
 		return androidUICommandError("verify the Settings UID before fingerprint enrollment input", err)
 	}
-	out, err := a.output(ctx, "read fingerprint wizard focus", a.guest(t, "dumpsys", "window"))
-	if err != nil {
-		return androidUICommandError("read the focused window before fingerprint enrollment input", err)
+	// No focused window can be confirmed while a page of the wizard changes; on the Windows test PC (15 Dec 2026 11:19)
+	// that stopped an enrollment right after the first sensor touch. Read again before giving up; a window of another
+	// app still stops the enrollment at once.
+	var out, pkg, focusedUser, uid string
+	for try := 0; ; try++ {
+		out, err = a.output(ctx, "read fingerprint wizard focus", a.guest(t, "dumpsys", "window"))
+		if err != nil {
+			return androidUICommandError("read the focused window before fingerprint enrollment input", err)
+		}
+		pkg, focusedUser, uid = androidFingerprintFocusedWindow(out)
+		if pkg != "" || try >= androidWizardReadRetries || ctx.Err() != nil {
+			break
+		}
+		if err := androidFingerprintPause(ctx, androidPollEvery); err != nil {
+			return err
+		}
 	}
-	pkg, focusedUser, uid := androidFingerprintFocusedWindow(out)
 	switch {
 	case pkg == "":
+		logx.For("android").Warn("could not confirm the fingerprint wizard's focused window", "event", "android.biometric.focus_unknown",
+			"focus", androidFocusLines(out))
 		return errors.New("Android fingerprint enrollment could not confirm Settings owns the focused window")
 	case pkg != androidFingerprintSettings || focusedUser != user:
 		return fmt.Errorf("Android fingerprint enrollment lost Settings focus for user %s: focused package %q (user %s)", user, pkg, focusedUser)
