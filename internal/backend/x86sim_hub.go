@@ -298,13 +298,52 @@ func (x *X86Sim) hubAOT(ctx context.Context) (hubAOT, error) {
 	return h, err
 }
 
+const waitingForAOTDevice = "waiting for the iPhone pool"
+
+func (x *X86Sim) pretranslationDevice(ctx context.Context) (string, error) {
+	if x.pool != nil && x.pool.Size > 0 {
+		s, err := x.readPool(ctx)
+		if err != nil || s.Template != "" {
+			return s.Template, err
+		}
+		for _, m := range s.Members {
+			if m.Phase != "missing" {
+				return m.Phone, nil
+			}
+		}
+		return "", nil
+	}
+	// With the pool disabled, a standalone iOS device can supply the runtime.
+	devices, err := x.Devices(ctx)
+	var device string
+	for _, d := range devices {
+		if d.ID != "" && (strings.HasPrefix(d.Model, "iPhone") || strings.HasPrefix(d.Model, "iPad")) {
+			if d.Model == x.DefaultDevice() {
+				return d.ID, nil
+			}
+			if device == "" {
+				device = d.ID
+			}
+		}
+	}
+	return device, err
+}
+
 // Pretranslation reads x86sim's AOT state: whether a run holds the cache now, how far it is, what is stale.
 func (x *X86Sim) Pretranslation(ctx context.Context) (Pretranslation, error) {
 	h, err := x.hubAOT(ctx)
 	if err != nil {
 		return Pretranslation{}, err
 	}
-	return h.status(), nil
+	p := h.status()
+	p.Device, err = x.pretranslationDevice(ctx)
+	if p.Device == "" && p.State == "idle" {
+		p.Message, p.Actions = waitingForAOTDevice, []string{}
+		if err != nil {
+			p.Message = err.Error()
+		}
+	}
+	return p, nil
 }
 
 // PretranslationAction starts an update (`x86sim aot update`: what changed, as x86sim runs it by itself) or stops
@@ -319,6 +358,13 @@ func (x *X86Sim) PretranslationAction(ctx context.Context, action string) error 
 		if h.running() {
 			return errors.New("a pre-translation is already running")
 		}
+		device, err := x.pretranslationDevice(ctx)
+		if err != nil {
+			return err
+		}
+		if device == "" {
+			return errors.New(waitingForAOTDevice)
+		}
 		ws, err := x.workspaceDir(ctx)
 		if err != nil {
 			return err
@@ -326,8 +372,8 @@ func (x *X86Sim) PretranslationAction(ctx context.Context, action string) error 
 		logf := shellQuote(filepath.Join(ws, ".pretranslation.log"))
 		// The run outlives this shell (it keeps running inside the engine when the exec ends, as a boot does); its
 		// output goes to a file. One that ends at once says why.
-		cmd := fmt.Sprintf(`{ %s aot update > %s 2>&1 < /dev/null & p=$!; sleep 2; if kill -0 $p 2>/dev/null; then echo started; else wait $p; rc=$?; [ $rc -eq 0 ] && echo done || { tail -n 5 %s; exit $rc; }; fi; }`,
-			shellQuote(x.shellBin()), logf, logf)
+		cmd := fmt.Sprintf(`{ %s aot update --device %s > %s 2>&1 < /dev/null & p=$!; sleep 2; if kill -0 $p 2>/dev/null; then echo started; else wait $p; rc=$?; [ $rc -eq 0 ] && echo done || { tail -n 5 %s; exit $rc; }; fi; }`,
+			shellQuote(x.shellBin()), shellQuote(device), logf, logf)
 		sctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
 		out, code, err := x.sh(sctx, cmd, nil, nil)

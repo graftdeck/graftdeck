@@ -328,10 +328,11 @@ function engOverview(name, b, el) {
       On the engine’s machine you can also run <code>x86sim aot setup check</code> and <code>x86sim aot setup install-darling</code>. Install Darling from Setup and sign in to your Apple Account in Settings using x86sim’s own browser page on the engine’s machine.</span></div>` : "";
     const pre = !p.supported ? "" : (() => {
       const run = p.state === "running", parts = p.chunks_total ? `${p.chunks_done} of ${p.chunks_total} parts` : "", left = p.stale + p.missing;
-      const line = p.stalled ? `Stuck: no progress for ${dur(p.stalled_for_ms || 0)}. Installs wait for it; stop it and start again.` : run ? `Updating · ${parts}${p.eta_ms ? " · about " + dur(p.eta_ms) + " left" : ""}` :
-        p.state === "paused" ? "Paused" : left ? `${left} of ${p.total} parts need an update` : "Up to date";
       const can = a => (p.actions || []).includes(a);
-      return `<div class="shead"><h2>Pre-translation</h2><span class="sp"></span>${tag(p.stalled ? "stuck" : run ? "updating" : left ? "behind" : "up to date", p.stalled ? "bad" : run ? "info" : left ? "warn" : "ok")}</div>
+      const waiting = p.state === "idle" && !p.device && !can("start") && p.message;
+      const line = p.stalled ? `Stuck: no progress for ${dur(p.stalled_for_ms || 0)}. Installs wait for it; stop it and start again.` : run ? `Updating · ${parts}${p.eta_ms ? " · about " + dur(p.eta_ms) + " left" : ""}` :
+        p.state === "paused" ? "Paused" : waiting || (left ? `${left} of ${p.total} parts need an update` : "Up to date");
+      return `<div class="shead"><h2>Pre-translation</h2><span class="sp"></span>${tag(p.stalled ? "stuck" : run ? "updating" : waiting ? "waiting" : left ? "behind" : "up to date", p.stalled ? "bad" : run || waiting ? "info" : left ? "warn" : "ok")}</div>
         <div class="list"><div class="row" style="--cols:minmax(0,1fr) auto"><div class="main"><div class="t" style="width:100%"><b>${esc(line)}</b>
           <span class="s" style="white-space:normal">Apps start faster once the system's code is translated ahead of time.${p.auto ? " It updates by itself when something changes." : ""}${p.error ? " " + esc(p.error) : ""}</span>
           ${run && p.chunks_total ? `<div class="progress" style="margin-top:8px"><i style="width:${(100 * p.chunks_done / p.chunks_total).toFixed(0)}%"></i></div>` : ""}</div></div>

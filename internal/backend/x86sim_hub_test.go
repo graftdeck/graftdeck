@@ -20,19 +20,26 @@ func hubBackend(t *testing.T, h http.Handler, cli string) *X86Sim {
 	dir := t.TempDir()
 	tokens := filepath.Join(dir, "serve-tokens.json")
 	os.WriteFile(tokens, []byte(`[{"token":"A","role":"control","phone":null}]`), 0o600)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	prev := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = prev })
+	url := "http://" + filepath.Base(dir) + ".test"
+	http.DefaultTransport = engineTransport(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Host != strings.TrimPrefix(url, "http://") {
+			return prev.RoundTrip(r)
+		}
+		w := httptest.NewRecorder()
 		if r.Header.Get("Authorization") != "Bearer A" {
 			http.Error(w, `{"error":"unauthorized"}`, 401)
-			return
+		} else {
+			h.ServeHTTP(w, r)
 		}
-		h.ServeHTTP(w, r)
-	}))
-	t.Cleanup(srv.Close)
+		return w.Result(), nil
+	})
 	script := filepath.Join(dir, "x86sim")
 	os.WriteFile(script, []byte("#!/bin/bash\n"+cli+"\n"), 0o755)
 	x := NewX86Sim([]string{script}, []string{"bash", "-c"}, filepath.Join(dir, "ws"), time.Minute)
 	x.ShellBin = script
-	x.Serve = &X86SimServe{URL: srv.URL, TokensFile: tokens}
+	x.Serve = &X86SimServe{URL: url, TokensFile: tokens}
 	return x
 }
 
@@ -158,15 +165,20 @@ func aotRunning(pid string) string {
  "status":{"total":250,"up_to_date":240,"stale":10,"missing":0}}`
 }
 
+const standaloneAOTPhone = `{"phones":[{"name":"standalone","model":"iPhone 17 Pro","os":"27.3","state":"off"}]}`
+
 func TestPretranslationStatus(t *testing.T) {
 	var body atomic.Value
 	body.Store(aotIdle)
 	x := hubBackend(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/api/hub/aot/" {
+		switch r.URL.Path {
+		case "/api/phones":
+			w.Write([]byte(standaloneAOTPhone))
+		case "/api/hub/aot/":
+			w.Write([]byte(body.Load().(string)))
+		default:
 			http.NotFound(w, r)
-			return
 		}
-		w.Write([]byte(body.Load().(string)))
 	}), "")
 	ctx := context.Background()
 	p, err := x.Pretranslation(ctx)
@@ -212,6 +224,16 @@ func TestPretranslationStopKillsOnlyThePretranslation(t *testing.T) {
 	}
 	var body atomic.Value
 	x := hubBackend(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write([]byte(body.Load().(string))) }), "")
+	// Stub process inspection and keep the real processes so the test still verifies which one receives TERM.
+	bin := filepath.Dir(x.ShellBin)
+	writePoolFile(t, filepath.Join(bin, "ps"), `#!/bin/sh
+test "$1 $2 $3" = '-o args= -p' && kill -0 "$4" 2>/dev/null || exit 1
+case "$4" in
+  `+strconv.Itoa(run.Process.Pid)+`) echo 'x86sim aot --jc /cache update' ;;
+  `+strconv.Itoa(other.Process.Pid)+`) echo 'sleep 60' ;;
+esac
+`, 0o700)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	ctx := context.Background()
 	body.Store(aotIdle)
 	if err := x.PretranslationAction(ctx, "stop"); err == nil || !strings.Contains(err.Error(), "no pre-translation is running") {
@@ -247,7 +269,13 @@ func TestPretranslationStopKillsOnlyThePretranslation(t *testing.T) {
 func TestPretranslationStartRunsTheUpdateAndReportsOneThatFails(t *testing.T) {
 	var body atomic.Value
 	body.Store(aotIdle)
-	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write([]byte(body.Load().(string))) })
+	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/phones" {
+			w.Write([]byte(standaloneAOTPhone))
+			return
+		}
+		w.Write([]byte(body.Load().(string)))
+	})
 	// the fake x86sim records its arguments; "aot update" ends at once (nothing to do)
 	x := hubBackend(t, h, `echo "$*" >> "$(dirname "$0")/calls"; echo "Nothing to do"`)
 	ctx := context.Background()
@@ -255,7 +283,7 @@ func TestPretranslationStartRunsTheUpdateAndReportsOneThatFails(t *testing.T) {
 		t.Fatal(err)
 	}
 	calls, _ := os.ReadFile(filepath.Join(filepath.Dir(x.ShellBin), "calls"))
-	if strings.TrimSpace(string(calls)) != "aot update" {
+	if strings.TrimSpace(string(calls)) != "aot update --device standalone" {
 		t.Fatalf("x86sim was called with %q", calls)
 	}
 	if out, _ := os.ReadFile(filepath.Join(x.Workspace, ".pretranslation.log")); !strings.Contains(string(out), "Nothing to do") {
@@ -269,6 +297,41 @@ func TestPretranslationStartRunsTheUpdateAndReportsOneThatFails(t *testing.T) {
 	body.Store(aotRunning("1"))
 	if err := x.PretranslationAction(ctx, "start"); err == nil || !strings.Contains(err.Error(), "already running") {
 		t.Fatalf("a second run: %v", err)
+	}
+}
+
+func TestPretranslationWaitsForPoolThenUsesItsTemplate(t *testing.T) {
+	x := hubBackend(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/hub/aot/" {
+			t.Errorf("unexpected request for %s", r.URL.Path)
+			http.NotFound(w, r)
+			return
+		}
+		w.Write([]byte(aotIdle))
+	}), `printf '%s\n' "$*" >> "$(dirname "$0")/calls"
+[ "$*" = 'aot update --device gdprobe-template' ] || exit 4`)
+	f := fakeX86SimPool(t)
+	f.Serve, f.ShellBin = x.Serve, x.ShellBin
+	ctx := t.Context()
+	if p, err := f.Pretranslation(ctx); err != nil || p.Message != "waiting for the iPhone pool" || len(p.Actions) != 0 || p.Device != "" {
+		t.Fatalf("empty pool: %+v, %v", p, err)
+	}
+	if err := f.PretranslationAction(ctx, "start"); err == nil || err.Error() != "waiting for the iPhone pool" {
+		t.Fatalf("start with no device: %v", err)
+	}
+	callFile := filepath.Join(filepath.Dir(x.ShellBin), "calls")
+	if _, err := os.Stat(callFile); !os.IsNotExist(err) {
+		t.Fatalf("called AOT before any device existed: %v", err)
+	}
+	f.write(t, "status", strings.Replace(emptyProbePool, `"template":null`, `"template":"gdprobe-template"`, 1))
+	if p, err := f.Pretranslation(ctx); err != nil || p.Device != "gdprobe-template" || len(p.Actions) != 1 || p.Actions[0] != "start" {
+		t.Fatalf("template created: %+v, %v", p, err)
+	}
+	if err := f.PretranslationAction(ctx, "start"); err != nil {
+		t.Fatal(err)
+	}
+	if calls, err := os.ReadFile(callFile); err != nil || string(calls) != "aot update --device gdprobe-template\n" {
+		t.Fatalf("AOT calls: %q, %v", calls, err)
 	}
 }
 

@@ -1126,13 +1126,19 @@ try {
     if (-not $setupReady) { Say "Open $serveUrl/ for x86sim Setup details." }
   }
 
+  $iPhoneReady = $false
   if (($androidEngine -ne 'no' -and -not $androidReady) -or ($IOS -ne 'none' -and $X86Sim -ne 'no' -and -not $runtimeReady)) {
     Write-Warning 'Device pools remain paused. Rerun the installer after the runtime and image jobs finish.'
   } else {
     # The image or runtime job may keep running after a timeout, so only restart with pools once both are ready.
     if ($argsSh -contains '--update-ports') { $poolArgs += '--update-ports' }
     $finish = @('env', 'GRAFTDECK_ANDROID=0') + $readyEnv + @('bash', $installer, '--start-pools') + $engineHost + $readyArgs + $poolArgs
-    Require (UserWsl $finish -Live) 'Applying the device pool sizes and waiting for readiness' | Out-Null
+    # Keep the readiness output live. A stopped wait is nonfatal, so look for a confirmed ready iPhone.
+    $poolLog = [IO.Path]::GetTempFileName()
+    try {
+      Require (UserWsl $finish -Live -Log $poolLog) 'Applying the device pool sizes and waiting for readiness' | Out-Null
+      $iPhoneReady = Select-String -LiteralPath $poolLog -Pattern '^(Ready: [1-9][0-9]* iPhone\(s\) and |iPhone pool [1-9][0-9]*/[1-9][0-9]* ready\.$)' -Quiet
+    } finally { Remove-Item -LiteralPath $poolLog -Force }
     $engineSocket = Confirm-Panel $false
   }
 
@@ -1165,10 +1171,11 @@ try {
   Write-Host "`nGraftdeck is running at $panelUrl/" -ForegroundColor Green
   if ($transcribing) { Say "Log of this run: $installLog" }
   Say $xcodeResult
-  if ($runtimeReady -and $appleParts -and $setupReady -and $engineSocket) { Say 'iOS is installed. Choose New simulator in the panel.' }
+  if ($runtimeReady -and $appleParts -and $setupReady -and $engineSocket -and $iPhoneReady) { Say 'iOS is installed. Choose New simulator in the panel.' }
   elseif ($runtimeReady -and -not $appleParts) { Say "iOS is installed. Check Xcode simulator components in $iosPanelPage." }
   elseif ($runtimeReady -and -not $setupReady) { Say 'iOS is installed. Check x86sim Setup before starting a simulator.' }
-  elseif ($runtimeReady) { Say 'iOS is installed. Check the x86sim live-screen service in Engines.' }
+  elseif ($runtimeReady -and -not $engineSocket) { Say 'iOS is installed. Check the x86sim live-screen service in Engines.' }
+  elseif ($runtimeReady) { Say 'iPhone readiness is pending. See the readiness output above and check Engines in the panel.' }
   elseif ($IOS -eq 'none' -and $X86Sim -ne 'no') { Say "The iOS download was skipped. Choose an iOS runtime in $iosPanelPage." }
   elseif ($IOS -ne 'none' -and $X86Sim -ne 'no') { Say "Check the iOS runtime status in $iosPanelPage." }
   if ($androidReady) { Say 'Android is ready: choose New simulator > android in the panel.' }

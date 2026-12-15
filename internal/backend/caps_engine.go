@@ -65,6 +65,7 @@ type Pretranslation struct {
 	MaxCores    int       `json:"max_cores,omitempty"`
 	Updated     time.Time `json:"updated"` // when the engine last wrote its progress
 	Message     string    `json:"message,omitempty"`
+	Device      string    `json:"device,omitempty"` // a device on the runtime Graftdeck updates
 	// Actions the engine takes now: "start" (translate what changed) while idle, "stop" while running.
 	Actions []string `json:"actions"`
 	// Mark changes whenever the run makes progress; a run whose mark stands still is stuck.

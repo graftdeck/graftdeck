@@ -52,13 +52,26 @@ type poolFixture struct {
 
 func fakeX86SimPool(t *testing.T) *poolFixture {
 	t.Helper()
+	return fakeX86SimPoolNamed(t, "gdprobe")
+}
+
+func fakeX86SimPoolNamed(t *testing.T, name string) *poolFixture {
+	t.Helper()
 	dir := t.TempDir()
+	c := config.Default()
+	c.Paths.Home, c.Paths.Sessions = dir, dir
+	c.Backend.X86Sim.Pool.Name = name
+	c.Backend.X86Sim.Pool.Size = 1
+	c.Backend.X86Sim.Pool.OS = "27.2"
+	p, _ := c.ResolvedX86SimPool()
+	fixtureName := strings.NewReplacer("gdprobe", p.Name)
 	bin := filepath.Join(dir, "x86sim")
-	writePoolFile(t, bin, `#!/bin/bash
+	writePoolFile(t, bin, fixtureName.Replace(`#!/bin/bash
 cd "${0%/*}" || exit 88
 { printf '%s' "$1"; shift_args=("$@"); for arg in "${shift_args[@]:1}"; do printf '|%s' "$arg"; done; printf '\n'; } >> calls
 case "$1 $2" in
   "device path") test "$3" = gdprobe-template && printf '%s/device-a64-gdprobe-template\n' "$PWD" ;;
+  "device runtimes") cat runtimes ;;
   "gpu list") echo '0 cpu llvmpipe [auto]' ;;
   "--phone gdprobe-template")
     if test "$3" = listapps; then
@@ -100,11 +113,23 @@ case "$1 $2" in
   "pool up")
     cat up_output
     if test -f slow_up; then exec sleep 3; fi
-    if test -f up_error; then cat up_error >&2; exit 1; fi
+    if test -f needs_down && ! test -f recovered; then echo 'stale pool record' >&2; exit 1; fi
+    if test -f up_error; then
+      if test -f after_failed_up; then cp after_failed_up status; fi
+      cat up_error >&2; exit 1
+    fi
+    if test -f require_runtime && test "${!#}" != "$(cat require_runtime)"; then
+      echo "x86sim pool: no iOS ${!#} runtime for iPhone 17 Pro" >&2; exit 1
+    fi
     cp free status ;;
-  "pool down") cp empty status ;;
+  "pool down") touch recovered; cp empty status ;;
   "device create")
-    if test "${!#}" = gdprobe-template; then cat template_only > status; fi ;;
+    if test "${!#}" = gdprobe-template; then
+      if test -f require_runtime && test "$6" != "$(cat require_runtime)"; then
+        echo 'x86sim: device create: --ios one of: 27.3' >&2; exit 1
+      fi
+      cat template_only > status
+    fi ;;
   "device delete"|"--phone gdprobe-1"|"--phone device-a64-gdprobe-1")
     if test "$3" = logs; then echo following; sleep 10; fi
     if test "$3" = listapps; then
@@ -116,16 +141,11 @@ case "$1 $2" in
     exit 0 ;;
   *) exit 89 ;;
 esac
-`, 0o700)
-	if err := os.Mkdir(filepath.Join(dir, "device-a64-gdprobe-template"), 0700); err != nil {
+`), 0o700)
+	if err := os.Mkdir(filepath.Join(dir, "device-a64-"+p.Name+"-template"), 0700); err != nil {
 		t.Fatal(err)
 	}
 	x := NewX86Sim([]string{bin}, []string{"bash", "-c"}, dir, time.Minute)
-	c := config.Default()
-	c.Paths.Sessions = dir
-	c.Backend.X86Sim.Pool.Name = "gdprobe"
-	c.Backend.X86Sim.Pool.Size = 1
-	c.Backend.X86Sim.Pool.OS = "27.2"
 	x.ConfigurePool(c)
 	f := &poolFixture{X86Sim: x, dir: dir, cfg: c}
 	for name, value := range map[string]string{
@@ -134,7 +154,7 @@ esac
 		"template_only": strings.Replace(emptyProbePool, `"template":null`, `"template":"gdprobe-template"`, 1),
 		"limits_status": `{"waiting":[]}`,
 	} {
-		f.write(t, name, value)
+		f.write(t, name, fixtureName.Replace(value))
 	}
 	return f
 }
@@ -153,7 +173,7 @@ func (f *poolFixture) write(t *testing.T, name, content string) {
 
 func (f *poolFixture) markOwned(t *testing.T) {
 	t.Helper()
-	if _, err := f.recordTemplate(t.Context(), "gdprobe-template", ""); err != nil {
+	if _, err := f.recordTemplate(t.Context(), "gdprobe-template", f.pool.OS, ""); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -671,6 +691,102 @@ func TestX86SimPoolFailedUpLeavesNoOwner(t *testing.T) {
 	}
 	if _, err := os.Lstat(f.poolOwnershipPath()); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("failed startup left an ownership file: %v", err)
+	}
+	if p, err := f.PoolStatus(t.Context()); err != nil || !strings.Contains(p.Note, "fixture startup failed") {
+		t.Fatalf("pool status did not expose the startup failure: %+v, %v", p, err)
+	}
+}
+
+func TestX86SimPoolSelectsNewestCompatibleInstalledRuntime(t *testing.T) {
+	for _, tc := range []struct{ name, fidelity, runtimes, selected string }{
+		{"only iOS 27.3", "high", "iOS 27.3 24C64 ios-27.3-24C64-arm64\n", "24C64"},
+		{"newest supported build", "high", `iOS 27.2 24B8117 ios-27.2-24B8117-arm64
+iOS 27.3 24C64 ios-27.3-24C64-arm64
+iOS 27.10 24K15 ios-27.10-24K15-arm64
+watchOS 27.10 24K20 watchos-27.10-24K20-arm64
+`, "24C64"},
+		{"fast fidelity uses selected build for both commands", "fast", `iOS 27.2 24B8117 ios-27.2-24B8117-arm64
+iOS 27.3 24C64 ios-27.3-24C64-arm64
+iOS 27.10 24K15 ios-27.10-24K15-arm64
+`, "24C64"},
+		{"model-specific build in the same version wins", "high", `iOS 27.3 24C64 ios-27.3-24C64-arm64
+iOS 27.3 24C61 ios-27.3-24C61-arm64
+`, "24C61"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := fakeX86SimPool(t)
+			f.Fidelity = tc.fidelity
+			f.pool.OS = ""
+			f.write(t, "runtimes", tc.runtimes)
+			f.write(t, "require_runtime", tc.selected)
+			if state, output, _ := f.refillPool(t.Context()); state != "refill completed" {
+				t.Fatalf("refill: %s %s, calls: %q", state, output, f.calls(t))
+			}
+			calls := f.calls(t)
+			up := "pool|up|1|--pool|gdprobe|--model|iPhone 17 Pro|--os|" + tc.selected
+			if !slices.Contains(calls, up) {
+				t.Fatalf("missing %q in %q", up, calls)
+			}
+			if tc.fidelity == "fast" && !slices.Contains(calls, "device|create|--model|iPhone 17 Pro|--ios|"+tc.selected+"|gdprobe-template") {
+				t.Fatalf("template used another runtime: %q", calls)
+			}
+			if p, err := f.PoolStatus(t.Context()); err != nil || p.Ready != 1 || p.Runtime != tc.selected {
+				t.Fatalf("new pool: %+v, %v", p, err)
+			}
+			f.write(t, "runtimes", "iOS 28.0 25A81 ios-28.0-25A81-arm64\n")
+			f.pool.Size = 2
+			if state, output, _ := f.refillPool(t.Context()); state != "refill completed" {
+				t.Fatalf("refill pinned pool: %s %s", state, output)
+			}
+			if !slices.Contains(f.calls(t), strings.Replace(up, "|up|1|", "|up|2|", 1)) {
+				t.Fatalf("pool switched runtime after another runtime was installed: %q", f.calls(t))
+			}
+		})
+	}
+}
+
+func TestX86SimPoolRecoversEmptyGeneratedPoolAfterFailedUp(t *testing.T) {
+	for _, model := range []string{"", "iPhone 17 Pro"} {
+		t.Run("model="+model, func(t *testing.T) {
+			f := fakeX86SimPoolNamed(t, "")
+			name := f.pool.Name
+			empty := strings.ReplaceAll(emptyProbePool, "gdprobe", name)
+			f.write(t, "up_error", "x86sim pool: no iOS 27.2 runtime for iPhone 17 Pro")
+			f.write(t, "after_failed_up", strings.Replace(empty, `"model":""`, `"model":"`+model+`"`, 1))
+			if state, _, _ := f.refillPool(t.Context()); state != "up exited 1" {
+				t.Fatalf("first up: %s", state)
+			}
+			if err := os.Remove(filepath.Join(f.dir, "up_error")); err != nil {
+				t.Fatal(err)
+			}
+			f.write(t, "needs_down", "")
+			if err := os.Remove(filepath.Join(f.dir, "recovered")); err != nil && !errors.Is(err, os.ErrNotExist) {
+				t.Fatal(err)
+			}
+			f.pool.OS = ""
+			f.write(t, "runtimes", "iOS 27.3 24C64 ios-27.3-24C64-arm64\n")
+			f.write(t, "require_runtime", "24C64")
+			if state, output, _ := f.refillPool(t.Context()); state != "refill completed" {
+				t.Fatalf("recovery: %s %s, calls: %q", state, output, f.calls(t))
+			}
+			if p, err := f.PoolStatus(t.Context()); err != nil || p.Ready != 1 || p.Note != "" {
+				t.Fatalf("recovered pool: %+v, %v", p, err)
+			}
+			if owner, ok := f.poolOwner(); !ok || owner.Template != name+"-template" || owner.Inode == 0 {
+				t.Fatalf("no ownership for the replacement: %+v", owner)
+			}
+		})
+	}
+	for _, status := range []string{
+		strings.Replace(emptyProbePool, `"template":null`, `"template":"gdprobe-template"`, 1),
+		strings.Replace(freeProbePool, `"template":"gdprobe-template"`, `"template":null`, 1),
+		strings.Replace(emptyProbePool, `"watch_model":""`, `"watch_model":"Apple Watch"`, 1),
+	} {
+		f := fakeX86SimPoolNamed(t, "")
+		f.write(t, "status", strings.ReplaceAll(status, "gdprobe", f.pool.Name))
+		if state, _, _ := f.refillPool(t.Context()); state != "configured pool name is in use" || len(f.calls(t)) != 1 {
+			t.Fatalf("changed a pool that was not empty: %s %q", state, f.calls(t))
+		}
 	}
 }
 

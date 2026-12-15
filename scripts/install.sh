@@ -464,11 +464,14 @@ late_missing = 0
 last = None
 progress = time.monotonic() + stall
 pending = "waiting for engine status"
+ios_ready = 0
 print(f"Waiting up to {seconds}s for device readiness.", flush=True)
 while time.monotonic() < min(deadline, progress):
     parts = []
     if check_aot:
-        counts = capture(ios['command'] + ['aot', 'status'], ios['pool']['output_bytes'])
+        state = panel(aot_route)
+        device = state.get('device')
+        counts = capture(ios['command'] + ['aot', 'status', '--device', device], ios['pool']['output_bytes']) if isinstance(device, str) and device else None
         chunks = re.search(rb'\b([0-9]{1,9}) chunks: ([0-9]{1,9}) up to date, ([0-9]{1,9}) stale, ([0-9]{1,9}) missing\b', counts or b'')
         complete = False
         if chunks:
@@ -483,17 +486,16 @@ while time.monotonic() < min(deadline, progress):
             complete = total > 0 and current + stale + missing == total and (missing == 0 or run_done)
             late_missing = missing if complete else 0
         if not complete:
-            state = panel(aot_route)
             if state.get('state') in ('running', 'paused'):
                 run_seen = True
             elif run_seen and state.get('state') == 'idle':
                 run_done = True
-            hub_total = state.get('total')
-            has_runtime = (chunks and total > 0) or (type(hub_total) is int and hub_total > 0)
-            if not start_requested and has_runtime and state.get('state') == 'idle' and state.get('actions') == ['start']:
+            if not start_requested and device and state.get('state') == 'idle' and state.get('actions') == ['start']:
                 # Graftdeck starts x86sim's own "aot update" and checks again for an active run before launching it.
                 start_requested = bool(panel(aot_route + '/start', 'POST'))
-            detail = f'{current}/{total} chunks, {stale} stale, {missing} missing' if chunks else 'waiting for runtime or chunk counts'
+            message = state.get('message') or state.get('error')
+            detail = f'{current}/{total} chunks, {stale} stale, {missing} missing' if chunks else (
+                message if isinstance(message, str) and message else 'waiting for runtime or chunk counts')
             if state.get('state') in ('running', 'paused'):
                 detail += ' (' + state['state'] + ')'
             done, planned = state.get('chunks_done'), state.get('chunks_total')
@@ -512,9 +514,14 @@ while time.monotonic() < min(deadline, progress):
         # A pool device an open session holds is there, in use: a rerun or an update with sessions open waited for it
         # until "Readiness wait made no progress" (the Windows test PC, 14 Dec 2026: iPhone pool 1/2 ready, 1 leased).
         if count + leased < target:
-            parts.append(f'{name} pool {count}/{target} ready' + (f' ({leased} in use)' if leased else ''))
+            detail = f'{name} pool {count}/{target} ready' + (f' ({leased} in use)' if leased else '')
+            note = pool.get('note')
+            if isinstance(note, str) and note:
+                detail += ' (' + ' '.join(note.split()) + ')'
+            parts.append(detail)
         ready.append(count)
         in_use += min(leased, max(0, target - count))
+    ios_ready = ready[0]
     if 'android' in enabled and scrcpy['enabled'] != 'off' and not verified(scrcpy_file()):
         parts.append('verified scrcpy server pending')
     if not parts:
@@ -532,6 +539,10 @@ while time.monotonic() < min(deadline, progress):
 
 reason = "timed out" if time.monotonic() >= deadline else "made no progress"
 print(f"Readiness wait {reason}. Still preparing: {pending}. Follow progress in the panel under Engines.", flush=True)
+if want_ios:
+    if ios_ready:
+        print(f"iPhone pool {ios_ready}/{want_ios} ready.", flush=True)
+    print(f"For iPhone pool details, check pool.state in {Path(cfg['paths']['logs']) / 'graftdeck.jsonl'}.", flush=True)
 PY
 }
 
@@ -1076,7 +1087,27 @@ run mkdir -p "$PREFIX" "$HOME_DIR"
 # at all, so the next run could not read its own settings (a Windows 11 test PC, 12 Dec 2026)
 run install -m 0755 "$SRC" "$BIN.part"
 run mv -f "$BIN.part" "$BIN"
-case ":$PATH:" in *":$PREFIX:"*) ;; *) warn "$PREFIX is not on PATH; add it to your shell profile" ;; esac
+add_login_path() (
+  local profile="$HOME/.profile"
+  # Bash reads only the first of these files on login. Keep the user's existing profile.
+  if [ -f "$HOME/.bash_profile" ]; then profile="$HOME/.bash_profile"
+  elif [ -f "$HOME/.bash_login" ]; then profile="$HOME/.bash_login"; fi
+  if [ -f "$profile" ] && grep -Fqx '# Graftdeck login PATH' "$profile"; then return; fi
+  umask 077
+  cat >> "$profile" <<'EOF'
+
+# Graftdeck login PATH
+case ":$PATH:" in
+  *":$HOME/.local/bin:"*) ;;
+  *) export PATH="$HOME/.local/bin:$PATH" ;;
+esac
+EOF
+)
+if [ "$OS" = linux ] && [ "$PREFIX" = "$HOME/.local/bin" ]; then
+  run add_login_path || warn "Could not add $PREFIX to your login shell PATH"
+else
+  case ":$PATH:" in *":$PREFIX:"*) ;; *) warn "$PREFIX is not on PATH; add it to your shell profile" ;; esac
+fi
 
 # 3. x86sim. X86SIM_CMD names the installed AppImage for the configuration.
 X86SIM_CMD=""

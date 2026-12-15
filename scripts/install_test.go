@@ -891,7 +891,7 @@ func TestInstallerWaitsForAOTAndBothPools(t *testing.T) {
 	t.Setenv("AOT_REQUESTS", filepath.Join(dir, "aot-start"))
 	t.Setenv("ANDROID_POLLS", filepath.Join(dir, "android-polls"))
 	fakeCommand(t, dir, "x86sim", `
-[ "$*" = 'aot status' ] || exit 1
+[ "$*" = 'aot status --device gdprobe-template' ] || exit 1
 if [ -s "$AOT_REQUESTS" ]; then
   echo 'scope hot; 1427 chunks: 1427 up to date, 0 stale, 0 missing'
 else
@@ -901,7 +901,7 @@ fi`)
 [ "$(cat)" = 'Authorization: Bearer local-test-key' ] || exit 2
 case "$*" in
   *POST*pretranslation/start) echo start >> "$AOT_REQUESTS"; echo '{"state":"running"}' ;;
-  *GET*pretranslation) echo '{"state":"idle","actions":["start"]}' ;;
+  *GET*pretranslation) echo '{"state":"idle","device":"gdprobe-template","actions":["start"]}' ;;
   *GET*x86sim/overview) echo '{"pool":{"size":2,"ready":2}}' ;;
   *GET*android/overview)
     if [ -s "$ANDROID_POLLS" ]; then echo '{"pool":{"size":1,"ready":1}}'
@@ -931,11 +931,11 @@ func TestInstallerCountsPoolDevicesInUse(t *testing.T) {
 	cfg.Backend.Android.Pool.Size = 1
 	cfg.Backend.Android.Scrcpy.Enabled = "off"
 	writeEffectiveConfig(t, cfg)
-	fakeCommand(t, dir, "x86sim", `[ "$*" = 'aot status' ] || exit 1; echo 'scope hot; 10 chunks: 10 up to date, 0 stale, 0 missing'`)
+	fakeCommand(t, dir, "x86sim", `[ "$*" = 'aot status --device gdprobe-template' ] || exit 1; echo 'scope hot; 10 chunks: 10 up to date, 0 stale, 0 missing'`)
 	fakeCommand(t, dir, "curl", `
 [ "$(cat)" = 'Authorization: Bearer local-test-key' ] || exit 2
 case "$*" in
-  *GET*pretranslation) echo '{"state":"idle","actions":["start"]}' ;;
+  *GET*pretranslation) echo '{"state":"idle","device":"gdprobe-template","actions":["start"]}' ;;
   *GET*x86sim/overview) echo '{"pool":{"size":2,"ready":1,"leased":1}}' ;;
   *GET*android/overview) echo '{"pool":{"size":1,"ready":0,"leased":1}}' ;;
   *) exit 3 ;;
@@ -971,7 +971,7 @@ func TestInstallerAcceptsChunksMissingAfterAFinishedRun(t *testing.T) {
 			t.Setenv("AOT_POLLS", filepath.Join(dir, "aot-polls"))
 			t.Setenv("AOT_MODE", tc.state)
 			fakeCommand(t, dir, "x86sim", `
-[ "$*" = 'aot status' ] || exit 1
+[ "$*" = 'aot status --device gdprobe-template' ] || exit 1
 if [ -s "$AOT_REQUESTS" ]; then echo 'scope hot; 1731 chunks: 1730 up to date, 0 stale, 1 missing'
 else echo 'scope hot; 1731 chunks: 1100 up to date, 0 stale, 631 missing'; fi`)
 			fakeCommand(t, dir, "curl", `
@@ -979,9 +979,9 @@ else echo 'scope hot; 1731 chunks: 1100 up to date, 0 stale, 631 missing'; fi`)
 case "$*" in
   *POST*pretranslation/start) echo start >> "$AOT_REQUESTS"; echo '{"state":"running"}' ;;
   *GET*pretranslation)
-    if [ ! -s "$AOT_REQUESTS" ]; then echo '{"state":"idle","actions":["start"]}'
-    elif [ "$AOT_MODE" = run ] && [ ! -s "$AOT_POLLS" ]; then echo poll >> "$AOT_POLLS"; echo '{"state":"running","chunks_done":3,"chunks_total":235}'
-    else echo '{"state":"idle","chunks_done":235,"chunks_total":235,"missing":1}'; fi ;;
+    if [ ! -s "$AOT_REQUESTS" ]; then echo '{"state":"idle","device":"gdprobe-template","actions":["start"]}'
+    elif [ "$AOT_MODE" = run ] && [ ! -s "$AOT_POLLS" ]; then echo poll >> "$AOT_POLLS"; echo '{"state":"running","device":"gdprobe-template","chunks_done":3,"chunks_total":235}'
+    else echo '{"state":"idle","device":"gdprobe-template","chunks_done":235,"chunks_total":235,"missing":1}'; fi ;;
   *GET*x86sim/overview) echo '{"pool":{"size":2,"ready":2}}' ;;
   *) exit 3 ;;
 esac`)
@@ -1011,12 +1011,12 @@ func TestInstallerReadinessTimeoutIsNonfatal(t *testing.T) {
 	fakeCommand(t, dir, "curl", `cat >/dev/null
 case "$*" in
   *POST*) echo unexpected >> "$AOT_REQUESTS"; exit 1 ;;
-  *pretranslation) echo '{"state":"running","actions":["stop"]}' ;;
+  *pretranslation) echo '{"state":"running","device":"gdprobe-template","actions":["stop"]}' ;;
   *x86sim/overview) echo '{"pool":{"size":1,"ready":1}}' ;;
   *android/overview) echo '{"pool":{"size":1,"ready":"1"}}' ;;
 esac`)
 	out := waitForDevices(t, dir, "--ready-timeout-seconds", "2")
-	for _, want := range []string{"timed out", "iOS pre-translation", "Android device pool 0/1 ready", "in the panel"} {
+	for _, want := range []string{"timed out", "iOS pre-translation", "Android device pool 0/1 ready", "in the panel", "\niPhone pool 1/1 ready.\n"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("missing %q:\n%s", want, out)
 		}
@@ -1029,10 +1029,54 @@ esac`)
 	}
 }
 
+func TestInstallersWithholdIOSSuccessWithoutReadyPhone(t *testing.T) {
+	dir, cfg := fakeDeviceConfig(t)
+	cfg.Backend.X86Sim.Pool.Size = 2
+	cfg.Backend.Android.Pool.Size = 0
+	cfg.Backend.Android.Scrcpy.Enabled = "off"
+	cfg.Paths.Logs = filepath.Join(dir, "engine logs")
+	writeEffectiveConfig(t, cfg)
+	fakeCommand(t, dir, "x86sim", `echo 'unexpected AOT' >> "$0.calls"; exit 1`)
+	fakeCommand(t, dir, "curl", `cat >/dev/null
+case "$*" in
+  *POST*) echo unexpected >> "$0.calls"; exit 1 ;;
+  *pretranslation) echo '{"state":"idle","message":"waiting for the iPhone pool","actions":[]}' ;;
+  *x86sim/overview) echo '{"pool":{"size":2,"ready":0,"note":"up exited 1: x86sim pool: no iOS 27.2 runtime for iPhone 17 Pro"}}' ;;
+esac`)
+	out := waitForDevices(t, dir, "--ready-timeout-seconds", "1")
+	for _, want := range []string{"iOS pre-translation waiting for the iPhone pool", "iPhone pool 0/2 ready",
+		"up exited 1: x86sim pool: no iOS 27.2 runtime for iPhone 17 Pro", "panel under Engines",
+		filepath.Join(cfg.Paths.Logs, "graftdeck.jsonl")} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "Ready:") {
+		t.Errorf("reported ready:\n%s", out)
+	}
+	for _, call := range []string{"x86sim.calls", "curl.calls"} {
+		if _, err := os.Stat(filepath.Join(dir, call)); !os.IsNotExist(err) {
+			t.Errorf("started AOT without a pool device: %s (%v)", call, err)
+		}
+	}
+	// Check the shared ready line is the signal Windows consumes, and that its success message is gated on it.
+	ps, err := os.ReadFile("install.ps1")
+	must(t, err)
+	for _, line := range []string{
+		`$iPhoneReady = Select-String -LiteralPath $poolLog -Pattern '^(Ready: [1-9][0-9]* iPhone\(s\) and |iPhone pool [1-9][0-9]*/[1-9][0-9]* ready\.$)' -Quiet`,
+		`if ($runtimeReady -and $appleParts -and $setupReady -and $engineSocket -and $iPhoneReady) { Say 'iOS is installed. Choose New simulator in the panel.' }`,
+	} {
+		if !strings.Contains(string(ps), line) {
+			t.Errorf("Windows installer no longer gates iOS success on the readiness result: %s", line)
+		}
+	}
+}
+
 func TestInstallerReadinessBoundsAHungProbe(t *testing.T) {
 	dir, cfg := fakeDeviceConfig(t)
 	writeEffectiveConfig(t, cfg)
 	fakeCommand(t, dir, "x86sim", "sleep 30")
+	fakeCommand(t, dir, "curl", `cat >/dev/null; echo '{"state":"idle","device":"gdprobe-template"}'`)
 	t.Setenv("GRAFTDECK_READY_TIMEOUT_SECONDS", "1")
 	before := time.Now()
 	out := waitForDevices(t, dir)
@@ -1883,11 +1927,11 @@ func staleChunksReady(t *testing.T, counts string) {
 	cfg.Backend.Android.Pool.Size = 0
 	cfg.Backend.Android.Scrcpy.Enabled = "off"
 	writeEffectiveConfig(t, cfg)
-	fakeCommand(t, dir, "x86sim", `[ "$*" = 'aot status' ] && echo 'scope hot budget 1616 MB; `+counts+`'`)
+	fakeCommand(t, dir, "x86sim", `[ "$*" = 'aot status --device gdprobe-template' ] && echo 'scope hot budget 1616 MB; `+counts+`'`)
 	fakeCommand(t, dir, "curl", `
 [ "$(cat)" = 'Authorization: Bearer local-test-key' ] || exit 2
 case "$*" in
-  *GET*pretranslation) echo '{"state":"idle","actions":["start"]}' ;;
+  *GET*pretranslation) echo '{"state":"idle","device":"gdprobe-template","actions":["start"]}' ;;
   *POST*pretranslation/start) echo '{"state":"running"}' ;;
   *GET*x86sim/overview) echo '{"pool":{"size":1,"ready":1}}' ;;
   *) exit 3 ;;
@@ -2023,6 +2067,35 @@ func TestInstallerKeepsALogOfADirectRun(t *testing.T) {
 	dry := runInstall(t, "--backend", "none", "--dry-run")
 	if _, err := os.Stat(filepath.Join(dry.dir, ".local", "state")); dry.err != nil || !os.IsNotExist(err) || strings.Contains(dry.out, "log: ") {
 		t.Fatalf("a dry run wrote a log (%v, %v):\n%s", dry.err, err, dry.out)
+	}
+}
+
+func TestInstallerAddsDefaultBinToTheLinuxLoginPathOnce(t *testing.T) {
+	dir := fakeEngineHost(t)
+	profile := filepath.Join(dir, ".bash_profile")
+	const existing = "export EXISTING_PROFILE_SETTING=kept\n"
+	must(t, os.WriteFile(profile, []byte(existing), 0o600))
+	fakeCommand(t, dir, "graftdeck-build", "exit 0")
+	for range 2 {
+		cmd := exec.CommandContext(t.Context(), "bash", "install.sh", "--from", filepath.Join(dir, "graftdeck-build"),
+			"--backend", "none", "--x86sim", "no", "--android", "no", "--no-service", "--no-check", "--defer-pools")
+		cmd.Env = append(os.Environ(), "HOME="+dir)
+		if out, err := cmd.CombinedOutput(); err != nil || strings.Contains(string(out), "is not on PATH") {
+			t.Fatalf("install: %v\n%s", err, out)
+		}
+	}
+	text, err := os.ReadFile(profile)
+	must(t, err)
+	if !strings.HasPrefix(string(text), existing) || strings.Count(string(text), "# Graftdeck login PATH") != 1 {
+		t.Fatalf("profile contents: %s", text)
+	}
+	cmd := exec.CommandContext(t.Context(), "bash", "-c", `source "$HOME/.bash_profile"; source "$HOME/.bash_profile"; command -v graftdeck; printf '%s\n' "$PATH"`)
+	cmd.Env = append(os.Environ(), "HOME="+dir)
+	out, err := cmd.CombinedOutput()
+	bin := filepath.Join(dir, ".local", "bin")
+	program, path, _ := strings.Cut(strings.TrimSpace(string(out)), "\n")
+	if err != nil || program != filepath.Join(bin, "graftdeck") || strings.Count(path, bin) != 1 {
+		t.Fatalf("login PATH (%v): %s", err, out)
 	}
 }
 

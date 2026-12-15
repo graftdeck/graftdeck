@@ -8,6 +8,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -38,6 +39,30 @@ func parseRuntimeList(out string) []RuntimeEntry {
 var buildRe = regexp.MustCompile(`^[0-9]{2}[A-Z][0-9A-Za-z]{2,10}$`)
 
 func ValidRuntimeBuild(build string) bool { return buildRe.MatchString(build) }
+
+func (x *X86Sim) installedPoolRuntimes(ctx context.Context) ([]string, error) {
+	// Unlike runtime list, device runtimes reads the engine's disk without fetching Apple's catalogue.
+	out, code, err := x.poolCommand(ctx, x.pool.quick, "device", "runtimes")
+	if err != nil {
+		return nil, err
+	}
+	if code != 0 {
+		return nil, fmt.Errorf("x86sim device runtimes exited %d: %s", code, strings.TrimSpace(out))
+	}
+	var builds []string
+	for line := range strings.SplitSeq(out, "\n") {
+		f := strings.Fields(line)
+		if len(f) == 4 && f[0] == "iOS" && ValidRuntimeBuild(f[2]) {
+			builds = append(builds, f[2])
+		}
+	}
+	if len(builds) == 0 {
+		return nil, fmt.Errorf("no installed iOS runtime for %s; check Platforms › iOS", x.pool.Model)
+	}
+	// x86sim orders versions numerically, oldest first, with model-specific builds last within a version.
+	slices.Reverse(builds)
+	return builds, nil
+}
 
 func (x *X86Sim) RuntimeCatalog(ctx context.Context) ([]RuntimeEntry, error) {
 	out, err := x.sim(ctx, nil, "runtime", "list", "all")
