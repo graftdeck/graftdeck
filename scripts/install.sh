@@ -1143,6 +1143,14 @@ x86sim_checks() { # what x86sim's own Setup checks first; warnings only, its Set
   if [ -n "$run" ] && [ "$run" != 1 ] && [ ! -e "$conf" ]; then
     say "pool iPhones can share their identical memory pages (KSM: three idle iPhones used 25 % less memory with it). Leave it off for organizations that do not trust each other; to turn it on at every boot: printf 'w /sys/kernel/mm/ksm/pages_to_scan - - - - 100\\nw /sys/kernel/mm/ksm/run - - - - 1\\n' | sudo tee /etc/tmpfiles.d/graftdeck-ksm.conf >/dev/null && sudo systemd-tmpfiles --create /etc/tmpfiles.d/graftdeck-ksm.conf"
   fi
+  # every iPhone's own processes (notifyd, syslogd and more) and each Android device take inotify instances, all counted
+  # against one limit per user for the whole kernel (128 by default): on a Windows 11 test PC (15 Dec 2026) two pool
+  # iPhones and an Android spare used 91, and at the limit a user manager failed to start ("Too many open files")
+  local inotify=${GRAFTDECK_INOTIFY_FILE:-/proc/sys/fs/inotify/max_user_instances} iconf=${GRAFTDECK_INOTIFY_CONF:-/etc/sysctl.d/60-graftdeck-inotify.conf} inst=""
+  [ -r "$inotify" ] && read -r inst < "$inotify"
+  if [ -n "$inst" ] && [ "$inst" -lt 1024 ] 2>/dev/null && [ ! -e "$iconf" ]; then
+    say "pool devices need more inotify instances than this system allows ($inst; two iPhones and an Android device used 91 of 128). To raise the limit at every boot: printf 'fs.inotify.max_user_instances = 1024\\n' | sudo tee /etc/sysctl.d/60-graftdeck-inotify.conf >/dev/null && sudo sysctl -q -p /etc/sysctl.d/60-graftdeck-inotify.conf"
+  fi
 }
 install_x86sim() {
   local app="$X86SIM_DIR/x86sim.AppImage" link="$PREFIX/x86sim" src name want="" got base

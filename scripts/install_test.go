@@ -1496,6 +1496,39 @@ func TestInstallerNamesTheKSMCommand(t *testing.T) {
 	}
 }
 
+// Below 1024 inotify instances the Linux installer names the root command that raises the limit (pool iPhones and an
+// Android device used 91 of the default 128 on a Windows 11 test PC); a higher limit, or Graftdeck's file already
+// there, gets no tip. The Windows installer writes the same file as root.
+func TestInstallerNamesTheInotifyCommand(t *testing.T) {
+	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
+		t.Skip("the x86sim host checks run on x86-64 Linux only")
+	}
+	srv := mirror(t, sum(appImage)+"  x86sim-9.9.9-x86_64.AppImage\n")
+	const command = `printf 'fs.inotify.max_user_instances = 1024\n' | sudo tee /etc/sysctl.d/60-graftdeck-inotify.conf >/dev/null && sudo sysctl -q -p /etc/sysctl.d/60-graftdeck-inotify.conf`
+	limit := filepath.Join(t.TempDir(), "max_user_instances")
+	t.Setenv("GRAFTDECK_INOTIFY_FILE", limit)
+	conf := filepath.Join(t.TempDir(), "60-graftdeck-inotify.conf")
+	t.Setenv("GRAFTDECK_INOTIFY_CONF", conf)
+	for _, n := range []string{"128", "8192"} {
+		must(t, os.WriteFile(limit, []byte(n+"\n"), 0o644))
+		in := runInstall(t, "--backend", "x86sim", "--x86sim", "yes", "--x86sim-url", srv.URL)
+		if in.err != nil || strings.Contains(in.out, command) != (n == "128") {
+			t.Errorf("inotify limit %s: %v\n%s", n, in.err, in.out)
+		}
+	}
+	must(t, os.WriteFile(limit, []byte("128\n"), 0o644))
+	must(t, os.WriteFile(conf, []byte("fs.inotify.max_user_instances = 1024\n"), 0o644))
+	if in := runInstall(t, "--backend", "x86sim", "--x86sim", "yes", "--x86sim-url", srv.URL); in.err != nil || strings.Contains(in.out, command) {
+		t.Errorf("Graftdeck's file already there (applied at the next boot): %v\n%s", in.err, in.out)
+	}
+	ps, err := os.ReadFile("install.ps1")
+	must(t, err)
+	if !strings.Contains(string(ps), `printf ''fs.inotify.max_user_instances = 1024\n'' > $c && sysctl -q -p $c`) ||
+		!strings.Contains(string(ps), `c=/etc/sysctl.d/60-graftdeck-inotify.conf`) {
+		t.Error("the Windows installer no longer raises the inotify limit as root")
+	}
+}
+
 // A copy of the binary that fails keeps the installed one: install(1) removes its destination first, and an
 // interrupted run on a Windows 11 test PC (12 Dec 2026) left no graftdeck, so the next run could not read its own settings.
 func TestInstallerKeepsTheOldBinaryWhenTheCopyFails(t *testing.T) {

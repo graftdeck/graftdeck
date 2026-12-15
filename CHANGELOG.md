@@ -289,6 +289,10 @@ with guidance. Graftdeck is experimental: settings, the panel API and the MCP to
 
 ### Fixed
 
+- **Enough inotify instances for many devices.** Pool iPhones and Android devices take inotify instances from one
+  limit per user (128 by default); on the Windows test PC two iPhones and an Android spare used 91, and a second
+  distro's user manager then failed to start, so its Graftdeck never came up. The Windows installer now raises the
+  limit to 1024 (`/etc/sysctl.d/60-graftdeck-inotify.conf`); the Linux installer prints the command.
 - **A fresh install with a newer iOS runtime gets its iPhones.** With iOS 27.3 the newest runtime and Xcode 27.2, a
   zero-install on the Windows test PC ended with no iPhone: x86sim 0.13.3 picked iOS 27.2 for the pool and for
   pre-translation, and the failed pool was then refused as "in use". A new pool now uses the newest installed runtime

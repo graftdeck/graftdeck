@@ -134,6 +134,12 @@ on the test PC, the restarted distro had KSM on at its setting (`run` 1, `pages_
 **Engines** shows whether KSM is on and how much is shared, with the command that turns it the other way, and warns when
 more than one organization shares the devices while it is on.
 
+**Inotify instances.** Every iPhone's own processes and each Android device take inotify instances, counted against
+one limit per user for the whole WSL kernel (128 by default). On the test PC two pool iPhones and an Android spare used
+91 of them, and a second distro's user manager then failed to start ("Too many open files"). The installer writes
+`/etc/sysctl.d/60-graftdeck-inotify.conf` (`fs.inotify.max_user_instances = 1024`) and applies it; a limit of 1024 or
+more is left as it is. On Linux the installer prints the same command when the limit is lower.
+
 **Bootstrap settings.** Flags take precedence when running from a file. For `irm | iex`, set the corresponding PowerShell environment variable, for example `$env:GRAFTDECK_IOS = 'none'`. Use `1` or `0` for switches.
 
 | Flags | Environment variables |

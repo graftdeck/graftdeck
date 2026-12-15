@@ -727,6 +727,15 @@ try {
     }
   }
 
+  # Every iPhone's own processes (notifyd, syslogd and more) and each Android device take inotify instances, all counted
+  # against one limit per user for the whole WSL kernel (128 by default). On a Windows 11 test PC (15 Dec 2026) the main
+  # distro with two pool iPhones and an Android spare used 91, and another distro's user manager then failed to start
+  # ("Failed to create control group inotify object: Too many open files"), so its graftdeck service never came up. A
+  # sysctl.d entry raises the limit whenever WSL starts; a limit of 1024 or more is never lowered.
+  $inotifyUp = 'c=/etc/sysctl.d/60-graftdeck-inotify.conf; n=$(cat /proc/sys/fs/inotify/max_user_instances); if [ $n -ge 1024 ]; then echo $n; exit 0; fi; printf ''fs.inotify.max_user_instances = 1024\n'' > $c && sysctl -q -p $c && cat /proc/sys/fs/inotify/max_user_instances'
+  $inotifyLimit = (Require (Wsl @('sh', '-c', $inotifyUp) -Root) 'Raising the inotify instance limit for devices' | Out-String).Trim()
+  Say "Devices may open up to $inotifyLimit inotify instances (the default 128 ran out with two iPhones and an Android device)."
+
   # Both Android engines need KVM inside WSL.
   $androidEngine = Resolve-Android
   if ($androidEngine -ne 'no') {
