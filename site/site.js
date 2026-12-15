@@ -10,7 +10,7 @@ function page() {} // docs.js registers the panel page; this site routes itself
 
 const REPO = "https://github.com/graftdeck/graftdeck";
 // the README's demo (docs/screens/demo.gif); the site plays the same recording as a video
-const DEMO = "A 70-second run on one Windows 11 PC: an iPhone opened from the browser panel and used by touch, an app built, run and tapped over MCP on an iPhone and an Android with the app's live log, XCTest and Maestro results, Platforms, Engines, connecting an agent, team CI sign-in and secrets, the Inspect tab's locators with an agent exporting an Appium test, and the HelloAgent Appium test unlocking the app with Face ID through Graftdeck's WebDriver gateway";
+const DEMO = "A 70-second run of Graftdeck on Linux (WSL 2 on one Windows 11 PC), shown in a browser window on a Linux desktop: an iPhone opened from the browser panel and used by touch, an app built, run and tapped over MCP on an iPhone and an Android with the app's live log, XCTest and Maestro results, Platforms, Engines, connecting an agent, team CI sign-in and secrets, the Inspect tab's locators with an agent exporting an Appium test, and the HelloAgent Appium test unlocking the app with Face ID through Graftdeck's WebDriver gateway";
 let guides = [], release = "";
 
 async function loadGuides() {
@@ -32,7 +32,7 @@ function overview() {
   </section>
   <section class="demo">
     <video src="demo.mp4" autoplay muted loop playsinline preload="auto" aria-label="${esc(DEMO)}"><img src="demo.gif" alt="${esc(DEMO)}"></video>
-    <p class="muted">Recorded on one Windows 11 PC, sped up where marked; the MCP calls come from a script with an agent token, and the Appium test is the shipped HelloAgent example.</p>
+    <p class="muted">Recorded with Graftdeck running on Linux (WSL 2 on one Windows 11 PC), sped up where marked; the MCP calls come from a script with an agent token, and the Appium test is the shipped HelloAgent example.</p>
   </section>
   <section class="cards">
     <div class="card"><h3>Ready devices</h3><p>iPhones through x86sim and Android devices through Google's Emulator or Cuttlefish wait in pools, so a session is ready in about two seconds.</p></div>
