@@ -295,6 +295,10 @@ with guidance. Graftdeck is experimental: settings, the panel API and the MCP to
   with x86sim's `listapps`, which needs a running device; the template is off between refills, so the call gave up
   after 60 s, every release erased its phone and the next session booted a new one (163 s on the Windows test PC). The
   template's apps are now read from its bundle folder.
+- **Android fingerprint enrollment survives a failed screen read after a touch.** The Emulator's UiAutomator2 server
+  answered HTTP 500 right after a sensor touch in 2 of 63 enrollments on the Windows test PC, and the enrollment
+  stopped; it now reads the screen again (up to 3 times) before giving up. HelloAgent's Appium test says which apps
+  and texts were on screen when an element does not appear.
 - **Appium biometric commands say why Graftdeck refused, and engine errors count as failures.** On Cuttlefish (no
   fingerprint sensor) `mobile: fingerprint` answered only "device biometric command failed"; it now adds Graftdeck's
   reason, as MCP does. A biometric tool that the engine answered with an error (`isError`) was reported to the Appium

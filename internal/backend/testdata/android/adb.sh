@@ -71,6 +71,8 @@ forward)
         'emu finger touch '*)
             [ "$#" = 4 ]
             printf '%s\n' "$4" >> "$root/biometric-fingers-$port"
+            # biometric-dump-fail-after-touch: N, the dumps right after each touch that fail (the page is animating)
+            if [ -e "$root/biometric-dump-fail-after-touch" ]; then cp "$root/biometric-dump-fail-after-touch" "$root/biometric-dump-failing"; fi
             if [ "$4" = 1 ] && [ "$(value_or "biometric-step-$port" '')" = sensor ]; then
                 n=$(value_or "biometric-touches-$port" 0)
                 echo $((n + 1)) > "$root/biometric-touches-$port"
@@ -351,6 +353,8 @@ shell)
         [ -f "$root/biometric-step-$num" ] || exit 23
         eval "set -- $2"
         # biometric-app-first-N: the app under test stays in front for N more dumps (the wizard is still opening)
+        failing=$(value_or biometric-dump-failing 0)
+        if [ "$failing" -gt 0 ]; then echo $((failing - 1)) > "$root/biometric-dump-failing"; echo 'ERROR: could not get idle state.' >&2; exit 1; fi
         late=$(value_or biometric-app-first '')
         if [ -n "$late" ] && [ "$late" -gt 0 ]; then echo $((late - 1)) > "$root/biometric-app-first"; cp "$root/biometric-app.xml" "$3"
         else cp "$root/biometric-$(cat "$root/biometric-step-$num").xml" "$3"; fi;;

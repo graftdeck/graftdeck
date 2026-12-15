@@ -608,3 +608,23 @@ func checkAndroidBiometricCommands(t *testing.T, root string, before int, want .
 		t.Fatalf("biometric adb commands\n got: %q\nwant: %q", got, want)
 	}
 }
+
+// A read right after a sensor touch can fail while the wizard's page animates (Windows test PC, 15 Dec 2026 10:44:
+// "could not read the UiAutomator2 hierarchy: HTTP 500" after the first touch): the enrollment reads again, up to
+// androidWizardReadRetries times, and stops when the screen stays unreadable.
+func TestAndroidBiometricRereadsTheScreenAfterATouch(t *testing.T) {
+	for _, tc := range []struct {
+		failing string
+		ok      bool
+	}{{"2", true}, {"100", false}} {
+		a, root, d := androidBiometricFixture(t)
+		writeAndroidFile(t, filepath.Join(root, "biometric-dump-fail-after-touch"), []byte(tc.failing+"\n"), 0o600)
+		ans, err := callAndroidTool(t, t.Context(), a, d, "sim_biometric", map[string]any{"action": "enroll", "kind": "touch"})
+		if tc.ok && (err != nil || ans.isErr || ans.text != "fingerprint enrolled") {
+			t.Fatalf("%s failed reads after each touch: %+v %v", tc.failing, ans, err)
+		}
+		if !tc.ok && err == nil {
+			t.Fatalf("an unreadable screen after a touch was taken for progress: %+v", ans)
+		}
+	}
+}

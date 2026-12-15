@@ -201,6 +201,9 @@ func (a *Android) enrollAndroidFingerprint(ctx context.Context, d Device, t stri
 // androidWizardOpenWait bounds the wait for Settings' enrollment screen after am start.
 var androidWizardOpenWait = 10 * time.Second
 
+// androidWizardReadRetries is how many more times the enrollment reads the screen after a touch when a read fails.
+const androidWizardReadRetries = 3
+
 // waitAndroidSettingsInFront waits until the enrollment screen is in front before the wizard is judged: right after am
 // start the app under test is still on screen, and the UiAutomator2 server of an Appium session answers 500 while the
 // windows change (the Windows test PC, 15 Dec 2026, 00:59 and 01:01: "expected Settings in front, found package
@@ -409,7 +412,19 @@ func (a *Android) enrollAndroidFingerprintTouches(ctx context.Context, d Device,
 		if err := a.touchAndroidFingerprint(ctx, d, t, "1", user); err != nil {
 			return err
 		}
+		// A touch animates the wizard's page, and a read during it can fail as one does while the wizard opens: the
+		// Windows test PC's Emulator answered "could not read the UiAutomator2 hierarchy: HTTP 500" right after the
+		// first touch (15 Dec 2026 10:44, and 14 Dec 21:59; 2 of 63 enrollments). Read again before giving up.
 		screen, err := a.readUI(ctx, d)
+		for retry := 0; err != nil && retry < androidWizardReadRetries; retry++ {
+			if ctx.Err() != nil {
+				return err
+			}
+			if perr := androidFingerprintPause(ctx, androidPollEvery); perr != nil {
+				return perr
+			}
+			screen, err = a.readUI(ctx, d)
+		}
 		if err != nil {
 			return err
 		}

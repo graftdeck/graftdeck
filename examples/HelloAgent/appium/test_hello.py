@@ -3,6 +3,7 @@
 
 import argparse
 import os
+import re
 import sys
 import time
 
@@ -11,7 +12,7 @@ from appium.options.android import UiAutomator2Options
 from appium.options.ios import XCUITestOptions
 from appium.webdriver.client_config import AppiumClientConfig
 from appium.webdriver.common.appiumby import AppiumBy
-from selenium.common.exceptions import NoSuchElementException, StaleElementReferenceException
+from selenium.common.exceptions import NoSuchElementException, StaleElementReferenceException, TimeoutException
 from selenium.webdriver.support.ui import WebDriverWait
 
 APP_ID = "dev.graftdeck.helloagent"
@@ -58,13 +59,27 @@ def build_options(args: argparse.Namespace):
     return options
 
 
+def screen_summary(driver: webdriver.Remote) -> str:
+    """Which apps and texts are on screen, so a missing element says what was there instead."""
+    try:
+        source = driver.page_source
+    except Exception as exc:  # the page source itself can fail; say so
+        return f"page source unavailable ({str(exc).splitlines()[0][:120]})"
+    packages = sorted(set(re.findall(r'package="([^"]+)"', source)))
+    texts = [t for t in re.findall(r'(?:text|label)="([^"]+)"', source) if t.strip()][:12]
+    return f"packages {packages}, texts {texts}"
+
+
 def wait_for_element(driver: webdriver.Remote, by: str, locator: str):
     wait = WebDriverWait(
         driver,
         WAIT_TIMEOUT_S,
         ignored_exceptions=(NoSuchElementException, StaleElementReferenceException),
     )
-    return wait.until(lambda d: d.find_element(by, locator))
+    try:
+        return wait.until(lambda d: d.find_element(by, locator))
+    except TimeoutException as exc:
+        raise AssertionError(f"{locator!r} did not appear in {WAIT_TIMEOUT_S} s; on screen: {screen_summary(driver)}") from exc
 
 
 def wait_for_text(driver: webdriver.Remote, by: str, locator: str, expected: str, timeout: float = WAIT_TIMEOUT_S) -> str:
