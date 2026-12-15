@@ -1,13 +1,17 @@
 package session
 
 import (
+	"bytes"
 	"errors"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/graftdeck/graftdeck/internal/backend"
+	"github.com/graftdeck/graftdeck/internal/logx"
 	"github.com/graftdeck/graftdeck/internal/projects"
 	"github.com/graftdeck/graftdeck/internal/store"
 )
@@ -142,5 +146,40 @@ func TestReapArchivesOnlyStalePreparationsWithoutDevices(t *testing.T) {
 	}
 	if slices.Contains(b.got(), "release") {
 		t.Fatalf("reaper released a device while removing a reservation: %v", b.got())
+	}
+}
+
+// A release another process runs at that moment is not a failed retry: the sweep skips it without a warning, and
+// retries it once that process is gone (a Windows 11 test PC logged the overlap with graftdeck down as a warning).
+func TestReleaseSweepSkipsAReleaseRunningElsewhere(t *testing.T) {
+	logs := t.TempDir()
+	if err := logx.Init(logs, "debug", "json"); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = logx.Init("", "info", "text") })
+	b := &delayedDevice{fails: true}
+	m := newTestManager(t, b)
+	s := up(t, m)
+	if err := m.Down(t.Context(), agent, s.ID, "finished"); err == nil {
+		t.Fatal("release with an unreachable backend succeeded")
+	}
+	unlock, err := m.Store.BeginRelease(s.ID) // another process releasing it now
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := m.releaseLeftovers(t.Context()); n != 0 {
+		t.Fatalf("released %d sessions while another release held the lock", n)
+	}
+	unlock()
+	raw, err := os.ReadFile(filepath.Join(logs, "graftdeck.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(raw, []byte(`"msg":"release retry failed"`)) || !bytes.Contains(raw, []byte(`"msg":"release already running elsewhere"`)) {
+		t.Fatalf("log: %s", raw)
+	}
+	b.fails = false
+	if n := m.releaseLeftovers(t.Context()); n != 1 {
+		t.Fatalf("released %d sessions after the other release ended, want 1", n)
 	}
 }

@@ -1926,8 +1926,14 @@ func (m *Manager) releaseLeftovers(ctx context.Context) int {
 	n := 0
 	for _, s := range all {
 		if s.State == store.Releasing {
+			var busy store.ErrBusy
 			if err := m.releasePending(ctx, s.ID); err == nil {
 				n++
+			} else if errors.As(err, &busy) && busy.Holder == "release" {
+				// Another process (graftdeck down, a second serve) is releasing it right now; it finishes the release or
+				// leaves the session Releasing for the next sweep. Not a failure: a Windows 11 test PC logged it as one
+				// 45 times by 15 Dec 2026, each within a second of a graftdeck down that closed the session.
+				logx.For("session").Debug("release already running elsewhere", "event", "device.release", "session_id", s.ID)
 			} else {
 				logx.For("session").Warn("release retry failed", "event", "device.release", "session_id", s.ID, "err", err.Error())
 			}
