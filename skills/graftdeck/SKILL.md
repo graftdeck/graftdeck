@@ -188,8 +188,8 @@ Graftdeck is an Appium server and device farm: clients connect to the panel's `/
   source. Android refs change with every snapshot and input: select with `using: "id", value: "<resource id>"`.
 - `session_locate {session, using, value}`: how many elements an Appium locator matches now; check each one you use.
 - `device_sim_biometric {session, action, kind?}`: enroll / unenroll / match / nomatch (iOS face, touch, optic;
-  Android fingerprint on the Emulator, PIN 1111). Match once the app's prompt is up (on x86sim 2 s after the tap
-  that asks); match again if the app stays locked.
+  Android fingerprint on the Emulator, PIN 1111). On x86sim Graftdeck holds a match until the Face ID or Touch
+  ID prompt shows (up to 6 s); match again if the app stays locked, tap unlock again if it shows a failure.
 - `device_nfc_tag {session, action: present|status|remove, tag?, seconds?, package?}` and
   `device_nfc_apdu {session, apdus}`: Android NFC without hardware. Cuttlefish: the phone reads the tag over its
   virtual radio, writes come back in status, APDUs reach the HostApduService. Emulator: tags arrive as intents; tag I/O

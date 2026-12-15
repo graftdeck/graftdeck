@@ -310,7 +310,67 @@ func (x *X86Sim) CallDeviceTool(ctx context.Context, d Device, name string, args
 		return nil, err
 	}
 	defer done()
+	if name == "sim_biometric" && (a["action"] == "match" || a["action"] == "nomatch") {
+		waited, shown := x.awaitBiometricPrompt(ctx, d.ID)
+		x.log.Info("x86sim biometric prompt", "event", "x86sim.biometric_prompt", "device", d.ID, "action", a["action"],
+			"shown", shown, "waited_ms", waited.Milliseconds())
+	}
 	return x.mcpCall(ctx, "tools/call", map[string]any{"name": name, "arguments": a})
+}
+
+// x86simBiometricPromptWait bounds how long a Face ID or Touch ID answer waits for the system prompt, and
+// x86simBiometricPromptPoll is how often it looks (one structured snapshot each).
+var x86simBiometricPromptWait, x86simBiometricPromptPoll = 6 * time.Second, 250 * time.Millisecond
+
+// awaitBiometricPrompt waits until the phone shows its Face ID or Touch ID prompt, at most x86simBiometricPromptWait,
+// so a match or no-match answers the prompt instead of being lost. x86sim drops an answer that comes before the prompt
+// is up: on the Windows test PC (x86sim 0.13.3, iOS 27.3, 15 Dec 2026) a match 2 s after the app's tap was dropped in
+// 4 of 4 tries, and once in a while the prompt then ended with LocalAuthentication error -1000, while a match sent
+// 3.6 s or later unlocked 22 of 22. The prompt showed in snapshots 1.5 to 3.4 s after the tap. Without a prompt the
+// answer is still sent when the wait ends. It returns how long it waited and whether the prompt showed.
+func (x *X86Sim) awaitBiometricPrompt(ctx context.Context, phone string) (time.Duration, bool) {
+	start := time.Now()
+	wait, cancel := context.WithTimeout(ctx, x86simBiometricPromptWait)
+	defer cancel()
+	tick := time.NewTicker(x86simBiometricPromptPoll)
+	defer tick.Stop()
+	for {
+		if x.biometricPromptShown(wait, phone) {
+			return time.Since(start), true
+		}
+		select {
+		case <-wait.Done():
+			return time.Since(start), false
+		case <-tick.C:
+		}
+	}
+}
+
+func (x *X86Sim) biometricPromptShown(ctx context.Context, phone string) bool {
+	r, err := x.mcpCall(ctx, "tools/call", map[string]any{"name": "snapshot", "arguments": map[string]any{"phone": phone, "json": true}})
+	if err != nil {
+		return false
+	}
+	var res struct {
+		Structured json.RawMessage `json:"structuredContent"`
+		IsError    bool            `json:"isError"`
+	}
+	if json.Unmarshal(r, &res) != nil || res.IsError {
+		return false
+	}
+	// Any layer: the prompt is SpringBoard's, over the app (uitree keeps only the front app and system alerts).
+	var snap struct {
+		Elements []struct{ Label string } `json:"elements"`
+	}
+	if json.Unmarshal(res.Structured, &snap) != nil {
+		return false
+	}
+	for _, e := range snap.Elements {
+		if l := strings.TrimSpace(e.Label); l == "Face ID" || l == "Touch ID" {
+			return true
+		}
+	}
+	return false
 }
 
 // scopeBatch keeps a batch on the session's device and within the offered tools: x86sim gives each step the call's

@@ -381,7 +381,7 @@ device_sim_biometric {session, action: "match", kind: "face"}
 device_snapshot      {session}
 ```
 
-To test a failed attempt on iOS, pass `action: "nomatch"` instead of `"match"`. A match answers the prompt the app shows, so send it once the prompt is up. On `x86sim` a match sent within a second of the tap that asks for Face ID was dropped, and one sent 2 s or more later unlocked (8 of 8 tries): wait 2 s after the app asks, and if it is still locked, send the match again.
+To test a failed attempt on iOS, pass `action: "nomatch"` instead of `"match"`. A match answers the prompt the app shows. On `x86sim`, Graftdeck holds a `match` or `nomatch` until a device snapshot shows the Face ID or Touch ID prompt, for up to 6 s, and then sends it anyway; the server log records the wait (`x86sim.biometric_prompt`). x86sim drops an answer that comes before its prompt is up: on the Windows test PC a match sent 2 s after the tap was dropped 4 of 4 times, and one sent 3.6 s or later unlocked 22 of 22. If the app is still locked, send the match again. If it shows a LocalAuthentication failure (an x86sim run once ended with the undocumented code -1000 after a dropped match), tap its unlock control again for a new prompt.
 
 ### In Appium and WebDriver tests
 

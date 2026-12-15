@@ -522,9 +522,10 @@ webdriver_end {session}                             -> stop the WebDriver sessio
 - An exported Appium test restarts the app at its launch step (terminate, then activate), so it does not inherit
   the state the session left; repeated biometric matches become one `match_biometric` call, which retries until the
   prompt answers.
-- Biometrics: a match answers the prompt the app shows, so send it once the prompt is up. On x86sim a match sent within
-  a second of the tap that asks for Face ID was dropped and one sent 2 s or more later unlocked (8 of 8): wait 2 s,
-  and if the app is still locked, match again. Android enrollment sets PIN 1111 (recorded, so `unenroll` clears only
+- Biometrics: a match answers the prompt the app shows. On x86sim, Graftdeck holds a match or no-match until a
+  snapshot shows the Face ID or Touch ID prompt (up to 6 s, then it sends it anyway): x86sim drops an answer sent
+  before the prompt is up (2 s after the tap: 4 of 4 dropped; 3.6 s or later: 22 of 22 unlocked). If the app is
+  still locked, match again; if it shows a LocalAuthentication failure, tap its unlock control again for a new prompt. Android enrollment sets PIN 1111 (recorded, so `unenroll` clears only
   that PIN), walks Settings, stops if another window comes to the front, and brings the app back.
 - A WebDriver session ends when its client deletes it, after `appium:newCommandTimeout` (default 300 s, at most an
   hour), or when its Graftdeck session closes; attached sessions (`graftdeck:session`) stay open. On iOS a

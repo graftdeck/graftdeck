@@ -118,12 +118,13 @@ def run_test(driver: webdriver.Remote, platform: str, skip_biometrics: bool = Fa
     driver.execute_script("mobile: enrollBiometric", {"isEnabled": True})
     wait_for_element(driver, by, unlock_id).click()
 
-    # A match answers the app's biometric prompt, so it has to come once the prompt is up: on x86sim a match sent
-    # within a second of the tap was dropped and one 2 s later unlocked (8 of 8). Keep sending until the app unlocks.
-    deadline = time.time() + 30
-    time.sleep(1)
+    # A match answers the app's biometric prompt. On x86sim Graftdeck holds it until the Face ID prompt shows; the
+    # Android prompt gets 2 s. If the app stays locked, send the match again; if the prompt ended with a failure (the
+    # app shows "Failed ..."), tap unlock for a new prompt.
+    deadline = time.time() + 45
+    if platform != "ios":
+        time.sleep(2)
     while True:
-        time.sleep(1)
         if platform == "ios":
             driver.execute_script("mobile: sendBiometricMatch", {"type": "faceId", "match": True})
         else:
@@ -131,9 +132,14 @@ def run_test(driver: webdriver.Remote, platform: str, skip_biometrics: bool = Fa
         try:
             lock_text = wait_for_text(driver, by, lock_id, "Unlocked", timeout=5)
             break
-        except AssertionError:
+        except AssertionError as missed:
             if time.time() > deadline:
                 raise
+            if "Failed" in str(missed):
+                print(f"The prompt ended with a failure ({missed}); tapping unlock again.")
+                wait_for_element(driver, by, unlock_id).click()
+                if platform != "ios":
+                    time.sleep(2)
     assert lock_text == "Unlocked"
 
 

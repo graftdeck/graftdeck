@@ -291,6 +291,12 @@ with guidance. Graftdeck is experimental: settings, the panel API and the MCP to
   pre-translation, and the failed pool was then refused as "in use". A new pool now uses the newest installed runtime
   that x86sim accepts for the model, an empty pool left by a failed start is made again, pre-translation names the
   pool's device, and the installers no longer say "iOS is installed" when no iPhone became ready: they print why.
+- **Face ID and Touch ID matches on x86sim wait for the prompt.** x86sim drops a match sent before its prompt is up:
+  on the Windows test PC a match 2 s after the app's tap was dropped 4 of 4 times, and twice in five test runs the
+  prompt then ended with the undocumented LocalAuthentication code -1000. Graftdeck now holds a `match` or `nomatch`
+  (MCP, panel and the WebDriver gateway) until a snapshot shows the prompt, for up to 6 s, and logs the wait
+  (`x86sim.biometric_prompt`). HelloAgent's iOS app shows the error's domain and description, and its Appium test taps
+  unlock again after a failed prompt. The cause of -1000 inside x86sim is still open.
 - **Before the first account, uploads and tokens say what to do.** On a fresh install the setup key opens sessions,
   but an upload (REST or MCP `upload_start`) failed with "no upload up_…" and a token with "organization not found".
   Both now say that Graftdeck has no organization yet and that the first account is made in the panel with the setup
