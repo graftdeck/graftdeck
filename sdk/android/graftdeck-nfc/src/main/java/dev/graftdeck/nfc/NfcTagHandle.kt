@@ -119,6 +119,7 @@ internal class RealNfcTagHandle(private val tag: Tag) : NfcTagHandle {
 internal class FakeNfcTagHandle(
     private val spec: TagSpec,
     private val engine: Type4TagEngine,
+    private val clockMillis: () -> Long = System::currentTimeMillis,
     private val logEvent: (String) -> Unit,
 ) : NfcTagHandle {
     private val lock = Any()
@@ -162,7 +163,7 @@ internal class FakeNfcTagHandle(
         }
         val raw = message.toByteArray()
         engine.writeNdefBytes(raw)
-        logEvent(TagSpec.eventWrite(spec.id, raw))
+        TagSpec.writeEvents(spec.id, raw).forEach(logEvent)
     }
 
     @Throws(IOException::class)
@@ -174,7 +175,7 @@ internal class FakeNfcTagHandle(
         val result = engine.transceive(bytes)
         logEvent(TagSpec.eventTransceive(spec.id, bytes, result.response))
         result.committedNdefBytes?.let { committed ->
-            logEvent(TagSpec.eventWrite(spec.id, committed))
+            TagSpec.writeEvents(spec.id, committed).forEach(logEvent)
         }
         result.response
     }
@@ -189,6 +190,7 @@ internal class FakeNfcTagHandle(
 
     private fun ensureActiveLocked() {
         if (removed) throw TagLostException("Tag removed")
+        if (spec.expiresAtMs?.let { clockMillis() >= it } == true) throw IOException("Tag expired")
         if (closed) throw IOException("Tag handle is closed")
     }
 

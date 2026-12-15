@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
@@ -464,17 +465,17 @@ func TestAndroidNFCEmulatorPresentStatusRemove(t *testing.T) {
 		t.Fatal(err)
 	}
 	if first.ID == "client-id" || sent.ID != first.ID || len(sent.UID) != 14 || *sent.NDEF[0].Text != "hello" ||
-		first.Delivered != "library" || len(first.Events) != 2 || first.Events[0].Event != "delivered" ||
-		first.Events[1].Event != "library" || first.Events[1].Package != "dev.graftdeck.foreground" {
+		first.Delivered != "intent" || len(first.Events) != 2 || first.Events[0].Event != "delivered" ||
+		first.Events[0].Source != nfcHelperSource || first.Events[1].Event != "library" || first.Events[1].Source != nfcAppSource || first.Events[1].Package != "dev.graftdeck.foreground" {
 		t.Fatalf("present = %+v, sent %+v", first, sent)
 	}
 	log := filepath.Join(root, "nfc-log")
 	write := fmt.Sprintf(`{"id":%q,"event":"write","ndef":[{"kind":"text","text":"updated","lang":"en"}],"bytes":14}`, first.ID)
-	writeAndroidFile(t, log, []byte(emulatorTestRead(t, log)+write+"\n"), 0600)
+	writeAndroidFile(t, log, []byte(emulatorTestRead(t, log)+nfcTestLogLine("10101", write)), 0600)
 	for range 2 {
 		raw, err := a.CallDeviceTool(t.Context(), d, NFCPanelTagTool, map[string]any{"action": "status"})
 		status := nfcDeviceResult[nfcStatus](t, raw, err)
-		if status.Engine != "emulator" || status.Tag == nil || !status.Supported.TagIO || status.Supported.APDU || len(status.Events) != 3 ||
+		if status.Engine != "emulator" || status.Tag == nil || status.Supported.TagIO || status.Supported.APDU || len(status.Events) != 3 ||
 			len(status.Writes) != 1 || *status.Tag.NDEF[0].Text != "updated" || status.Writes[0].Time.IsZero() {
 			t.Fatalf("Emulator status = %+v", status)
 		}
@@ -512,6 +513,268 @@ func TestAndroidNFCEmulatorPresentStatusRemove(t *testing.T) {
 	}
 	if _, err := a.CallDeviceTool(t.Context(), d, "nfc_apdu", map[string]any{"apdus": []string{"80010000"}}); err == nil || !strings.Contains(err.Error(), "Cuttlefish (Android 15+)") {
 		t.Fatalf("Emulator APDU should explain support: %v", err)
+	}
+}
+
+func nfcTestLogLine(uid, json string) string {
+	return "12-15 01:02:04.000001 " + uid + " 123 123 I GraftdeckNFC: " + json + "\n"
+}
+
+func TestAndroidNFCEventHistoryAndStatusStayBounded(t *testing.T) {
+	spec, _, err := parseNFCTag(map[string]any{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tag := &androidNFCTag{spec: spec}
+	tag.markPresented(time.Minute)
+	for range 300 {
+		tag.addEvent(nfcEvent{Event: "read", Bytes: new(12)})
+	}
+	status := func() (json.RawMessage, nfcStatus) {
+		raw, err := tag.result((&Android{}).nfcStatus(), true)
+		return raw, nfcDeviceResult[nfcStatus](t, raw, err)
+	}
+	_, initial := status()
+	if len(initial.Events) != 1 || initial.Events[0].Count != 300 ||
+		initial.Events[0].LastTime == nil || initial.Events[0].LastTime.Before(initial.Events[0].Time) {
+		t.Fatalf("repeated reads = %+v", initial.Events)
+	}
+	// A different read length starts a new event.
+	tag.addEvent(nfcEvent{Event: "read", Bytes: new(13)})
+	if _, got := status(); len(got.Events) != 2 || got.Events[1].Count != 1 {
+		t.Fatalf("different read length coalesced: %+v", got.Events)
+	}
+	for range 2 * nfcEventLimit {
+		tag.addEvent(nfcEvent{Event: "error", Error: "short"})
+	}
+	if _, got := status(); len(got.Events) != nfcEventLimit {
+		t.Fatalf("retained %d short events", len(got.Events))
+	}
+
+	records := []nfcRecord{{Kind: "text", Text: new("latest")}}
+	tag.addEvent(nfcEvent{Event: "write", NDEF: &records})
+	for range nfcEventLimit {
+		tag.addEvent(nfcEvent{Event: "error", Error: strings.Repeat("x", 4096)})
+	}
+	raw, bounded := status()
+	if len(raw) > nfcEventBytesLimit+2048 || len(bounded.Events) >= nfcEventLimit ||
+		len(bounded.Events) == 0 || *bounded.Tag.NDEF[0].Text != "latest" || len(bounded.Writes) != 0 {
+		t.Fatalf("bounded status = %d bytes, %d events, %d retained writes, tag %+v",
+			len(raw), len(bounded.Events), len(bounded.Writes), bounded.Tag)
+	}
+}
+
+func TestAndroidNFCEmulatorAttributesEventsByUID(t *testing.T) {
+	a, root := androidEmulatorFixture(t)
+	d := startFakeAndroid(t, a, "emulator-nfc-uid", "")
+	writeAndroidFile(t, filepath.Join(root, "nfc-app-only"), nil, 0600)
+	started := time.Now()
+	pkg := "dev.graftdeck.explicit"
+	raw, err := a.CallDeviceTool(t.Context(), d, "nfc_tag", map[string]any{"action": "present", "package": pkg, "seconds": 5,
+		"tag": map[string]any{"writable": false, "ndef": []nfcRecord{{Kind: "text", Text: new("original")}}}})
+	present := nfcDeviceResult[nfcTagResult](t, raw, err)
+	if present.Delivered != "" || len(present.Events) != 1 || present.Events[0].Source != nfcAppSource ||
+		present.Events[0].Event != "library" || time.Since(started) < time.Second {
+		t.Fatalf("app-only present returned at %s: %+v", time.Since(started), present)
+	}
+
+	log := filepath.Join(root, "nfc-log")
+	line := func(uid, eventFields string) string {
+		return nfcTestLogLine(uid, fmt.Sprintf(`{"id":%q,%s}`, present.ID, eventFields))
+	}
+	write := `"event":"write","source":"helper","ndef":[{"kind":"text","text":"updated"}]`
+	writeAndroidFile(t, log, []byte(emulatorTestRead(t, log)+
+		line("10102", `"event":"delivered","package":"dev.graftdeck.explicit"`)+
+		line("10100", `"event":"unrecognized"`)+
+		line("10101", `"event":"unrecognized"`)+
+		line("10100", write)+line("10101", write)+
+		line("10101", `"event":"write","ndef":[{"kind":"uri","uri":"invalid","text":"ignored"}]`)+
+		line("10101", `"event":"write","ndef":[{"kind":"invalid"}]`)+
+		line("10100", `"event":"delivered","package":"dev.graftdeck.explicit"`)), 0600)
+	raw, err = a.CallDeviceTool(t.Context(), d, NFCPanelTagTool, map[string]any{"action": "status"})
+	status := nfcDeviceResult[nfcStatus](t, raw, err)
+	if status.Tag == nil || status.Supported.TagIO || len(status.Events) != 4 || len(status.Writes) != 0 ||
+		status.Events[1].Event != "write" || status.Events[1].Source != nfcAppSource ||
+		status.Events[3].Event != "delivered" || status.Events[3].Source != nfcHelperSource ||
+		*status.Tag.NDEF[0].Text != "original" {
+		t.Fatalf("UID-attributed status = %+v", status)
+	}
+	raw, err = a.CallDeviceTool(t.Context(), d, "nfc_tag", map[string]any{"action": "remove"})
+	if result := nfcDeviceResult[nfcTagResult](t, raw, err); result.Delivered != "intent" {
+		t.Fatalf("helper result = %+v", result)
+	}
+}
+
+func TestAndroidNFCEmulatorKeepsExpiryOnAmbiguousDispatch(t *testing.T) {
+	a, root := androidEmulatorFixture(t)
+	d := startFakeAndroid(t, a, "emulator-nfc-expiry", "")
+	writeAndroidFile(t, filepath.Join(root, "nfc-fail-after-dispatch"), nil, 0600)
+	start := time.Now()
+	_, err := a.CallDeviceTool(t.Context(), d, "nfc_tag", map[string]any{"action": "present",
+		"package": "dev.graftdeck.explicit", "seconds": 1, "tag": map[string]any{}})
+	if err == nil || !strings.Contains(err.Error(), "present Emulator NFC tag") {
+		t.Fatalf("ambiguous dispatch error = %v", err)
+	}
+	var sent nfcTagSpec
+	if err := json.Unmarshal([]byte(emulatorTestRead(t, filepath.Join(root, "nfc-presented"))), &sent); err != nil {
+		t.Fatal(err)
+	}
+	value, ok := a.nfcTags.Load(d.ID)
+	if !ok {
+		t.Fatal("ambiguous dispatch lost the tag before expiry cleanup")
+	}
+	tag := value.(*androidNFCTag)
+	if sent.ExpiresAtMS < start.Add(time.Second).UnixMilli() || sent.ExpiresAtMS != tag.shown.ExpiresAt.UnixMilli() {
+		t.Fatalf("helper received %d, host expiry %s", sent.ExpiresAtMS, tag.shown.ExpiresAt)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for !tag.removed.Load() && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if !tag.removed.Load() || !strings.Contains(emulatorTestRead(t, filepath.Join(root, "nfc-removed")), sent.ID) {
+		t.Fatal("expiry did not remove the tag after the ambiguous dispatch")
+	}
+	status := func() {
+		t.Helper()
+		raw, err := a.CallDeviceTool(t.Context(), d, NFCPanelTagTool, map[string]any{"action": "status"})
+		if got := nfcDeviceResult[nfcStatus](t, raw, err); got.Tag != nil {
+			t.Fatalf("expired tag is active: %+v", got)
+		}
+	}
+	status() // The device lock synchronizes with expiry's final logcat read.
+	before := len(androidCallLines(t, root))
+	status()
+	for _, call := range androidCallLines(t, root)[before:] {
+		if strings.Contains(call, "logcat") {
+			t.Fatal("status read logcat after expiry")
+		}
+	}
+}
+
+func TestAndroidNFCType4RejectsInvalidNLENWithoutPublishing(t *testing.T) {
+	spec, message, err := parseNFCTag(map[string]any{"max_size": 64, "ndef": []nfcRecord{{Kind: "text", Text: new("original")}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tag := newNFCType4(spec, message, func(event nfcEvent) {
+		if event.Event == "write" {
+			t.Fatalf("invalid NLEN committed a write: %+v", event)
+		}
+	})
+	xchg := func(apdu string) []byte {
+		t.Helper()
+		command, err := hex.DecodeString(apdu)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return tag.answer(command)
+	}
+	for _, cmd := range []string{"00A4040007D2760000850101", "00A4000C02E104"} {
+		if got := xchg(cmd); !bytes.Equal(got, nfcSW(0x9000)) {
+			t.Fatalf("setup %s = %X", cmd, got)
+		}
+	}
+	want := binary.BigEndian.AppendUint16(nil, uint16(len(message)))
+	want = append(append(want, message...), 0x90, 0)
+	for _, staged := range []bool{false, true} {
+		if staged {
+			for _, cmd := range []string{"00D60000020000", "00D6000204FFFFFFFF"} {
+				if got := xchg(cmd); !bytes.Equal(got, nfcSW(0x9000)) {
+					t.Fatalf("stage %s = %X", cmd, got)
+				}
+			}
+		}
+		if got := xchg("00D6000002003F"); !bytes.Equal(got, nfcSW(0x6700)) {
+			t.Fatalf("invalid commit response = %X, want 6700", got)
+		}
+		if got := xchg(fmt.Sprintf("00B00000%02X", len(message)+2)); !bytes.Equal(got, want) {
+			t.Fatalf("NDEF after rejected commit = %X, want %X", got, want)
+		}
+	}
+}
+
+func TestAndroidNFCWireLimitsAndChunks(t *testing.T) {
+	irrelevant := strings.Repeat("x", 2*nfcHelperArgumentLimit)
+	spec, _, err := parseNFCTag(map[string]any{"max_size": 16384, "ndef": []nfcRecord{
+		{Kind: "text", Text: new("hello"), URI: irrelevant, Data: &irrelevant},
+		{Kind: "uri", URI: "https://example.test", Text: &irrelevant, Lang: irrelevant},
+		{Kind: "mime", MIME: "application/octet-stream", Data: new(""), Type: irrelevant},
+		{Kind: "external", Type: "example.test:tag", Data: new(""), MIME: irrelevant},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if arg, err := nfcHelperArgument(spec); err != nil || len(arg) > 1024 {
+		t.Fatalf("unused record fields reached the helper: argument size %d, %v", len(arg), err)
+	}
+	largeJSON, _, err := parseNFCTag(map[string]any{"max_size": 16384,
+		"ndef": []nfcRecord{{Kind: "text", Text: new(strings.Repeat("\x01", nfcPayloadLimit-3))}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := nfcHelperArgument(largeJSON); err == nil || !strings.Contains(err.Error(), "argument limit") {
+		t.Fatalf("accepted an oversized helper argument: %v", err)
+	}
+
+	tag := &androidNFCTag{spec: spec, pkg: "example.test", appUID: "10123", helperUID: "10124"}
+	tag.markPresented(time.Minute)
+	payload := bytes.Repeat([]byte{0x4c}, nfcPayloadLimit)
+	data := base64.StdEncoding.EncodeToString(payload)
+	message, err := encodeNDEF([]nfcRecord{{Kind: "mime", MIME: "application/octet-stream", Data: &data}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	total := (len(message) + nfcChunkSize - 1) / nfcChunkSize
+	var log strings.Builder
+	for i := range total {
+		part := message[i*nfcChunkSize : min((i+1)*nfcChunkSize, len(message))]
+		chunk := fmt.Sprintf(`{"id":%q,"event":"write_chunk","write_id":"53d277de-2fd1-455c-908b-d666ff3bc7ed","index":%d,"total":%d,"data":%q}`,
+			spec.ID, i, total, base64.StdEncoding.EncodeToString(part))
+		log.WriteString(nfcTestLogLine("10123", chunk))
+		tag.ingestNFCLogcat(log.String())
+		if i+1 < total && len(tag.events) != 0 {
+			t.Fatal("partial write was published")
+		}
+	}
+	tag.ingestNFCLogcat(log.String())
+	raw, err := tag.result((&Android{}).nfcStatus(), true)
+	status := nfcDeviceResult[nfcStatus](t, raw, err)
+	if len(status.Events) != 1 || len(status.Writes) != 1 || status.Events[0].Source != nfcAppSource ||
+		*status.Events[0].Bytes != len(message) || status.Writes[0].Source != nfcAppSource ||
+		*status.Writes[0].NDEF[0].Data != data ||
+		*status.Tag.NDEF[0].Data != data {
+		t.Fatalf("reassembled write: %d events, %d writes", len(status.Events), len(status.Writes))
+	}
+	gap := &androidNFCTag{spec: spec, appUID: "10123"}
+	gap.markPresented(time.Minute)
+	lines := strings.SplitN(log.String(), "\n", 3)
+	gap.ingestNFCLogcat(lines[0] + "\n" + lines[2])
+	if len(gap.events) != 0 {
+		t.Fatal("incomplete write was published")
+	}
+}
+
+func TestAndroidNFCRFStartupFailsWhenConnectionBreaks(t *testing.T) {
+	client, peer := net.Pipe()
+	defer client.Close()
+	_ = peer.Close()
+	spec, ndef, err := parseNFCTag(map[string]any{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := &Android{}
+	d := Device{ID: "test"}
+	tag := &androidNFCTag{spec: spec}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	err = a.presentRFTag(ctx, d, tag, nil, newRFLink(client), ndef, time.Minute)
+	if err == nil || !strings.Contains(err.Error(), "Casimir RF tag connection ended") {
+		t.Fatalf("present after RF disconnected = %v", err)
+	}
+	raw, err := tag.result(a.nfcStatus(), false)
+	result := nfcDeviceResult[nfcTagResult](t, raw, err)
+	if result.Delivered != "" || len(result.Events) != 1 || result.Events[0].Event != "error" {
+		t.Fatalf("broken RF startup = %+v", result)
 	}
 }
 

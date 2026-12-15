@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -69,12 +70,24 @@ func TestGitTransportLive(t *testing.T) {
 	ts.StartTLS()
 	t.Cleanup(ts.Close)
 
+	t.Setenv("GIT_SSL_NO_VERIFY", "1")
 	t.Setenv("GIT_SSL_CAINFO", ca)
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	trustedGit := filepath.Join(t.TempDir(), "git")
+	// Supply fixture trust explicitly, since the production child strips inherited Git TLS overrides.
+	t.Setenv("GRAFTDECK_TEST_GIT", git)
+	t.Setenv("GRAFTDECK_TEST_CA", ca)
+	if err := os.WriteFile(trustedGit, []byte("#!/bin/sh\nexec \"$GRAFTDECK_TEST_GIT\" -c \"http.sslCAInfo=$GRAFTDECK_TEST_CA\" \"$@\"\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("HTTPS_PROXY", "http://127.0.0.1:1")
 	t.Setenv("ALL_PROXY", "http://127.0.0.1:1")
 	s := &Store{GitAllowedHosts: []string{host}, lookupGitIP: gitTestResolver("127.0.0.1")}
 	base := "https://" + net.JoinHostPort(host, fmt.Sprint(listener.Addr().(*net.TCPAddr).Port))
-	clone := func(repo string) error {
+	clone := func(repo, git string) error {
 		u, err := parseRepository(repo, "")
 		if err != nil {
 			return err
@@ -83,12 +96,16 @@ func TestGitTransportLive(t *testing.T) {
 		if err != nil {
 			return err
 		}
+		transport.executable = git
 		return transport.clone(t.Context(), repo, "", t.TempDir(), time.Second)
 	}
-	if err := clone(base + "/demo.git"); err != nil || good.Load() == 0 {
+	if err := clone(base+"/demo.git", git); err == nil || good.Load() != 0 {
+		t.Fatalf("untrusted HTTPS clone requests=%d: %v", good.Load(), err)
+	}
+	if err := clone(base+"/demo.git", trustedGit); err != nil || good.Load() == 0 {
 		t.Fatalf("pinned HTTPS clone requests=%d: %v", good.Load(), err)
 	}
-	if err := clone(base + "/redirect.git"); err == nil || !strings.Contains(err.Error(), "302") || redirected.Load() != 0 {
+	if err := clone(base+"/redirect.git", trustedGit); err == nil || !strings.Contains(err.Error(), "302") || redirected.Load() != 0 {
 		t.Fatalf("redirect result %v, target requests=%d", err, redirected.Load())
 	}
 }

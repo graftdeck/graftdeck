@@ -213,6 +213,9 @@ func (a *Android) ensureAndroidFingerprintPIN(ctx context.Context, t string, own
 	if err != nil {
 		return false, err
 	}
+	if state == androidPINPending {
+		return false, a.pendingAndroidFingerprintPINError(owner)
+	}
 	if state != "" {
 		verified, err := a.verifyAndroidFingerprintPIN(ctx, t, owner, "--old", androidFingerprintPIN)
 		switch {
@@ -221,9 +224,6 @@ func (a *Android) ensureAndroidFingerprintPIN(ctx context.Context, t string, own
 		case err != nil:
 			return false, err
 		case verified:
-			if state == androidPINPending {
-				return false, a.confirmAndroidFingerprintPIN(owner)
-			}
 			return false, nil
 		}
 		if err := a.removeAndroidFingerprintPIN(owner); err != nil {
@@ -282,16 +282,23 @@ func (a *Android) rollbackAndroidFingerprintPIN(ctx context.Context, d Device, o
 	if current != owner {
 		return errors.New("Android fingerprint PIN device or lease changed before rollback")
 	}
-	return a.clearAndroidFingerprintPIN(ctx, t, owner)
+	return a.clearAndroidFingerprintPIN(ctx, t, owner, true)
 }
 
-func (a *Android) clearAndroidFingerprintPIN(ctx context.Context, t string, owner androidFingerprintOwner) error {
+func (a *Android) pendingAndroidFingerprintPINError(owner androidFingerprintOwner) error {
+	return fmt.Errorf("unconfirmed Graftdeck fingerprint PIN for Android user %s: inspect or remove the screen lock manually in Android Settings, then remove the pending ownership file %q before retrying enrollment", owner.User, a.androidFingerprintPINPath(owner))
+}
+
+func (a *Android) clearAndroidFingerprintPIN(ctx context.Context, t string, owner androidFingerprintOwner, sameAttempt bool) error {
 	state, err := a.readAndroidFingerprintPIN(owner)
 	if err != nil {
 		return err
 	}
 	if state == "" {
 		return fmt.Errorf("no Graftdeck-owned lock credential on this device for Android user %s", owner.User)
+	}
+	if state == androidPINPending && !sameAttempt {
+		return a.pendingAndroidFingerprintPINError(owner)
 	}
 	verified, err := a.verifyAndroidFingerprintPIN(ctx, t, owner, "--old", androidFingerprintPIN)
 	switch {
@@ -303,6 +310,11 @@ func (a *Android) clearAndroidFingerprintPIN(ctx context.Context, t string, owne
 		return a.removeAndroidFingerprintPIN(owner)
 	}
 
+	if state == androidPINPending {
+		if err := a.confirmAndroidFingerprintPIN(owner); err != nil {
+			return err
+		}
+	}
 	a.forgetUIRefs(owner.Device)
 	out, err := a.output(ctx, "clear fingerprint PIN", a.guest(t, "locksettings", "clear", "--user", owner.User, "--old", androidFingerprintPIN)+" 2>&1")
 	switch {

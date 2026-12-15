@@ -65,7 +65,7 @@ func prepareAndroidBiometric(a *Android, args map[string]any) (androidStep, erro
 			var owner androidFingerprintOwner
 			owner, err = a.androidFingerprintOwner(ctx, d, t)
 			if err == nil {
-				err = a.clearAndroidFingerprintPIN(ctx, t, owner)
+				err = a.clearAndroidFingerprintPIN(ctx, t, owner, false)
 			}
 		case "match":
 			message = "matching fingerprint sent"
@@ -141,6 +141,13 @@ func (a *Android) enrollAndroidFingerprint(ctx context.Context, d Device, t stri
 		return "", err
 	}
 	if enrolled {
+		state, err := a.readAndroidFingerprintPIN(owner)
+		if err != nil {
+			return "", err
+		}
+		if state == androidPINPending {
+			return "", a.pendingAndroidFingerprintPINError(owner)
+		}
 		logx.For("android").Info("Android fingerprint is already enrolled", "event", "android.biometric.already_enrolled", "device", d.ID)
 		return "fingerprint already enrolled", nil
 	}
@@ -279,48 +286,75 @@ func androidFingerprintWizardPackage(screen androidUIScreen) error {
 	return nil
 }
 
-// A resumed activity can still be behind a dialog. Only WindowManager's current input window can authorize input.
-var androidFingerprintFocus = regexp.MustCompile(`^Window\{[[:xdigit:]]+\s+u([0-9]+)\s+([A-Za-z0-9_.]+)/[A-Za-z0-9_.$]+\}$`)
+// WindowManager prints the window's identity in both the focus pointer and its
+// WindowState header. Its title is app-controlled and carries no ownership information.
+var androidFingerprintWindow = regexp.MustCompile(`^Window\{([[:xdigit:]]+)\s`)
 
-func androidFingerprintFocusedWindow(dump string) (pkg, user string) {
-	var focus []string
+func androidFingerprintFocusedWindow(dump string) (pkg, user, ownerUID string) {
+	var focus string
 	for line := range strings.SplitSeq(dump, "\n") {
-		key, value, ok := strings.Cut(strings.TrimSpace(line), "=")
-		if !ok {
-			continue
-		}
-		switch strings.TrimSpace(key) {
+		key, value, _ := strings.Cut(strings.TrimSpace(line), "=")
+		switch key {
 		case "mTopFocusedDisplayId":
 			if strings.TrimSpace(value) != "0" {
-				return "", ""
+				return "", "", ""
 			}
 		case "mCurrentFocus":
-			if focus != nil {
-				return "", ""
+			window := androidFingerprintWindow.FindStringSubmatch(strings.TrimSpace(value))
+			if len(window) == 0 || focus != "" {
+				return "", "", ""
 			}
-			focus = androidFingerprintFocus.FindStringSubmatch(strings.TrimSpace(value))
-			if focus == nil {
-				return "", ""
-			}
+			focus = window[1]
 		}
 	}
-	if focus == nil {
-		return "", ""
+	if focus == "" {
+		return "", "", ""
 	}
-	return focus[2], focus[1]
+	var matched bool
+	for line := range strings.SplitSeq(dump, "\n") {
+		line = strings.TrimSpace(line)
+		if header, rest, ok := strings.Cut(line, " "); ok && header == "Window" && strings.HasPrefix(rest, "#") {
+			_, window, _ := strings.Cut(rest, " ")
+			matched = strings.HasPrefix(window, "Window{"+focus+" ")
+		}
+		if !matched || !strings.HasPrefix(line, "mOwnerUid=") {
+			continue
+		}
+		var owner string
+		for _, field := range strings.Fields(line) {
+			if value, ok := strings.CutPrefix(field, "mOwnerUid="); ok {
+				owner = value
+			}
+			if value, ok := strings.CutPrefix(field, "package="); ok {
+				pkg = value
+			}
+		}
+		uid, err := strconv.ParseUint(owner, 10, 32)
+		if err == nil && uid > 0 && pkg != "" {
+			return pkg, strconv.FormatUint(uid/100000, 10), owner
+		}
+		return "", "", ""
+	}
+	return "", "", ""
 }
 
 func (a *Android) requireAndroidFingerprintFocus(ctx context.Context, t, user string) error {
+	settingsUID, err := a.appUID(ctx, t, androidFingerprintSettings, "--user", user)
+	if err != nil {
+		return androidUICommandError("verify the Settings UID before fingerprint enrollment input", err)
+	}
 	out, err := a.output(ctx, "read fingerprint wizard focus", a.guest(t, "dumpsys", "window"))
 	if err != nil {
 		return androidUICommandError("read the focused window before fingerprint enrollment input", err)
 	}
-	pkg, focusedUser := androidFingerprintFocusedWindow(out)
+	pkg, focusedUser, uid := androidFingerprintFocusedWindow(out)
 	switch {
 	case pkg == "":
 		return errors.New("Android fingerprint enrollment could not confirm Settings owns the focused window")
 	case pkg != androidFingerprintSettings || focusedUser != user:
 		return fmt.Errorf("Android fingerprint enrollment lost Settings focus for user %s: focused package %q (user %s)", user, pkg, focusedUser)
+	case uid != settingsUID:
+		return fmt.Errorf("Android fingerprint enrollment lost Settings focus for user %s: focused UID %s differs from Settings UID %s", user, uid, settingsUID)
 	}
 	return nil
 }

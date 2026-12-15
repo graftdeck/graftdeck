@@ -61,6 +61,10 @@ case "$1 $2" in
   "device path") test "$3" = gdprobe-template && printf '%s/device-a64-gdprobe-template\n' "$PWD" ;;
   "gpu list") echo '0 cpu llvmpipe [auto]' ;;
   "--phone gdprobe-template")
+    if test "$3" = listapps; then
+      if test -f template_apps; then cat template_apps; else echo '{"apps":{}}'; fi
+      exit
+    fi
     test "$3" = fidelity || exit 89
     if test -n "$4"; then
       if test -f fidelity_error; then exit 1; fi
@@ -103,7 +107,11 @@ case "$1 $2" in
     if test "${!#}" = gdprobe-template; then cat template_only > status; fi ;;
   "device delete"|"--phone gdprobe-1"|"--phone device-a64-gdprobe-1")
     if test "$3" = logs; then echo following; sleep 10; fi
-    if test "$3" = listapps; then if test -f apps; then cat apps; else echo '{"apps":{}}'; fi; fi
+    if test "$3" = listapps; then
+      if test -f listapps_slow; then exec sleep 30; fi
+      if test -f listapps_new_holder; then cp listapps_new_holder status; fi
+      if test -f apps; then cat apps; else echo '{"apps":{}}'; fi
+    fi
     if test "$3" = uninstall && test -f uninstall_error; then exit 1; fi
     exit 0 ;;
   *) exit 89 ;;
@@ -877,6 +885,67 @@ func TestX86SimPoolReleaseRemovesTheLeasesApps(t *testing.T) {
 				t.Fatalf("want the uninstall before a release with reset %s; calls %q", tc.reset, calls)
 			}
 		})
+	}
+}
+
+func TestX86SimPoolCleanupReservesTimeAndRechecksHolder(t *testing.T) {
+	for _, tc := range []string{"slow app listing", "changed holder"} {
+		t.Run(tc, func(t *testing.T) {
+			f := fakeX86SimPool(t)
+			f.pool.Reset = "apps"
+			f.SetPoolSingleOrganization(func() string { return "first" })
+			f.markOwned(t)
+			f.write(t, "status", strings.Replace(leasedProbePool("first"), `"reset":"erase"`, `"reset":"apps"`, 1))
+			if err := f.markPoolWeak("gdprobe-1", "first"); err != nil {
+				t.Fatal(err)
+			}
+			wantErase := tc == "slow app listing"
+			if wantErase {
+				f.write(t, "listapps_slow", "")
+			} else {
+				f.write(t, "listapps_new_holder", leasedProbePool("second"))
+			}
+			ctx, cancel := context.WithTimeout(WithLeaseSession(t.Context(), "first"), 3*time.Second)
+			defer cancel()
+			err := f.releaseOwnedPoolDevice(ctx, "gdprobe-1")
+			calls := f.calls(t)
+			if !slices.Contains(calls, "--phone|gdprobe-1|listapps|--json") {
+				t.Fatalf("weak cleanup never listed member apps: %q", calls)
+			}
+			if wantErase {
+				if err != nil || !slices.Contains(calls, "pool|release|gdprobe-1|--pool|gdprobe|--reset|erase") {
+					t.Fatalf("erase after app listing timed out: %v, calls %q", err, calls)
+				}
+			} else if !errors.Is(err, ErrDeviceLeaseLost) || slices.ContainsFunc(calls, func(call string) bool {
+				return strings.HasPrefix(call, "pool|release|")
+			}) {
+				t.Fatalf("release after holder changed: %v, calls %q", err, calls)
+			}
+		})
+	}
+}
+
+func TestX86SimPoolWeakCleanupPreservesTemplateUserApps(t *testing.T) {
+	f := fakeX86SimPool(t)
+	f.pool.Reset = "apps"
+	f.SetPoolSingleOrganization(func() string { return "first" })
+	f.markOwned(t)
+	// The operator added the fixture after adoption, without replacing the template.
+	fixture := `"org.fixture":{"ApplicationType":"User","CFBundleIdentifier":"org.fixture"}`
+	f.write(t, "template_apps", `{"apps":{`+fixture+`}}`)
+	f.write(t, "apps", `{"apps":{`+fixture+`,"org.lease":{"ApplicationType":"User","CFBundleIdentifier":"org.lease"}}}`)
+	f.write(t, "status", strings.Replace(leasedProbePool("first"), `"reset":"erase"`, `"reset":"apps"`, 1))
+	if err := f.markPoolWeak("gdprobe-1", "first"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Release(WithLeaseSession(t.Context(), "first"), Device{ID: "gdprobe-1"}); err != nil {
+		t.Fatal(err)
+	}
+	calls := f.calls(t)
+	if slices.Contains(calls, "--phone|gdprobe-1|uninstall|org.fixture") ||
+		!slices.Contains(calls, "--phone|gdprobe-1|uninstall|org.lease") ||
+		!slices.Contains(calls, "pool|release|gdprobe-1|--pool|gdprobe|--reset|apps") {
+		t.Fatalf("weak cleanup did not preserve template fixture: %q", calls)
 	}
 }
 

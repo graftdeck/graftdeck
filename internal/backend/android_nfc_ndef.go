@@ -29,12 +29,13 @@ type nfcRecord struct {
 }
 
 type nfcTagSpec struct {
-	ID       string      `json:"id"`
-	UID      string      `json:"uid"`
-	Tech     []string    `json:"tech"`
-	NDEF     []nfcRecord `json:"ndef"`
-	Writable *bool       `json:"writable"`
-	MaxSize  *int        `json:"max_size"`
+	ID          string      `json:"id"`
+	UID         string      `json:"uid"`
+	Tech        []string    `json:"tech"`
+	NDEF        []nfcRecord `json:"ndef"`
+	Writable    *bool       `json:"writable"`
+	MaxSize     *int        `json:"max_size"`
+	ExpiresAtMS int64       `json:"expires_at_ms,omitempty"`
 }
 
 var nfcDefaultTech = []string{"NfcA", "IsoDep", "Ndef"}
@@ -99,9 +100,11 @@ var nfcURIPrefixes = []string{
 	"urn:epc:pat:", "urn:epc:raw:", "urn:epc:", "urn:nfc:",
 }
 
+// Keep the wire and status JSON limited to fields that belong to this record kind.
 func (r *nfcRecord) wire() (tnf byte, typ string, payload []byte, err error) {
 	switch r.Kind {
 	case "text":
+		*r = nfcRecord{Kind: r.Kind, Text: r.Text, Lang: r.Lang}
 		if r.Text == nil {
 			return 0, "", nil, errors.New("text record requires text")
 		}
@@ -113,6 +116,7 @@ func (r *nfcRecord) wire() (tnf byte, typ string, payload []byte, err error) {
 		}
 		return 1, "T", append(append([]byte{byte(len(r.Lang))}, r.Lang...), *r.Text...), nil
 	case "uri":
+		*r = nfcRecord{Kind: r.Kind, URI: r.URI}
 		if len(r.URI) == 0 || len(r.URI) > 2048 {
 			return 0, "", nil, errors.New("uri must be from 1 to 2048 bytes")
 		}
@@ -128,7 +132,10 @@ func (r *nfcRecord) wire() (tnf byte, typ string, payload []byte, err error) {
 	case "mime", "external":
 		tnf, sep, field := byte(2), "/", &r.MIME
 		if r.Kind == "external" {
+			*r = nfcRecord{Kind: r.Kind, Type: r.Type, Data: r.Data}
 			tnf, sep, field = 4, ":", &r.Type
+		} else {
+			*r = nfcRecord{Kind: r.Kind, MIME: r.MIME, Data: r.Data}
 		}
 		*field = strings.ToLower(strings.TrimSpace(*field))
 		typ = *field
@@ -295,7 +302,7 @@ type nfcType4 struct {
 	seen                []bool
 	unread              int
 	readComplete        bool
-	pendingClear        bool
+	staged              []byte
 	event               func(nfcEvent)
 }
 
@@ -317,9 +324,10 @@ func (t *nfcType4) deselect() {
 }
 
 func (t *nfcType4) finishClear() {
-	if t.pendingClear {
+	if t.staged != nil {
+		t.file, t.staged = t.staged, nil
+		t.resetRead()
 		t.finishWrite(0)
-		t.pendingClear = false
 	}
 }
 
@@ -365,12 +373,12 @@ func (t *nfcType4) answer(apdu []byte) []byte {
 		if n == 0 {
 			n = 256
 		}
-		file := t.file
+		file := t.cc
 		switch t.selected {
 		case nfcFileCC:
-			file = t.cc
 		case nfcFileNDEF:
 			t.finishClear()
+			file = t.file
 		default:
 			return nfcSW(0x6986)
 		}
@@ -394,14 +402,32 @@ func (t *nfcType4) answer(apdu []byte) []byte {
 		if offset+len(apdu)-5 > len(t.file) {
 			return nfcSW(0x6b00)
 		}
-		copy(t.file[offset:], apdu[5:])
-		t.resetRead()
-		if size := int(binary.BigEndian.Uint16(t.file)); size != 0 {
-			t.pendingClear = false
+		file := t.file
+		if t.staged != nil {
+			file = t.staged
+		}
+		data := apdu[5:]
+		nlen := [2]byte{file[0], file[1]}
+		if offset < 2 {
+			copy(nlen[offset:], data)
+		}
+		size := int(binary.BigEndian.Uint16(nlen[:]))
+		if size+2 > len(file) {
+			t.staged = nil
+			t.event(nfcEvent{Event: "error", Error: "written NDEF length exceeds tag capacity"})
+			return nfcSW(0x6700)
+		}
+		if size == 0 && offset < 2 && t.staged == nil {
+			// NLEN zero starts a write. Keep the committed file until a valid final
+			// NLEN arrives, or a read/deselect commits a deliberate blank tag.
+			file = bytes.Clone(t.file)
+			t.staged = file
+		}
+		copy(file[offset:], data)
+		if size != 0 {
+			t.file, t.staged = file, nil
+			t.resetRead()
 			t.finishWrite(size)
-		} else if offset < 2 {
-			// Writers set NLEN to zero before writing chunks. Commit a blank tag when it is read or deselected.
-			t.pendingClear = true
 		}
 	default:
 		return nfcSW(0x6d00)
@@ -433,10 +459,6 @@ func (t *nfcType4) recordRead(offset, n int) {
 }
 
 func (t *nfcType4) finishWrite(size int) {
-	if size+2 > len(t.file) {
-		t.event(nfcEvent{Event: "error", Error: "written NDEF length exceeds tag capacity"})
-		return
-	}
 	message := t.file[2 : 2+size]
 	if bytes.Equal(t.committed, message) {
 		return

@@ -192,7 +192,7 @@ func (g gitTransport) clone(ctx context.Context, repo, ref, dst string, wait tim
 	if err != nil {
 		return err
 	}
-	args := []string{"-c", "http.proxy=", "-c", "http.followRedirects=false"}
+	args := []string{"-c", "http.proxy=", "-c", "http.followRedirects=false", "-c", "http.sslVerify=true"}
 	if g.resolve != "" {
 		args = append(args, "-c", "http.curloptResolve="+g.resolve)
 	}
@@ -225,7 +225,7 @@ func gitEnvironment(dir string) []string {
 	for _, entry := range os.Environ() {
 		name, _, _ := strings.Cut(entry, "=")
 		name = strings.ToUpper(name)
-		if strings.HasSuffix(name, "_PROXY") || strings.HasPrefix(name, "GIT_CONFIG") {
+		if strings.HasSuffix(name, "_PROXY") || strings.HasPrefix(name, "GIT_CONFIG") || strings.HasPrefix(name, "GIT_SSL_") {
 			continue
 		}
 		switch name {

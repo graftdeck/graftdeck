@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 )
 
 func (v emulatorVM) launchArgs(ctx context.Context, group string, port int, resolvPaths ...string) ([]string, error) {
@@ -123,12 +124,32 @@ func (v emulatorVM) connect(ctx context.Context, group, serial string) error {
 	if err != nil {
 		return fmt.Errorf("connect to local ADB server for Android Emulator: %w", err)
 	}
-	defer conn.Close()
 	deadline, _ := ctx.Deadline()
-	if err := conn.SetWriteDeadline(deadline); err != nil {
+	err = conn.SetWriteDeadline(deadline)
+	if err == nil {
+		err = notifyADBEmulator(conn, r.Port)
+	}
+	_ = conn.Close()
+	if err != nil {
 		return err
 	}
-	return notifyADBEmulator(conn, r.Port)
+	return v.awaitRegisteredTransport(ctx, group, serial)
+}
+
+func (v emulatorVM) awaitRegisteredTransport(ctx context.Context, group, serial string) error {
+	tick := time.NewTicker(min(v.a.bootPoll(), 100*time.Millisecond))
+	defer tick.Stop()
+	for {
+		_, err := v.a.deviceTransport(ctx, group, serial)
+		if !errors.Is(err, errADBOffline) {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return errors.Join(ctx.Err(), err)
+		case <-tick.C:
+		}
+	}
 }
 
 func notifyADBEmulator(w io.Writer, consolePort int) error {

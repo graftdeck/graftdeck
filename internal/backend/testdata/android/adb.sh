@@ -35,6 +35,11 @@ devices)
     for f in "$root"/emu-[0-9]*; do
         [ -f "$f" ] || continue
         port=${f##*-}
+        if [ -e "$root/emu-register-next-$port" ]; then
+            rm "$root/emu-register-next-$port"
+            printf 'emulator-%s offline transport_id:%s\n' "$port" "$port"
+            continue
+        fi
         printf 'emulator-%s device product:fake transport_id:%s\n' "$port" "$port"
     done
     # phone-SERIAL: a physical phone, "STATE TRANSPORT_ID RO.SERIALNO" (STATE: device, unauthorized, offline, no-permissions)
@@ -130,15 +135,24 @@ shell)
         printf '%s' "$encoded" | tr -- '_-' '/+' | base64 -d > "$root/nfc-presented"
         id=$(sed -n 's/.*"id":"\([^"]*\)".*/\1/p' "$root/nfc-presented")
         test -n "$id"
-        printf '{"id":"%s","event":"delivered","package":"%s","activity":".NFC","action":"android.nfc.action.NDEF_DISCOVERED"}\n' "$id" "$target" >> "$root/nfc-log"
-        printf '{"id":"%s","event":"library","package":"%s"}\n' "$id" "$target" >> "$root/nfc-log"
+        if [ -f "$root/nfc-app-only" ]; then uid=10101; else uid=10100; fi
+        printf '12-15 01:02:03.000001 %s 123 123 I GraftdeckNFC: {"id":"%s","event":"delivered","package":"%s","activity":".NFC","action":"android.nfc.action.NDEF_DISCOVERED"}\n' "$uid" "$id" "$target" >> "$root/nfc-log"
+        printf '12-15 01:02:03.000002 u0_a101 124 124 I GraftdeckNFC: {"id":"%s","event":"library","package":"%s"}\n' "$id" "$target" >> "$root/nfc-log"
+        if [ -f "$root/nfc-fail-after-dispatch" ]; then exit 1; fi
         printf 'Status: ok\nComplete\n';;
     "'am' 'broadcast' '-p' "*" '-a' 'dev.graftdeck.nfc.REMOVE' '--es' 'id' "*)
         eval "set -- $2"
         printf '%s %s\n' "$4" "$9" >> "$root/nfc-removed"
         echo 'Broadcast completed: result=0';;
-    "'logcat' '-d' '-v' 'raw' '-s' 'GraftdeckNFC:I'")
-        if [ -f "$root/nfc-log" ]; then cat "$root/nfc-log"; fi;;
+    "'cmd' 'package' 'list' 'packages' '-U' '--user' "*)
+        eval "set -- $2"
+        pkg=$8
+        case "$pkg" in
+            dev.graftdeck.nfchelper) uid=10100;;
+            com.android.settings) user=$7; test "$user" != current; uid=$((user*100000+10001));;
+            *) uid=10101;;
+        esac
+        printf 'package:%s uid:%s\n' "$pkg" "$uid";;
     "'dumpsys' 'package' 'io.appium.uiautomator2.server'"|"'dumpsys' 'package' 'io.appium.uiautomator2.server.test'")
         pkg=${2##* }; pkg=${pkg#\'}; pkg=${pkg%\'}
         if [ -f "$root/$pkg-$num" ]; then printf '    versionName=%s\n' "$(cat "$root/$pkg-$num")"; fi;;
@@ -260,12 +274,16 @@ shell)
         step=$(value_or "biometric-step-$num" '')
         user=$(value_or "biometric-user-$num" 0)
         printf 'mTopFocusedDisplayId=0\n  mFocusedApp=ActivityRecord{abcd u%s com.android.settings/.Biometrics t3}\n' "$user"
+        owner=com.android.settings
+        uid=10001
         if [ "$step" = "$(value_or biometric-steal-focus '')" ] && [ -n "$step" ] &&
            [ "$(value_or "biometric-touches-$num" 0)" = "$(value_or biometric-steal-after-touches 0)" ]; then
-            printf '  mCurrentFocus=Window{abcd u%s com.example.app/.Dialog}\n' "$user"
-        else
-            printf '  mCurrentFocus=Window{abcd u%s com.android.settings/.Biometrics}\n' "$user"
-        fi;;
+            if [ ! -f "$root/biometric-spoof-package" ]; then owner=com.example.app; fi
+            uid=10002
+        fi
+        printf '  mCurrentFocus=Window{abcd u%s com.android.settings/.Biometrics}\n' "$user"
+        printf '  Window #0 Window{deff u%s com.android.settings/.Other}:\n    mOwnerUid=%s package=com.android.settings appop=NONE\n' "$user" "$((user*100000+10001))"
+        printf '  Window #1 Window{abcd u%s com.android.settings/.Biometrics}:\n    mOwnerUid=%s showForAllUsers=false package=%s appop=NONE\n' "$user" "$((user*100000+uid))" "$owner";;
     "'dumpsys' 'fingerprint'")
         count=0
         if [ -e "$root/biometric-enrolled-$num" ] && [ ! -e "$root/biometric-report-zero" ]; then count=1; fi
@@ -441,6 +459,10 @@ exec-out)
         cat "$root/frame.png";;
     esac;;
 logcat)
+    if [ "$*" = 'logcat -b main -t 256 -v threadtime -v uid -v usec -s GraftdeckNFC:I' ]; then
+        if [ -f "$root/nfc-log" ]; then tail -n 256 "$root/nfc-log"; fi
+        exit
+    fi
     if [ "$*" = 'logcat -d -b main -b crash -v threadtime -v uid' ]; then
         printf '12-13 03:55:41.000  1000   547   599 I AppsFilter: com.example.graftdeck/10123 BLOCKED\n'
         printf '12-13 03:55:42.000 10123  3422  3422 I App: Earlier app log line\n'

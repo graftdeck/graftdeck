@@ -4,6 +4,7 @@ import java.nio.charset.StandardCharsets
 import java.security.SecureRandom
 import java.util.Base64
 import java.util.Locale
+import java.util.UUID
 
 internal data class TagSpec(
     val id: String,
@@ -12,6 +13,7 @@ internal data class TagSpec(
     val ndef: List<NdefRecordSpec>,
     val writable: Boolean,
     val maxSize: Int,
+    val expiresAtMs: Long? = null,
 ) {
     override fun equals(other: Any?): Boolean =
         this === other || (
@@ -21,7 +23,8 @@ internal data class TagSpec(
                 techNames == other.techNames &&
                 ndef == other.ndef &&
                 writable == other.writable &&
-                maxSize == other.maxSize
+                maxSize == other.maxSize &&
+                expiresAtMs == other.expiresAtMs
             )
 
     override fun hashCode(): Int {
@@ -31,6 +34,7 @@ internal data class TagSpec(
         result = 31 * result + ndef.hashCode()
         result = 31 * result + writable.hashCode()
         result = 31 * result + maxSize
+        result = 31 * result + (expiresAtMs?.hashCode() ?: 0)
         return result
     }
 
@@ -42,6 +46,10 @@ internal data class TagSpec(
         const val MIN_MAX_SIZE = 64
         const val MAX_MAX_SIZE = 32767
         const val DEFAULT_MAX_SIZE = 2048
+
+        private const val WRITE_CHUNK_BYTES = 1536
+        private const val WRITE_LOG_BYTES = 3000
+        private const val MAX_WIRE_SIZE = MAX_TOTAL_PAYLOAD + MAX_RECORDS * (7 + 2 * 255)
 
         private val RANDOM = SecureRandom()
         private val HEX = "0123456789ABCDEF".toCharArray()
@@ -102,7 +110,12 @@ internal data class TagSpec(
             }
             val ndef = parseNdef(obj, maxSize)
 
-            return TagSpec(id, uid, techNames, ndef, writable, maxSize)
+            val expiresAtMs = obj["expires_at_ms"]?.let {
+                require(it is Long && it > 0) { "expires_at_ms must be a positive epoch millisecond integer" }
+                it
+            }
+
+            return TagSpec(id, uid, techNames, ndef, writable, maxSize, expiresAtMs)
         }
 
         fun eventLibrary(id: String, packageName: String): String = MiniJson.stringify(
@@ -121,6 +134,39 @@ internal data class TagSpec(
                 "bytes" to rawNdefBytes.size,
             ),
         )
+
+        fun writeEvents(id: String, raw: ByteArray): List<String> {
+            if (raw.size > MAX_WIRE_SIZE) {
+                return listOf(eventError(id, "Written NDEF exceeds the supported size"))
+            }
+            val records = try {
+                NdefCodec.decodeRaw(raw)
+            } catch (e: IllegalArgumentException) {
+                return listOf(eventError(id, e.message))
+            }
+            if (records.size > MAX_RECORDS || records.sumOf { it.payload.size } > MAX_TOTAL_PAYLOAD) {
+                return listOf(eventError(id, "Written NDEF exceeds the record or 8192-byte payload limit"))
+            }
+            val single = eventWrite(id, raw)
+            if (single.toByteArray(StandardCharsets.UTF_8).size <= WRITE_LOG_BYTES) return listOf(single)
+
+            val writeId = UUID.randomUUID().toString()
+            val total = (raw.size + WRITE_CHUNK_BYTES - 1) / WRITE_CHUNK_BYTES
+            return List(total) { index ->
+                val start = index * WRITE_CHUNK_BYTES
+                val end = minOf(start + WRITE_CHUNK_BYTES, raw.size)
+                MiniJson.stringify(
+                    linkedMapOf(
+                        "id" to id,
+                        "event" to "write_chunk",
+                        "write_id" to writeId,
+                        "index" to index,
+                        "total" to total,
+                        "data" to Base64.getEncoder().encodeToString(raw.copyOfRange(start, end)),
+                    ),
+                )
+            }
+        }
 
         fun eventTransceive(id: String, command: ByteArray, response: ByteArray): String = MiniJson.stringify(
             linkedMapOf(

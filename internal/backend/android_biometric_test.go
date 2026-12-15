@@ -174,22 +174,40 @@ func TestAndroidBiometricStopsWhenFocusedWindowChanges(t *testing.T) {
 	}
 }
 
+func TestAndroidBiometricRejectsSettingsWindowWithForeignUID(t *testing.T) {
+	a, root, d := androidBiometricFixture(t)
+	writeAndroidFile(t, filepath.Join(root, "biometric-steal-focus"), []byte("pin"), 0600)
+	writeAndroidFile(t, filepath.Join(root, "biometric-spoof-package"), nil, 0600)
+	before := len(androidCallLines(t, root))
+	_, err := callAndroidTool(t, t.Context(), a, d, "sim_biometric", map[string]any{"action": "enroll"})
+	if err == nil || !strings.Contains(err.Error(), "focused UID 10002 differs from Settings UID 10001") {
+		t.Fatalf("foreign Settings-lookalike window: %v", err)
+	}
+	for _, line := range androidCallLines(t, root)[before:] {
+		if strings.Contains(line, "'input'") || strings.Contains(line, "emu finger touch") {
+			t.Fatalf("wizard sent input to the foreign window: %q", line)
+		}
+	}
+}
+
 func TestAndroidBiometricFocusedWindowParsing(t *testing.T) {
-	const settings = "mCurrentFocus=Window{a4f u10 com.android.settings/.Biometrics}"
+	const focus = "mCurrentFocus=Window{a4f u10 any title}"
+	const settings = focus + "\n Window #0 Window{a4f u10 any title}:\n  mOwnerUid=1010123 showForAllUsers=false package=com.android.settings appop=NONE"
 	for _, tc := range []struct {
 		name, dump, pkg, user string
 	}{
-		{"settings", "  " + settings + "\r\n", "com.android.settings", "10"},
-		{"other package", "mCurrentFocus=Window{a4f u10 com.android.settings.extra/.Dialog}", "com.android.settings.extra", "10"},
+		{"owner", "  " + settings + "\r\n", "com.android.settings", "10"},
+		{"other package", strings.Replace(settings, "package=com.android.settings", "package=com.android.settings.extra", 1), "com.android.settings.extra", "10"},
+		{"other user", strings.Replace(settings, "mOwnerUid=1010123", "mOwnerUid=10123", 1), "com.android.settings", "0"},
 		{"activity only", "mFocusedApp=ActivityRecord{abc u10 com.android.settings/.Biometrics t3}", "", ""},
 		{"no focus", "mCurrentFocus=null\n" + settings, "", ""},
-		{"opaque dialog", "mCurrentFocus=Window{a4f u10 Permission dialog}\n" + settings, "", ""},
-		{"invalid component", "mCurrentFocus=Window{a4f u10 com.android.settings/}", "", ""},
+		{"title alone", "mCurrentFocus=Window{a4f u10 com.android.settings/.Biometrics}", "", ""},
+		{"unrelated window owner", strings.Replace(settings, "Window #0 Window{a4f", "Window #0 Window{a5f", 1), "", ""},
 		{"multiple displays", settings + "\n" + settings, "", ""},
 		{"secondary display", settings + "\nmTopFocusedDisplayId=1", "", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if pkg, user := androidFingerprintFocusedWindow(tc.dump); pkg != tc.pkg || user != tc.user {
+			if pkg, user, _ := androidFingerprintFocusedWindow(tc.dump); pkg != tc.pkg || user != tc.user {
 				t.Fatalf("focus = %q user %q, want %q user %q", pkg, user, tc.pkg, tc.user)
 			}
 		})
@@ -419,7 +437,7 @@ func TestAndroidBiometricDoesNotClaimPINSetAfterPreflight(t *testing.T) {
 	}
 }
 
-func TestAndroidBiometricRecoversPendingPINAfterRestart(t *testing.T) {
+func TestAndroidBiometricReportsPendingPINAfterRestart(t *testing.T) {
 	a, root, d := androidBiometricFixture(t)
 	writeAndroidFile(t, filepath.Join(root, "biometric-set-pin-mode"), []byte("unexpected"), 0o600)
 	failVerify := filepath.Join(root, "biometric-fail-verify")
@@ -435,13 +453,16 @@ func TestAndroidBiometricRecoversPendingPINAfterRestart(t *testing.T) {
 	}
 	restarted := NewAndroid(a.cfg, a.state, false, 0)
 	before := len(androidCallLines(t, root))
-	if ans := mustAndroidTool(t, restarted, d, "sim_biometric", map[string]any{"action": "unenroll"}); ans.isErr || ans.text != "fingerprint removed" {
-		t.Fatalf("unenroll with pending ownership after restart: %+v", ans)
+	for _, action := range []string{"enroll", "unenroll"} {
+		_, err := callAndroidTool(t, t.Context(), restarted, d, "sim_biometric", map[string]any{"action": action})
+		if err == nil || !strings.Contains(err.Error(), "screen lock manually in Android Settings") {
+			t.Fatalf("%s with pending ownership after restart: %v", action, err)
+		}
+		checkAndroidFingerprintRecords(t, restarted, androidPINPending)
 	}
-	checkAndroidBiometricCommands(t, root, before, androidFingerprintVerifyPIN, androidFingerprintClearPIN)
-	checkAndroidFingerprintRecords(t, restarted, "")
-	if _, err := os.Stat(filepath.Join(root, "biometric-pin-5554")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("restart recovery left a PIN: %v", err)
+	checkAndroidBiometricCommands(t, root, before, "'dumpsys' 'fingerprint'")
+	if got := emulatorTestRead(t, filepath.Join(root, "biometric-pin-5554")); got != "1111\n" {
+		t.Fatalf("restart changed the ambiguous PIN to %q", got)
 	}
 }
 

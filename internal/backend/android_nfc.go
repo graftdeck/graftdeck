@@ -47,9 +47,17 @@ func NFCDeviceTools() []ToolDef {
 	return []ToolDef{tools[0].def, tools[1].def}
 }
 
+const (
+	nfcEventLimit      = 64
+	nfcEventBytesLimit = 128 << 10
+)
+
 type nfcEvent struct {
 	Time     time.Time    `json:"time"`
 	ID       string       `json:"id"`
+	LastTime *time.Time   `json:"last_time,omitempty"`
+	Count    uint64       `json:"count,omitempty"`
+	Source   string       `json:"source,omitempty"`
 	Event    string       `json:"event"`
 	Package  string       `json:"package,omitempty"`
 	Activity string       `json:"activity,omitempty"`
@@ -62,8 +70,9 @@ type nfcEvent struct {
 }
 
 type nfcWrite struct {
-	Time time.Time   `json:"time"`
-	NDEF []nfcRecord `json:"ndef"`
+	Time   time.Time   `json:"time"`
+	Source string      `json:"source,omitempty"`
+	NDEF   []nfcRecord `json:"ndef"`
 }
 
 type nfcShownTag struct {
@@ -105,19 +114,67 @@ type androidNFCTag struct {
 	cancel     context.CancelFunc // RF listener
 	done       chan struct{}
 	firstRead  chan struct{}
+	rfErr      error       // published when done closes
 	timer      *time.Timer // Emulator expiry, set before publishing the tag
 	removed    atomic.Bool
 
-	mu       sync.Mutex // protects event history across requests, the RF listener and Emulator expiry
-	events   []nfcEvent
-	logLines []string // last Emulator logcat dump for this request
+	mu          sync.Mutex // protects event and delivery state
+	events      []nfcHistoryEvent
+	eventBytes  int
+	delivered   bool // helper confirmed intent delivery
+	logLines    [][32]byte
+	helperUID   string
+	appUID      string
+	writeChunks nfcWriteChunks
+}
+
+type nfcHistoryEvent struct {
+	nfcEvent
+	size int
 }
 
 func (t *androidNFCTag) addEvent(event nfcEvent) {
-	event.Time, event.ID = time.Now().UTC(), t.spec.ID
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	t.events = append(t.events, event)
+	t.addEventLocked(event)
+}
+
+func (t *androidNFCTag) addEventLocked(event nfcEvent) {
+	event.Time, event.ID = time.Now().UTC(), t.spec.ID
+	if event.Event == "delivered" && event.Source == nfcHelperSource {
+		t.delivered = true
+	}
+	if event.Event == "write" && event.NDEF != nil && t.shown.Writable {
+		t.shown.NDEF = *event.NDEF
+	}
+	if event.Event == "read" {
+		event.Count, event.LastTime = 1, new(event.Time)
+	}
+	var previousSize int
+	if n := len(t.events); n > 0 && event.Event == "read" {
+		last := t.events[n-1]
+		if last.Event == "read" && last.Source == event.Source && last.Bytes != nil && event.Bytes != nil && *last.Bytes == *event.Bytes {
+			event.Count, event.Time = last.Count+1, last.Time
+			previousSize = last.size
+		}
+	}
+	encoded, err := json.Marshal(event)
+	if err != nil || len(encoded)+1 > nfcEventBytesLimit {
+		return
+	}
+	size := len(encoded) + 1
+	if previousSize != 0 {
+		t.events[len(t.events)-1] = nfcHistoryEvent{}
+		t.events = t.events[:len(t.events)-1]
+		t.eventBytes -= previousSize
+	}
+	for len(t.events) >= nfcEventLimit || t.eventBytes+size > nfcEventBytesLimit {
+		t.eventBytes -= t.events[0].size
+		t.events[0] = nfcHistoryEvent{}
+		t.events = t.events[1:]
+	}
+	t.events = append(t.events, nfcHistoryEvent{event, size})
+	t.eventBytes += size
 }
 
 func (t *androidNFCTag) active() bool {
@@ -261,26 +318,21 @@ func prepareNFCTag(panel bool) func(*Android, map[string]any) (androidStep, erro
 func (t *androidNFCTag) result(status nfcStatus, panel bool) (json.RawMessage, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	status.Events = append(status.Events, t.events...)
 	delivered := ""
-	if status.Engine == config.AndroidCuttlefish {
+	select {
+	case <-t.firstRead:
 		delivered = "radio"
+	default:
+		if t.delivered {
+			delivered = "intent"
+		}
 	}
 	shown := t.shown
-	for _, event := range t.events {
-		switch event.Event {
-		case "delivered":
-			if delivered == "" {
-				delivered = "intent"
-			}
-		case "library":
-			delivered = "library"
-			status.Supported.TagIO = true
-		case "write":
-			if event.NDEF != nil {
-				shown.NDEF = *event.NDEF
-				status.Writes = append(status.Writes, nfcWrite{event.Time, shown.NDEF})
-			}
+	for _, entry := range t.events {
+		event := entry.nfcEvent
+		status.Events = append(status.Events, event)
+		if shown.Writable && event.Event == "write" && event.NDEF != nil {
+			status.Writes = append(status.Writes, nfcWrite{Time: event.Time, Source: event.Source, NDEF: *event.NDEF})
 		}
 	}
 	if panel {
@@ -325,6 +377,13 @@ func (a *Android) presentRFTag(ctx context.Context, d Device, tag, previous *and
 	select {
 	case <-tag.firstRead:
 	case <-tag.done:
+		select {
+		case <-tag.firstRead:
+		default:
+			if tag.rfErr != nil {
+				return tag.rfErr
+			}
+		}
 	case <-timer.C:
 	case <-ctx.Done():
 		tag.stopRF()
@@ -336,6 +395,7 @@ func (a *Android) presentRFTag(ctx context.Context, d Device, tag, previous *and
 func (t *androidNFCTag) markPresented(duration time.Duration) {
 	now := time.Now().UTC()
 	t.shown = nfcShownTag{t.spec.ID, t.spec.UID, t.spec.NDEF, *t.spec.Writable, now, now.Add(duration)}
+	t.spec.ExpiresAtMS = t.shown.ExpiresAt.UnixMilli()
 }
 
 func (t *androidNFCTag) serveRF(ctx context.Context, link *rfLink, message []byte) {
@@ -399,7 +459,8 @@ func (t *androidNFCTag) rfFailure(ctx context.Context, err error) {
 	if ctx.Err() != nil || rfTimeout(err) {
 		return
 	}
-	msg := fmt.Sprintf("Casimir RF tag connection ended: %v", err)
+	t.rfErr = fmt.Errorf("Casimir RF tag connection ended: %w", err)
+	msg := t.rfErr.Error()
 	t.addEvent(nfcEvent{Event: "error", Error: msg})
 	logx.For("android").Warn(msg, "event", "android.nfc.rf_error", "id", t.spec.ID)
 }

@@ -429,8 +429,9 @@ func (u *uidLines) last() []string {
 
 // appUID is the package's Linux user ID from `cmd package list packages -U`, which also lists packages that only
 // contain the name (a test package), so only the exact package counts.
-func (a *Android) appUID(ctx context.Context, transport, pkg string) (string, error) {
-	out, err := a.output(ctx, "Android app UID", a.guest(transport, "cmd", "package", "list", "packages", "-U", pkg))
+func (a *Android) appUID(ctx context.Context, transport, pkg string, options ...string) (string, error) {
+	args := append([]string{"package", "list", "packages", "-U"}, options...)
+	out, err := a.output(ctx, "Android app UID", a.guest(transport, "cmd", append(args, pkg)...))
 	if err != nil {
 		return "", err
 	}

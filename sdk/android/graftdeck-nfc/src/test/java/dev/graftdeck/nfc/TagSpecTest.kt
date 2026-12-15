@@ -177,6 +177,56 @@ class TagSpecTest {
         assertFalse(writeJson.contains('\n'))
     }
 
+    @Test
+    fun fakeHandleRefusesIoAtTheAdvertisedExpiry() {
+        val spec = TagSpec.parseJson("""{"id":"expiring","expires_at_ms":1797334800123}""")
+        var now = 1797334800122L
+        val events = mutableListOf<String>()
+        val handle = FakeNfcTagHandle(spec, Type4TagEngine(spec), { now }) { events.add(it) }
+        assertEquals(null, handle.readNdef())
+        now++
+        for (operation in listOf<() -> Unit>(
+            { handle.readNdef() },
+            { handle.transceive(byteArrayOf(0, 0, 0, 0)) },
+        )) {
+            try {
+                operation()
+                fail("Expected the expired handle to refuse I/O")
+            } catch (e: java.io.IOException) {
+                assertEquals("Tag expired", e.message)
+            }
+        }
+        assertTrue(events.isEmpty())
+    }
+
+    @Test
+    fun splitsFullPayloadWritesIntoNumberedLogcatEntries() {
+        val data = ByteArray(TagSpec.MAX_TOTAL_PAYLOAD) { it.toByte() }
+        val raw = NdefCodec.encode(listOf(NdefRecordSpec.Mime("application/octet-stream", data)))
+        val events = TagSpec.writeEvents("t1", raw)
+        assertTrue(events.size > 1)
+        val decoder = Base64.getDecoder()
+        val chunks = java.io.ByteArrayOutputStream()
+        var writeId: Any? = null
+        for ((index, line) in events.withIndex()) {
+            assertTrue(line.toByteArray(StandardCharsets.UTF_8).size < 3000)
+            val event = MiniJson.parseObject(line)
+            assertEquals("t1", event["id"])
+            assertEquals("write_chunk", event["event"])
+            assertEquals(index.toLong(), event["index"])
+            assertEquals(events.size.toLong(), event["total"])
+            if (index == 0) writeId = event["write_id"]
+            assertEquals(writeId, event["write_id"])
+            chunks.write(decoder.decode(event["data"] as String))
+        }
+        assertTrue((writeId as String).isNotBlank())
+        assertArrayEquals(raw, chunks.toByteArray())
+
+        val oversized = NdefCodec.encode(listOf(NdefRecordSpec.Mime("application/octet-stream", data + 0.toByte())))
+        val error = MiniJson.parseObject(TagSpec.writeEvents("t1", oversized).single())
+        assertEquals("error", error["event"])
+    }
+
     private fun assertFails(block: () -> Unit) {
         try {
             block()

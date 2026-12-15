@@ -54,11 +54,12 @@ func TestGitRefusesRestrictedAddressesBeforeReservation(t *testing.T) {
 	}
 }
 
-func TestGitPinsValidatedAddressAndDisablesProxyAndRedirects(t *testing.T) {
+func TestGitPinsAddressAndEnforcesHTTPS(t *testing.T) {
 	fakeGit(t)
 	trace := filepath.Join(t.TempDir(), "git-args")
 	t.Setenv("GIT_TEST_ARGS", trace)
-	for _, key := range []string{"http_proxy", "HTTPS_PROXY", "AlL_pRoXy", "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_SYSTEM", "GIT_DIR"} {
+	for _, key := range []string{"http_proxy", "HTTPS_PROXY", "AlL_pRoXy", "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_SYSTEM", "GIT_DIR",
+		"GIT_SSL_NO_VERIFY", "git_ssl_no_verify", "GIT_SSL_CAINFO", "GIT_SSL_CAPATH", "GIT_SSL_VERSION"} {
 		t.Setenv(key, "test-override")
 	}
 	calls := 0
@@ -80,7 +81,7 @@ func TestGitPinsValidatedAddressAndDisablesProxyAndRedirects(t *testing.T) {
 	}
 	for _, want := range []string{
 		"-c\nhttp.curloptResolve=git.example.test:8443:[2606:4700::1111]\n",
-		"-c\nhttp.followRedirects=false\n", "-c\nhttp.proxy=\n", "--depth\n1\n",
+		"-c\nhttp.followRedirects=false\n", "-c\nhttp.sslVerify=true\n", "-c\nhttp.proxy=\n", "--depth\n1\n",
 		"--branch\nmain\n--\nhttps://alice:samplepassword@git.example.test:8443/app.git\n",
 	} {
 		if !strings.Contains(string(args), want) {
@@ -93,7 +94,7 @@ func TestGitPinsValidatedAddressAndDisablesProxyAndRedirects(t *testing.T) {
 	}
 	for _, key := range strings.Fields(string(env)) {
 		if strings.HasSuffix(strings.ToUpper(key), "_PROXY") || key == "GIT_CONFIG_COUNT" ||
-			key == "GIT_CONFIG_PARAMETERS" || key == "GIT_CONFIG_SYSTEM" || key == "GIT_DIR" {
+			strings.HasPrefix(strings.ToUpper(key), "GIT_SSL_") || key == "GIT_CONFIG_PARAMETERS" || key == "GIT_CONFIG_SYSTEM" || key == "GIT_DIR" {
 			t.Errorf("git inherited %s", key)
 		}
 	}

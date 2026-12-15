@@ -2,11 +2,14 @@ package backend
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestAndroidEmulatorIsolatedLaunchArgs(t *testing.T) {
@@ -57,6 +60,40 @@ func TestAndroidEmulatorNotifiesADBWithItsEmulatorPort(t *testing.T) {
 	var wire bytes.Buffer
 	if err := notifyADBEmulator(&wire, 5682); err != nil || wire.String() != "0012host:emulator:5683" {
 		t.Fatalf("ADB notification = %q, %v", wire.String(), err)
+	}
+}
+
+func TestAndroidEmulatorAwaitsVerifiedRegistration(t *testing.T) {
+	a, root := androidEmulatorFixture(t)
+	v := emulatorVM{a}
+	home, err := v.home()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const group, serial = "owned-avd", "emulator-5682"
+	path := filepath.Join(root, "emu-5682")
+	writeAndroidFile(t, path, []byte(emulatorAVD(home, group)), 0600)
+	writeAndroidFile(t, filepath.Join(root, "emu-register-next-5682"), nil, 0600)
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	if err := v.awaitRegisteredTransport(ctx, group, serial); err != nil {
+		t.Fatalf("awaiting offline-to-online registration: %v", err)
+	}
+	calls := androidCallLines(t, root)
+	if got := strings.Join(calls, "\n"); !strings.Contains(got, "adb devices -l\nadb devices -l\nadb -s emulator-5682 emu avd path") {
+		t.Fatalf("did not verify registered transport after polling: %q", calls)
+	}
+	writeAndroidFile(t, path, []byte(emulatorAVD(home, "different-avd")), 0600)
+	if err := v.awaitRegisteredTransport(ctx, group, serial); err == nil || !strings.Contains(err.Error(), "does not belong") {
+		t.Fatalf("allowed a different AVD to take the transport: %v", err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	offline, stop := context.WithTimeout(t.Context(), 250*time.Millisecond)
+	defer stop()
+	if err := v.awaitRegisteredTransport(offline, group, serial); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("offline registration error: %v", err)
 	}
 }
 
