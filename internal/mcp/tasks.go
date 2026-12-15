@@ -228,12 +228,13 @@ func (s *Server) watch(t *task, work context.Context, c Caller) {
 		if c.Holds() {
 			continue
 		}
+		// The line is written before the stop takes effect, so whoever sees the work end also finds it in the log.
 		s.tasks.mu.Lock()
-		stopped := t.stop(time.Now(), errTaskCredentialRevoked.Error(), errTaskCredentialRevoked)
-		s.tasks.mu.Unlock()
-		if stopped {
+		if t.ended.IsZero() {
 			s.log.Warn("task stopped: its credential no longer holds", "event", "mcp.task", "tool", t.tool, "agent", c.Name(), "org", c.P.Org, "transport", c.Transport)
+			t.stop(time.Now(), errTaskCredentialRevoked.Error(), errTaskCredentialRevoked)
 		}
+		s.tasks.mu.Unlock()
 		return
 	}
 }
