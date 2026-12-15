@@ -66,6 +66,8 @@ If Graftdeck runs on a remote server, set up a private network, SSH tunnel, or r
 
 The setup code creates the first account only. After that, it works only as a local admin key on the engine machine.
 
+Until the owner account exists there is no organization: the setup code already opens devices from scripts and agents on the engine machine, but uploads and tokens are refused with a message to create the first account.
+
 ## 3. Open your first device
 
 1. For iOS, verify under **Platforms > iOS** that your Xcode SDK and an iOS 27 runtime are installed. If not, follow [Installing Xcode](xcode.md) and [iOS versions and runtimes](ios-versions.md).
