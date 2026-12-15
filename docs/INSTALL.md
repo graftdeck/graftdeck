@@ -255,8 +255,10 @@ The device relay serves Graftdeck's live-screen viewer under `panel.device_viewe
 `graftdeck adb` opens its tunnel with `POST /api/sessions/{id}/adb` and `Upgrade: graftdeck-adb` over HTTP/1.1, so the
 proxy must pass that upgrade on to the panel as it passes WebSocket upgrades. Caddy's `reverse_proxy` passes any
 upgrade; with nginx forward the headers yourself (`proxy_http_version 1.1; proxy_set_header Upgrade $http_upgrade;
-proxy_set_header Connection "upgrade";`) for the panel's location. Not tried behind a proxy yet: the tunnel was checked
-directly against the panel.
+proxy_set_header Connection "upgrade";`) for the panel's location. Checked behind nginx 1.24 on the Windows test PC (15 Dec
+2026) with those headers, `proxy_buffering off` and a long `proxy_read_timeout`: the panel, MCP, a session opened over MCP,
+`graftdeck adb` (then `adb shell`) and the live-screen link all worked through the proxy. The setup key is refused
+through a proxy ("works only from the machine Graftdeck runs on"): use a personal or agent token there.
 
 ## 4. Sign in the first time
 
