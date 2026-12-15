@@ -289,6 +289,10 @@ with guidance. Graftdeck is experimental: settings, the panel API and the MCP to
 
 ### Fixed
 
+- **A new iPhone pool is Graftdeck's from its first minute.** Ownership was recorded only after `x86sim pool up`
+  returned, so a fresh install of v0.9.0-rc.14 showed "Cannot verify x86sim template ownership. Drain the pool…" for
+  the minutes the first members took to boot, and an up that ran past `up_timeout` would have left a pool no refill
+  adopts. The template is now made and recorded first; a failed up keeps it, and the next refill boots the members.
 - **Enough inotify instances for many devices.** Pool iPhones and Android devices take inotify instances from one
   limit per user (128 by default); on the Windows test PC two iPhones and an Android spare used 91, and a second
   distro's user manager then failed to start, so its Graftdeck never came up. The Windows installer now raises the

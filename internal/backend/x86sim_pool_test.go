@@ -238,6 +238,7 @@ func TestX86SimPoolLifecycle(t *testing.T) {
 		return strings.HasPrefix(s, "pool|status|") || s == "device|path|gdprobe-template" || s == "--phone|gdprobe-template|fidelity"
 	})
 	want := []string{
+		"device|create|--model|iPhone 17 Pro|--ios|27.2|gdprobe-template", // the template is Graftdeck's before members boot
 		"pool|up|1|--pool|gdprobe|--model|iPhone 17 Pro|--os|27.2",
 		"pool|take|--pool|gdprobe|--ttl|900|--reset|erase|--holder|graftdeck probe",
 		"--phone|gdprobe-1|wait|home|5",
@@ -263,7 +264,8 @@ func TestX86SimPoolSetsFidelityBeforeFirstUp(t *testing.T) {
 			create := slices.Index(calls, "device|create|--model|iPhone 17 Pro|--ios|27.2|gdprobe-template")
 			set := slices.Index(calls, "--phone|gdprobe-template|fidelity|fast")
 			up := slices.Index(calls, "pool|up|1|--pool|gdprobe|--model|iPhone 17 Pro|--os|27.2")
-			if setting == "high" && (create >= 0 || set >= 0 || up < 0) || setting != "high" && !(0 <= create && create < set && set < up) {
+			// every new pool's template is made (and recorded) before pool up; only another fidelity is set on it
+			if setting == "high" && !(0 <= create && create < up && set < 0) || setting != "high" && !(0 <= create && create < set && set < up) {
 				t.Fatalf("pool creation order for %s: %q", setting, calls)
 			}
 		})
@@ -683,17 +685,38 @@ func TestX86SimPoolResetWithoutOrganizationCallback(t *testing.T) {
 	}
 }
 
-func TestX86SimPoolFailedUpLeavesNoOwner(t *testing.T) {
+// A new pool's template is made and recorded before pool up boots members, so a failed or timed-out up leaves a pool
+// that is still Graftdeck's: the status says why, and the next refill boots the members without a second template. A
+// fresh install (Windows test PC, 15 Dec 2026) showed "Cannot verify x86sim template ownership" for the minutes its
+// first up took, since ownership was recorded only after up returned.
+func TestX86SimPoolFailedUpKeepsItsTemplate(t *testing.T) {
 	f := fakeX86SimPool(t)
 	f.write(t, "up_error", "fixture startup failed")
 	if state, _, _ := f.refillPool(t.Context()); state != "up exited 1" {
 		t.Fatalf("unexpected startup result: %s", state)
 	}
-	if _, err := os.Lstat(f.poolOwnershipPath()); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("failed startup left an ownership file: %v", err)
+	owner, ok := f.poolOwner()
+	if !ok || owner.Template != "gdprobe-template" {
+		t.Fatalf("the template made for the pool is not recorded as Graftdeck's: %+v %v", owner, ok)
 	}
-	if p, err := f.PoolStatus(t.Context()); err != nil || !strings.Contains(p.Note, "fixture startup failed") {
+	if p, err := f.PoolStatus(t.Context()); err != nil || !strings.Contains(p.Note, "fixture startup failed") || strings.Contains(p.Note, "ownership") {
 		t.Fatalf("pool status did not expose the startup failure: %+v, %v", p, err)
+	}
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(os.Remove(filepath.Join(f.dir, "up_error")))
+	before := len(f.calls(t))
+	if state, diagnostic, _ := f.refillPool(t.Context()); state != "refill completed" {
+		t.Fatalf("retry: %s %s", state, diagnostic)
+	}
+	for _, call := range f.calls(t)[before:] {
+		if strings.HasPrefix(call, "device|create|") {
+			t.Fatalf("the retry made a second template: %q", f.calls(t)[before:])
+		}
 	}
 }
 

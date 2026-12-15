@@ -1203,15 +1203,21 @@ func (x *X86Sim) refillPool(ctx context.Context) (state, output string, done boo
 			s.Model = ""
 		}
 		if !owned {
+			// A new pool's template is made and recorded first, so the pool is Graftdeck's while x86sim boots its
+			// members. Recorded only after pool up returned, a fresh install (Windows test PC, 15 Dec 2026) showed
+			// "Cannot verify x86sim template ownership" for the minutes the first boot took, and a pool up that ran past
+			// up_timeout would have left a pool that no refill adopts.
+			fidelity := ""
 			if want := x.wantFidelity(ctx); want != "" && want != x86simDefaultFidelity {
-				var runtime string
-				owner, runtime, err = x.createPoolTemplate(ctx, want, runtimes)
-				if err != nil {
-					return "creating pool template failed", err.Error(), false
-				}
-				owned = true
-				runtimes = []string{runtime}
+				fidelity = want
 			}
+			var runtime string
+			owner, runtime, err = x.createPoolTemplate(ctx, fidelity, runtimes)
+			if err != nil {
+				return "creating pool template failed", err.Error(), false
+			}
+			owned = true
+			runtimes = []string{runtime}
 		}
 		if owner.PendingFidelity != "" {
 			if len(s.Members) != 0 || s.Model != "" {
