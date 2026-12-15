@@ -169,6 +169,10 @@ func TestWDAAutomationParallelStarts(t *testing.T) {
 		if _, err := os.Stat(plan); !errors.Is(err, os.ErrNotExist) {
 			t.Errorf("%s: xctestrun remains after Stop: %v", res.device, err)
 		}
+		// WebDriverAgent reads the location only with Always access
+		if grants := readAutomationFile(t, filepath.Join(fixture, "privacy")); !strings.Contains(grants, res.device+" grant location-always "+wdaBundleID+"\n") {
+			t.Errorf("%s: location access not granted to WebDriverAgent: %q", res.device, grants)
+		}
 		terminations := readAutomationFile(t, filepath.Join(fixture, "terminate"))
 		if strings.Count(terminations, res.device+" "+wdaBundleID+"\n") != 1 {
 			t.Errorf("runner termination for %s: %q", res.device, terminations)

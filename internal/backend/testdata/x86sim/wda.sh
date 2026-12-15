@@ -28,6 +28,7 @@ case "$1" in
         case "$3" in
             install) test -d "$4";;
             terminate) printf '%s %s\n' "$2" "$4" >> "$WDA_FIXTURE/terminate";;
+            privacy) printf '%s %s %s %s\n' "$2" "$4" "$5" "$6" >> "$WDA_FIXTURE/privacy";;
             *) exit 2;;
         esac
         ;;

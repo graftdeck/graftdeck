@@ -224,6 +224,11 @@ func (x *X86Sim) launchWDAOnPort(start, life context.Context, d Device, products
 		return Automation{}, stopAutomationAfterFailure(life, stop, err)
 	}
 	ready = true
+	// WebDriverAgent answers a location read only with "Always" access (its error: "location access for WebDriverAgent
+	// must be set to Always"; a Windows 11 test PC, 15 Dec 2026). The runner is installed by now.
+	if _, err := x.deviceSim(start, d, "privacy", "grant", "location-always", wdaBundleID); err != nil {
+		x.log.Warn("Could not grant WebDriverAgent location access", "event", "x86sim.wda.location", "device", d.ID, "err", err.Error())
+	}
 	x.log.Info("WebDriverAgent ready", "event", "x86sim.wda.ready", "device", d.ID, "port", port)
 	return Automation{BaseURL: base, Stop: stop}, nil
 }
