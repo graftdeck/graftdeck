@@ -33,6 +33,12 @@ type webdriverBroker struct {
 }
 
 // webdriverHandler serves the gateway at /wd/hub and at the root paths Appium 2 clients use (/session, /status).
+// WebDriver answers the Appium / WebDriver gateway (made on first use), for the MCP tools that describe and manage it.
+func (s *Server) WebDriver() *webdriver.Server {
+	s.webdriverHandler()
+	return s.webdriver
+}
+
 func (s *Server) webdriverHandler() http.Handler {
 	if s.webdriver == nil {
 		s.webdriver = webdriver.New(&webdriverBroker{s: s},

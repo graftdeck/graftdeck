@@ -41,7 +41,10 @@ type session struct {
 	idleTimer *time.Timer
 	idleUntil time.Time
 	ending    bool // the Graftdeck session is ending: Close must not take it down again
-	stale     bool // the device may have gone back to the pool: skip the inner DELETE
+	opened    time.Time
+	commands  int
+	last      string // the last command's method and path
+	stale     bool   // the device may have gone back to the pool: skip the inner DELETE
 }
 
 func (s *Server) createSession(w http.ResponseWriter, r *http.Request, caller Caller, body []byte) {
@@ -170,6 +173,7 @@ func (s *Server) openSession(ctx context.Context, caller Caller, candidate sessi
 	}
 	d.commandContext, d.cancelCommands = context.WithCancel(context.Background())
 	d.ready = true
+	d.opened = time.Now()
 	published = true
 	delete(s.opening, driven.Session)
 	s.sessions[driven.Session] = d
@@ -178,13 +182,15 @@ func (s *Server) openSession(ctx context.Context, caller Caller, candidate sessi
 	return d
 }
 
-func (s *Server) beginCommand(d *session) bool {
+func (s *Server) beginCommand(d *session, label string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.stopping || !d.ready || d.closing {
 		return false
 	}
 	d.active++
+	d.commands++
+	d.last = label
 	s.stopIdleLocked(d)
 	return true
 }

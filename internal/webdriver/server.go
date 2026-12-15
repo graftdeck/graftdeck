@@ -245,7 +245,7 @@ func (s *Server) serveSession(w http.ResponseWriter, r *http.Request, caller Cal
 		return
 	}
 
-	if !s.beginCommand(d) {
+	if !s.beginCommand(d, r.Method+" "+truncatePath(commandPath)) {
 		writeError(w, "invalid session id", "unknown WebDriver session")
 		return
 	}
@@ -314,7 +314,7 @@ func encodedPathSeparator(path string) bool {
 func (s *Server) record(r *http.Request, caller Caller, id string, status int, started time.Time) {
 	ctx, cancel := context.WithTimeout(r.Context(), cleanupTimeout)
 	defer cancel()
-	path := strings.ToValidUTF8(r.URL.Path[:min(len(r.URL.Path), maxRecordPathBytes)], "")
+	path := truncatePath(r.URL.Path)
 	s.broker.Record(ctx, caller, id, r.Method, path, status, time.Since(started))
 }
 

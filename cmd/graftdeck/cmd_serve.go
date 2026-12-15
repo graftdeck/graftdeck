@@ -60,13 +60,15 @@ func cmdServe(cfg config.Config, _ []string) error {
 	uploads := newUploads(cfg)
 	secrets, secretsErr := openVault(cfg)
 	ms := newMCPServer(cfg)
-	ms.AllowAdmin = true // installation tools need an instance admin's token
+	ms.AllowAdmin = true  // installation tools need an instance admin's token
+	var srv *panel.Server // the MCP tools reach its WebDriver gateway once it exists
 	mcp.Register(ms, mcp.Deps{Manager: m, ConfigFile: cfgFile, LogsDir: cfg.Paths.Logs, XcodesDir: cfg.Paths.Xcodes, CacheDir: cfg.Paths.Cache,
 		ProjectsDir: cfg.Paths.Projects, DefaultDevice: cfg.Session.DefaultDevice, DevicePublicURL: cfg.Panel.DevicePublicURL, DeviceViewerPath: cfg.Panel.DeviceViewerPath,
 		PanelURL: cfg.Panel.PublicURL, Host: host, Restart: restart, AllowExec: cfg.Panel.AllowExec, Uploads: uploads, CheckoutsDir: cfg.Paths.Checkouts,
-		Secrets: secrets})
+		Secrets: secrets, WebDriver: func() mcp.WebDriverGateway { return srv.WebDriver() },
+		AutomationVersions: map[string]string{"ios": cfg.Backend.X86Sim.Automation.Version, "android": cfg.Backend.Android.Automation.Version}})
 
-	srv := &panel.Server{Name: cfg.Name, Version: version, Manager: m, LogsDir: cfg.Paths.Logs,
+	srv = &panel.Server{Name: cfg.Name, Version: version, Manager: m, LogsDir: cfg.Paths.Logs,
 		Identity: ids, Audit: &audit.Log{Path: filepath.Join(cfg.Paths.Home, "audit.jsonl")}, SetupKey: tok, SetupKeyFile: cfg.Panel.TokenFile,
 		LegacyTokensFile: filepath.Join(cfg.Paths.Home, "agent-tokens.json"), Uploads: uploads, CheckoutsDir: cfg.Paths.Checkouts,
 		ChunkIdle: config.Dur(cfg.Uploads.ChunkIdle), StreamRecheck: config.Dur(cfg.Panel.StreamRecheck),

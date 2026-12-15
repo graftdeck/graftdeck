@@ -56,6 +56,10 @@ type Deps struct {
 	CheckoutsDir     string          // where git repositories are fetched ("" : no git)
 	Audit            *audit.Log
 	Secrets          *vault.Vault // organizations' secrets for device_type_secret (nil: no secret tools)
+	// WebDriver answers the panel's Appium / WebDriver gateway (nil in the stdio server, which has none);
+	// AutomationVersions names the pinned on-device servers' versions ("ios", "android").
+	WebDriver          func() WebDriverGateway
+	AutomationVersions map[string]string
 }
 
 // Instructions tell an agent how to use Graftdeck in a few lines (sent at initialize).
@@ -899,6 +903,7 @@ func Register(s *Server, d Deps) {
 	}
 
 	registerReplay(s, d)
+	registerWebDriver(s, d) // tools_webdriver.go
 
 	// Device tools: the backends' own MCP tools that act on one device, bound to a session.
 	s.Dynamic = func(ctx context.Context) []Tool {
