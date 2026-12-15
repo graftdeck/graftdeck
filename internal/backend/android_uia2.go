@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/graftdeck/graftdeck/internal/config"
 	"github.com/graftdeck/graftdeck/internal/logx"
@@ -296,7 +297,7 @@ func readUIA2Response(ctx context.Context, client *http.Client, endpoint, action
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("Android could not %s: HTTP %d", action, resp.StatusCode)
+		return fmt.Errorf("Android could not %s: HTTP %d%s", action, resp.StatusCode, uia2ErrorDetail(resp.Body))
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	if err != nil {
@@ -309,6 +310,25 @@ func readUIA2Response(ctx context.Context, client *http.Client, endpoint, action
 		return fmt.Errorf("Android could not %s: invalid JSON response", action)
 	}
 	return nil
+}
+
+// uia2ErrorDetail is what a UiAutomator2 server said with a failed answer: its W3C error and message (the stack trace
+// is left out), else the start of the body. The Windows test PC's Emulator answered a hierarchy read with HTTP 500
+// after fingerprint touches (14 and 15 Dec 2026) and the error said nothing more, so the cause was never captured.
+func uia2ErrorDetail(body io.Reader) string {
+	data, _ := io.ReadAll(io.LimitReader(body, 16<<10))
+	var reply struct {
+		Value struct{ Error, Message string }
+	}
+	if json.Unmarshal(data, &reply) == nil {
+		if said := strings.TrimSpace(reply.Value.Error + " " + reply.Value.Message); said != "" {
+			return ": " + truncate(said, 300)
+		}
+	}
+	if said := strings.TrimSpace(string(data)); said != "" && utf8.ValidString(said) {
+		return ": " + truncate(said, 200)
+	}
+	return ""
 }
 
 func (a *Android) prepareUIA2(ctx context.Context, d Device, root string, cfg config.Automation) (string, error) {

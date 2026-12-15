@@ -427,3 +427,31 @@ func TestAndroidUIA2SnapshotWhileAutomationRuns(t *testing.T) {
 		t.Fatalf("snapshot after stopping UiAutomator2 did not return the adb hierarchy: %q", text)
 	}
 }
+
+// A UiAutomator2 server says why it failed in the body of its answer. The error keeps the W3C error and message (not
+// the stack trace), or the start of a body that is not JSON: the Emulator's HTTP 500 to a hierarchy read after
+// fingerprint touches (Windows test PC, 14 and 15 Dec 2026) said nothing more, so its cause was never captured.
+func TestUIA2FailedAnswerKeepsWhatTheServerSaid(t *testing.T) {
+	for _, tc := range []struct{ body, want, not string }{
+		{`{"value":{"error":"unknown error","message":"Could not get the hierarchy: DeadObjectException","stacktrace":"at io.appium.Hidden"}}`,
+			"read the UiAutomator2 hierarchy: HTTP 500: unknown error Could not get the hierarchy: DeadObjectException", "io.appium.Hidden"},
+		{"upstream connect error", "read the UiAutomator2 hierarchy: HTTP 500: upstream connect error", ""},
+		{"", "Android could not read the UiAutomator2 hierarchy: HTTP 500", "exact"},
+		{"\xff\xfe\x00", "Android could not read the UiAutomator2 hierarchy: HTTP 500", "exact"},
+	} {
+		client := &http.Client{Transport: automationHTTPFunc(func(*http.Request) (*http.Response, error) {
+			return automationResponse(http.StatusInternalServerError, strings.NewReader(tc.body)), nil
+		})}
+		var source struct{ Value string }
+		err := readUIA2Response(t.Context(), client, "http://127.0.0.1:8211/wd/hub/session/x/source", "read the UiAutomator2 hierarchy", 4096, &source)
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Fatalf("body %q: got %v, want it to contain %q", tc.body, err, tc.want)
+		}
+		if tc.not == "exact" && err.Error() != tc.want {
+			t.Fatalf("body %q: got %q, want nothing after the status", tc.body, err)
+		}
+		if tc.not != "" && tc.not != "exact" && strings.Contains(err.Error(), tc.not) {
+			t.Fatalf("body %q: %q should not carry %q", tc.body, err, tc.not)
+		}
+	}
+}

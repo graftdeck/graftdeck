@@ -466,6 +466,10 @@ func (a *Android) enrollAndroidFingerprintTouches(ctx context.Context, d Device,
 			screen, err = a.readUI(ctx, d)
 		}
 		if err != nil {
+			if first != nil {
+				logx.For("android").Warn("could not read the fingerprint wizard after a touch", "event", "android.biometric.reread_failed",
+					"device", d.ID, "retries", retry, "first_err", truncate(first.Error(), 300))
+			}
 			return err
 		}
 		if first != nil {

@@ -611,7 +611,7 @@ func checkAndroidBiometricCommands(t *testing.T, root string, before int, want .
 
 // A read right after a sensor touch can fail while the wizard's page animates (Windows test PC, 15 Dec 2026 10:44:
 // "could not read the UiAutomator2 hierarchy: HTTP 500" after the first touch): the enrollment reads again, up to
-// androidWizardReadRetries times, and stops when the screen stays unreadable.
+// androidWizardReadRetries times, and stops when the screen stays unreadable, logging the retries and first error.
 func TestAndroidBiometricRereadsTheScreenAfterATouch(t *testing.T) {
 	for _, tc := range []struct {
 		failing string
@@ -629,6 +629,12 @@ func TestAndroidBiometricRereadsTheScreenAfterATouch(t *testing.T) {
 		}
 		if !tc.ok && err == nil {
 			t.Fatalf("an unreadable screen after a touch was taken for progress: %+v", ans)
+		}
+		if failed := logs("android.biometric.reread_failed"); !tc.ok && (len(failed) == 0 || failed[0]["retries"] != float64(androidWizardReadRetries) || failed[0]["first_err"] == "") {
+			t.Fatalf("reads that stay failed after a touch are not logged with their retries and first error: %v", failed)
+		}
+		if failed := logs("android.biometric.reread_failed"); tc.ok && len(failed) != 0 {
+			t.Fatalf("a rescued read is logged as failed: %v", failed)
 		}
 	}
 }

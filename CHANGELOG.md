@@ -316,7 +316,9 @@ with guidance. Graftdeck is experimental: settings, the panel API and the MCP to
   answered HTTP 500 to the read after a sensor touch in 2 of 63 enrollments on the Windows test PC, and the enrollment
   stopped; why was not captured. It now reads the screen again (up to 3 times) before giving up and logs a rescued read
   (`android.biometric.reread`). HelloAgent's Appium test says which apps and texts were on screen when an element does
-  not appear.
+  not appear. Reads that stay failed are logged too (`android.biometric.reread_failed`), and a UiAutomator2 error now
+  carries what the server said (its W3C error and message): on the published rc.15 all four reads after a touch failed
+  with a bare HTTP 500, so the cause is still open.
 - **Appium biometric commands say why Graftdeck refused, and engine errors count as failures.** On Cuttlefish (no
   fingerprint sensor) `mobile: fingerprint` answered only "device biometric command failed"; it now adds Graftdeck's
   reason, as MCP does. A biometric tool that the engine answered with an error (`isError`) was reported to the Appium
