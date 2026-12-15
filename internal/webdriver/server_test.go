@@ -402,6 +402,23 @@ func TestSessionCreationNamesTheBrokersApp(t *testing.T) {
 	}
 }
 
+// A refusal from Graftdeck reaches the client: a fresh Cuttlefish install without source builds answered only "could
+// not create a device automation session", hiding what to do.
+func TestSessionCreationSaysWhyGraftdeckRefused(t *testing.T) {
+	inner := startInner(t, nil)
+	b := inner.broker()
+	b.onOpen = func(context.Context, Capabilities) error {
+		return errors.New("android backend cannot build from source: backend.android.source_builds does not permit running Gradle here. Upload a prebuilt APK.\nsecond line")
+	}
+	s := testServer(t, b, Options{})
+	w := call(s, http.MethodPost, "/session", `{"capabilities":{"alwaysMatch":{"platformName":"Android","graftdeck:project":"HelloAgent/android"}}}`, "Bearer alpha")
+	body := w.Body.String()
+	if w.Code == http.StatusOK || !strings.Contains(body, "session not created") ||
+		!strings.Contains(body, "Upload a prebuilt APK.") || strings.Contains(body, "second line") {
+		t.Fatalf("status %d: %s", w.Code, body)
+	}
+}
+
 func TestSessionCreation(t *testing.T) {
 	for _, tc := range []struct {
 		name, route, body, golden string

@@ -69,11 +69,15 @@ func (s *Server) createSession(w http.ResponseWriter, r *http.Request, caller Ca
 	defer stop()
 	defer cancel()
 
+	reason := ""
 	for _, candidate := range candidates {
 		if ctx.Err() != nil || s.openContext.Err() != nil {
 			break
 		}
-		d := s.openSession(ctx, caller, candidate)
+		d, why := s.openSession(ctx, caller, candidate)
+		if why != "" {
+			reason = why
+		}
 		if d != nil {
 			writeValue(w, http.StatusOK, map[string]any{
 				"sessionId": d.driven.Session, "capabilities": reportedCapabilities(candidate, d.driven),
@@ -81,14 +85,31 @@ func (s *Server) createSession(w http.ResponseWriter, r *http.Request, caller Ca
 			return
 		}
 	}
-	writeError(w, "session not created", "could not create a device automation session")
+	message := "could not create a device automation session"
+	if reason != "" {
+		// Say why when Graftdeck refused (a fresh Cuttlefish install without source builds answered only the line
+		// above, hiding "backend.android.source_builds does not permit running Gradle here. Upload a prebuilt APK.").
+		message += ": " + reason
+	}
+	writeError(w, "session not created", message)
 }
 
-func (s *Server) openSession(ctx context.Context, caller Caller, candidate sessionCandidate) *session {
+// openReason is the first line of a refusal, at most 300 bytes: what MCP's session_open would answer the same caller.
+func openReason(err error) string {
+	msg, _, _ := strings.Cut(strings.TrimSpace(err.Error()), "\n")
+	if len(msg) > 300 {
+		msg = msg[:300]
+	}
+	return msg
+}
+
+// openSession answers the session, or nil and why it could not open when the reason is one a client can act on
+// (Graftdeck's own refusal, such as an engine that cannot build the app); other failures answer an empty reason.
+func (s *Server) openSession(ctx context.Context, caller Caller, candidate sessionCandidate) (*session, string) {
 	inner := innerCapabilities(candidate.platform, candidate.caps)
 	payload, err := json.Marshal(inner)
 	if err != nil || int64(len(payload)) > s.opts.MaxBodyBytes {
-		return nil
+		return nil, ""
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -128,35 +149,38 @@ func (s *Server) openSession(ctx context.Context, caller Caller, candidate sessi
 		if d != nil {
 			d.ending = errors.Is(err, ErrSessionNotReady)
 		}
-		return nil
+		if err != nil && ctx.Err() == nil {
+			return nil, openReason(err)
+		}
+		return nil, ""
 	}
 	d.driven = driven
 	platform := strings.ToLower(driven.Platform)
 	if platform != candidate.platform || ctx.Err() != nil || s.openContext.Err() != nil {
-		return nil
+		return nil, ""
 	}
 	d.base, err = innerBase(driven.Inner)
 	if err != nil {
-		return nil
+		return nil, ""
 	}
 	if always := inner["capabilities"].(map[string]any)["alwaysMatch"].(Capabilities); platform == "ios" && driven.App != "" && always["bundleId"] == nil {
 		// The client named no app: give WDA the one Graftdeck built and installed, as Appium's XCUITest driver
 		// always does, or WDA's session drives whatever is in front (its own runner after it starts).
 		if validateIOSBundle(driven.App) != nil {
-			return nil
+			return nil, ""
 		}
 		always["bundleId"] = driven.App
 		if payload, err = json.Marshal(inner); err != nil {
-			return nil
+			return nil, ""
 		}
 	}
 	reply, err := s.sendInner(ctx, http.MethodPost, innerURL(d.base, "/session", ""), nil, payload)
 	if err != nil || reply.status >= 300 {
-		return nil
+		return nil, ""
 	}
 	d.innerID = reply.sessionID()
 	if !validID(d.innerID) {
-		return nil
+		return nil, ""
 	}
 	d.innerPath = "/session/" + url.PathEscape(d.innerID)
 	d.driven.Platform = platform
@@ -164,12 +188,12 @@ func (s *Server) openSession(ctx context.Context, caller Caller, candidate sessi
 	if err := s.broker.Check(ctx, caller, driven.Session); err != nil {
 		d.stale = errors.Is(err, ErrSessionNotReady)
 		d.ending = d.stale
-		return nil
+		return nil, ""
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.stopping || ctx.Err() != nil {
-		return nil
+		return nil, ""
 	}
 	d.commandContext, d.cancelCommands = context.WithCancel(context.Background())
 	d.ready = true
@@ -179,7 +203,7 @@ func (s *Server) openSession(ctx context.Context, caller Caller, candidate sessi
 	s.sessions[driven.Session] = d
 	s.pending.Add(1)
 	s.armIdleLocked(d)
-	return d
+	return d, ""
 }
 
 func (s *Server) beginCommand(d *session, label string) bool {
