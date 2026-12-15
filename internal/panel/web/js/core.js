@@ -1,7 +1,7 @@
 "use strict";
 // Graftdeck panel, shared code: helpers, the dialog and menu, the menu bar and the router. docs/UI.md describes the
 // screens. Every area is its own file in js/ and registers its page with page(); boot.js starts the app.
-// Routes: #/devices[/<id>[/<tab>]], #/apps, #/agents, #/team[/<tab>], #/account, and for the installation's
+// Routes: #/devices[/<id>[/<tab>]], #/apps, #/automation, #/agents, #/team[/<tab>], #/account, and for the installation's
 // admins #/versions[/<engine>], #/engines[/<name>[/<tab>]], #/settings[/<tab>]. Signed out: js/auth.js.
 
 // ---------- helpers ----------
@@ -223,7 +223,7 @@ setTheme(theme());
 // The menu: everyone sees what their role allows; the installation's admins also see Admin.
 const PAGES = {};
 const page = (name, def) => { PAGES[name] = def; };
-const NAV = [["devices", "phone"], ["apps", "box"], ["agents", "bot"], ["team", "team"], ["docs", "book"], ["-", "Admin"], ["versions", "layers"], ["engines", "server"], ["settings", "gear"]];
+const NAV = [["devices", "phone"], ["apps", "box"], ["automation", "bolt"], ["agents", "bot"], ["team", "team"], ["docs", "book"], ["-", "Admin"], ["versions", "layers"], ["engines", "server"], ["settings", "gear"]];
 // addresses of the earlier panel keep working
 const MOVED = {home: "devices", sessions: "devices", xcodes: "versions", backends: "engines", simulators: "devices", users: "settings/people", logs: "settings/logs"};
 const MOVED_TAB = {live: "", timeline: "activity", media: "files", details: "info", console: "info"};

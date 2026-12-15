@@ -39,7 +39,6 @@ import (
 	"github.com/graftdeck/graftdeck/internal/session"
 	"github.com/graftdeck/graftdeck/internal/store"
 	"github.com/graftdeck/graftdeck/internal/vault"
-	"github.com/graftdeck/graftdeck/internal/webdriver"
 )
 
 //go:embed web
@@ -111,7 +110,7 @@ type Server struct {
 	CheckEvery time.Duration     // device check interval (housekeeping)
 	Extra      map[string]string // shown on the overview (paths, versions)
 	MCP        http.Handler      // Graftdeck's MCP endpoint for agents (bearer token), mounted at /mcp
-	webdriver  *webdriver.Server // the Appium / WebDriver gateway (api_webdriver.go), made by Handler
+	webdriver  webdriverGateway  // the Appium / WebDriver gateway (api_webdriver.go), made by Handler
 	MCPServer  *mcp.Server       // the same server, for the tool list the Agents page shows
 	log        *slog.Logger
 	started    string
@@ -244,6 +243,10 @@ func (s *Server) Handler() http.Handler {
 	h("GET /api/docs/{name}", identity.PermView, s.doc)
 	h("GET /api/options", identity.PermView, s.options)
 	h("GET /api/jobs", identity.PermView, s.listJobs)
+	h("GET /api/automation", identity.PermView, s.automationInfo)
+	h("GET /api/automation/sessions", identity.PermView, s.automationSessions)
+	sess(mux, "POST /api/automation/sessions/{id}/end", true, s.automationEnd)
+	h("GET /api/automation/runs", identity.PermView, s.automationRuns)
 
 	h("POST /api/uploads", identity.PermUse, s.startUpload)
 	h("GET /api/uploads/{uid}", identity.PermUse, s.uploadState)

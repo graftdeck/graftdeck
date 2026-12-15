@@ -14,6 +14,7 @@ import (
 	"github.com/graftdeck/graftdeck/internal/backend"
 	"github.com/graftdeck/graftdeck/internal/identity"
 	"github.com/graftdeck/graftdeck/internal/logx"
+	"github.com/graftdeck/graftdeck/internal/mcp"
 	"github.com/graftdeck/graftdeck/internal/projects"
 	"github.com/graftdeck/graftdeck/internal/store"
 	"github.com/graftdeck/graftdeck/internal/webdriver"
@@ -32,9 +33,15 @@ type webdriverBroker struct {
 	releaseErrors []error
 }
 
+type webdriverGateway interface {
+	mcp.WebDriverGateway
+	http.Handler
+	Shutdown(context.Context) error
+}
+
 // webdriverHandler serves the gateway at /wd/hub and at the root paths Appium 2 clients use (/session, /status).
 // WebDriver answers the Appium / WebDriver gateway (made on first use), for the MCP tools that describe and manage it.
-func (s *Server) WebDriver() *webdriver.Server {
+func (s *Server) WebDriver() mcp.WebDriverGateway {
 	s.webdriverHandler()
 	return s.webdriver
 }

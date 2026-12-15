@@ -465,6 +465,25 @@ func (s *Store) List(liveOnly bool) ([]*Session, error) {
 	return s.list(liveOnly, false)
 }
 
+// RecentIDs returns up to limit session directory names, newest sortable ID first.
+// It does not open session records. NewID orders IDs by creation time to the second.
+func (s *Store) RecentIDs(limit int) ([]string, error) {
+	entries, err := os.ReadDir(s.Root)
+	if err != nil {
+		return nil, err
+	}
+	ids := make([]string, 0, min(len(entries), limit))
+	for _, e := range slices.Backward(entries) { // ReadDir sorts by name
+		if len(ids) == limit {
+			break
+		}
+		if e.IsDir() && ValidID(e.Name()) {
+			ids = append(ids, e.Name())
+		}
+	}
+	return ids, nil
+}
+
 func (s *Store) LiveForAdmission() ([]*Session, error) {
 	live, err := s.list(true, true)
 	return slices.DeleteFunc(live, func(x *Session) bool { return x.AdmissionPending }), err

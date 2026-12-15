@@ -90,7 +90,7 @@ jobs:
           node --test --test-timeout=60000
           --test-reporter=spec --test-reporter-destination=stdout
           --test-reporter=tap --test-reporter-destination=node.tap
-          internal/panel/web_test.cjs internal/panel/web_ui.test.js internal/panel/web_inspector.test.js internal/panel/web_nfc.test.js
+          internal/panel/web_test.cjs internal/panel/web_ui.test.js internal/panel/web_inspector.test.js internal/panel/web_nfc.test.js internal/panel/web_automation.test.js
           integrations/agent-device/test/*.test.ts
 
       - name: shellcheck

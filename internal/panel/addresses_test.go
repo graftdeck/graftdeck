@@ -114,11 +114,13 @@ func TestRequestLinkAddresses(t *testing.T) {
 		configureAddresses(t, f.Server, `{"panel":{"public_url":"`+tc.explicit+`"}}`)
 		for _, route := range []struct{ method, path, body, suffix string }{
 			{"GET", "/api/me", "", ""},
+			{"GET", "/api/automation", "", "/wd/hub"},
 			{"GET", "/.well-known/oauth-authorization-server", "", "/oauth/token"},
 			{"GET", "/.well-known/oauth-protected-resource/mcp", "", "/mcp"},
 			{"POST", "/api/org/invites", "{}", "/#/invite/"},
 			{"POST", "/mcp", `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"upload_start","arguments":{"name":"App.zip","size":128}}}`, "/api/uploads/"},
 			{"POST", "/mcp", `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"status","arguments":{}}}`, ""},
+			{"POST", "/mcp", `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"webdriver_info","arguments":{}}}`, "/wd/hub"},
 		} {
 			r := f.req(route.method, route.path, token, route.body)
 			r.Host = tc.host

@@ -84,7 +84,11 @@ func TestWebDriverInfoDescribesTheGateway(t *testing.T) {
 	caps, _ := got["capabilities"].([]any)
 	names := []string{}
 	for _, c := range caps {
-		names = append(names, c.(map[string]any)["name"].(string))
+		cap := c.(map[string]any)
+		names = append(names, cap["name"].(string))
+		if notes, ok := cap["notes"].(string); !ok || notes == "" || len(cap) != 3 {
+			t.Errorf("capability shape %v, want name, required and notes", cap)
+		}
 	}
 	if !slices.Contains(names, "graftdeck:session") || !slices.Contains(names, "platformName") {
 		t.Errorf("capabilities %v", names)

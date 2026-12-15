@@ -1,0 +1,274 @@
+/* Automation page. Uses app.css variables for both light and dark themes. */
+
+.auto-section {
+  margin-top: 22px;
+  min-width: 0;
+}
+
+.auto-section:first-of-type {
+  margin-top: 0;
+}
+
+.auto-section > .shead {
+  margin-top: 0;
+}
+
+.auto-sub {
+  color: var(--text-2);
+  font-size: 13px;
+  margin: 0 0 12px;
+}
+
+.auto-urls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  align-items: center;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--line);
+  background: var(--raised);
+  border-radius: 10px 10px 0 0;
+  font-size: 13px;
+  min-width: 0;
+}
+
+.auto-url-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.auto-url-item code {
+  overflow-wrap: anywhere;
+}
+
+.auto-controls {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr);
+  gap: 14px 18px;
+  margin-bottom: 14px;
+  min-width: 0;
+}
+
+.auto-controls .field {
+  margin-bottom: 0;
+  min-width: 0;
+}
+
+.auto-controls .choices {
+  margin-bottom: 8px;
+}
+
+.auto-choice-sub {
+  display: block;
+  color: var(--text-2);
+  font-size: 12px;
+  margin-top: 2px;
+}
+
+.auto-source-input {
+  margin-top: 8px;
+  min-width: 0;
+}
+
+.auto-client-tabs {
+  margin-bottom: 12px;
+}
+
+.auto-inspector-meta {
+  padding: 10px 12px;
+  margin-bottom: 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--r);
+  background: var(--raised);
+}
+
+.auto-inspector-meta .kv {
+  gap: 4px 12px;
+  font-size: 13px;
+}
+
+.auto-code {
+  position: relative;
+  border: 1px solid var(--line-2);
+  border-radius: var(--r);
+  background: var(--raised);
+  overflow: hidden;
+  min-width: 0;
+}
+
+.auto-code pre {
+  margin: 0;
+  padding: 12px 48px 12px 14px;
+  overflow-x: auto;
+  font-family: var(--mono);
+  font-size: 12.5px;
+  line-height: 1.5;
+  white-space: pre;
+  max-width: 100%;
+}
+
+.auto-code .auto-copy-btn {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+}
+
+.auto-snippet-note {
+  margin-top: 8px;
+}
+
+.auto-token-bar {
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.auto-token-head {
+  display: flex;
+  align-items: center;
+  gap: 10px 14px;
+  flex-wrap: wrap;
+}
+
+.auto-token-head .auto-token-info {
+  flex: 1;
+  min-width: 220px;
+}
+
+.auto-token-once {
+  padding: 12px 14px;
+  border: 1px solid var(--line-2);
+  border-radius: var(--r);
+  background: var(--raised);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.auto-token-once-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.auto-token-once-head .btn {
+  margin-left: auto;
+}
+
+.auto-cap-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+  min-width: 0;
+}
+
+.auto-cap-grid > .card {
+  margin-top: 0;
+  min-width: 0;
+}
+
+.auto-cmd-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.auto-cmd-tags code {
+  display: inline-block;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: var(--raised);
+  border: 1px solid var(--line);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.auto-plain-list {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  color: var(--text-2);
+  font-size: 13px;
+}
+
+.auto-plain-list li {
+  overflow-wrap: anywhere;
+}
+
+.auto-subhead {
+  margin: 14px 0 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-2);
+  text-transform: uppercase;
+  letter-spacing: .03em;
+}
+
+.auto-subhead:first-child {
+  margin-top: 0;
+}
+
+.auto-tools {
+  margin-top: 14px;
+}
+
+.auto-tool-card {
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.auto-tool-where {
+  font-size: 12px;
+  color: var(--text-3);
+}
+
+.auto-routes {
+  margin-top: 12px;
+}
+
+.auto-routes summary {
+  cursor: pointer;
+  color: var(--text-2);
+  font-size: 13px;
+  font-weight: 550;
+}
+
+.auto-routes .list {
+  margin-top: 8px;
+}
+
+.auto-guide-foot {
+  margin-top: 12px;
+  display: flex;
+  align-items: center;
+  gap: 10px 16px;
+  flex-wrap: wrap;
+}
+
+@media (max-width: 860px) {
+  .auto-controls,
+  .auto-cap-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .auto-code pre {
+    padding: 10px 44px 10px 10px;
+    font-size: 12px;
+  }
+  .auto-token-head .auto-token-info {
+    min-width: 0;
+  }
+}

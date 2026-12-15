@@ -11,6 +11,8 @@ import (
 	"github.com/graftdeck/graftdeck/internal/session"
 )
 
+const maestroTestJob = "Run Maestro flow"
+
 func (s *Server) runTest(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	var options session.TestOptions
@@ -19,7 +21,11 @@ func (s *Server) runTest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	who := actor(r)
-	job := s.jobs.start("test", id, "Run tests", s.Manager.TestTimeout(), func(ctx context.Context, j *job) (any, error) {
+	title := "Run tests"
+	if options.Flow != "" {
+		title = maestroTestJob
+	}
+	job := s.jobs.start("test", id, title, s.Manager.TestTimeout(), func(ctx context.Context, j *job) (any, error) {
 		return s.Manager.Test(ctx, who, id, options, s.jobs.output(j))
 	})
 	writeJSONStatus(w, http.StatusAccepted, job)
@@ -33,16 +39,24 @@ func (s *Server) testResult(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var latest *job
-	for _, j := range s.jobs.snapshot(id) {
-		if j.Kind == "test" {
-			if detail, ok := s.jobs.get(j.ID); ok {
-				detail.Result = nil // this endpoint serves the durable summary beside the job
-				latest = &detail
-			}
-			break
+	for j := range s.testJobs(id) {
+		if detail, ok := s.jobs.get(j.ID); ok {
+			detail.Result = nil // this endpoint serves the durable summary beside the job
+			latest = &detail
 		}
+		break
 	}
 	writeJSON(w, map[string]any{"result": result, "job": latest})
+}
+
+func (s *Server) testJobs(id string) func(func(job) bool) {
+	return func(yield func(job) bool) {
+		for _, j := range s.jobs.snapshot(id) {
+			if j.Kind == "test" && !yield(j) {
+				return
+			}
+		}
+	}
 }
 
 func (s *Server) testArtifact(w http.ResponseWriter, r *http.Request) {

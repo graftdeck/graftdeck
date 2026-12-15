@@ -51,9 +51,15 @@ func TestMaestroFlowOptions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	before := time.Now()
 	result, err := m.Test(t.Context(), store.Actor{}, s.ID, TestOptions{Flow: "flows/login.yaml", Env: map[string]string{"PASSWORD": "hunter2-secret"}}, nil)
 	if err != nil || result.Passed != 1 || len(result.Screenshots) != 1 || len(runner.got) != 1 || runner.got[0].Flow != "flows/login.yaml" || runner.got[0].Env["PASSWORD"] != "hunter2-secret" {
 		t.Fatalf("flow run: %+v, %v, %+v", result, err, runner.got)
+	}
+	latest, err := m.LatestTest(s.ID)
+	if err != nil || result.Kind != "maestro" || result.Started.Before(before) ||
+		latest.Kind != result.Kind || !latest.Started.Equal(result.Started) {
+		t.Fatalf("saved flow metadata: run %+v, latest %+v, error %v", result, latest, err)
 	}
 	for name, options := range map[string]TestOptions{
 		"no such flow":       {Flow: "flows/missing.yaml"},

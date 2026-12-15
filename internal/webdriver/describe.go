@@ -4,6 +4,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/graftdeck/graftdeck/internal/store"
 )
 
 // truncatePath caps a command path for the activity record and the sessions listing.
@@ -39,7 +41,7 @@ func Describe() Commands {
 			"(iOS) or the UiAutomator2 server (Android) unchanged; Appium locators behave as with Appium.",
 		Biometric: map[string]string{
 			"ios: mobile: enrollBiometric":     `{"isEnabled": true|false}: enroll or unenroll (Face ID, Touch ID or Optic ID, as the device has)`,
-			"ios: mobile: sendBiometricMatch":  `{"type": "faceId"|"touchId", "match": true|false}: answer the app's prompt; the first match after an enrollment is often dropped on x86sim, send it again`,
+			"ios: mobile: sendBiometricMatch":  `{"type": "faceId"|"touchId", "match": true|false}: answer the app's prompt once it is up (on x86sim 2 s after the tap that asks); send it again if the app stays locked`,
 			"android: mobile: enrollBiometric": `{"isEnabled": true|false}: Graftdeck's own: sets PIN 1111 and enrolls a fingerprint on Google's Android Emulator, then brings the app back`,
 			"android: mobile: fingerprint":     `{"fingerprintId": 1 matches, any other id does not}`,
 		},
@@ -88,6 +90,23 @@ type SessionInfo struct {
 	LastCommand string    `json:"last_command,omitempty"`
 	IdleTimeout float64   `json:"idle_timeout_s"`
 	IdleUntil   time.Time `json:"idle_until,omitzero"` // zero while a command runs
+}
+
+// VisibleSession pairs a gateway session with the Graftdeck session that owns it.
+type VisibleSession struct {
+	SessionInfo
+	Record *store.Session
+}
+
+// VisibleSessions keeps the gateway's order and applies the caller's session visibility.
+func VisibleSessions(all []SessionInfo, st *store.Store, sees func(org, owner string) bool) []VisibleSession {
+	var visible []VisibleSession
+	for _, info := range all {
+		if x, err := st.Get(info.Session); err == nil && sees(x.Org, x.Owner) {
+			visible = append(visible, VisibleSession{SessionInfo: info, Record: x})
+		}
+	}
+	return visible
 }
 
 // Sessions answers the WebDriver sessions the gateway holds now, oldest first.

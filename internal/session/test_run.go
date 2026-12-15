@@ -1,6 +1,7 @@
 package session
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -67,8 +68,10 @@ type TestFailure struct {
 }
 
 type TestResult struct {
-	ID    string `json:"id"`
-	Error string `json:"error,omitempty"` // why the run gave no verdict (failed assertions are Failures, not an error)
+	ID      string    `json:"id"`
+	Error   string    `json:"error,omitempty"` // why the run gave no verdict (failed assertions are Failures, not an error)
+	Kind    string    `json:"kind,omitempty"`
+	Started time.Time `json:"started,omitzero"`
 	// Errors are the run log's first error lines (logx.ErrorLines) when the run failed: the reason is often thousands
 	// of lines before the log's end.
 	Errors       []string      `json:"errors,omitempty"`
@@ -93,6 +96,18 @@ type TestResult struct {
 	// JUnit report is the first run's.
 	Retries []TestRetry `json:"retries,omitempty"`
 	Flaky   int         `json:"flaky,omitempty"`
+}
+
+// TestKind names the runner used for a session's test.
+func TestKind(backendName string, maestro bool) string {
+	switch {
+	case maestro:
+		return "maestro"
+	case backendName == "android":
+		return "instrumentation"
+	default:
+		return "xctest"
+	}
 }
 
 const testDir = "tests"
@@ -160,7 +175,8 @@ func (m *Manager) Test(ctx context.Context, actor store.Actor, id string, option
 	if err != nil {
 		return nil, err
 	}
-	start := time.Now()
+	start := time.Now().UTC()
+	result.Started, result.Kind = start, TestKind(op.b.Name(), req.Flow != "")
 	// The header and the closing line are part of the stored log and count against its cap; the panel streams only
 	// the engine's output.
 	var header bytes.Buffer
@@ -549,13 +565,50 @@ func saveTestResult(dir, runDir string, result *TestResult) error {
 }
 
 func (m *Manager) LatestTest(id string) (*TestResult, error) {
-	data, err := os.ReadFile(filepath.Join(m.Store.Dir(id), testDir, "latest.json"))
+	f, err := os.Open(filepath.Join(m.Store.Dir(id), testDir, "latest.json"))
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	data, err := io.ReadAll(f)
 	if err != nil {
 		return nil, err
 	}
 	var result TestResult
-	err = json.Unmarshal(data, &result)
-	return &result, err
+	if err := json.Unmarshal(data, &result); err != nil {
+		return nil, err
+	}
+	if result.Started.IsZero() {
+		if info, err := f.Stat(); err == nil {
+			result.Started = info.ModTime().UTC().Add(-time.Duration(result.DurationMS) * time.Millisecond)
+		}
+		m.readLegacyTestHeader(id, &result)
+	}
+	return &result, nil
+}
+
+// Older summaries kept the start time and the Maestro flow only in the test log header.
+func (m *Manager) readLegacyTestHeader(id string, result *TestResult) {
+	if result.Log == "" {
+		return
+	}
+	log, err := m.Log(id, result.Log)
+	if err != nil {
+		return
+	}
+	defer log.Close()
+	lines := bufio.NewScanner(log)
+	if !lines.Scan() || !strings.HasPrefix(lines.Text(), "== graftdeck test · ") {
+		return
+	}
+	if i := strings.LastIndex(lines.Text(), " · started "); i >= 0 {
+		if started, err := time.Parse(time.RFC3339, lines.Text()[i+len(" · started "):]); err == nil {
+			result.Started = started
+		}
+	}
+	if lines.Scan() && strings.HasPrefix(lines.Text(), "== engine ") && strings.Contains(lines.Text(), " · Maestro flow ") {
+		result.Kind = "maestro"
+	}
 }
 
 func (m *Manager) TestArtifact(id, run, name string) (*os.File, error) {

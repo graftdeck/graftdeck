@@ -117,6 +117,13 @@ func TestSessionTestAPIStreamsAndProtectsArtifacts(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("test call did not reach the engine")
 	}
+	var recent struct{ Runs []automationRun }
+	running := call(viewer, http.MethodGet, "/api/automation/runs?limit=1", "", http.StatusOK)
+	if err := json.Unmarshal(running.Body.Bytes(), &recent); err != nil || len(recent.Runs) != 1 ||
+		recent.Runs[0].Session != x.ID || recent.Runs[0].Status != "running" ||
+		recent.Runs[0].Kind != "xctest" || !recent.Runs[0].Started.Equal(started.Started) {
+		t.Fatalf("running test: %s, %v", running.Body, err)
+	}
 	jobPath := "/api/jobs/" + started.ID
 	stream := call(viewer, http.MethodGet, jobPath, "", http.StatusOK)
 	if !strings.Contains(stream.Body.String(), "unit test output") || !strings.Contains(stream.Body.String(), `"state":"running"`) {
@@ -139,6 +146,12 @@ func TestSessionTestAPIStreamsAndProtectsArtifacts(t *testing.T) {
 	latest := call(viewer, http.MethodGet, path, "", http.StatusOK)
 	if !strings.Contains(latest.Body.String(), finished.Result.ID) {
 		t.Fatalf("closed session lost its report: %s", latest.Body)
+	}
+	archived := call(viewer, http.MethodGet, "/api/automation/runs?limit=1", "", http.StatusOK)
+	if err := json.Unmarshal(archived.Body.Bytes(), &recent); err != nil || len(recent.Runs) != 1 ||
+		recent.Runs[0].Status != "failed" || recent.Runs[0].Failed != 1 ||
+		!recent.Runs[0].Started.Equal(finished.Result.Started) || recent.Runs[0].DurationMS != finished.Result.DurationMS {
+		t.Fatalf("archived test: %s, %v", archived.Body, err)
 	}
 	artifact := path + "/" + finished.Result.ID + "/junit.xml"
 	call(foreign, http.MethodGet, artifact, "", http.StatusNotFound)
