@@ -1,21 +1,17 @@
 package panel
 
 import (
-	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"image"
-	_ "image/jpeg" // Android screenshots may be JPEG
-	_ "image/png"
 	"net/http"
 	"strings"
 	"sync"
 	"time"
 
-	"github.com/graftdeck/graftdeck/internal/uitree"
+	"github.com/graftdeck/graftdeck/internal/inspect"
 )
 
 // The device page's Inspect tab: the screen's elements over a screenshot, each with the locators a test would use,
@@ -72,28 +68,6 @@ func (s *Server) callTool(ctx context.Context, r *http.Request, tool string, arg
 	return res, nil
 }
 
-type inspectElement struct {
-	Index     int                `json:"index"`
-	Parent    int                `json:"parent"`
-	Ref       string             `json:"ref,omitempty"`
-	Type      string             `json:"type"`
-	Name      string             `json:"name,omitempty"`
-	Label     string             `json:"label,omitempty"`
-	Text      string             `json:"text,omitempty"`
-	Value     string             `json:"value,omitempty"`
-	ID        string             `json:"id,omitempty"`
-	Rect      map[string]float64 `json:"rect"`
-	Enabled   bool               `json:"enabled"`
-	Visible   bool               `json:"visible"`
-	Selected  bool               `json:"selected"`
-	Focused   bool               `json:"focused"`
-	Checked   bool               `json:"checked"`
-	Clickable bool               `json:"clickable"`
-	Password  bool               `json:"password"`
-	Attrs     map[string]string  `json:"attrs,omitempty"`
-	Locators  []uitree.Locator   `json:"locators"`
-}
-
 func (s *Server) inspect(w http.ResponseWriter, r *http.Request) {
 	key := inspectSession{s, r.PathValue("id")}
 	if _, busy := activeInspections.LoadOrStore(key, struct{}{}); busy {
@@ -109,21 +83,7 @@ func (s *Server) inspect(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
-	if len(snap.Structured) == 0 {
-		fail(w, errors.New("this engine's snapshot has no structured form"))
-		return
-	}
-	// the snapshot says which kind it is (an engine's name is the admin's choice)
-	var kind struct {
-		Platform string `json:"platform"`
-	}
-	_ = json.Unmarshal(snap.Structured, &kind)
-	var screen uitree.Screen
-	if kind.Platform == "android" {
-		screen, err = uitree.FromAndroid(snap.Structured)
-	} else {
-		screen, err = uitree.FromX86Sim(snap.Structured)
-	}
+	screen, err := inspect.Parse(snap.Structured)
 	if err != nil {
 		fail(w, err)
 		return
@@ -134,7 +94,7 @@ func (s *Server) inspect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var dataURL string
-	scale := 1.0
+	var screenshot []byte
 	for _, c := range shot.Content {
 		if c.Type != "image" || c.Data == "" {
 			continue
@@ -143,9 +103,7 @@ func (s *Server) inspect(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			break
 		}
-		if cfg, _, err := image.DecodeConfig(bytes.NewReader(raw)); err == nil && screen.Width > 0 {
-			scale = float64(cfg.Width) / screen.Width
-		}
+		screenshot = raw
 		mime := c.MimeType
 		if mime == "" {
 			mime = "image/png"
@@ -157,47 +115,13 @@ func (s *Server) inspect(w http.ResponseWriter, r *http.Request) {
 		fail(w, errors.New("the screenshot came back without an image"))
 		return
 	}
-	for i := range screen.Elements {
-		if screen.Elements[i].Password {
-			// a secure field's contents never leave the server: not in the element, its locators or the page source
-			screen.Elements[i].Text, screen.Elements[i].Value = "", ""
-		}
-	}
-	out, err := inspectElements(ctx, screen)
+	out, err := inspect.Build(ctx, screen, screenshot, inspect.Options{Source: true})
 	if err != nil {
 		fail(w, err)
 		return
 	}
-	source := screen.PageSource()
-	if err := ctx.Err(); err != nil {
-		fail(w, err)
-		return
-	}
-	writeJSON(w, map[string]any{"platform": screen.Platform, "app": screen.App, "width": screen.Width,
-		"height": screen.Height, "screenshot": dataURL, "scale": scale, "elements": out, "source": source})
-}
-
-func inspectElements(ctx context.Context, screen uitree.Screen) ([]inspectElement, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	locators := screen.LocatorIndex()
-	out := make([]inspectElement, 0, len(screen.Elements))
-	for i, e := range screen.Elements {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		el := inspectElement{Index: e.Index, Parent: e.Parent, Ref: e.Ref, Type: e.Type, Name: e.Name, Label: e.Label,
-			Text: e.Text, Value: e.Value, ID: e.ID,
-			Rect:    map[string]float64{"x": e.Rect.X, "y": e.Rect.Y, "w": e.Rect.W, "h": e.Rect.H},
-			Enabled: e.Enabled, Visible: e.Visible, Selected: e.Selected, Focused: e.Focused, Checked: e.Checked,
-			Clickable: e.Clickable, Password: e.Password, Attrs: e.Attrs, Locators: locators.Locators(i)}
-		if el.Locators == nil {
-			el.Locators = []uitree.Locator{}
-		}
-		out = append(out, el)
-	}
-	return out, nil
+	writeJSON(w, map[string]any{"platform": out.Platform, "app": out.App, "width": out.Width,
+		"height": out.Height, "screenshot": dataURL, "scale": out.Scale, "elements": out.Elements, "source": out.Source})
 }
 
 // inspectTap taps an element by its snapshot ref, or a point, through the device's own tap tool.

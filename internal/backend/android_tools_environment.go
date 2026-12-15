@@ -25,7 +25,7 @@ func androidEnvironmentTools() []androidTool {
 			InputSchema: schema(`{"type":"object","properties":{"zone":{"type":"string"}}}`)}, prepareAndroidTimezone},
 		{ToolDef{Name: "sim_shake", Description: "Simulate a shake by briefly changing acceleration, then restore the prior sensor value. Android Emulator engine only. The app must detect shakes from the accelerometer.",
 			InputSchema: schema(`{"type":"object","properties":{}}`)}, prepareAndroidShake},
-		{ToolDef{Name: "sim_biometric", Description: "Enroll or remove a simulated fingerprint, or send a matching or nonmatching fingerprint to a prompt. Android Emulator engine only. Use kind touch or omit kind.",
+		{ToolDef{Name: "sim_biometric", Description: "Enroll or remove a simulated fingerprint, or send a matching or nonmatching fingerprint to the app's prompt (BiometricPrompt, FingerprintManager). Android Emulator engine only (not Cuttlefish or phones). Use kind touch or omit kind. enroll sets the screen-lock PIN 1111 (a fingerprint needs one), walks Settings' enrollment and brings the app that was in front back; unenroll clears that PIN. match answers a prompt that is on screen: open it in the app first (tap its unlock button), then send match or nomatch.",
 			InputSchema: schema(`{"type":"object","properties":{"action":{"type":"string","enum":["enroll","unenroll","match","nomatch"]},"kind":{"type":"string","enum":["touch","face","optic",""]}},"required":["action"]}`)}, prepareAndroidBiometric},
 	}
 }

@@ -72,7 +72,11 @@ session_close when done (a session holds a simulator and memory until closed).
 A person can watch and use the same device: session_live_link gives a link for a browser. Every call you make is in
 the session's timeline (session_timeline). Read-only tools change nothing. Admin tools (devices outside sessions,
 configuration, restart) manage the installation itself. Use engine_list, engine_settings_get and xcodes_list to
-inspect an installation. Tools that start installation jobs return an ID; job_get reads their state and log tail.`
+inspect an installation. Tools that start installation jobs return an ID; job_get reads their state and log tail.
+Testing: session_test runs XCTest, Android instrumentation or Maestro; Graftdeck is also an Appium server and
+device farm: webdriver_info says how to connect and what it serves, session_inspect gives verified locators,
+session_locate checks one, device_sim_biometric enrolls and matches Face ID / fingerprints, session_export_test
+turns a session into a replay script, Maestro flow or Appium test; webdriver_sessions / webdriver_end manage runs.`
 
 func sessionArg() map[string]any {
 	return P("string", "the session id (from session_open or sessions_list)")
@@ -903,7 +907,8 @@ func Register(s *Server, d Deps) {
 	}
 
 	registerReplay(s, d)
-	registerWebDriver(s, d) // tools_webdriver.go
+	registerWebDriver(s, d)         // tools_webdriver.go
+	registerInspect(s, m, who, own) // tools_inspect.go
 
 	// Device tools: the backends' own MCP tools that act on one device, bound to a session.
 	s.Dynamic = func(ctx context.Context) []Tool {

@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
-	"errors"
 	"image"
 	"image/png"
 	"net/http"
@@ -19,9 +18,9 @@ import (
 
 	"github.com/graftdeck/graftdeck/internal/backend"
 	"github.com/graftdeck/graftdeck/internal/identity"
+	"github.com/graftdeck/graftdeck/internal/inspect"
 	"github.com/graftdeck/graftdeck/internal/session"
 	"github.com/graftdeck/graftdeck/internal/store"
-	"github.com/graftdeck/graftdeck/internal/uitree"
 )
 
 // inspectFake answers the device tools the Inspect tab and the biometric menu use, with a real x86sim capture or an
@@ -157,12 +156,12 @@ func (e *inspectEnv) viewer(t *testing.T) *http.Cookie {
 }
 
 type inspectAnswer struct {
-	Platform   string           `json:"platform"`
-	Width      float64          `json:"width"`
-	Scale      float64          `json:"scale"`
-	Screenshot string           `json:"screenshot"`
-	Source     string           `json:"source"`
-	Elements   []inspectElement `json:"elements"`
+	Platform   string            `json:"platform"`
+	Width      float64           `json:"width"`
+	Scale      float64           `json:"scale"`
+	Screenshot string            `json:"screenshot"`
+	Source     string            `json:"source"`
+	Elements   []inspect.Element `json:"elements"`
 }
 
 // The Inspect tab gets the elements of a real x86sim capture with their locators over a screenshot whose scale it can
@@ -185,7 +184,7 @@ func TestInspectIOSElementsActionsAndBiometrics(t *testing.T) {
 		!strings.Contains(a.Source, `<XCUIElementTypeButton type="XCUIElementTypeButton" name="tap" label="Tap me"`) {
 		t.Fatalf("inspect answer: platform %q width %v scale %v source %.200q", a.Platform, a.Width, a.Scale, a.Source)
 	}
-	var tap *inspectElement
+	var tap *inspect.Element
 	for i := range a.Elements {
 		if a.Elements[i].ID == "tap" {
 			tap = &a.Elements[i]
@@ -359,48 +358,5 @@ func TestInspectSingleFlightPerSession(t *testing.T) {
 	}
 	if w := e.request(ctx, e.owner, "GET", path, nil); w.Code != 200 {
 		t.Fatalf("inspect after completion: %d %s", w.Code, w.Body)
-	}
-}
-
-type inspectCancelsDuringLoop struct {
-	context.Context
-	cancel context.CancelFunc
-	checks int
-}
-
-func (ctx *inspectCancelsDuringLoop) Err() error {
-	ctx.checks++
-	if ctx.checks == 3 {
-		ctx.cancel()
-	}
-	return ctx.Context.Err()
-}
-
-func TestInspectStopsLocatorsWhenCanceled(t *testing.T) {
-	base, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	ctx := &inspectCancelsDuringLoop{Context: base, cancel: cancel}
-	s := uitree.Screen{Elements: make([]uitree.Element, 100)}
-	elements, err := inspectElements(ctx, s)
-	if len(elements) != 0 || !errors.Is(err, context.Canceled) {
-		t.Fatalf("inspect after cancellation: %d elements, %v", len(elements), err)
-	}
-}
-
-func TestInspectReusesLocatorIndex(t *testing.T) {
-	raw := []byte(`{"front":["app"],"elements":[` +
-		strings.TrimSuffix(strings.Repeat(`{"app":"app","layer":"app","label":"same","role":"button"},`, 120), ",") + "]}")
-	s, err := uitree.FromX86Sim(raw)
-	if err != nil {
-		t.Fatal(err)
-	}
-	allocs := testing.AllocsPerRun(3, func() {
-		elements, err := inspectElements(t.Context(), s)
-		if err != nil || len(elements) != len(s.Elements) || len(elements[len(elements)-1].Locators) == 0 {
-			t.Fatalf("inspect: %d elements, %v", len(elements), err)
-		}
-	})
-	if allocs > 10000 {
-		t.Fatalf("allocated %.0f times for %d elements", allocs, len(s.Elements))
 	}
 }
