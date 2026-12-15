@@ -518,8 +518,11 @@ webdriver_end {session}                             -> stop the WebDriver sessio
   app is still locked a few seconds later, send the match again. Android enrollment sets PIN 1111, walks Settings
   and brings the app back; `unenroll` clears the PIN.
 - A WebDriver session ends when its client deletes it, after `appium:newCommandTimeout` (default 300 s, at most an
-  hour), or when its Graftdeck session closes; attached sessions (`graftdeck:session`) stay open. Every WebDriver
-  command lands in `session_timeline`.
+  hour), or when its Graftdeck session closes; attached sessions (`graftdeck:session`) stay open. On iOS,
+  WebDriverAgent relaunches the app when a WebDriver session starts and closes it when the session ends, as Appium
+  does; to keep working in the app after an attached test, pass `appium:shouldTerminateApp: false` (and
+  `appium:forceAppLaunch: false` to start from its current screen). Every WebDriver command lands in
+  `session_timeline`.
 
 ## What differs from Xcode on a Mac
 

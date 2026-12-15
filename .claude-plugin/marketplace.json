@@ -9,7 +9,7 @@
     {
       "name": "graftdeck",
       "source": "./",
-      "description": "The Graftdeck MCP server and the skill that teaches agents to open a device, build and run an app, read the screen, tap and type, and run tests."
+      "description": "The Graftdeck MCP server and the skill that teaches agents to open a device, build and run an app, read the screen, tap and type, run tests, and prepare Appium tests with verified locators and simulated Face ID or fingerprints."
     }
   ]
 }

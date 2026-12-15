@@ -35,6 +35,8 @@ var webdriverCapabilities = []webdriverCapability{
 	{"appium:bundleId", false, "iOS app to drive (default: the app Graftdeck built and installed)"},
 	{"appium:appPackage", false, "Android app to drive and bring to the front"},
 	{"appium:appActivity", false, "Android launch activity"},
+	{"appium:shouldTerminateApp", false, "iOS: false keeps the app open when the WebDriver session ends (default true, as in Appium: WebDriverAgent closes it)"},
+	{"appium:forceAppLaunch", false, "iOS: false drives the app as it is instead of relaunching it at session start (default true)"},
 	{"appium:newCommandTimeout", false, "idle seconds before the WebDriver session ends: default 300, at most 3600; 0 means 3600"},
 }
 

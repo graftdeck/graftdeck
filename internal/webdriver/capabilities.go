@@ -165,6 +165,9 @@ func wdaCapabilities(caps Capabilities) Capabilities {
 	for _, name := range []string{
 		"bundleId", "shouldUseTestManagerForVisibilityDetection", "maxTypingFrequency",
 		"shouldUseSingletonTestManager", "eventloopIdleDelaySec", "defaultAlertAction",
+		// WebDriverAgent 17.1.11 FBSessionCommands.m: whether ending the session closes the app (default yes, as in
+		// Appium) and whether starting it relaunches the app (default yes).
+		"shouldTerminateApp", "forceAppLaunch",
 	} {
 		if value, ok := appiumCapability(caps, name); ok {
 			wda[name] = value

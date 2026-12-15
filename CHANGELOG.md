@@ -15,6 +15,9 @@ with guidance. Graftdeck is experimental: settings, the panel API and the MCP to
 
 ### Added
 
+- **Keep the app after an iOS Appium session.** The gateway passes `appium:shouldTerminateApp` and
+  `appium:forceAppLaunch` to WebDriverAgent, so a test attached to a working session (`graftdeck:session`) can leave
+  the app open and start from its current screen.
 - **Test automation through MCP.** Agents set up and look after Appium testing: `webdriver_info` (the gateway's
   URLs, authentication, capabilities, server versions and the Appium commands it serves, from its own tables),
   `session_inspect` (elements with verified locators and page source, all of them, one by ref or those an Appium

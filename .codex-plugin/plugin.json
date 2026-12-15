@@ -8,12 +8,12 @@
   "homepage": "https://github.com/graftdeck/graftdeck",
   "repository": "https://github.com/graftdeck/graftdeck",
   "license": "Apache-2.0",
-  "keywords": ["ios", "android", "simulator", "emulator", "xcode", "testing", "mcp"],
+  "keywords": ["ios", "android", "simulator", "emulator", "xcode", "testing", "mcp", "appium", "webdriver"],
   "skills": "./skills/",
   "interface": {
     "displayName": "Graftdeck",
     "shortDescription": "Drive iOS simulators and Android devices on your Graftdeck server",
-    "longDescription": "Open a device on your own Graftdeck server, build and run an app, read the screen as text, tap and type, run XCTest or Android instrumentation tests and read the logs, even without a Mac. Needs the graftdeck MCP server in ~/.codex/config.toml: run graftdeck init --client codex.",
+    "longDescription": "Open a device on your own Graftdeck server, build and run an app, read the screen as text, tap and type, run XCTest or Android instrumentation tests and read the logs, and prepare Appium tests for the server's WebDriver gateway with verified locators and simulated Face ID or fingerprints, even without a Mac. Needs the graftdeck MCP server in ~/.codex/config.toml: run graftdeck init --client codex.",
     "developerName": "Graftdeck",
     "category": "Developer Tools",
     "capabilities": [

@@ -9,7 +9,7 @@
   "homepage": "https://github.com/graftdeck/graftdeck",
   "repository": "https://github.com/graftdeck/graftdeck",
   "license": "Apache-2.0",
-  "keywords": ["ios", "android", "simulator", "emulator", "xcode", "testing", "mcp"],
+  "keywords": ["ios", "android", "simulator", "emulator", "xcode", "testing", "mcp", "appium", "webdriver"],
   "mcpServers": {
     "graftdeck": {
       "type": "http",

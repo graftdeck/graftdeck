@@ -15,9 +15,9 @@
 
 [Quick start](#quick-start) · [Connect your agent](#connect-your-agent) · [Engines](#engines-and-requirements) · [Documentation](#documentation) · [Guide site](https://graftdeck.github.io/graftdeck/)
 
-<img src="docs/screens/demo.gif" alt="A 53-second run on one Windows 11 PC: an iPhone opened from the browser panel and used by touch, an app built, run and tapped over MCP on an iPhone and an Android with the app's live log, XCTest and Maestro results, Platforms, Engines, connecting an agent, and team CI sign-in and secrets" width="100%">
+<img src="docs/screens/demo.gif" alt="A 70-second run on one Windows 11 PC: an iPhone opened from the browser panel and used by touch, an app built, run and tapped over MCP on an iPhone and an Android with the app's live log, XCTest and Maestro results, Platforms, Engines, connecting an agent, team CI sign-in and secrets, the Inspect tab's locators with an agent exporting an Appium test, and the HelloAgent Appium test unlocking the app with Face ID through Graftdeck's WebDriver gateway" width="100%">
 
-<sub>Recorded on the Windows test PC, sped up where marked; the MCP calls come from a script with an agent token.</sub>
+<sub>Recorded on the Windows test PC, sped up where marked; the MCP calls come from a script with an agent token, and the Appium test is the shipped HelloAgent example.</sub>
 
 </div>
 
@@ -36,6 +36,7 @@ Graftdeck is a self-hosted layer over x86sim, Android Cuttlefish, Google's Andro
 - **Work across Apple platforms and Android.** Open an iPhone, iPad, Apple TV or Android device from the same panel and use the same MCP session tools.
 - **Start in about a second from a ready pool.** Both platforms reached session readiness in under a second on the measured WSL2 host.
 - **Give agents a screen they can read.** Agents can inspect UI elements as text and tap them by reference. A teammate can watch and take over from the browser.
+- **Run your Appium suites on it.** Point Appium or WebDriver tests (Python, Java, WebdriverIO) at Graftdeck and it works as a device farm: Inspect gives locators that match one element, Face ID and fingerprints are simulated, and agents manage it all over MCP.
 - **Share access with your team.** Use organizations, roles, invite links, and a timeline that shows who acted in each session.
 
 ## Highlights
@@ -58,6 +59,14 @@ Graftdeck is a self-hosted layer over x86sim, Android Cuttlefish, Google's Andro
   <tr>
     <td><b>New device</b>: platform, model and version; a ready device opens in seconds.</td>
     <td><b>Add engine</b>: what each engine needs and whether it fits this machine.</td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/screens/inspect-ios.png" alt="The Inspect tab beside a live iPhone: the selected Tap me button's attributes and its Appium, XCUITest and Maestro locators"></td>
+    <td width="50%"><img src="docs/screens/faceid-ios.png" alt="The Biometrics menu with Face ID enroll and match beside a live iPhone whose app reads Unlocked"></td>
+  </tr>
+  <tr>
+    <td><b>Inspect</b>: every element with locators checked to match only it, and the session exported as a test.</td>
+    <td><b>Biometrics</b>: enroll Face ID, Touch ID or a fingerprint, then match or fail it.</td>
   </tr>
 </table>
 
