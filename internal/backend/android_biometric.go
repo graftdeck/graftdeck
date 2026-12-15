@@ -50,7 +50,7 @@ func prepareAndroidBiometric(a *Android, args map[string]any) (androidStep, erro
 		return androidStep{}, errors.New("Android sim_biometric kind must be touch, face, optic or empty")
 	}
 	if !a.cfg.IsEmulator() {
-		return androidStep{}, errors.New("sim_biometric works on the Android Emulator engine only; it needs the Emulator console's fingerprint sensor")
+		return androidStep{}, ErrUnsupported{"android", "simulate a fingerprint", "sim_biometric works on the Android Emulator engine only; it needs the Emulator console's fingerprint sensor"}
 	}
 	step := androidEnvironmentStep(func(ctx context.Context, a *Android, d Device, t string) (json.RawMessage, error) {
 		// CallDeviceTool holds the Android state's per-device file lock through the wizard and its rollback.

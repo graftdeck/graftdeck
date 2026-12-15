@@ -360,3 +360,23 @@ func TestInspectSingleFlightPerSession(t *testing.T) {
 		t.Fatalf("inspect after completion: %d %s", w.Code, w.Body)
 	}
 }
+
+// The WebDriver gateway's biometric commands fail when the engine answers its tool with an error (isError), not only
+// when the call itself fails: before, such an answer reached the Appium client as success.
+func TestWebDriverBiometricToolErrorIsAFailure(t *testing.T) {
+	f := &inspectFake{}
+	e := newInspectEnv(t, f)
+	id := e.open(t)
+	broker := &webdriverBroker{s: e.server}
+	caller := identity.Local(e.org, "test")
+	if err := broker.Check(t.Context(), caller, id); err != nil {
+		t.Fatal(err)
+	}
+	if err := broker.Biometric(t.Context(), caller, id, "match", "face"); err != nil {
+		t.Fatalf("a match the engine accepted: %v", err)
+	}
+	err := broker.Biometric(t.Context(), caller, id, "enroll", "optic")
+	if err == nil || !strings.Contains(err.Error(), "sim_biometric enroll: no Optic ID here") {
+		t.Fatalf("an engine tool error: %v", err)
+	}
+}

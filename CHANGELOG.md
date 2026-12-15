@@ -295,6 +295,10 @@ with guidance. Graftdeck is experimental: settings, the panel API and the MCP to
   with x86sim's `listapps`, which needs a running device; the template is off between refills, so the call gave up
   after 60 s, every release erased its phone and the next session booted a new one (163 s on the Windows test PC). The
   template's apps are now read from its bundle folder.
+- **Appium biometric commands say why Graftdeck refused, and engine errors count as failures.** On Cuttlefish (no
+  fingerprint sensor) `mobile: fingerprint` answered only "device biometric command failed"; it now adds Graftdeck's
+  reason, as MCP does. A biometric tool that the engine answered with an error (`isError`) was reported to the Appium
+  client as success; it now fails.
 - **A failed WebDriver close says why in the log.** The client still gets a plain 500; the server log now records the
   cause (`webdriver.close_failed`), including the automation server's HTTP status and the release error.
 - **Face ID and Touch ID matches on x86sim wait for the prompt.** x86sim drops a match sent before its prompt is up:

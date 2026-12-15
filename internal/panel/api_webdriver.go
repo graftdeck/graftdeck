@@ -1,6 +1,7 @@
 package panel
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -367,8 +368,27 @@ func (b *webdriverBroker) Biometric(ctx context.Context, c webdriver.Caller, id,
 	if kind != "" {
 		args["kind"] = kind
 	}
-	_, err := b.Tool(ctx, c, id, "sim_biometric", args)
-	return err
+	raw, err := b.Tool(ctx, c, id, "sim_biometric", args)
+	if err != nil {
+		return err
+	}
+	// The engine can answer with a tool error (isError) rather than a failed call: that is a failed command too.
+	var res struct {
+		IsError bool `json:"isError"`
+		Content []struct {
+			Type, Text string
+		} `json:"content"`
+	}
+	if json.Unmarshal(raw, &res) == nil && res.IsError {
+		var why []string
+		for _, c := range res.Content {
+			if c.Type == "text" && strings.TrimSpace(c.Text) != "" {
+				why = append(why, strings.TrimSpace(c.Text))
+			}
+		}
+		return fmt.Errorf("sim_biometric %s: %s", action, cmp.Or(strings.Join(why, "; "), "the device answered an error"))
+	}
+	return nil
 }
 
 func (b *webdriverBroker) Tool(ctx context.Context, c webdriver.Caller, id, name string, args map[string]any) (json.RawMessage, error) {

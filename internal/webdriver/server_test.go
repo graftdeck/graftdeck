@@ -21,6 +21,8 @@ import (
 	"testing"
 	"time"
 	"unicode/utf8"
+
+	"github.com/graftdeck/graftdeck/internal/backend"
 )
 
 type checkCall struct {
@@ -851,7 +853,14 @@ func TestBiometrics(t *testing.T) {
 	if strings.Contains(failed.Body.String(), "sensitive backend detail") {
 		t.Error("backend error exposed private details")
 	}
-	if len(inner.requests()) != 2 || len(b.biometrics) != 8 || len(b.records) != 9 {
+	// Graftdeck's own refusal says why (Cuttlefish has no fingerprint sensor), as device_sim_biometric does over MCP.
+	b.bioError = fmt.Errorf("device tool: %w", backend.ErrUnsupported{Backend: "android", Op: "simulate a fingerprint", Why: "sim_biometric works on the Android Emulator engine only"})
+	refused := call(s, http.MethodPost, "/session/"+android+"/execute", `{"script":"mobile: fingerprint","args":[{"fingerprintId":1}]}`, "Bearer alpha")
+	assertError(t, refused, 500, "unknown error")
+	if !strings.Contains(refused.Body.String(), "device biometric command failed: android backend cannot simulate a fingerprint: sim_biometric works on the Android Emulator engine only") {
+		t.Errorf("refusal without its reason: %s", refused.Body)
+	}
+	if len(inner.requests()) != 2 || len(b.biometrics) != 9 || len(b.records) != 10 {
 		t.Errorf("inner requests %d, biometric calls %d, records %d", len(inner.requests()), len(b.biometrics), len(b.records))
 	}
 }
