@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -14,6 +16,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/graftdeck/graftdeck/internal/logx"
 )
 
 func TestDeleteAndAttachedSessions(t *testing.T) {
@@ -597,5 +601,44 @@ func TestUnreadyCommandEndsTheAutomationSession(t *testing.T) {
 	assertError(t, call(s, http.MethodGet, "/session/"+id+"/source", "", "Bearer alpha"), 404, "invalid session id")
 	if len(b.closes) != 1 || !b.closes[0].Attached || len(inner.requests()) != 1 {
 		t.Fatalf("stale allocation cleanup: broker=%+v, inner=%+v", b.closes, inner.requests())
+	}
+}
+
+// A failed close answers the client a generic 500, and the log says why: on the Windows test PC (15 Dec 2026) a
+// DELETE answered 500 after 10 s and nothing in the log said what failed.
+func TestCloseFailureLogsItsCause(t *testing.T) {
+	logs := t.TempDir()
+	if err := logx.Init(logs, "info", "json"); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = logx.Init("", "info", "text") })
+	inner := startInner(t, func(w http.ResponseWriter, r *http.Request) bool {
+		if r.Method != http.MethodDelete {
+			return false
+		}
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte(`{"value":{"error":"unknown error","message":"app did not terminate"}}`))
+		return true
+	})
+	b := inner.broker()
+	b.onClose = func(context.Context, Driven) error { return errors.New("release: x86sim device delete exited 1") }
+	s := testServer(t, b, Options{})
+	id := create(t, s, "/session", iosRequest)
+	w := call(s, http.MethodDelete, "/session/"+id, "", "Bearer alpha")
+	assertError(t, w, 500, "unknown error")
+	if strings.Contains(w.Body.String(), "x86sim") {
+		t.Fatalf("the client saw the internal cause: %s", w.Body)
+	}
+	raw, _ := os.ReadFile(filepath.Join(logs, "graftdeck.jsonl"))
+	var found map[string]any
+	for _, line := range strings.Split(string(raw), "\n") {
+		var e map[string]any
+		if json.Unmarshal([]byte(line), &e) == nil && e["event"] == "webdriver.close_failed" {
+			found = e
+		}
+	}
+	cause, _ := found["err"].(string)
+	if found["session_id"] != id || !strings.Contains(cause, "(HTTP 500)") || !strings.Contains(cause, "broker did not close the session: release: x86sim device delete exited 1") {
+		t.Fatalf("close failure log: %v\n%s", found, raw)
 	}
 }

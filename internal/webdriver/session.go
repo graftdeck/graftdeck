@@ -4,10 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/graftdeck/graftdeck/internal/logx"
 )
 
 const cleanupTimeout = 10 * time.Second
@@ -279,6 +282,12 @@ func (s *Server) closeSession(ctx context.Context, caller Caller, d *session) er
 	}
 	err := s.teardown(context.WithValue(ctx, closingSessionKey{}, d), caller, d)
 	s.forget(d, err)
+	if err != nil {
+		// The client only learns that the close failed; the cause goes to the log (a DELETE answered 500 after 10 s on
+		// the Windows test PC, 15 Dec 2026, with nothing logged to say why).
+		logx.For("webdriver").Warn("WebDriver session close failed", "event", "webdriver.close_failed", "session_id", d.driven.Session,
+			"err", strings.ReplaceAll(err.Error(), "\n", "; "))
+	}
 	return err
 }
 
@@ -288,8 +297,10 @@ func (s *Server) teardown(ctx context.Context, caller Caller, d *session) error 
 		deleteCtx, cancel := context.WithTimeout(ctx, cleanupTimeout)
 		reply, err := s.sendInner(deleteCtx, http.MethodDelete, innerURL(d.base, d.innerPath, ""), nil, nil)
 		cancel()
-		if err != nil || (reply.status >= 300 && !alreadyDeleted(reply)) {
-			innerErr = errors.New("device automation server did not delete the session")
+		if err != nil {
+			innerErr = fmt.Errorf("device automation server did not delete the session: %w", err)
+		} else if reply.status >= 300 && !alreadyDeleted(reply) {
+			innerErr = fmt.Errorf("device automation server did not delete the session (HTTP %d)", reply.status)
 		}
 	}
 	closeCtx, cancel := context.WithTimeout(ctx, brokerCleanupTimeout)
@@ -299,7 +310,7 @@ func (s *Server) teardown(ctx context.Context, caller Caller, d *session) error 
 		driven.Attached = true // stop only the automation server: the session itself is already going down
 	}
 	if err := s.broker.Close(closeCtx, caller, driven); err != nil {
-		return errors.Join(innerErr, errors.New("broker did not close the session"))
+		return errors.Join(innerErr, fmt.Errorf("broker did not close the session: %w", err))
 	}
 	return innerErr
 }
