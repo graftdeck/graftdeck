@@ -444,3 +444,18 @@ func TestDeduplicationKeepsExtractionFormat(t *testing.T) {
 		t.Fatal("equivalent zip extraction formats did not share an entry")
 	}
 }
+
+// An upload belongs to an organization; a fresh installation has none until its first account, and the error says so
+// instead of naming an upload id that never existed.
+func TestUploadNeedsAnOrganization(t *testing.T) {
+	s := &Store{Root: t.TempDir(), Limits: DefaultLimits}
+	if _, err := s.Start("", "local:setup-key", "Hello.apk", 10); !errors.Is(err, ErrNoOrg) || !strings.Contains(err.Error(), "first account") {
+		t.Fatalf("no organization: %v", err)
+	}
+	if entries, _ := os.ReadDir(s.Root); len(entries) != 0 {
+		t.Fatalf("left %d entries for an upload it refused", len(entries))
+	}
+	if u, err := s.Start("o1", "local:setup-key", "Hello.apk", 10); err != nil || u.ID == "" {
+		t.Fatalf("with an organization: %+v %v", u, err)
+	}
+}

@@ -291,6 +291,10 @@ with guidance. Graftdeck is experimental: settings, the panel API and the MCP to
   pre-translation, and the failed pool was then refused as "in use". A new pool now uses the newest installed runtime
   that x86sim accepts for the model, an empty pool left by a failed start is made again, pre-translation names the
   pool's device, and the installers no longer say "iOS is installed" when no iPhone became ready: they print why.
+- **Before the first account, uploads and tokens say what to do.** On a fresh install the setup key opens sessions,
+  but an upload (REST or MCP `upload_start`) failed with "no upload up_…" and a token with "organization not found".
+  Both now say that Graftdeck has no organization yet and that the first account is made in the panel with the setup
+  code.
 - **Appium clients learn why a session was not created.** The gateway's "could not create a device automation
   session" now ends with Graftdeck's reason, such as an engine that does not build Android apps from source (upload an
   APK).

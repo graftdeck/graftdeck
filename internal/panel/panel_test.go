@@ -1151,3 +1151,40 @@ func TestMCPOverHTTPCallerRechecksItsToken(t *testing.T) {
 		t.Fatal("the caller of a revoked token still holds")
 	}
 }
+
+// Before the first account a fresh installation has no organization: the setup key still opens sessions, but an upload
+// or a token, which belong to an organization, is refused with what to do (it read "no upload up_…" before; MCP's
+// upload_start reaches the same projects.Store.Start, TestUploadNeedsAnOrganization). After setup the same calls work.
+func TestSetupKeySaysToCreateTheFirstAccountBeforeUploadsAndTokens(t *testing.T) {
+	e := newBareEnv(t)
+	bearer := func(path, body string) (int, string) {
+		t.Helper()
+		req, _ := http.NewRequest("POST", e.srv.URL+path, strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, string(b)
+	}
+	const want = "create the first account with the setup code"
+	if code, b := bearer("/api/uploads", `{"name":"HelloAndroid-src.zip","size":10}`); code != 400 || !strings.Contains(b, want) {
+		t.Fatalf("REST upload before setup: %d %s", code, b)
+	}
+	if code, b := bearer("/api/tokens", `{"kind":"agent","label":"ci","role":"developer","ttl_days":1}`); code != 409 || !strings.Contains(b, want) {
+		t.Fatalf("token before setup: %d %s", code, b)
+	}
+	if code, b, c := e.send(t, nil, "POST", "/api/auth/setup", map[string]any{"code": token, "email": "owner@example.com", "name": "Owner",
+		"password": "owner password!", "org": "Team"}); code != 200 || c == nil {
+		t.Fatalf("setup: %d %s", code, b)
+	}
+	if code, b := bearer("/api/uploads", `{"name":"HelloAndroid-src.zip","size":10}`); code != 200 || !strings.Contains(b, `"up_`) {
+		t.Fatalf("REST upload after setup: %d %s", code, b)
+	}
+	if code, b := bearer("/api/tokens", `{"kind":"agent","label":"ci","role":"developer","ttl_days":1}`); code != 200 {
+		t.Fatalf("token after setup: %d %s", code, b)
+	}
+}

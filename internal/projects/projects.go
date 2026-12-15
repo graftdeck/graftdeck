@@ -118,8 +118,14 @@ func (s *Store) dir(org, id string) (string, error) {
 	return filepath.Join(s.Root, org, id), nil
 }
 
+// ErrNoOrg: an upload belongs to an organization, and a fresh installation has none until its first account is made.
+var ErrNoOrg = errors.New("Graftdeck has no organization yet: open the panel and create the first account with the setup code, then send the app again")
+
 // Start announces an upload of size bytes.
 func (s *Store) Start(org, owner, name string, size int64) (Upload, error) {
+	if org == "" {
+		return Upload{}, ErrNoOrg
+	}
 	if size <= 0 {
 		return Upload{}, errors.New("an upload needs its size")
 	}

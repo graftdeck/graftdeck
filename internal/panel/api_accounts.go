@@ -161,6 +161,10 @@ func (s *Server) createTokenFor(w http.ResponseWriter, r *http.Request) {
 		badRequest(w, "body: "+err.Error())
 		return
 	}
+	if p.Org == "" { // the setup key before the first account: a token belongs to an organization
+		writeError(w, http.StatusConflict, identity.ErrNoOrgYet.Error())
+		return
+	}
 	kind := identity.TokenKind(req.Kind)
 	role := identity.Role(req.Role)
 	user := ""

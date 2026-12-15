@@ -177,6 +177,7 @@ var (
 	ErrExpired      = errors.New("expired")
 	ErrLastOwner    = errors.New("an organization needs at least one owner")
 	ErrSetupDone    = errors.New("setup is already done")
+	ErrNoOrgYet     = errors.New("Graftdeck has no organization yet: open the panel and create the first account with the setup code")
 	ErrUserDisabled = errors.New("this account is disabled")
 )
 
