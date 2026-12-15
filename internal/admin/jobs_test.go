@@ -40,7 +40,11 @@ func TestJobsNeverDropARunningJob(t *testing.T) {
 		}
 		time.Sleep(time.Millisecond)
 	}
-	_ = j.Start("runtime.check", "", "One more", time.Minute, func(context.Context, *Job) (any, error) { return nil, nil })
+	// The pruning Start's own job runs until the count below: trimming happens at Start, so a job that finished in
+	// between made 201 ("201 finished jobs kept", Security race job, 15 Dec 2026).
+	oneMore := make(chan struct{})
+	defer close(oneMore)
+	_ = j.Start("runtime.check", "", "One more", time.Minute, func(context.Context, *Job) (any, error) { <-oneMore; return nil, nil })
 	if got, ok := j.Get(long.ID); !ok || got.State != "running" {
 		t.Fatalf("the running job was dropped (%v %+v)", ok, got)
 	}
