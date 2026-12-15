@@ -99,8 +99,12 @@ type nfcStatus struct {
 	Writes    []nfcWrite   `json:"writes"`
 }
 
+// nfcTagResult is device_nfc_tag's answer to an agent (MCP, the WebDriver gateway). Supported and Note say what this
+// engine can do, as the panel's status does, so an agent need not learn it by a failed call.
 type nfcTagResult struct {
 	Engine    string     `json:"engine"`
+	Supported nfcSupport `json:"supported"`
+	Note      string     `json:"note,omitempty"`
 	Delivered string     `json:"delivered"`
 	ID        string     `json:"id"`
 	Events    []nfcEvent `json:"events"`
@@ -308,7 +312,7 @@ func prepareNFCTag(panel bool) func(*Android, map[string]any) (androidStep, erro
 				if panel {
 					return nfcResult(status)
 				}
-				return nfcResult(nfcTagResult{Engine: status.Engine, Events: status.Events, Writes: status.Writes})
+				return nfcResult(nfcTagResult{Engine: status.Engine, Supported: status.Supported, Note: status.Note, Events: status.Events, Writes: status.Writes})
 			}
 			return tag.result(status, panel)
 		}}, nil
@@ -341,7 +345,8 @@ func (t *androidNFCTag) result(status nfcStatus, panel bool) (json.RawMessage, e
 		}
 		return nfcResult(status)
 	}
-	return nfcResult(nfcTagResult{status.Engine, delivered, t.spec.ID, status.Events, status.Writes})
+	return nfcResult(nfcTagResult{Engine: status.Engine, Supported: status.Supported, Note: status.Note, Delivered: delivered, ID: t.spec.ID,
+		Events: status.Events, Writes: status.Writes})
 }
 
 func (a *Android) presentNFC(ctx context.Context, d Device, tag, previous *androidNFCTag, ndef []byte, duration time.Duration) error {

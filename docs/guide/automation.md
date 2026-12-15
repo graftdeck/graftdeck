@@ -444,7 +444,8 @@ writes, and on Cuttlefish a box for APDUs (one hex APDU per line; **HelloNFC pin
 
 - `device_nfc_tag {session, action: "present", tag, seconds?, package?}` presents a tag and waits briefly for the first
   read; `action: "status"` lists the events (`delivered`, `read`, `library`, `write`, `error`) and the decoded writes;
-  `action: "remove"` takes it away. On the Emulator `package` is the app to deliver to (default: the session's app).
+  `action: "remove"` takes it away. Every answer also says what the engine can do (`supported`: `tag`, `apdu`,
+  `tag_io`) with a `note`, as the panel's status does. On the Emulator `package` is the app to deliver to (default: the session's app).
 - `device_nfc_apdu {session, apdus: ["00A40400…", …]}` sends APDUs to the app's `HostApduService` (Cuttlefish, screen
   on) and answers each response.
 

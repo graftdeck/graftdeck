@@ -237,6 +237,9 @@ with guidance. Graftdeck is experimental: settings, the panel API and the MCP to
 
 ### Changed
 
+- **Agents learn what NFC an engine supports from the answer.** `device_nfc_tag` (MCP and the WebDriver gateway's
+  `mobile: nfc*`) now answers `supported` (`tag`, `apdu`, `tag_io`) and a `note`, as the panel's status does, so an
+  agent need not find out by a failed call.
 - **No installation-wide cap of two sessions.** `session.max_concurrent` now defaults to `0` (no cap of its own):
   how many agents work at once is up to the engines' room (x86sim's memory and load checks, Android's automatic
   capacity) and each organization's `live_sessions`. The old default of `2` held every installation to two sessions

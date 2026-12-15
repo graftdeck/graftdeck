@@ -469,6 +469,10 @@ func TestAndroidNFCEmulatorPresentStatusRemove(t *testing.T) {
 		first.Events[0].Source != nfcHelperSource || first.Events[1].Event != "library" || first.Events[1].Source != nfcAppSource || first.Events[1].Package != "dev.graftdeck.foreground" {
 		t.Fatalf("present = %+v, sent %+v", first, sent)
 	}
+	// an agent learns what this engine can do from the answer itself, as the panel's status says it
+	if want := a.nfcStatus().Supported; first.Supported != want || !want.Tag || first.Note == "" {
+		t.Fatalf("present answer without the engine's support: %+v %q (want %+v)", first.Supported, first.Note, want)
+	}
 	log := filepath.Join(root, "nfc-log")
 	write := fmt.Sprintf(`{"id":%q,"event":"write","ndef":[{"kind":"text","text":"updated","lang":"en"}],"bytes":14}`, first.ID)
 	writeAndroidFile(t, log, []byte(emulatorTestRead(t, log)+nfcTestLogLine("10101", write)), 0600)
