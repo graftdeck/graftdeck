@@ -405,6 +405,10 @@ var notReplayed = map[string]bool{"fill": true, "batch": true, "drag": true, "se
 // cannot be replayed yet are named in Notes. It reads the session's own events only (never the engine's audit,
 // whose calls carry no arguments).
 func (m *Manager) TestScript(id string) (replay.Script, error) {
+	return m.testScript(id, false)
+}
+
+func (m *Manager) testScript(id string, appium bool) (replay.Script, error) {
 	s, err := m.Store.Get(id)
 	if err != nil {
 		return replay.Script{}, err
@@ -423,6 +427,23 @@ func (m *Manager) TestScript(id string) (replay.Script, error) {
 			continue
 		}
 		switch {
+		case appium && (e.Event == "screenshot" || e.Event == "tool.screenshot"):
+			sc.Steps = append(sc.Steps, replay.Step{Action: "screenshot"})
+		case appium && e.Event == "tool.sim_biometric":
+			// The timeline already records these short enum arguments as key="value".
+			// Recover them for Appium, including recordings made before this exporter.
+			args := map[string]any{}
+			summary, _ := e.Fields["args"].(string)
+			for _, field := range strings.Fields(summary) {
+				key, raw, _ := strings.Cut(field, "=")
+				if key == "action" || key == "kind" {
+					var value string
+					if json.Unmarshal([]byte(raw), &value) == nil {
+						args[key] = value
+					}
+				}
+			}
+			sc.Steps = append(sc.Steps, replay.Step{Action: "sim_biometric", Args: args})
 		case e.Event == "app.launch" || e.Event == "app.terminate":
 			bundle, _ := e.Fields["bundle_id"].(string)
 			if bundle == "" {
@@ -470,19 +491,22 @@ func (m *Manager) TestScript(id string) (replay.Script, error) {
 	return sc, nil
 }
 
-// ExportTest is a session's recorded actions as a test file: format graftdeck (the replay script, JSON) or maestro
-// (a Maestro flow, YAML), with the file's name.
+// ExportTest returns a session's recorded actions as a Graftdeck replay script, Maestro flow or Appium test.
 func (m *Manager) ExportTest(id, format string) (body []byte, name string, err error) {
-	if format != "" && format != "graftdeck" && format != "maestro" {
-		return nil, "", fmt.Errorf("format %q: graftdeck or maestro", format)
+	if format != "" && format != "graftdeck" && format != "maestro" && format != "appium" {
+		return nil, "", fmt.Errorf("format %q: graftdeck, maestro or appium", format)
 	}
-	sc, err := m.TestScript(id)
+	sc, err := m.testScript(id, format == "appium")
 	if err != nil {
 		return nil, "", err
 	}
-	if format == "maestro" {
+	switch format {
+	case "maestro":
 		b, err := replay.Maestro(sc)
 		return b, id + ".maestro.yaml", err
+	case "appium":
+		b, err := replay.Appium(sc)
+		return b, id + ".appium.py", err
 	}
 	b, err := json.MarshalIndent(sc, "", "  ")
 	return append(b, '\n'), id + ".replay.json", err

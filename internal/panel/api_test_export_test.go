@@ -1,62 +1,128 @@
 package panel
 
 import (
-	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"github.com/graftdeck/graftdeck/internal/backend"
-	"github.com/graftdeck/graftdeck/internal/identity"
 	"github.com/graftdeck/graftdeck/internal/replay"
 	"github.com/graftdeck/graftdeck/internal/store"
 )
 
-// A session's test export answers whoever may read its timeline, in either format; another organization's session
-// does not exist for its members, and signed out nothing answers.
-func TestSessionTestExportFollowsTheTimelinesRights(t *testing.T) {
-	e := newEnv(t)
-	owner := store.Actor{Kind: "human", Name: "Owner", Org: e.org, Owner: "user:x"}
-	sess, err := e.m.Up(context.Background(), owner, "", backend.Target{}, "")
+func newTestExportSession(t *testing.T) (*inspectEnv, store.Actor, string) {
+	t.Helper()
+	e := newInspectEnv(t, &inspectFake{fake: &fake{}})
+	owner := store.Actor{Kind: "human", Name: "Owner", Org: e.org, Owner: e.user}
+	sess, err := e.server.Manager.Up(t.Context(), owner, "", backend.Target{}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	path := "/api/sessions/" + sess.ID + "/test-export"
-	if resp, b := e.get(t, e.owner, path+"?format=maestro"); resp.StatusCode != 400 || !strings.Contains(string(b), "appId") {
-		t.Fatalf("a Maestro flow without an app: %d %s", resp.StatusCode, b)
+	return e, owner, sess.ID
+}
+
+// A session's test export answers whoever may read its timeline, in all formats; another organization's session
+// does not exist for its members, and signed out nothing answers.
+func TestSessionTestExportFollowsTheTimelinesRights(t *testing.T) {
+	e, owner, id := newTestExportSession(t)
+	path := "/api/sessions/" + id + "/test-export"
+	get := func(cookie *http.Cookie, suffix string) *httptest.ResponseRecorder {
+		return e.request(t.Context(), cookie, "GET", path+suffix, nil)
 	}
-	if err := e.m.AppAction(context.Background(), owner, sess.ID, "launch", "lab.x"); err != nil {
+	if resp := get(e.owner, "?format=maestro"); resp.Code != 400 || !strings.Contains(resp.Body.String(), "appId") {
+		t.Fatalf("a Maestro flow without an app: %d %s", resp.Code, resp.Body)
+	}
+	if resp := get(e.owner, "?format=appium"); resp.Code != 400 || !strings.Contains(resp.Body.String(), "app ID") {
+		t.Fatalf("an Appium test without an app: %d %s", resp.Code, resp.Body)
+	}
+	if err := e.server.Manager.AppAction(t.Context(), owner, id, "launch", "lab.x"); err != nil {
 		t.Fatal(err)
 	}
-	viewer := e.member(t, "viewer@example.com", identity.Viewer)
-	resp, b := e.get(t, viewer, path+"?format=maestro")
-	if resp.StatusCode != 200 || !strings.HasPrefix(resp.Header.Get("Content-Type"), "application/yaml") ||
-		!strings.Contains(resp.Header.Get("Content-Disposition"), sess.ID+".maestro.yaml") || !strings.Contains(string(b), "appId: \"lab.x\"\n---\n- launchApp\n") {
-		t.Fatalf("maestro: %d %v %s", resp.StatusCode, resp.Header, b)
+	viewer := e.viewer(t)
+	resp := get(viewer, "?format=maestro")
+	if resp.Code != 200 || !strings.HasPrefix(resp.Header().Get("Content-Type"), "application/yaml") ||
+		!strings.Contains(resp.Header().Get("Content-Disposition"), id+".maestro.yaml") || !strings.Contains(resp.Body.String(), "appId: \"lab.x\"\n---\n- launchApp\n") {
+		t.Fatalf("maestro: %d %v %s", resp.Code, resp.Header(), resp.Body)
 	}
-	resp, b = e.get(t, viewer, path)
+	resp = get(viewer, "")
 	var sc replay.Script
-	if resp.StatusCode != 200 || json.Unmarshal(b, &sc) != nil || sc.Schema != replay.Schema || len(sc.Steps) != 1 || sc.Steps[0].Action != "launch" {
-		t.Fatalf("graftdeck: %d %s", resp.StatusCode, b)
+	if resp.Code != 200 || json.Unmarshal(resp.Body.Bytes(), &sc) != nil || sc.Schema != replay.Schema || len(sc.Steps) != 1 || sc.Steps[0].Action != "launch" {
+		t.Fatalf("graftdeck: %d %s", resp.Code, resp.Body)
 	}
-	if resp, b := e.get(t, viewer, path+"?format=xml"); resp.StatusCode != 400 {
-		t.Fatalf("unknown format: %d %s", resp.StatusCode, b)
+	if resp := get(viewer, "?format=xml"); resp.Code != 400 || !strings.Contains(resp.Body.String(), "appium") {
+		t.Fatalf("unknown format: %d %s", resp.Code, resp.Body)
 	}
 
-	code, ob := e.do(t, "POST", "/api/admin/orgs", map[string]any{"name": "Other"})
-	var o2 identity.Org
-	json.Unmarshal(ob, &o2)
-	if code != 200 {
-		t.Fatalf("org: %d %s", code, ob)
+	ids := e.server.Identity
+	outsider, err := ids.CreateUser("out@example.com", "Outsider", "outsider password!")
+	if err != nil {
+		t.Fatal(err)
 	}
-	if code, _ := e.do(t, "POST", "/api/me/org", map[string]any{"org": o2.ID}); code != 200 {
-		t.Fatalf("switch: %d", code)
+	other, err := ids.CreateOrg("Other", outsider.ID)
+	if err != nil {
+		t.Fatal(err)
 	}
-	outsider := e.member(t, "out@example.com", identity.Admin)
-	if resp, b := e.get(t, outsider, path); resp.StatusCode != 404 || strings.Contains(string(b), "lab.x") {
-		t.Fatalf("another organization's session: %d %s", resp.StatusCode, b)
+	token, err := ids.StartVerifiedSession(outsider, other.ID, "", "")
+	if err != nil {
+		t.Fatal(err)
 	}
-	if resp, _ := e.get(t, nil, path); resp.StatusCode != 401 {
-		t.Fatalf("signed out: %d", resp.StatusCode)
+	for _, suffix := range []string{"", "?format=appium"} {
+		if resp := get(&http.Cookie{Name: sessionCookie, Value: token}, suffix); resp.Code != 404 || strings.Contains(resp.Body.String(), "lab.x") {
+			t.Fatalf("another organization's session: %d %s", resp.Code, resp.Body)
+		}
+		signedOut := httptest.NewRecorder()
+		e.handler.ServeHTTP(signedOut, httptest.NewRequestWithContext(t.Context(), "GET", path+suffix, nil))
+		if signedOut.Code != 401 {
+			t.Fatalf("signed out: %d", signedOut.Code)
+		}
+	}
+}
+
+func TestSessionAppiumExportIncludesPanelBiometricsAndScreenshot(t *testing.T) {
+	e, owner, id := newTestExportSession(t)
+	if err := e.server.Manager.AppAction(t.Context(), owner, id, "launch", "lab.x"); err != nil {
+		t.Fatal(err)
+	}
+	path := "/api/sessions/" + id
+	if code, body := e.do(t, "POST", path+"/biometric", map[string]any{"action": "match", "kind": "touch"}); code != 200 {
+		t.Fatalf("panel biometric: %d %s", code, body)
+	}
+	if code, body := e.do(t, "POST", path+"/biometric", map[string]any{"action": "enroll", "kind": "optic"}); code == 200 {
+		t.Fatalf("a failed biometric must not become a step: %d %s", code, body)
+	}
+	if code, body := e.do(t, "POST", path+"/screenshot", nil); code != 200 {
+		t.Fatalf("panel screenshot: %d %s", code, body)
+	}
+	viewer := e.viewer(t)
+	resp := e.request(t.Context(), viewer, "GET", path+"/test-export?format=appium", nil)
+	b := resp.Body.String()
+	if resp.Code != 200 || resp.Header().Get("Content-Type") != "text/x-python; charset=utf-8" ||
+		resp.Header().Get("Content-Disposition") != `attachment; filename="`+id+`.appium.py"` ||
+		resp.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("appium download: %d %v %s", resp.Code, resp.Header(), b)
+	}
+	want := []string{
+		`driver.activate_app("lab.x")`,
+		`match_biometric(driver, "mobile: sendBiometricMatch", {"type": "touchId", "match": True})`,
+		`driver.get_screenshot_as_file("screenshot-003.png")`,
+	}
+	remaining := b
+	for _, line := range want {
+		_, after, found := strings.Cut(remaining, line)
+		if !found {
+			t.Fatalf("appium missing %s in recorded order:\n%s", line, b)
+		}
+		remaining = after
+	}
+	if strings.Contains(b, "optic") {
+		t.Fatalf("a failed biometric became a step: %s", b)
+	}
+	// These two commands do not change the Graftdeck replay format.
+	resp = e.request(t.Context(), viewer, "GET", path+"/test-export?format=graftdeck", nil)
+	var sc replay.Script
+	if resp.Code != 200 || json.Unmarshal(resp.Body.Bytes(), &sc) != nil || len(sc.Steps) != 1 || sc.Steps[0].Action != "launch" {
+		t.Fatalf("replay format: %d %s", resp.Code, resp.Body)
 	}
 }

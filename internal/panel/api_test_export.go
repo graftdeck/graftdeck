@@ -5,12 +5,11 @@ import (
 	"strconv"
 )
 
-// testExport answers a session's recorded device actions as a test file (?format=graftdeck, the default: the replay
-// script session_replay runs; ?format=maestro: a Maestro flow), with the rights that read its timeline.
+// testExport downloads a Graftdeck replay script, Maestro flow or Appium test with the session's timeline permissions.
 func (s *Server) testExport(w http.ResponseWriter, r *http.Request) {
 	format := r.URL.Query().Get("format")
-	if format != "" && format != "graftdeck" && format != "maestro" {
-		badRequest(w, "format: graftdeck or maestro")
+	if format != "" && format != "graftdeck" && format != "maestro" && format != "appium" {
+		badRequest(w, "format: graftdeck, maestro or appium")
 		return
 	}
 	id := r.PathValue("id")
@@ -20,13 +19,15 @@ func (s *Server) testExport(w http.ResponseWriter, r *http.Request) {
 	}
 	body, name, err := s.Manager.ExportTest(id, format)
 	if err != nil {
-		// what the session holds cannot be written in that format (a Maestro flow needs the app's id)
 		badRequest(w, err.Error())
 		return
 	}
 	typ := "application/json"
-	if format == "maestro" {
+	switch format {
+	case "maestro":
 		typ = "application/yaml; charset=utf-8"
+	case "appium":
+		typ = "text/x-python; charset=utf-8"
 	}
 	w.Header().Set("Content-Type", typ)
 	w.Header().Set("Content-Disposition", "attachment; filename="+strconv.Quote(name))

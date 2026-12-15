@@ -313,6 +313,7 @@ test("overlay boxes use scaled coordinates and recalculate on image load and res
   assert.match(detailHTML, /data-copy="tap"/);
   assert.match(detailHTML, /<pre>tapOn:\n    id: &quot;tap&quot;<\/pre>/);
   assert.match(el.innerHTML, /href="\/api\/sessions\/s1\/test-export\?format=maestro" download/);
+  assert.match(el.innerHTML, /id="inspExportAppium" href="\/api\/sessions\/s1\/test-export\?format=appium" download/);
   assert.match(el.innerHTML, /href="\/api\/sessions\/s1\/test-export\?format=graftdeck" download/);
 
   // Cleanup disconnects observer and window resize listener.
@@ -485,6 +486,7 @@ test("viewer sees why Inspect needs control without requesting a snapshot", asyn
   assert.equal(el.querySelector("#inspRefresh"), null);
   assert.equal(el.querySelector("#inspSourceBtn"), null);
   assert.equal(el.querySelector("#inspExportMaestro").getAttribute("href"), "/api/sessions/s1/test-export?format=maestro");
+  assert.equal(el.querySelector("#inspExportAppium").getAttribute("href"), "/api/sessions/s1/test-export?format=appium");
   assert.match(el.innerHTML, /Inspect needs control of the session/);
 
   assert.equal(env.ui.biometricButton(viewer), "");

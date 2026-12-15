@@ -84,7 +84,7 @@ Revoke button; only its SHA-256 is stored.
 
 | Role | Tools | Sessions |
 |---|---|---|
-| viewer | read-only tools (`status`, `backends`, `devices_models`, `sessions_list`, `session_wait`, `session_get`, `session_apps`, `session_app_log`, `session_timeline`, `session_log`, `session_export_test`, `states_list`, `secrets_list`, watch-safe device tools) | sees the organization's sessions |
+| viewer | read-only tools (`status`, `backends`, `devices_models`, `sessions_list`, `session_wait`, `session_get`, `session_apps`, `session_app_log`, `session_timeline`, `session_log`, `session_export_test`, `states_list`, `secrets_list`, `webdriver_info`, `webdriver_sessions`, watch-safe device tools) | sees the organization's sessions |
 | developer | + `session_open`, `session_run`, `session_test`, `session_screenshot`, `session_app`, `session_live_link`, `session_record`, `session_close`, `session_replay`, `state_save`, `state_delete`, `upload_start`, `device_type_secret`, device tools that act | drives its own sessions |
 | admin | session tools across the organization | drives every session of the organization |
 | installation admin (personal token of one, or stdio with `GRAFTDECK_MCP_ADMIN=1`) | installation tools in [Administering Graftdeck](#administering-graftdeck), plus `devices_list`, `device_power`, `hosted_screen`, `hosted_input` and `session_exec` when `panel.allow_exec` is on | every session |
@@ -449,6 +449,10 @@ model. `session_export_test {session, format}` returns the session as a test fil
 - `format: "maestro"`: a Maestro flow (`appId`, then `launchApp`, `tapOn`, `inputText`, `swipe`, `scroll`,
   `scrollUntilVisible`, `extendedWaitUntil`, `assertVisible`, `pressKey`, `openLink`, `stopApp`, ...) for
   `maestro test`. It needs the session's app: run or launch it in the session first.
+- `format: "appium"`: a Python test (Appium-Python-Client 5) for Graftdeck's WebDriver gateway: it reads
+  `GRAFTDECK_URL` and `GRAFTDECK_TOKEN`, and `GRAFTDECK_SESSION`, `GRAFTDECK_PROJECT` or `GRAFTDECK_APP` for the
+  device and app; elements are found by accessibility id or resource id, then by label or text, typed variables come
+  from the environment, and biometric steps use Appium's `mobile:` commands.
 
 Refs (`@e17`) do not survive a new session, so a step keeps the element a ref named by its accessibility identifier
 (Android: resource-id) and label, and by the point it was touched only when it has neither. Calls that failed, reads
@@ -477,6 +481,38 @@ session_open {...} -> session_wait -> session_run {session}     (install the app
 session_replay {session, script, vars: {"PASSWORD": "..."}}  -> {"passed": true, "results": [...]}
 ```
 
+## Appium tests, locators and biometrics
+
+Graftdeck is an Appium server and device farm ([docs/guide/automation.md](guide/automation.md)): an Appium or W3C
+WebDriver client connects to the panel's `/wd/hub` (Appium 1) or `/` (Appium 2+) with a token, and each session
+gets a device with Appium's own WebDriverAgent (iOS) or UiAutomator2 server (Android) on it. Agents set this up and
+look after it through MCP:
+
+```
+webdriver_info {}                                   -> URLs, auth, capabilities, server versions, and the Appium
+                                                       commands the gateway serves / translates / refuses per platform
+session_inspect {session, ref?, source?, max?}      -> elements with attributes and verified locators (Appium,
+                                                       XCUITest, Espresso, UiAutomator, Maestro); source: page source XML
+session_locate {session, using, value}              -> how many elements an Appium locator matches now, and which
+device_sim_biometric {session, action, kind?}       -> enroll / unenroll / match / nomatch (Face ID, Touch ID,
+                                                       Optic ID on x86sim; fingerprint on Google's Android Emulator)
+session_export_test {session, format: "appium"}     -> the session as a Python Appium test for the gateway
+webdriver_sessions {}                               -> WebDriver sessions open now: commands, last command, idle end
+webdriver_end {session}                             -> stop the WebDriver session on a session you drive
+```
+
+- `webdriver_info` is built from the gateway's own routing tables, so what it lists is what the code does. It answers
+  `available: false` on the stdio server (`graftdeck mcp`), which has no gateway: use the panel's `/mcp`.
+- `session_inspect` and `session_locate` take a new snapshot (as `device_snapshot` does: they need drive rights and
+  refresh the session's refs). Locators are checked against the screen: each matches only its element. Password
+  fields never show their text or value.
+- Biometrics: on x86sim the first match after an enrollment is often dropped (5 of 7 tries on x86sim 0.13.3): if the
+  app is still locked a few seconds later, send the match again. Android enrollment sets PIN 1111, walks Settings
+  and brings the app back; `unenroll` clears the PIN.
+- A WebDriver session ends when its client deletes it, after `appium:newCommandTimeout` (default 300 s, at most an
+  hour), or when its Graftdeck session closes; attached sessions (`graftdeck:session`) stay open. Every WebDriver
+  command lands in `session_timeline`.
+
 ## What differs from Xcode on a Mac
 
 Builds run with Apple's open-source Swift Build on Linux (x86sim's `xcodebuild`). Found with a real app (Firebase,
@@ -503,7 +539,8 @@ RevenueCat, test plans) on 12 Dec 2026:
 Graftdeck's own tools: `status`, `backends`, `sessions_list`, `session_open`, `states_list`, `state_save`,
 `state_delete`, `upload_start`, `session_wait`, `session_get`, `session_run`, `session_test`, `session_screenshot`
 (PNG), `session_apps`, `session_app` (launch, terminate, uninstall), `session_app_log`, `session_timeline`,
-`session_log`, `session_export_test`, `session_replay`, `device_type_secret` (types a stored secret of the session's
+`session_log`, `session_export_test`, `session_replay`, `session_inspect`, `session_locate`, `webdriver_info`,
+`webdriver_sessions`, `webdriver_end`, `device_type_secret` (types a stored secret of the session's
 organization into a password field only (the focused one or `target`); the answer and the timeline say only "typed
 secret NAME"), `secrets_list` (names only), `session_live_link` (a browser link to the live screen for a person),
 `session_record` (MP4), `session_close`, `devices_models`, `devices_list`, `device_power`, `hosted_screen` and

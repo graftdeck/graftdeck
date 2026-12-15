@@ -194,6 +194,40 @@ func TestReplayRunsAScriptAndWaitsForTheElement(t *testing.T) {
 	}
 }
 
+func TestReplayExportAppiumThroughMCP(t *testing.T) {
+	f := &replayFake{fake: &fake{}, native: true, appear: 1}
+	s, _, id := newReplayServer(t, f)
+	dev := agentTok("dev", "Dev", identity.Developer)
+	out, msg, isErr := runReplay(t, s, dev, map[string]any{
+		"session": id, "script": loginScript, "vars": map[string]any{"PASSWORD": "s3cret-pass"},
+	})
+	if isErr || !out.Passed {
+		t.Fatalf("recorded test run: %s", msg)
+	}
+	list := result(t, call(t, s, dev, "tools/list", map[string]any{}))
+	advertised := false
+	for _, item := range list["tools"].([]any) {
+		tool := item.(map[string]any)
+		if tool["name"] == "session_export_test" {
+			properties := tool["inputSchema"].(map[string]any)["properties"].(map[string]any)
+			formats := properties["format"].(map[string]any)["enum"].([]any)
+			advertised = slices.Contains(formats, "appium") && strings.Contains(tool["description"].(string), "Appium-Python-Client 5")
+			break
+		}
+	}
+	if !advertised {
+		t.Fatal("tools/list must advertise the appium export")
+	}
+	body, isErr := toolText(t, call(t, s, dev, "tools/call", map[string]any{
+		"name": "session_export_test", "arguments": map[string]any{"session": id, "format": "appium"},
+	}))
+	if isErr || strings.Contains(body, "s3cret-pass") || !strings.Contains(body, `driver.activate_app("lab.x")`) ||
+		!strings.Contains(body, `find(driver, AppiumBy.ACCESSIBILITY_ID, "login").click()`) ||
+		!strings.Contains(body, `field.send_keys(os.environ["PASSWORD"])`) {
+		t.Fatalf("appium: %s", body)
+	}
+}
+
 // The first step that fails ends the run: what it waited for, its error and a screenshot of the screen; later steps
 // never run. A variable without a value fails its step before anything is typed.
 func TestReplayStopsAtTheFirstFailureWithAScreenshot(t *testing.T) {

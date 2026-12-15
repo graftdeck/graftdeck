@@ -1,6 +1,6 @@
 ---
 name: graftdeck
-description: Drive iOS simulators and Android devices on a Graftdeck server through its MCP tools - open a session, build and run an app (Xcode project, Swift package, .app/.ipa, APK, Gradle project), read the screen as text, tap and type, run XCTest/XCUITest or Android instrumentation tests, read build and app logs, save and reuse device states. Use when the graftdeck MCP server is connected and the task is to run, test, debug or look at a mobile app, including on a machine without a Mac, or to administer a Graftdeck installation.
+description: Drive iOS simulators and Android devices on a Graftdeck server through its MCP tools - open a session, build and run an app (Xcode project, Swift package, .app/.ipa, APK, Gradle project), read the screen as text, tap and type, run XCTest/XCUITest or Android instrumentation tests, run Appium / WebDriver tests against it as a device farm, find stable locators for an element, simulate Face ID, Touch ID and fingerprints, read build and app logs, save and reuse device states. Use when the graftdeck MCP server is connected and the task is to run, test, debug or look at a mobile app, including on a machine without a Mac, or to administer a Graftdeck installation.
 ---
 
 # Driving devices with Graftdeck
@@ -177,6 +177,20 @@ Reading the answer:
 - `partial: true` means the run stopped early (the call was closed, a deadline passed, the engine died). The counts
   are only the tests that had finished: never report a partial run as a full pass.
 - The JUnit report is at `GET /api/sessions/{session}/test/{id}/junit.xml` (the run's `id`, your token).
+
+## Appium tests, locators and biometrics
+
+Graftdeck is an Appium server and device farm: clients connect to the panel's `/wd/hub` (or `/`) with a token.
+- `webdriver_info {}`: URLs, auth, capabilities (`graftdeck:project`, `graftdeck:session`, ...), server versions and
+  the Appium commands served, translated or refused per platform. Read it before writing a test.
+- `session_inspect {session, ref?, source?, max?}`: elements with locators verified to match only them (Appium,
+  XCUITest, Espresso, UiAutomator, Maestro; the first is the most stable); `source: true` adds the page source.
+- `session_locate {session, using, value}`: how many elements an Appium locator matches now; check each one you use.
+- `device_sim_biometric {session, action, kind?}`: enroll / unenroll / match / nomatch (iOS face, touch, optic;
+  Android fingerprint on the Emulator, PIN 1111). On x86sim the first match after an enrollment is often dropped:
+  match again if the app stays locked.
+- `session_export_test {session, format: "appium"}`: the session as a Python Appium test for the gateway.
+- `webdriver_sessions {}` lists running WebDriver sessions; `webdriver_end {session}` stops one (the session stays).
 
 ## Logs
 

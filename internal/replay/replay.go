@@ -1,5 +1,5 @@
 // Package replay turns what an agent did on a device into a test that runs again with no model: a Graftdeck replay
-// script (JSON, versioned) whose steps map one to one to Graftdeck's device tools, and its export as a Maestro flow.
+// script (JSON, versioned) whose steps map one to one to Graftdeck's device tools, with Maestro and Appium exports.
 //
 // A step never holds a snapshot ref (@e17): refs do not survive a new session. The element a ref named is kept by what
 // a new session can find again (its accessibility identifier or resource-id, its label), with the point that was
@@ -63,6 +63,7 @@ type Element struct {
 	Role      string   `json:"role,omitempty"`
 	Label     string   `json:"label,omitempty"`
 	ID        string   `json:"id,omitempty"`
+	XPath     string   `json:"xpath,omitempty"` // an Appium locator, when supplied
 	X         *float64 `json:"x,omitempty"`
 	Y         *float64 `json:"y,omitempty"`
 	Truncated bool     `json:"truncated,omitempty"` // the snapshot cut the label (x86sim: 160 characters, then "…")

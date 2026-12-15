@@ -30,8 +30,8 @@ const (
 
 var replayVarName = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,63}$`)
 
-// registerReplay adds session_export_test (a session's recorded device actions as a test: a Graftdeck replay script
-// or a Maestro flow) and session_replay (such a script run on a session's device through the device tools, so the
+// registerReplay adds session_export_test (a Graftdeck replay script, Maestro flow or Appium Python test)
+// and session_replay (a Graftdeck script run through the device tools, so the
 // session's lease, the caller's rights and the timeline apply to every step).
 func registerReplay(s *Server, d Deps) {
 	m := d.Manager
@@ -40,9 +40,9 @@ func registerReplay(s *Server, d Deps) {
 	}
 
 	s.Add(Tool{Name: "session_export_test", ReadOnly: true,
-		Description: "A session's device actions (taps, typing, swipes, scrolls, keys, links, waits and checks, app launches) as a test that runs again without a model: format graftdeck (a replay script for session_replay) or maestro (a Maestro flow: maestro test). Refs are replaced by the element's id or label; text typed into password fields is a ${NAME} variable, never the text. Notes name what was left out.",
+		Description: "A session's recorded device actions as a runnable test. Formats are graftdeck (a replay script for session_replay), maestro (a Maestro flow for maestro test), and appium (a Python test for Graftdeck's WebDriver gateway using Appium-Python-Client 5). Refs are replaced by the element's id or label. Password fields use ${NAME} variables, and the export includes notes for skipped actions.",
 		Schema: Object(map[string]any{"session": sessionArg(),
-			"format": map[string]any{"type": "string", "enum": []string{"graftdeck", "maestro"}, "description": "graftdeck (default) or maestro"}}, "session"),
+			"format": map[string]any{"type": "string", "enum": []string{"graftdeck", "maestro", "appium"}, "description": "graftdeck (default), maestro or appium"}}, "session"),
 		Run: func(ctx context.Context, c Caller, a map[string]any) ([]Content, error) {
 			x, err := replaySession(m, c, a, false)
 			if err != nil {

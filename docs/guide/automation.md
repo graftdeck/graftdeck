@@ -233,6 +233,29 @@ Tap Counter Increments Three Times
     [Teardown]    Close Application
 ```
 
+## With an AI agent (MCP)
+
+Everything on this page can be set up and looked after by an agent connected to Graftdeck's MCP server
+([Connecting AI agents](agents.md)):
+
+| Tool | What it gives the agent |
+| --- | --- |
+| `webdriver_info` | The gateway's URLs, how to authenticate, the capabilities a session takes, the on-device servers' versions, and the Appium commands the gateway serves, translates or refuses on each platform (read from the gateway's own tables). |
+| `session_inspect` | The screen's elements with their attributes and locators that match only that element (Appium, XCUITest, Espresso, UiAutomator, Maestro), and the page source on request: the Inspect tab as data. |
+| `session_locate` | How many elements an Appium locator (accessibility id, id, xpath, `-ios predicate string`, `-ios class chain`, `-android uiautomator`, ...) matches on the screen now, and which. |
+| `device_sim_biometric` | Enroll, unenroll, match or fail Face ID, Touch ID or Optic ID (iOS) and a fingerprint (Google's Android Emulator). |
+| `session_export_test` | The session's recorded actions as a Python Appium test (`format: "appium"`), a Maestro flow or a Graftdeck replay script. |
+| `webdriver_sessions`, `webdriver_end` | The WebDriver sessions open now (commands, last command, idle deadline), and stopping one that hangs. |
+
+Paste this prompt to have an agent write an Appium test for a running `HelloAgent` session:
+
+```text
+For Graftdeck session "<SESSION_ID>", call webdriver_info, then session_inspect. Tap "Tap me" three times with
+device_tap and check the status with device_expect. Use session_locate to confirm each locator you would put in a
+test matches exactly one element. Then call session_export_test with format "appium" and show me the test and how to
+run it against the gateway. Never print tokens, passwords, or secrets.
+```
+
 ## Running in parallel (a farm)
 
 
@@ -312,7 +335,7 @@ Open any live device in the panel and select the **Inspect** tab to examine the 
   - **Maestro** (such as `tapOn:` by `id:` or text)
 - **Page source**: inspect or copy the full XML page source (WebDriverAgent format on iOS, UiAutomator2 format on Android).
 - **Tap and Type**: trigger **Tap** or **Type** on the selected element right from the inspector. Actions go through Graftdeck's device tools, so they appear in the session's activity timeline and are captured for test export.
-- **Export as test**: click **Export as test** and choose **Maestro** (YAML flow) or **Graftdeck replay** (JSON script for `session_replay`). Stored secrets and text typed into password fields are replaced with `${VAR}` placeholders.
+- **Export as test**: click **Export as test** and choose **Maestro** (YAML flow), **Graftdeck replay** (JSON script for `session_replay`) or **Appium** (a Python test for the WebDriver gateway: set `GRAFTDECK_URL`, `GRAFTDECK_TOKEN` and `GRAFTDECK_SESSION` or `GRAFTDECK_PROJECT`). Stored secrets and text typed into password fields are replaced with `${VAR}` placeholders.
 
 ## Face ID, Touch ID and fingerprint
 

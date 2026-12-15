@@ -146,6 +146,7 @@ function paneInspect(id, d, el) {
   const base = `/api/sessions/${sid}`;
   const canDrive = Boolean(d && d.can_drive);
   const exportMaestro = `${base}/test-export?format=maestro`;
+  const exportAppium = `${base}/test-export?format=appium`;
   const exportGraftdeck = `${base}/test-export?format=graftdeck`;
 
   let data = null;
@@ -191,6 +192,7 @@ function paneInspect(id, d, el) {
         <span class="insp-export">
           <span class="muted small">Export as test</span>
           <a class="btn sm" id="inspExportMaestro" href="${esc(exportMaestro)}" download>${ic("download")}Maestro</a>
+          <a class="btn sm" id="inspExportAppium" href="${esc(exportAppium)}" download>${ic("download")}Appium</a>
           <a class="btn sm" id="inspExportGraftdeck" href="${esc(exportGraftdeck)}" download>${ic("download")}Graftdeck</a>
         </span>
       </div>
