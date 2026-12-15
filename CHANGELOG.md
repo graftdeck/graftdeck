@@ -20,6 +20,12 @@ with guidance. Graftdeck is experimental: settings, the panel API and the MCP to
   platform and app, a test token made with one click, the WebDriver sessions running now (open, end), recent test runs
   and what the gateway serves on each platform. Its API: `GET /api/automation`, `/api/automation/sessions` (and
   `POST .../{id}/end`) and `/api/automation/runs`.
+- **More test frameworks, each checked live.** New examples run the HelloAgent check through the gateway with the
+  Appium Java client (`examples/HelloAgent/appium/java`), Robot Framework (`.../robot`) and a Selenium Grid 4 relay
+  node (`.../grid`) on iPhones and Android, and Flutter integration tests, Patrol (`examples/HelloFlutter`) and Detox
+  (`examples/HelloDetox`) on Android over `graftdeck adb`; all passed on the Windows test PC. The automation guide
+  says how each connects (Grid needs the token in its relay URL; the Flutter demo turns Impeller off for the
+  Emulator's software renderer).
 - **Browser test tools can reach the WebDriver gateway.** `panel.webdriver_cors_origins` lets listed origins (such as
   the browser version of Appium Inspector) call `/wd/hub` with a token; off by default.
 - **NFC on Android, without hardware.** `device_nfc_tag` presents an NDEF tag (text, URL, MIME, external records;
@@ -288,6 +294,7 @@ with guidance. Graftdeck is experimental: settings, the panel API and the MCP to
 - **Appium clients learn why a session was not created.** The gateway's "could not create a device automation
   session" now ends with Graftdeck's reason, such as an engine that does not build Android apps from source (upload an
   APK).
+- An isolated Emulator gets the 2 MiB logcat buffer and auto-rotation it can no longer set itself.
 - **Emulator NFC events no longer go missing on a busy device**, and NFC status stays bounded (64 events, repeated
   reads counted).
 - The Android fingerprint wizard checks that the focused window belongs to Settings (package, uid, user), not just its
