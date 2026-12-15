@@ -471,7 +471,7 @@ func (a *Android) boot(ctx context.Context, d Device, extra string) error {
 func (a *Android) bootedTransport(ctx context.Context, group, serial string) (string, error) {
 	probe, cancel := context.WithTimeout(ctx, a.probeTimeout())
 	defer cancel()
-	if err := a.vm().connect(probe, serial); err != nil {
+	if err := a.vm().connect(probe, group, serial); err != nil {
 		return "", err
 	}
 	t, err := a.deviceTransport(probe, group, serial)

@@ -1627,6 +1627,7 @@ func TestInstallerInstallsEmulatorOnlyAfterConsent(t *testing.T) {
 			fakeCommand(t, dir, "java", `echo 'openjdk version "17.0.21"' >&2`)
 			fakeCommand(t, dir, "timeout", `case "$1" in --kill-after=*) shift ;; esac; shift; exec "$@"`)
 			fakeCommand(t, dir, "flock", "exit 0")
+			fakeCommand(t, dir, "pasta", "exit 0")
 			fakeCommand(t, dir, "curl", `
 case "$*" in *https://dl.google.com/android/repository/commandlinetools-linux-*_latest.zip) ;; *) exit 1 ;; esac
 echo download >> "$HOME/actions"
@@ -1814,7 +1815,7 @@ func TestAndroidHelperInstallsEmulatorHostPackages(t *testing.T) {
 	must(t, err)
 	got := strings.Split(strings.TrimSpace(string(raw)), "\n")
 	if len(got) != 5 || !strings.HasSuffix(got[0], " update -qq") ||
-		!strings.Contains(got[1], " install -y -qq ca-certificates curl unzip util-linux openjdk-17-jre-headless ") ||
+		!strings.Contains(got[1], " install -y -qq ca-certificates curl unzip util-linux passt openjdk-17-jre-headless ") ||
 		!slices.Equal(got[2:], []string{"groupadd -f kvm", "usermod -aG kvm graft",
 			"runuser -u graft -- sh -c test -r /dev/kvm && test -w /dev/kvm"}) {
 		t.Fatalf("unexpected root actions:\n%s", raw)

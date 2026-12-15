@@ -26,6 +26,7 @@ func androidEmulatorFixture(t *testing.T) (*Android, string) {
 	cfg.Engine = config.AndroidEmulatorEngine
 	cfg.Workspace = filepath.Join(root, "workspace")
 	cfg.Emulator.SDKRoot = sdk
+	cfg.Emulator.IsolateHostLoopback = false // existing fake ADB and Emulator use no host sockets
 	cfg.Emulator.BootTimeout = "4s"
 	cfg.Emulator.BootPoll = "25ms"
 	cfg.Emulator.StopGrace = "200ms"

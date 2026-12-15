@@ -163,6 +163,9 @@ func (a *Android) runningSpare(g *androidVMGroup, model string) string {
 		return ""
 	}
 	inst := g.Instances[0]
+	if a.cfg.IsEmulator() && inst.isolatedLoopback != a.cfg.Emulator.IsolateHostLoopback {
+		return ""
+	}
 	num := inst.number()
 	if !strings.EqualFold(inst.Status, "running") || inst.modelID() != androidModelID(model) ||
 		num < a.cfg.InstanceBase || num >= a.cfg.InstanceBase+a.cfg.MaxInstances {

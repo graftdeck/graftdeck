@@ -135,6 +135,7 @@ func TestAndroidEmulatorPanelSelectsInstalledImagesAndGuardsAdminJobs(t *testing
 	a.Capacity = "fixed"
 	a.Engine = config.AndroidEmulatorEngine
 	a.Emulator.SDKRoot = filepath.Join(root, "Android SDK")
+	a.Emulator.IsolateHostLoopback = false // these fake tools use no host sockets
 	a.Emulator.BootPoll = "25ms"
 	a.Emulator.StopGrace = "200ms"
 	a.Emulator.ProbeTimeout = "1s"

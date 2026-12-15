@@ -624,7 +624,7 @@ func (v physicalVM) serial(inst androidVMInstance) (string, error) {
 	return serial, nil
 }
 
-func (v physicalVM) connect(ctx context.Context, serial string) error {
+func (v physicalVM) connect(ctx context.Context, _, serial string) error {
 	if !networkPhone(serial) {
 		return nil
 	}

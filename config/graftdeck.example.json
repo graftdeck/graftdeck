@@ -95,6 +95,7 @@
       "max_paste_steps": 64,
       "max_codec_config_bytes": 65536,
       "emulator": {
+        "isolate_host_loopback": true,
         "sdk_root": "",
         "system_image": "system-images;android-36;google_apis_playstore;x86_64",
         "profiles": {

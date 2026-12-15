@@ -16,7 +16,7 @@ func TestAndroidEmulatorConfigDefaults(t *testing.T) {
 		e.SystemImage != "system-images;android-36;google_apis_playstore;x86_64" ||
 		e.GPU != "lavapipe" || e.BootTimeout != "10m" || e.BootPoll != "1s" ||
 		e.ProbeTimeout != "5s" || e.StopGrace != "10s" || e.LogMaxBytes != 32768 ||
-		e.ConsolePort(1) != 5554 || e.ConsolePort(2) != 5556 || len(e.ExtraArgs) != 0 {
+		e.ConsolePort(1) != 5554 || e.ConsolePort(2) != 5556 || len(e.ExtraArgs) != 0 || !e.IsolateHostLoopback {
 		t.Fatalf("Android Emulator defaults: engine %q, %+v", a.Engine, e)
 	}
 	if e.Profiles["Phone"] != (AndroidEmulatorProfile{"pixel_7", 1080, 2400, 420}) ||
@@ -45,7 +45,7 @@ func TestAndroidEmulatorConfigOverrides(t *testing.T) {
 			"sdk_root":"/opt/android sdk","avd_home":"~/graftdeck/avds",
 			"system_image":"system-images;android-35-ext14;google_apis;arm64-v8a",
 			"gpu":"host","boot_timeout":"3m","boot_poll":"500ms","probe_timeout":"2s","stop_grace":"4s",
-			"console_port_base":5560,"log_max_bytes":8192,
+			"console_port_base":5560,"log_max_bytes":8192,"isolate_host_loopback":false,
 			"profiles":{"Fold":{"device_name":"pixel_fold","width":1800,"height":2208,"density":420}},
 			"extra_args":["-verbose","-feature","-Vulkan","-netdelay","10:20","-netspeed","lte"]
 		}
@@ -58,7 +58,7 @@ func TestAndroidEmulatorConfigOverrides(t *testing.T) {
 	if !a.IsEmulator() || a.DefaultModel != "Fold" || e.SDKPath() != "/opt/android sdk" ||
 		e.AVDPath("/state") != "~/graftdeck/avds" || e.SystemImage != "system-images;android-35-ext14;google_apis;arm64-v8a" ||
 		e.ConsolePort(a.InstanceBase) != 5566 || e.GPU != "lavapipe" || e.BootTimeout != "3m" || e.BootPoll != "500ms" ||
-		e.ProbeTimeout != "2s" || e.StopGrace != "4s" || e.LogMaxBytes != 8192 || len(e.ExtraArgs) != 7 ||
+		e.ProbeTimeout != "2s" || e.StopGrace != "4s" || e.LogMaxBytes != 8192 || len(e.ExtraArgs) != 7 || e.IsolateHostLoopback ||
 		e.Profiles["Fold"] != (AndroidEmulatorProfile{"pixel_fold", 1800, 2208, 420}) {
 		t.Fatalf("Android Emulator overrides: %+v", a)
 	}

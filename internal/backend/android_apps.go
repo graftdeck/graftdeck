@@ -100,7 +100,7 @@ func (a *Android) pickTransport(ctx context.Context, d Device) (string, error) {
 	serial := addr.(string)
 	t, err := a.deviceTransport(ctx, d.ID, serial)
 	if errors.Is(err, errADBOffline) {
-		if e := a.vm().connect(ctx, serial); e != nil {
+		if e := a.vm().connect(ctx, d.ID, serial); e != nil {
 			return "", errors.Join(err, e)
 		}
 		return a.deviceTransport(ctx, d.ID, serial)

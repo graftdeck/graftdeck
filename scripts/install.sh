@@ -756,7 +756,7 @@ emulator_prerequisites() {
     export JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64
   fi
   if [ -r /dev/kvm ] && [ -w /dev/kvm ] && command -v curl >/dev/null && command -v unzip >/dev/null &&
-    command -v flock >/dev/null &&
+    command -v flock >/dev/null && command -v pasta >/dev/null &&
     "${JAVA_HOME:+$JAVA_HOME/bin/}java" -version 2>&1 | awk -F'"' '/version "/ { split($2, v, /[.]/); found = v[1]+0 >= 17 } END { exit !found }'; then
     return
   fi

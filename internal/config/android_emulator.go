@@ -23,18 +23,19 @@ var androidSystemImage = regexp.MustCompile(`^system-images;android-[A-Za-z0-9_]
 var androidAVDDeviceName = regexp.MustCompile(`^[a-zA-Z0-9_][a-zA-Z0-9_. -]{0,79}$`)
 
 type AndroidEmulator struct {
-	SDKRoot         string                            `json:"sdk_root"`
-	SystemImage     string                            `json:"system_image"` // default for sessions and the ready pool
-	Profiles        map[string]AndroidEmulatorProfile `json:"profiles"`
-	GPU             string                            `json:"gpu"`
-	BootTimeout     string                            `json:"boot_timeout"`
-	BootPoll        string                            `json:"boot_poll"`
-	ProbeTimeout    string                            `json:"probe_timeout"`
-	StopGrace       string                            `json:"stop_grace"`
-	ConsolePortBase int                               `json:"console_port_base"`
-	ExtraArgs       []string                          `json:"extra_args"`
-	AVDHome         string                            `json:"avd_home"`
-	LogMaxBytes     int                               `json:"log_max_bytes"`
+	IsolateHostLoopback bool                              `json:"isolate_host_loopback"`
+	SDKRoot             string                            `json:"sdk_root"`
+	SystemImage         string                            `json:"system_image"` // default for sessions and the ready pool
+	Profiles            map[string]AndroidEmulatorProfile `json:"profiles"`
+	GPU                 string                            `json:"gpu"`
+	BootTimeout         string                            `json:"boot_timeout"`
+	BootPoll            string                            `json:"boot_poll"`
+	ProbeTimeout        string                            `json:"probe_timeout"`
+	StopGrace           string                            `json:"stop_grace"`
+	ConsolePortBase     int                               `json:"console_port_base"`
+	ExtraArgs           []string                          `json:"extra_args"`
+	AVDHome             string                            `json:"avd_home"`
+	LogMaxBytes         int                               `json:"log_max_bytes"`
 }
 
 type AndroidEmulatorProfile struct {
@@ -46,7 +47,8 @@ type AndroidEmulatorProfile struct {
 
 func defaultAndroidEmulator() AndroidEmulator {
 	return AndroidEmulator{
-		SystemImage: "system-images;android-36;google_apis_playstore;x86_64",
+		IsolateHostLoopback: true,
+		SystemImage:         "system-images;android-36;google_apis_playstore;x86_64",
 		Profiles: map[string]AndroidEmulatorProfile{
 			"Phone":           {DeviceName: "pixel_7", Width: 1080, Height: 2400, Density: 420},
 			"Phone (Full HD)": {DeviceName: "pixel_7", Width: 1080, Height: 2400, Density: 420},

@@ -105,7 +105,7 @@ func (v cuttlefishVM) serial(inst androidVMInstance) (string, error) {
 	return net.JoinHostPort(a.cfg.ADBHost, strconv.Itoa(a.cfg.ADBPortBase+num-1)), nil
 }
 
-func (v cuttlefishVM) connect(ctx context.Context, serial string) error {
+func (v cuttlefishVM) connect(ctx context.Context, _, serial string) error {
 	_, err := v.a.output(ctx, "adb connect", v.a.connect(serial))
 	return err
 }

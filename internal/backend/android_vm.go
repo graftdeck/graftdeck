@@ -19,7 +19,7 @@ type androidVM interface {
 	remove(ctx context.Context, group string, listed bool) error
 	reservePorts(map[int]bool, int)
 	serial(androidVMInstance) (string, error)
-	connect(context.Context, string) error
+	connect(ctx context.Context, group, serial string) error
 	verifyTransport(ctx context.Context, group, serial, transport string) error
 }
 
@@ -77,9 +77,10 @@ func (a *Android) probeTimeout() time.Duration {
 func (a *Android) fleet(ctx context.Context) ([]androidVMGroup, error) { return a.vm().list(ctx) }
 
 type androidVMInstance struct {
-	Name   string `json:"instance_name"`
-	Status string `json:"status"`
-	Port   int    `json:"adb_port"`
+	Name             string `json:"instance_name"`
+	Status           string `json:"status"`
+	Port             int    `json:"adb_port"`
+	isolatedLoopback bool
 }
 
 type androidVMGroup struct {

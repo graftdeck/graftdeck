@@ -6,7 +6,7 @@
 #   sudo bash install-android.sh "$USER"
 #   sudo bash install-android.sh "$USER" --emulator
 #
-# --emulator installs the host libraries and a Java runtime for sdkmanager and grants KVM access. The SDK itself is
+# --emulator installs the host libraries, pasta for loopback isolation and a Java runtime for sdkmanager, and grants KVM access. The SDK itself is
 # installed by install.sh as the service user after licence consent.
 #
 # The repository's key is trusted for that repository only (signed-by), not for every apt source. When cvd is already
@@ -45,7 +45,7 @@ if [ "${2:-}" = --emulator ]; then
   java_package=openjdk-17-jre-headless
   if ! apt-cache show "$java_package" >/dev/null 2>&1; then java_package=openjdk-21-jre-headless; fi
   apt-get -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 install -y -qq \
-    ca-certificates curl unzip util-linux "$java_package" \
+    ca-certificates curl unzip util-linux passt "$java_package" \
     libgl1 libnss3 libpulse0 libvulkan1 mesa-vulkan-drivers libx11-6 libx11-xcb1 libxkbcommon0
   groupadd -f kvm
   usermod -aG kvm "$user"

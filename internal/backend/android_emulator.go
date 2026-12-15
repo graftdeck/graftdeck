@@ -23,14 +23,15 @@ import (
 type emulatorVM struct{ a *Android }
 
 type emulatorReservation struct {
-	Instance     string         `json:"instance"`
-	Port         int            `json:"port"`
-	Group        string         `json:"group"`
-	API          string         `json:"api"`
-	Control      emulatorFileID `json:"control"`
-	AVD          emulatorFileID `json:"avd"`
-	Registration emulatorFileID `json:"registration"`
-	Scope        string         `json:"scope,omitempty"`
+	Instance         string         `json:"instance"`
+	Port             int            `json:"port"`
+	Group            string         `json:"group"`
+	API              string         `json:"api"`
+	Control          emulatorFileID `json:"control"`
+	AVD              emulatorFileID `json:"avd"`
+	Registration     emulatorFileID `json:"registration"`
+	Scope            string         `json:"scope,omitempty"`
+	IsolatedLoopback bool           `json:"isolated_loopback,omitempty"`
 }
 
 // Record the actual files, including the canonical registry location. A
@@ -397,7 +398,7 @@ func (v emulatorVM) scopeGone(ctx context.Context, control string, r emulatorRes
 	if err != nil {
 		return fmt.Errorf("cannot confirm Android Emulator scope %s is gone: %w", scope, err)
 	}
-	if out != "" && v.moveNetsim(probe, scope) {
+	if out != "" && !r.IsolatedLoopback && v.moveNetsim(probe, scope) {
 		// systemd stops a scope once it is empty
 		select {
 		case <-probe.Done():
@@ -483,7 +484,9 @@ func (v emulatorVM) list(ctx context.Context) ([]androidVMGroup, error) {
 			// blocking cleanup of other devices when the scope is uncertain.
 			state = "Unconfirmed"
 		}
-		groups = append(groups, androidVMGroup{Name: group, Instances: []androidVMInstance{{Name: record.Instance, Port: record.Port, Status: state}}})
+		groups = append(groups, androidVMGroup{Name: group, Instances: []androidVMInstance{{
+			Name: record.Instance, Port: record.Port, Status: state, isolatedLoopback: record.IsolatedLoopback,
+		}}})
 	}
 	probe, cancel := context.WithTimeout(ctx, v.a.probeTimeout())
 	defer cancel()
@@ -545,11 +548,10 @@ func (v emulatorVM) start(ctx context.Context, group, _ string, inst androidVMIn
 	if err != nil {
 		return err
 	}
-	// Every session owns a writable AVD. Cold boots avoid loading or saving snapshots, and
-	// -wipe-data initializes its private data image even if this reservation previously failed to boot.
-	args := []string{v.emulatorPath(), "-avd", group, "-no-window", "-no-audio", "-no-boot-anim",
-		"-no-snapshot", "-wipe-data", "-gpu", v.a.cfg.Emulator.GPU, "-port", strconv.Itoa(inst.Port)}
-	args = append(args, v.a.cfg.Emulator.ExtraArgs...)
+	args, err := v.launchArgs(ctx, group, inst.Port, "/etc/resolv.conf", "/run/systemd/resolve/resolv.conf")
+	if err != nil {
+		return err
+	}
 	if err := v.scopeGone(ctx, control, record); err != nil {
 		return err
 	}
@@ -563,8 +565,9 @@ func (v emulatorVM) start(ctx context.Context, group, _ string, inst androidVMIn
 			scope = emulatorScope(group)
 		}
 	}
-	if record.Scope != scope {
+	if record.Scope != scope || record.IsolatedLoopback != v.a.cfg.Emulator.IsolateHostLoopback {
 		record.Scope = scope
+		record.IsolatedLoopback = v.a.cfg.Emulator.IsolateHostLoopback
 		if err := record.save(control); err != nil {
 			return err
 		}
@@ -587,11 +590,6 @@ func (v emulatorVM) start(ctx context.Context, group, _ string, inst androidVMIn
 }
 
 func emulatorScope(group string) string { return "graftdeck-android-" + group + ".scope" }
-
-func (v emulatorVM) connect(context.Context, string) error {
-	// The Emulator registers with the local ADB server itself. adb connect would give it a second identity.
-	return nil
-}
 
 func (v emulatorVM) verifyTransport(ctx context.Context, group, serial, _ string) error {
 	home, err := v.home()
