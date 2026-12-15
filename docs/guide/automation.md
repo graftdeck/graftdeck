@@ -61,7 +61,7 @@ Pass standard W3C / Appium capabilities and optional `graftdeck:*` capabilities 
 | `appium:appPackage` | No | Android app package name (for example `dev.graftdeck.helloagent`). |
 | `appium:appActivity` | No | Android launch activity (for example `.MainActivity`). |
 | `appium:shouldTerminateApp` | No | iOS: `false` keeps the app open when the WebDriver session ends. Default `true`, as in Appium: WebDriverAgent closes the app it drove (the Graftdeck session stays open either way). |
-| `appium:forceAppLaunch` | No | iOS: `false` drives the app as it is instead of relaunching it when the session starts. Default `true`, as in Appium. |
+| `appium:forceAppLaunch` | No | iOS: passed to WebDriverAgent (default `true`, as in Appium). On x86sim a session still starts with a fresh app: WebDriverAgent's test run installs the app again, which restarts it. |
 | `appium:newCommandTimeout` | No | Idle seconds before Graftdeck deletes the WebDriver session. Default `300`, at most `3600`; `0` means `3600` (a shared farm never holds a device forever). |
 
 The created session's response capabilities include:
