@@ -66,7 +66,6 @@ type X86Sim struct {
 	automationConfig config.Automation
 	automationState  string
 	automationHTTP   http.RoundTripper
-	automationApps   sync.Map // last build or install, scoped to the device lease
 }
 
 func NewX86Sim(command, shell []string, workspace string, bootWait time.Duration) *X86Sim {
@@ -748,7 +747,6 @@ func (x *X86Sim) Release(ctx context.Context, d Device) error {
 	if err := validBundleID(d.ID); err != nil {
 		return fmt.Errorf("device %w", err)
 	}
-	x.automationApps.Delete(d.ID)
 	if phone, ok := x.pooledPhone(d.ID); ok {
 		x.stopLeftoverWDA(ctx, d)
 		return x.releasePoolDevice(ctx, phone)
@@ -1389,7 +1387,6 @@ with open(plist, "rb") as f:
 		return res, errors.New("invalid bundle identifier in build product")
 	}
 	res.App, res.BundleID = app, bundle
-	x.rememberWDAApp(ctx, d, app)
 	return res, nil
 }
 
@@ -1461,7 +1458,6 @@ func (w *buildLogWriter) Write(p []byte) (int, error) {
 func (x *X86Sim) Install(ctx context.Context, d Device, app string) error {
 	_, err := x.deviceSim(ctx, d, "install", app)
 	if err == nil {
-		x.rememberWDAApp(ctx, d, app)
 	}
 	return err
 }

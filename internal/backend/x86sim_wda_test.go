@@ -82,7 +82,6 @@ func TestWDAAutomationParallelStarts(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	x.automationApps.Delete(device.ID) // a different process must still find the newest app
 	type result struct {
 		device string
 		port   string
@@ -139,10 +138,8 @@ func TestWDAAutomationParallelStarts(t *testing.T) {
 	for _, res := range results {
 		run := readAutomationFile(t, filepath.Join(fixture, res.device+".xctestrun"))
 		plan := strings.TrimSpace(readAutomationFile(t, filepath.Join(fixture, res.device+".plan")))
-		target := app
-		if res.device == "without-app" {
-			target = filepath.Join(filepath.Dir(plan), wdaRunner)
-		}
+		// the runner is the UI target even when the session installed an app: x86sim reinstalls (restarts) the target
+		target := filepath.Join(filepath.Dir(plan), wdaRunner)
 		for _, field := range []string{
 			"<key>TestHostPath</key><string>__TESTROOT__/" + wdaRunner + "</string>",
 			"<key>TestBundlePath</key><string>__TESTHOST__/" + wdaTest + "</string>",

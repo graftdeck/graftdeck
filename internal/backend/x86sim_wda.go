@@ -3,7 +3,6 @@ package backend
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"encoding/xml"
 	"errors"
 	"fmt"
@@ -34,78 +33,6 @@ var (
 	_                AutomationServer = (*X86Sim)(nil)
 	x86simWDAVersion                  = regexp.MustCompile(`\b[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.-]+)?\b`)
 )
-
-type wdaApp struct {
-	session string
-	path    string
-}
-
-func (x *X86Sim) wdaAppReceipt(session string) string {
-	if x.pool == nil || x.pool.stateDir == "" || !store.ValidID(session) {
-		return ""
-	}
-	return filepath.Join(x.pool.stateDir, session, ".wda-app.json")
-}
-
-func (x *X86Sim) rememberWDAApp(ctx context.Context, d Device, app string) {
-	if !filepath.IsAbs(app) || filepath.Ext(app) != ".app" {
-		return
-	}
-	session := leaseSession(ctx)
-	x.automationApps.Store(d.ID, wdaApp{session: session, path: app})
-	if receipt := x.wdaAppReceipt(session); receipt != "" {
-		if err := writeWDAAppReceipt(receipt, d.ID, app); err != nil {
-			x.log.Warn("Could not record the WebDriverAgent target app", "event", "x86sim.wda.app_receipt", "device", d.ID, "err", err.Error())
-		}
-	}
-}
-
-type wdaAppReceipt struct {
-	Device string `json:"device"`
-	Path   string `json:"path"`
-}
-
-func writeWDAAppReceipt(name, device, app string) error {
-	f, err := os.CreateTemp(filepath.Dir(name), ".wda-app-*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(f.Name())
-	writeErr := json.NewEncoder(f).Encode(wdaAppReceipt{Device: device, Path: app})
-	if err := errors.Join(writeErr, f.Close()); err != nil {
-		return err
-	}
-	return os.Rename(f.Name(), name)
-}
-
-func (x *X86Sim) wdaTarget(ctx context.Context, d Device, runner string) string {
-	session := leaseSession(ctx)
-	var app string
-	if receipt := x.wdaAppReceipt(session); receipt != "" {
-		if f, err := os.Open(receipt); err == nil {
-			var rec wdaAppReceipt
-			err := json.NewDecoder(io.LimitReader(f, 64<<10)).Decode(&rec)
-			f.Close()
-			if err == nil && rec.Device == d.ID {
-				app = rec.Path
-			}
-		}
-	}
-	if app == "" {
-		if raw, ok := x.automationApps.Load(d.ID); ok {
-			rec := raw.(wdaApp)
-			if rec.session == session && (!x.ReusesDeviceName(d.ID) || session != "") {
-				app = rec.path
-			}
-		}
-	}
-	if filepath.IsAbs(app) && filepath.Ext(app) == ".app" {
-		if _, err := x.wdaShell(ctx, "find session app", "test -d "+shellQuote(app), nil); err == nil {
-			return app
-		}
-	}
-	return runner
-}
 
 func (x *X86Sim) StartAutomation(ctx context.Context, d Device, o AutomationOptions) (Automation, error) {
 	return x.startWDA(ctx, d, o, listenWDAPort)
@@ -195,7 +122,11 @@ func (x *X86Sim) startWDA(ctx context.Context, d Device, o AutomationOptions, re
 
 func (x *X86Sim) launchWDA(start, life context.Context, d Device, o AutomationOptions, products string,
 	reserve func(int) (int, func() error, error), unlockDevice func()) (Automation, error) {
-	target := x.wdaTarget(start, d, filepath.Join(products, wdaRunner))
+	// The UI target is WebDriverAgent's own runner, never the session's app: x86sim installs the target at every test
+	// start (tools/launcher/core/src/xctest/runner.rs, install of UITargetAppPath), which restarted the app under test
+	// for each WebDriver session (a Windows 11 test PC, 15 Dec 2026: HelloAgent's PID changed with forceAppLaunch false).
+	// WebDriverAgent reaches the app by its bundle ID either way.
+	target := filepath.Join(products, wdaRunner)
 	for attempt := 0; attempt < 3; attempt++ {
 		port, release, err := reserve(o.HostPort)
 		if err != nil {

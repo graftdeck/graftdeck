@@ -103,6 +103,8 @@ case "$1 $2" in
     if test "${!#}" = gdprobe-template; then cat template_only > status; fi ;;
   "device delete"|"--phone gdprobe-1"|"--phone device-a64-gdprobe-1")
     if test "$3" = logs; then echo following; sleep 10; fi
+    if test "$3" = listapps; then if test -f apps; then cat apps; else echo '{"apps":{}}'; fi; fi
+    if test "$3" = uninstall && test -f uninstall_error; then exit 1; fi
     exit 0 ;;
   *) exit 89 ;;
 esac
@@ -794,6 +796,50 @@ func TestX86SimPoolErasesPreviousWeakResetBeforeReuse(t *testing.T) {
 	f.write(t, "after_take", leasedProbePool("third"))
 	if _, ok := f.tryPool(t.Context(), "third", target, nil); !ok {
 		t.Fatal("erased member did not rejoin the pool")
+	}
+}
+
+// x86sim's apps reset removes only the apps installed during the lease it ends, so an app left behind once stayed on
+// every later lease (a Windows 11 test PC, 15 Dec 2026). A take after a weak reset removes every user app, and erases
+// the member when one cannot be removed.
+func TestX86SimPoolRemovesLeftoverAppsBeforeReuse(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		uninstallFails bool
+	}{{"removed", false}, {"erased when removal fails", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := fakeX86SimPool(t)
+			f.pool.Reset = "apps"
+			f.SetPoolSingleOrganization(func() string { return "first" })
+			f.markOwned(t)
+			f.write(t, "status", freeProbePool)
+			f.write(t, "after_take", strings.Replace(leasedProbePool("first"), `"reset":"erase"`, `"reset":"apps"`, 1))
+			target := Target{Device: f.pool.Model}
+			if _, ok := f.tryPool(t.Context(), "first", target, nil); !ok {
+				t.Fatal("expected the first pooled lease")
+			}
+			if slices.ContainsFunc(f.calls(t), func(c string) bool { return strings.Contains(c, "|listapps|") }) {
+				t.Fatal("a member fresh from the template was searched for leftover apps")
+			}
+
+			f.write(t, "apps", `{"apps":{"org.left":{"ApplicationType":"User","CFBundleIdentifier":"org.left"},`+
+				`"com.apple.Preferences":{"ApplicationType":"System","CFBundleIdentifier":"com.apple.Preferences"}}}`)
+			if tc.uninstallFails {
+				f.write(t, "uninstall_error", "x")
+			}
+			f.write(t, "status", freeProbePool)
+			f.write(t, "after_take", strings.Replace(leasedProbePool("second"), `"reset":"erase"`, `"reset":"apps"`, 1))
+			_, ok := f.tryPool(t.Context(), "second", target, nil)
+			calls := f.calls(t)
+			uninstalled := slices.Contains(calls, "--phone|gdprobe-1|uninstall|org.left")
+			erased := slices.Contains(calls, "pool|release|gdprobe-1|--pool|gdprobe|--reset|erase")
+			if slices.Contains(calls, "--phone|gdprobe-1|uninstall|com.apple.Preferences") {
+				t.Fatal("a system app was uninstalled")
+			}
+			if !uninstalled || ok == tc.uninstallFails || erased != tc.uninstallFails {
+				t.Fatalf("lease %v, uninstalled %v, erased %v; calls %q", ok, uninstalled, erased, calls)
+			}
+		})
 	}
 }
 

@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -493,6 +494,23 @@ func (x *X86Sim) tryPool(ctx context.Context, sessionID string, t Target, room *
 		}
 		return miss("previous single-organization lease requires an erase")
 	}
+	if marked {
+		// The previous lease ended with x86sim's weak reset, which uninstalls only the apps installed during the lease
+		// it ends (x86sim pool.rs uninstall_new: the apps then minus apps_at_take). An app left behind once is in
+		// every later apps_at_take and is never removed: on a Windows 11 test PC (15 Dec 2026) members handed out as
+		// "released; reset apps" still had HelloAgent installed and running from sessions hours earlier.
+		if err := x.removeLeftoverApps(leaseCtx, sessionID, d); err != nil {
+			cleanup, done := x.poolTakeCleanupContext(ctx, expires)
+			defer done()
+			if eraseErr := x.returnPoolLease(cleanup, phone, "erase"); eraseErr != nil {
+				x.log.Warn("could not erase x86sim pool member", "event", "pool.reset", "device", phone, "err", eraseErr.Error())
+			} else {
+				recoverLease = false
+				x.logPoolTakeRecovered(sessionID, phone, "apps of an earlier lease could not be removed")
+			}
+			return miss("apps of an earlier lease could not be removed: " + err.Error())
+		}
+	}
 	if reset != "erase" {
 		if err := x.markPoolWeak(phone, org); err != nil {
 			return miss("could not record single-organization reset")
@@ -503,6 +521,43 @@ func (x *X86Sim) tryPool(ctx context.Context, sessionID string, t Target, room *
 	}
 	x.log.Info("x86sim pool device taken", "event", "pool.take", "pool", x.pool.Name, "session_id", sessionID, "device", phone, logx.Since(start))
 	return d, true
+}
+
+// removeLeftoverApps uninstalls every user app on a member taken after a weak reset. Graftdeck's pool templates hold
+// no user apps, so any user app there is left from an earlier lease. The take holds the member's lock, so this calls
+// x86sim directly rather than through deviceSim.
+func (x *X86Sim) removeLeftoverApps(ctx context.Context, sessionID string, d Device) error {
+	out, err := x.sim(ctx, nil, "--phone", d.ID, "listapps", "--json")
+	if err != nil {
+		return fmt.Errorf("listing apps: %w", err)
+	}
+	apps, err := parseListApps([]byte(out))
+	if err != nil {
+		return fmt.Errorf("listing apps: %w", err)
+	}
+	var left []string
+	for _, a := range apps {
+		if strings.EqualFold(a.Type, "User") && a.BundleID != "" {
+			left = append(left, a.BundleID)
+		}
+	}
+	if len(left) == 0 {
+		return nil
+	}
+	slices.Sort(left)
+	var errs []error
+	for _, id := range left {
+		err := validBundleID(id)
+		if err == nil {
+			_, err = x.sim(ctx, nil, "--phone", d.ID, "uninstall", id)
+		}
+		if err != nil {
+			errs = append(errs, fmt.Errorf("uninstall %q: %w", id, err))
+		}
+	}
+	x.log.Warn("x86sim pool member still had apps of an earlier lease", "event", "pool.leftover_apps", "session_id", sessionID,
+		"device", d.ID, "apps", strings.Join(left, ","), "removed", len(left)-len(errs))
+	return errors.Join(errs...)
 }
 
 func (x *X86Sim) poolTakeCleanupContext(ctx context.Context, expires time.Time) (context.Context, context.CancelFunc) {
