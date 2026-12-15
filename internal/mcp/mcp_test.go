@@ -222,8 +222,17 @@ func TestSessionOpenWaitCapAndSessionWaitQueue(t *testing.T) {
 	}
 	disconnect()
 	for _, id := range []string{first, second} {
-		body, failed := tool("session_wait", map[string]any{"session": id, "timeout_s": 2})
-		if failed || json.Unmarshal([]byte(body), &state) != nil || state.State != store.Failed || !strings.Contains(body, "context canceled") {
+		// The withdrawn open passes through release_pending while its release runs; on a loaded CI runner that
+		// outlasted one 2 s wait ("state": "release_pending", "reason": "room: context canceled", 15 Dec 2026).
+		var body string
+		var failed bool
+		for deadline := time.Now().Add(15 * time.Second); ; {
+			body, failed = tool("session_wait", map[string]any{"session": id, "timeout_s": 2})
+			if failed || json.Unmarshal([]byte(body), &state) != nil || state.State != store.Releasing || time.Now().After(deadline) {
+				break
+			}
+		}
+		if failed || state.State != store.Failed || !strings.Contains(body, "context canceled") {
 			t.Fatalf("disconnect did not withdraw open: %s", body)
 		}
 	}
