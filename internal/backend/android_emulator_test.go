@@ -673,6 +673,9 @@ func TestAndroidEmulatorScopeMovesSharedNetsimdOut(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a, root := androidEmulatorFixture(t)
+			// scopeGone runs four fake commands under one probe deadline: the fixture's 1 s ran out under a parallel
+			// -race run (context deadline exceeded after 1.21 s, 15 Dec 2026) while 20 runs alone passed
+			a.cfg.Emulator.ProbeTimeout = "10s"
 			path := filepath.Join(root, "bin")
 			t.Setenv("PATH", path+":"+os.Getenv("PATH"))
 			t.Setenv("GRAFTDECK_CGROUP_ROOT", filepath.Join(root, "cg"))
