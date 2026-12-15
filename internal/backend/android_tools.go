@@ -46,6 +46,7 @@ var androidTools map[string]androidTool
 func init() {
 	list := append(androidUITools(), androidSystemTools()...)
 	list = append(list, androidEnvironmentTools()...)
+	list = append(list, androidNFCTools()...)
 	androidTools = make(map[string]androidTool, len(list))
 	for _, t := range list {
 		androidTools[t.def.Name] = t
@@ -71,6 +72,9 @@ func androidToolList() string {
 
 func (a *Android) CallDeviceTool(ctx context.Context, d Device, name string, args map[string]any) (json.RawMessage, error) {
 	tool, ok := androidTools[name]
+	if name == NFCPanelTagTool {
+		tool, ok = androidTool{prepare: prepareNFCTag(true)}, true
+	}
 	// The MCP tool list joins every engine's device tools, so an agent can call an iOS-only one on an Android session.
 	// That used to answer "unknown Android input type "app_terminate"" (Emulator, 13 Dec 2026), which names no way on.
 	if !ok {

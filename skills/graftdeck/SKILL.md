@@ -190,6 +190,10 @@ Graftdeck is an Appium server and device farm: clients connect to the panel's `/
 - `device_sim_biometric {session, action, kind?}`: enroll / unenroll / match / nomatch (iOS face, touch, optic;
   Android fingerprint on the Emulator, PIN 1111). Match once the app's prompt is up (on x86sim 2 s after the tap
   that asks); match again if the app stays locked.
+- `device_nfc_tag {session, action: present|status|remove, tag?, seconds?, package?}` and
+  `device_nfc_apdu {session, apdus}`: Android NFC without hardware. Cuttlefish: the phone reads the tag over its
+  virtual radio, writes come back in status, APDUs reach the HostApduService. Emulator: tags arrive as intents; tag I/O
+  needs the graftdeck-nfc library. Not on iPhones.
 - `session_export_test {session, format: "appium"}`: the session as a Python Appium test for the gateway.
 - `webdriver_sessions {}` lists running WebDriver sessions; `webdriver_end {session}` stops one (the session stays).
 

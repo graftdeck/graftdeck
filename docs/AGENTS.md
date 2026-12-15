@@ -291,6 +291,11 @@ text or content description: exact first, then prefix, then substring.
   Apple's simulator does. On Android only Google's Emulator has a sensor: `kind` `touch` or empty; `enroll` sets a
   PIN Graftdeck owns (`1111`), walks the Settings wizard and touches the sensor (about 20 s), `match` touches the
   enrolled finger, `nomatch` another one, `unenroll` clears the PIN and with it the fingerprints.
+- `device_nfc_tag {session,action,tag,seconds,package}` and `device_nfc_apdu {session,apdus}`: NFC without hardware
+  (docs/guide/automation.md#nfc-android). On Cuttlefish (Android 15+) a presented NDEF tag is read by the phone's own
+  NFC stack over its virtual radio (reads and the app's writes come back in `status`) and APDUs reach the app's
+  `HostApduService` (screen on); on Google's Emulator a tag arrives as an NFC intent, and tag I/O needs the
+  graftdeck-nfc library in a debuggable build; not on physical phones or iPhones.
 - `device_snapshot {session,json}`: on Android too, `json: true` adds the whole UI dump as structured content (every
   node, parents, refs, pixel bounds), as x86sim's JSON snapshot does for iOS.
   On physical phones these tools only report: Graftdeck does not put a phone's settings back after a session.
@@ -497,6 +502,9 @@ session_inspect {session, ref? | using?+value?,     -> elements with attributes 
 session_locate {session, using, value}              -> how many elements an Appium locator matches now, and which
 device_sim_biometric {session, action, kind?}       -> enroll / unenroll / match / nomatch (Face ID, Touch ID,
                                                        Optic ID on x86sim; fingerprint on Google's Android Emulator)
+device_nfc_tag {session, action, tag?, seconds?}    -> present / remove / status of an NDEF tag (Android: Cuttlefish
+                                                       radio, Emulator intents)
+device_nfc_apdu {session, apdus}                    -> APDUs to the app's HostApduService (Cuttlefish), responses
 session_export_test {session, format: "appium"}     -> the session as a Python Appium test for the gateway
 webdriver_sessions {}                               -> WebDriver sessions open now: commands, last command, idle end
 webdriver_end {session}                             -> stop the WebDriver session on a session you drive

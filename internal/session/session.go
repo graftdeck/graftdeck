@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -1847,6 +1848,20 @@ func (m *Manager) CallDeviceTool(ctx context.Context, actor store.Actor, id, too
 	if err != nil {
 		return nil, err
 	}
+	if tool == "nfc_tag" || tool == backend.NFCPanelTagTool || tool == "nfc_apdu" {
+		if s.Backend != "android" {
+			if tool == backend.NFCPanelTagTool && args["action"] == "status" {
+				return backend.NFCUnsupportedStatus()
+			}
+			return nil, backend.ErrUnsupported{Backend: s.Backend, Op: "simulate NFC", Why: backend.NFCIOSNote}
+		}
+		if args["action"] == "present" && (args["package"] == nil || args["package"] == "") {
+			if pkg := sessionNFCApp(s); pkg != "" {
+				args = maps.Clone(args)
+				args["package"] = pkg
+			}
+		}
+	}
 	dt, ok := b.(backend.DeviceTools)
 	if !ok {
 		return nil, ErrNotSupported{b.Name(), "device tools (tap, type, snapshot)"}
@@ -1878,6 +1893,17 @@ func (m *Manager) CallDeviceTool(ctx context.Context, actor store.Actor, id, too
 	l.Info("device tool", attrs...)
 	m.touch(id, func(x *store.Session) { x.Stats["tool_calls"] = toInt(x.Stats["tool_calls"]) + 1 })
 	return r, nil
+}
+
+// sessionNFCApp prefers the most recent session launch and supports older sessions with only "app".
+func sessionNFCApp(s *store.Session) string {
+	if recent, ok := s.Stats[statAppBundles].([]any); ok && len(recent) != 0 {
+		if pkg, ok := recent[0].(string); ok && pkg != "" {
+			return pkg
+		}
+	}
+	pkg, _ := s.Stats["app"].(string)
+	return pkg
 }
 
 // summarizeArgs keeps a tool call's arguments readable in the timeline: short values as they are, long ones cut

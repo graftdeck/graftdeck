@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="hce_description">HelloNFC HCE Service</string>
+    <string name="hce_aid_group">Graftdeck HelloNFC AID</string>
+</resources>

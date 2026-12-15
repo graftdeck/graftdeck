@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <item name="status" type="id" />
+    <item name="action" type="id" />
+    <item name="uid" type="id" />
+    <item name="tech" type="id" />
+    <item name="ndef" type="id" />
+    <item name="read_result" type="id" />
+    <item name="last_apdu" type="id" />
+    <item name="writes" type="id" />
+    <item name="toggle_reader_mode" type="id" />
+    <item name="write_tag" type="id" />
+</resources>

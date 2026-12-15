@@ -84,8 +84,11 @@ type androidVMInstance struct {
 }
 
 type androidVMGroup struct {
-	Name      string              `json:"group_name"`
-	Instances []androidVMInstance `json:"instances"`
+	Name          string              `json:"group_name"`
+	Home          string              `json:"home"`
+	HomeDirectory string              `json:"home_directory"`
+	AssemblyDir   string              `json:"assembly_dir"`
+	Instances     []androidVMInstance `json:"instances"`
 }
 
 func (i androidVMInstance) modelID() string {

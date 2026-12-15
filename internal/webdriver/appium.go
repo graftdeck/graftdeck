@@ -10,6 +10,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/graftdeck/graftdeck/internal/backend"
 )
 
 const nativeContext = "NATIVE_APP"
@@ -28,6 +30,7 @@ type appiumAction struct {
 	legacyKeyboard      bool
 	findKeyboard        bool
 	wdaLocation         bool
+	nfc                 bool
 }
 
 type appiumRoute struct{ method, path string }
@@ -130,7 +133,12 @@ func (s *Server) appium(w http.ResponseWriter, r *http.Request, caller Caller, d
 		return writeError(w, "unsupported operation", message), true
 	}
 	var command appiumCommand
-	if d.driven.Platform == "ios" {
+	if extension := nfcAppium[name]; mobile && extension != nil {
+		if d.driven.Platform != "android" {
+			return writeError(w, "unsupported operation", backend.NFCIOSNote), true
+		}
+		command = extension
+	} else if d.driven.Platform == "ios" {
 		command = iosAppium[name]
 	} else {
 		command = androidAppium[name]
@@ -259,6 +267,17 @@ func (s *Server) appiumTool(w http.ResponseWriter, r *http.Request, caller Calle
 	raw, err := s.broker.Tool(ctx, caller, d.driven.Session, action.tool, action.args)
 	if errors.Is(err, ErrToolUnsupported) {
 		return writeError(w, "unsupported operation", err.Error())
+	}
+	if action.nfc && err != nil {
+		if _, ok := errors.AsType[backend.NFCArgumentError](err); ok {
+			return writeError(w, "invalid argument", err.Error())
+		}
+		if _, ok := errors.AsType[backend.ErrUnsupported](err); ok {
+			return writeError(w, "unsupported operation", err.Error())
+		}
+		if errors.Is(err, backend.ErrNFCNoHCE) {
+			return writeError(w, "unknown error", backend.ErrNFCNoHCE.Error())
+		}
 	}
 	var result struct {
 		IsError bool `json:"isError"`

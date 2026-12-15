@@ -109,6 +109,36 @@ case "$1" in
 shell)
     [ "$#" = 2 ]
     case "$2" in
+    "'pm' 'path' 'dev.graftdeck.nfchelper'")
+        [ -f "$root/nfc-helper-$num.apk" ] && echo 'package:/data/app/graftdeck-nfc/base.apk';;
+    "'sha256sum' '/data/app/graftdeck-nfc/base.apk'")
+        if command -v sha256sum >/dev/null; then
+            sha256sum "$root/nfc-helper-$num.apk"
+        else
+            shasum -a 256 "$root/nfc-helper-$num.apk"
+        fi;;
+    "'am' 'start' '-W' '-n' 'dev.graftdeck.nfchelper/.Present' '--es' 'target' "*)
+        eval "set -- $2"
+        [ "$#" = 11 ] && [ "$9" = --es ] && [ "${10}" = tag ]
+        target=$8
+        encoded=${11}
+        printf '%s\n' "$target" > "$root/nfc-target"
+        case $((${#encoded} % 4)) in
+            2) encoded="$encoded==" ;;
+            3) encoded="$encoded=" ;;
+        esac
+        printf '%s' "$encoded" | tr -- '_-' '/+' | base64 -d > "$root/nfc-presented"
+        id=$(sed -n 's/.*"id":"\([^"]*\)".*/\1/p' "$root/nfc-presented")
+        test -n "$id"
+        printf '{"id":"%s","event":"delivered","package":"%s","activity":".NFC","action":"android.nfc.action.NDEF_DISCOVERED"}\n' "$id" "$target" >> "$root/nfc-log"
+        printf '{"id":"%s","event":"library","package":"%s"}\n' "$id" "$target" >> "$root/nfc-log"
+        printf 'Status: ok\nComplete\n';;
+    "'am' 'broadcast' '-p' "*" '-a' 'dev.graftdeck.nfc.REMOVE' '--es' 'id' "*)
+        eval "set -- $2"
+        printf '%s %s\n' "$4" "$9" >> "$root/nfc-removed"
+        echo 'Broadcast completed: result=0';;
+    "'logcat' '-d' '-v' 'raw' '-s' 'GraftdeckNFC:I'")
+        if [ -f "$root/nfc-log" ]; then cat "$root/nfc-log"; fi;;
     "'dumpsys' 'package' 'io.appium.uiautomator2.server'"|"'dumpsys' 'package' 'io.appium.uiautomator2.server.test'")
         pkg=${2##* }; pkg=${pkg#\'}; pkg=${pkg%\'}
         if [ -f "$root/$pkg-$num" ]; then printf '    versionName=%s\n' "$(cat "$root/$pkg-$num")"; fi;;
@@ -347,6 +377,11 @@ install)
     # the instrumentation and Maestro installs add -t (test APKs)
     apk=$3; if [ "$apk" = -t ]; then apk=$4; fi
     [ "$2" = -r ] && [ -s "$apk" ]
+    case "${apk##*/}" in
+        graftdeck-nfc-*.apk)
+            cp "$apk" "$root/nfc-helper-$num.apk"
+            echo 1 >> "$root/nfc-installs";;
+    esac
     if [ -e "$root/fail-install" ]; then echo 'Failure [INSTALL_FAILED_INVALID_APK]'; exit; fi
     # install-hold: an install that, once begun (install-started), waits for install-go (at most 10 s)
     if [ -e "$root/install-hold" ]; then

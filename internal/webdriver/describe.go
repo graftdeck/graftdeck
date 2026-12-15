@@ -64,6 +64,9 @@ func Describe() Commands {
 	for name := range androidAppium {
 		c.Android = append(c.Android, name)
 	}
+	for name := range nfcAppium {
+		c.Android = append(c.Android, name)
+	}
 	slices.Sort(c.IOS)
 	slices.Sort(c.Android)
 	for name, why := range appiumUnsupported {

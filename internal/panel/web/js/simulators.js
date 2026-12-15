@@ -530,11 +530,13 @@ async function simOne(id, tab0) {
         ${d.caps?.saved_states ? `<button class="btn" id="aSaveState">Save state</button>` : ""}
         ${d.caps?.record ? `<button class="btn ${rec ? "danger" : ""}" id="aRec" title="${rec ? "Stop recording" : "Record the screen"}">${ic(rec ? "stop" : "rec")}<span class="lbl">${rec ? "Stop recording" : "Record"}</span></button>` : ""}
         ${d.caps?.live ? `<button class="btn" id="aShare" title="A link to this screen">${ic("share")}<span class="lbl">Share</span></button>` : ""}
-        ${biometricButton(d)}` : ""}
+        ${biometricButton(d)}
+        ${typeof nfcButton === "function" ? nfcButton(d) : ""}` : ""}
         <a class="btn" id="aExport" href="${esc(exportURL(id))}" download title="Activity and logs in one file to share, secrets masked">${ic("download")}<span class="lbl">Export</span></a>
         ${on ? `<button class="btn icon" id="aMax" title="Full screen" aria-label="Full screen">${ic("expand")}</button>` : ""}
         ${drive && ["ready", "lost", "preparing"].includes(s.state) ? `<button class="btn danger" id="aStop">${ic("stop")}<span class="lbl">Stop</span></button>` : ""}</div></div>`;
     if ($("#aBiometric")) bindBiometric(id, d, $("#aBiometric"));
+    if ($("#aNfc") && typeof bindNfc === "function") bindNfc(id, d, $("#aNfc"));
     if ($("#aRun")) $("#aRun").onclick = () => act(() => api(`/api/sessions/${encodeURIComponent(id)}/run`, {method: "POST", body: {}}), "Running again…");
     if ($("#aShot")) $("#aShot").onclick = () => act(() => api(`/api/sessions/${encodeURIComponent(id)}/screenshot`, {method: "POST"}), "Screenshot saved under Files");
     if ($("#aSaveState")) $("#aSaveState").onclick = () => formDialog({title: "Save state",

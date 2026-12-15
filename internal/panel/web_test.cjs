@@ -11,7 +11,7 @@ function panel(globals = {}) {
     esc: s => String(s ?? "").replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll('"', "&quot;"),
     ...globals,
   });
-  for (const file of ["engines", "simulators", "inspector", "versions", "agents", "apps", "docs"]) {
+  for (const file of ["engines", "simulators", "inspector", "nfc", "versions", "agents", "apps", "docs"]) {
     vm.runInContext(fs.readFileSync(path.join(__dirname, "web/js", file + ".js"), "utf8"), context, {filename: file + ".js"});
   }
   return expression => vm.runInContext(expression, context);

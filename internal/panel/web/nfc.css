@@ -1,0 +1,270 @@
+/* Android NFC dialog/menu. Uses app.css variables for both light and dark themes. */
+
+.nfc {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+
+.nfc-head-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 10px;
+  flex-wrap: wrap;
+}
+
+.nfc-head-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.nfc-note {
+  margin-top: 8px;
+}
+
+.nfc-banner {
+  margin: 10px 0 0;
+}
+
+#nfcErr .nfc-banner {
+  margin-top: 0;
+}
+
+.nfc-card > .chead {
+  min-height: 44px;
+  padding: 10px 14px;
+}
+
+.nfc-card > .cbody {
+  padding: 14px;
+}
+
+.nfc-inline-note {
+  margin-bottom: 12px;
+}
+
+.nfc-sub {
+  margin: 0 0 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-2);
+  text-transform: uppercase;
+  letter-spacing: .03em;
+}
+
+.nfc-active {
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.nfc-active-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.nfc-countdown {
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+}
+
+.nfc-block + .nfc-block,
+.nfc-active + .nfc-block {
+  margin-top: 12px;
+}
+
+.nfc-rec-summary {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.nfc-rec-summary.compact {
+  margin-top: 4px;
+  gap: 4px;
+}
+
+.nfc-rec-summary li {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.nfc-rec-val {
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+
+.nfc-events {
+  max-height: 220px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.nfc-writes {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 200px;
+  overflow-y: auto;
+}
+
+.nfc-write-item {
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--r);
+  background: var(--raised);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.nfc-rec-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+
+.nfc-field-label {
+  font-weight: 550;
+  font-size: 13px;
+}
+
+.nfc-rec-add {
+  display: flex;
+  gap: 6px;
+  margin-left: auto;
+  flex-wrap: wrap;
+}
+
+.nfc-records {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.nfc-rec-empty {
+  padding: 10px 12px;
+  border: 1px dashed var(--line-2);
+  border-radius: var(--r);
+}
+
+.nfc-record {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--r);
+  background: var(--raised);
+}
+
+.nfc-rec-kind {
+  flex: none;
+}
+
+.nfc-rec-fields {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1;
+  min-width: 0;
+}
+
+.nfc-lang-input {
+  width: 78px;
+  flex: none;
+}
+
+.nfc-mime-input {
+  width: 170px;
+  flex: none;
+}
+
+.nfc-grow {
+  flex: 1;
+  min-width: 0;
+}
+
+.nfc-form-foot {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.nfc-form-actions {
+  display: flex;
+  gap: 8px;
+  margin-left: auto;
+}
+
+.nfc-apdu-note {
+  padding: 2px 0;
+}
+
+.nfc-apdu-list {
+  margin-top: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 240px;
+  overflow-y: auto;
+}
+
+.nfc-apdu-row {
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--r);
+  background: var(--raised);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.nfc-apdu-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.nfc-apdu-cmd,
+.nfc-apdu-resp {
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+
+.nfc-apdu-row .chip {
+  margin-left: auto;
+}
+
+@media (max-width: 860px) {
+  .nfc-record {
+    align-items: flex-start;
+  }
+  .nfc-rec-fields {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .nfc-lang-input,
+  .nfc-mime-input {
+    width: 100%;
+  }
+}

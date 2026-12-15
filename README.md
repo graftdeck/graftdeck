@@ -37,6 +37,7 @@ Graftdeck is a self-hosted layer over x86sim, Android Cuttlefish, Google's Andro
 - **Start in about a second from a ready pool.** Both platforms reached session readiness in under a second on the measured WSL2 host.
 - **Give agents a screen they can read.** Agents can inspect UI elements as text and tap them by reference. A teammate can watch and take over from the browser.
 - **Run your Appium suites on it.** Point Appium or WebDriver tests (Python, Java, WebdriverIO) at Graftdeck and it works as a device farm: Inspect gives locators that match one element, Face ID and fingerprints are simulated, and agents manage it all over MCP.
+- **Test NFC without a phone.** Present NDEF tags to an Android app and send APDUs to its card emulation: on Cuttlefish over its virtual NFC radio, on the Android Emulator as NFC intents, from the panel, an agent or an Appium test.
 - **Share access with your team.** Use organizations, roles, invite links, and a timeline that shows who acted in each session.
 
 ## Highlights

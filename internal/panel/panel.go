@@ -283,6 +283,10 @@ func (s *Server) Handler() http.Handler {
 	sess(mux, "POST /api/sessions/{id}/inspect/tap", true, s.inspectTap)
 	sess(mux, "POST /api/sessions/{id}/inspect/type", true, s.inspectType)
 	sess(mux, "POST /api/sessions/{id}/biometric", true, s.biometric)
+	sess(mux, "GET /api/sessions/{id}/nfc", true, s.nfcTag)
+	sess(mux, "POST /api/sessions/{id}/nfc/tag", true, s.nfcTag)
+	sess(mux, "DELETE /api/sessions/{id}/nfc/tag", true, s.nfcTag)
+	sess(mux, "POST /api/sessions/{id}/nfc/apdu", true, s.nfcAPDU)
 
 	ah(admin.XcodeList)
 	h("POST /api/xcodes/uploads", identity.PermInstance, s.xcodeUploadStart)

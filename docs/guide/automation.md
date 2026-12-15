@@ -1,6 +1,6 @@
-# Test automation: Appium, the Inspect tab and biometrics
+# Test automation: Appium, the Inspect tab, biometrics and NFC
 
-Graftdeck runs UI tests on iOS simulators (`x86sim`) and Android devices (Google's Android Emulator, Cuttlefish, and experimental physical phones). You can run Appium and W3C WebDriver suites against Graftdeck, inspect screens and copy locators in the panel, and drive Face ID, Touch ID, and fingerprint prompts from the panel, an AI agent, or a test.
+Graftdeck runs UI tests on iOS simulators (`x86sim`) and Android devices (Google's Android Emulator, Cuttlefish, and experimental physical phones). You can run Appium and W3C WebDriver suites against Graftdeck, inspect screens and copy locators in the panel, drive Face ID, Touch ID, and fingerprint prompts, and test an Android app's NFC code (tags and card emulation) without hardware, from the panel, an AI agent, or a test.
 
 ## What works with what
 
@@ -86,9 +86,10 @@ Appium's drivers do some work themselves rather than on that server; the gateway
 | Deep links (`mobile: deepLink`, `driver.get(url)`) | WebDriverAgent's `/url` | Graftdeck's `open_url`; naming the app package is unsupported |
 | Gestures (`mobile: swipe`, `scroll`, `tap`, `pinch`, `dragFromToForDuration`, `…Gesture`) | WebDriverAgent's gesture routes | The UiAutomator2 server's gesture routes |
 | Clipboard | WebDriverAgent | The UiAutomator2 server; on Android 10 and later reading answers empty text (Appium reads it through its own Settings app, which Graftdeck does not install) |
-| Location, orientation | Graftdeck's `sim_location`, `sim_orientation`; an altitude is ignored (answered as 0). Reading the location back answers WebDriverAgent's "location access for WebDriverAgent must be set to Always" | Same (location on Google's Android Emulator) |
+| Location, orientation | Graftdeck's `sim_location`, `sim_orientation`; an altitude is ignored (answered as 0). Reading the location back works: WebDriverAgent gets "Always" location access when it starts | Same (location on Google's Android Emulator) |
 | Hardware buttons (`mobile: pressButton`, `pressKey`) | Graftdeck's `press` | The UiAutomator2 server's key codes |
 | Biometrics | See [Face ID, Touch ID and fingerprint](#face-id-touch-id-and-fingerprint) | Same |
+| NFC (`mobile: nfcPresentTag`, `nfcRemoveTag`, `nfcStatus`, `nfcSendApdu`) | Unsupported (iOS NFC comes later) | See [NFC](#nfc-android) |
 | Contexts | `NATIVE_APP` only; web views are not reachable through the gateway yet | Same |
 | Files (push, pull), Appium screen recording | Unsupported | Unsupported |
 
@@ -396,9 +397,70 @@ driver.execute_script("mobile: fingerprint", {"fingerprintId": 1})
 
 `fingerprintId: 1` matches the enrolled finger; any other ID (such as `2`) triggers a non-matching touch. After `mobile: enrollBiometric`, the app that was in front comes back. On iOS, send `sendBiometricMatch` again if the app is still locked a few seconds after the first (see above).
 
+## NFC (Android)
+
+Graftdeck tests an Android app's NFC code without a phone or a reader: it presents NDEF tags to the app and sends APDUs
+to the app's card emulation (`HostApduService`). What works depends on the engine:
+
+| Engine | Present a tag | Tag I/O (read, write, `transceive`) | Send APDUs (card emulation) |
+| --- | --- | --- | --- |
+| Cuttlefish (Android 15+) | Yes, over its virtual NFC radio (Casimir): the phone's own NFC stack reads it and dispatches `NDEF_DISCOVERED` / reader mode as with a real tag | Yes (a Type 4 tag: NDEF read and, for a writable tag, write) | Yes, as a reader in the field |
+| Google's Android Emulator | Yes, as NFC intents (`NDEF_DISCOVERED`, then `TECH_DISCOVERED`, `TAG_DISCOVERED`) through a small helper app Graftdeck installs | Only with the [graftdeck-nfc](../../sdk/android/graftdeck-nfc) library in a debuggable build of the app | No (no NFC service) |
+| Physical phones | No: real NFC needs a real tag or reader | No | No |
+| iPhones (`x86sim`) | Not yet | Not yet | Not yet |
+
+Checked live on the Windows test PC (15 Dec 2026, Cuttlefish Android 17 and Emulator API 35) with
+[HelloNFC](../../examples/HelloNFC): on Cuttlefish its `HostApduService` answered SELECT `00A4040007F04744444E4643` with
+`9000` and PING `80010000` with `504F4E479000`, the phone read a presented tag (UID and both records on screen) and the
+app's write came back decoded; on the Emulator the tag arrived as `NDEF_DISCOVERED` and, with the library, the write
+came back too.
+
+A tag is JSON: `uid` (hex, optional: a random 7-byte UID), `ndef` records (`{"kind": "text", "text", "lang"}`,
+`{"kind": "uri", "uri"}`, `{"kind": "mime", "mime", "data_base64"}`, `{"kind": "external", "type", "data_base64"}`; at
+most 16, 8 KiB of payload), `writable` (default `true`) and `max_size` (the NDEF file, default 2048 bytes). It stays
+presented for `seconds` (1–300, default 30) or until removed; on Cuttlefish the phone reads it again about once a second,
+as it does a real tag left on it.
+
+### In the panel
+
+**NFC** on an Android device's toolbar (for whoever controls the session): what the engine supports, a form to present
+a tag (text, URL and MIME records, UID, writable, seconds, target package on the Emulator) with its reads and decoded
+writes, and on Cuttlefish a box for APDUs (one hex APDU per line; **HelloNFC ping** fills in an example).
+
+### Through an AI agent (MCP)
+
+- `device_nfc_tag {session, action: "present", tag, seconds?, package?}` presents a tag and waits briefly for the first
+  read; `action: "status"` lists the events (`delivered`, `read`, `library`, `write`, `error`) and the decoded writes;
+  `action: "remove"` takes it away. On the Emulator `package` is the app to deliver to (default: the session's app).
+- `device_nfc_apdu {session, apdus: ["00A40400…", …]}` sends APDUs to the app's `HostApduService` (Cuttlefish, screen
+  on) and answers each response.
+
+### In Appium and WebDriver tests
+
+```python
+driver.execute_script("mobile: nfcSendApdu", {"apdus": ["00A4040007F04744444E4643", "80010000"]})
+# {"responses": ["9000", "504F4E479000"]}
+driver.execute_script("mobile: nfcPresentTag", {"uid": "04A1B2C3D4E5F6",
+    "ndef": [{"kind": "text", "text": "hello", "lang": "en"}, {"kind": "uri", "uri": "https://example.com"}]})
+driver.execute_script("mobile: nfcStatus", {})      # events and decoded writes
+driver.execute_script("mobile: nfcRemoveTag", {})
+```
+
+The panel API is `GET /api/sessions/{id}/nfc`, `POST /api/sessions/{id}/nfc/tag` (`{"tag": {…}, "seconds", "package"}`),
+`DELETE /api/sessions/{id}/nfc/tag` and `POST /api/sessions/{id}/nfc/apdu` (`{"apdus": […]}`, answered with
+`responses` and `status_words`).
+
+### Tag I/O on the Emulator: the graftdeck-nfc library
+
+The Emulator has no NFC service, so `Ndef.getNdefMessage()` on a delivered tag throws "Call connect() first!". An app
+that opens tags through [graftdeck-nfc](../../sdk/android/graftdeck-nfc) (`GraftdeckNfc.enableReaderMode`, then
+`readNdef`, `writeNdef`, `transceive` on the handle it gets) receives Graftdeck's tags in debuggable builds as a Type 4
+tag it can read and write; in release builds the library only passes through to Android's own NFC classes.
+
 ## Limits
 
 - **WebDriver gateway**: downloads pinned `appium-webdriveragent` (`17.1.11`) on iOS and `appium-uiautomator2-server` (`11.6.1`) on Android on first use and checks their SHA-512 digests before running. The first WebDriverAgent build on `x86sim` takes roughly 1–2 minutes before being cached.
+- **NFC**: Android only. Cuttlefish (Android 15+) has tags, tag I/O and card emulation over Casimir; NFC-A Type 4 tags only (Casimir does not exchange data for Type 2/NTAG/MIFARE or NFC-B/F/V); the engine must run on the panel host. The Emulator delivers tags as intents; tag I/O needs the graftdeck-nfc library. A tag presented from one Graftdeck process is seen by that process only (status and remove from the same one).
 - **Biometrics**: Android fingerprint works on Google's Android Emulator only (not Cuttlefish, not physical phones). Android face unlock is not simulated. Enrolling a fingerprint on Android sets PIN `1111` until unenrolled.
 - **Maestro**: server-side `session_test` flows run on Android only and need `backend.android.maestro` and `backend.android.source_builds`. Running Maestro on iOS is not supported yet.
 - **XCTest / XCUITest**: runs on one simulator; xcodebuild parallel testing is kept off on `x86sim`.

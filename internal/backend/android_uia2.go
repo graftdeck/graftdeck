@@ -354,14 +354,8 @@ func (a *Android) prepareUIA2(ctx context.Context, d Device, root string, cfg co
 }
 
 func (a *Android) uia2InstalledAPKMatches(ctx context.Context, transport, pkg, apk string) bool {
-	out, err := a.output(ctx, "UiAutomator2 installed APK path", a.guest(transport, "pm", "path", pkg))
-	path, ok := strings.CutPrefix(out, "package:")
-	if err != nil || !ok || !strings.HasPrefix(path, "/") || strings.ContainsAny(path, "\r\n") {
-		return false
-	}
-	out, err = a.output(ctx, "UiAutomator2 installed APK digest", a.guest(transport, "sha256sum", path))
-	fields := strings.Fields(out)
-	if err != nil || len(fields) == 0 {
+	installed := a.androidInstalledAPKDigest(ctx, transport, pkg)
+	if installed == "" {
 		return false
 	}
 	f, err := os.Open(apk)
@@ -371,7 +365,21 @@ func (a *Android) uia2InstalledAPKMatches(ctx context.Context, transport, pkg, a
 	defer f.Close()
 	digest := sha256.New()
 	_, err = io.Copy(digest, f)
-	return err == nil && strings.EqualFold(fields[0], fmt.Sprintf("%x", digest.Sum(nil)))
+	return err == nil && strings.EqualFold(installed, fmt.Sprintf("%x", digest.Sum(nil)))
+}
+
+func (a *Android) androidInstalledAPKDigest(ctx context.Context, transport, pkg string) string {
+	out, err := a.output(ctx, "installed APK path", a.guest(transport, "pm", "path", pkg))
+	path, ok := strings.CutPrefix(out, "package:")
+	if err != nil || !ok || !strings.HasPrefix(path, "/") || strings.ContainsAny(path, "\r\n") {
+		return ""
+	}
+	out, err = a.output(ctx, "installed APK digest", a.guest(transport, "sha256sum", path))
+	fields := strings.Fields(out)
+	if err != nil || len(fields) == 0 {
+		return ""
+	}
+	return fields[0]
 }
 
 func uia2InstalledVersion(output string) string {

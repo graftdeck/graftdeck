@@ -35,7 +35,7 @@ for f in internal/panel/web/js/*.js; do
 done
 
 step "Panel JavaScript tests"
-node --test --test-timeout=60000 internal/panel/web_test.cjs internal/panel/web_ui.test.js internal/panel/web_inspector.test.js internal/relay/viewer_test.cjs integrations/agent-device/test/*.test.ts
+node --test --test-timeout=60000 internal/panel/web_test.cjs internal/panel/web_ui.test.js internal/panel/web_inspector.test.js internal/panel/web_nfc.test.js internal/relay/viewer_test.cjs integrations/agent-device/test/*.test.ts
 
 step "shellcheck scripts/*.sh"
 shellcheck scripts/*.sh

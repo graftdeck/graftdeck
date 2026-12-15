@@ -15,6 +15,15 @@ with guidance. Graftdeck is experimental: settings, the panel API and the MCP to
 
 ### Added
 
+- **NFC on Android, without hardware.** `device_nfc_tag` presents an NDEF tag (text, URL, MIME, external records;
+  writable or read-only) and reports its reads and the app's decoded writes; `device_nfc_apdu` sends APDUs to the app's
+  `HostApduService`. On Cuttlefish (Android 15+) Graftdeck joins the virtual NFC radio (Casimir) as a reader or as a
+  Type 4 tag, so the phone's own NFC stack does the rest; on Google's Android Emulator tags arrive as NFC intents
+  through a small helper app Graftdeck installs, and the new `graftdeck-nfc` Android library (sdk/android) gives a
+  debuggable app tag reads and writes. The same is in the panel (**NFC** on the device toolbar), the panel API and the
+  WebDriver gateway (`mobile: nfcPresentTag`, `nfcRemoveTag`, `nfcStatus`, `nfcSendApdu`). The HelloNFC example shows
+  each path. Checked live on the Windows test PC with Cuttlefish Android 17 and the Emulator (API 35). iOS NFC comes
+  later.
 - **Keep the app after an iOS Appium session.** The gateway passes `appium:shouldTerminateApp` and
   `appium:forceAppLaunch` to WebDriverAgent, so a test attached to a working session (`graftdeck:session`) can leave
   the app open, and with `forceAppLaunch: false` find it as the session left it. Checked live on x86sim: HelloAgent

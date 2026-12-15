@@ -76,7 +76,10 @@ inspect an installation. Tools that start installation jobs return an ID; job_ge
 Testing: session_test runs XCTest, Android instrumentation or Maestro; Graftdeck is also an Appium server and
 device farm: webdriver_info says how to connect and what it serves, session_inspect gives verified locators
 (on Android select by locator, since refs change with every snapshot), session_locate checks one, device_sim_biometric enrolls and matches Face ID / fingerprints, session_export_test
-turns a session into a replay script, Maestro flow or Appium test; webdriver_sessions / webdriver_end manage runs.`
+turns a session into a replay script, Maestro flow or Appium test; webdriver_sessions / webdriver_end manage runs.
+NFC (Android): device_nfc_tag presents an NDEF tag (status shows reads and decoded writes) and device_nfc_apdu sends APDUs
+to the app's HostApduService; Cuttlefish (Android 15+) has both over its virtual NFC radio, the Emulator delivers tags as
+intents (tag I/O needs the graftdeck-nfc library in the app); not on iPhones yet.`
 
 func sessionArg() map[string]any {
 	return P("string", "the session id (from session_open or sessions_list)")
@@ -959,6 +962,12 @@ func Register(s *Server, d Deps) {
 				}
 				seen[name] = toolSource{len(out), n == "android", watch, reads}
 				out = append(out, t)
+			}
+		}
+		for _, def := range backend.NFCDeviceTools() {
+			name := "device_" + def.Name
+			if _, listed := seen[name]; !listed {
+				out = append(out, deviceTool(m, name, def, nil, who, own))
 			}
 		}
 		return out

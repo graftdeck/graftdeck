@@ -365,7 +365,7 @@ func (b *webdriverBroker) Tool(ctx context.Context, c webdriver.Caller, id, name
 		}
 		args = maps.Clone(args)
 		args["bundle_id"] = bundle
-	case "sim_biometric", "open_url", "press", "sim_orientation", "sim_location":
+	case "sim_biometric", "open_url", "press", "sim_orientation", "sim_location", "nfc_tag", "nfc_apdu":
 	default:
 		return nil, webdriver.ErrToolUnsupported
 	}

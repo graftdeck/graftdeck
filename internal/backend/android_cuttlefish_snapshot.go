@@ -487,6 +487,7 @@ func (a *Android) releaseSnapshotDevice(ctx context.Context, d Device) (bool, er
 	if err := a.updateSpare(ctx, d.ID, func(s *androidSpare) { s.Ending = true }); err != nil {
 		return true, err
 	}
+	a.discardNFC(d.ID)
 	// Nothing of the session reaches the next one: its project copy, UI references, live links and ADB address.
 	a.forgetUIRefs(d.ID)
 	if _, err := a.output(ctx, "remove Android workspace", "rm -rf -- "+a.workspacePath(d.ID)); err != nil {

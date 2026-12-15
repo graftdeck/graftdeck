@@ -20,7 +20,11 @@ fleet)
         read -r id model state num < "$f"
         port=0
         if [ "$state" = Running ]; then port=$((6519+num)); fi
-        printf '%s{"group_name":"%s","instances":[{"instance_name":"%s","status":"%s","adb_port":%s}]}' "$comma" "$id" "$model" "$state" "$port"
+        printf '%s{"group_name":"%s"' "$comma" "$id"
+        if [ -f "$root/nfc-assembly-$id" ]; then
+            printf ',"assembly_dir":"%s"' "$(cat "$root/nfc-assembly-$id")"
+        fi
+        printf ',"instances":[{"instance_name":"%s","status":"%s","adb_port":%s}]}' "$model" "$state" "$port"
         comma=,
     done
     printf ']}\n';;

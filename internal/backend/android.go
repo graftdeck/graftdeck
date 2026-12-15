@@ -37,6 +37,7 @@ type Android struct {
 	poolNote           atomic.Pointer[string]
 	uiMu               sync.Mutex
 	uiRefs             map[string]map[string]androidUINode
+	nfcTags            sync.Map     // device IDs to active or most recently presented NFC tags
 	scrcpyFetching     atomic.Bool  // a background fetch of the pinned scrcpy server runs
 	scrcpyFetchAfter   atomic.Int64 // unix nanoseconds before which a failed fetch is not tried again
 	automationHTTP     http.RoundTripper
@@ -592,6 +593,7 @@ func (a *Android) releaseGroup(ctx context.Context, d Device) error {
 		return err
 	}
 	defer unlock()
+	a.discardNFC(d.ID)
 	a.forgetUIRefs(d.ID)
 	groups, err := a.fleet(ctx)
 	if err != nil {
