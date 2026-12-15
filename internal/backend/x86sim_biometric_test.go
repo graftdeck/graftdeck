@@ -18,6 +18,7 @@ type biometricEngine struct {
 	mu        sync.Mutex
 	promptAt  int
 	label     string
+	failing   bool // every snapshot answers an error
 	snapshots int
 	calls     []string
 }
@@ -59,6 +60,9 @@ func (e *biometricEngine) serve(t *testing.T) {
 			case "snapshot":
 				e.snapshots++
 				e.calls = append(e.calls, "snapshot")
+				if e.failing {
+					return reply(`{"content":[{"type":"text","text":"no answer"}],"isError":true}`)
+				}
 				els := `{"role":"text","label":"Locked","app":"dev.graftdeck.helloagent","layer":"app"}`
 				if e.promptAt > 0 && e.snapshots >= e.promptAt {
 					els += `,{"role":"text","label":"` + e.label + `","app":"com.apple.springboard","layer":"overlay"}`
@@ -114,5 +118,17 @@ func TestX86SimBiometricAnswerWaitsForThePrompt(t *testing.T) {
 	}
 	if _, calls := call(&biometricEngine{promptAt: 1, label: "Face ID"}, "enroll"); strings.Join(calls, ",") != "sim_biometric enroll" {
 		t.Fatalf("an enrollment waited for a prompt: %v", calls)
+	}
+
+	// A wait that never sees the prompt says whether its snapshots failed (the log's snapshots and snapshot_err).
+	x86simBiometricPromptWait = 200 * time.Millisecond
+	for _, e := range []*biometricEngine{{}, {failing: true}} {
+		x := NewX86Sim(nil, nil, "", time.Minute)
+		x.Serve = &X86SimServe{URL: "http://engine.test", token: "test"}
+		e.serve(t)
+		w := x.awaitBiometricPrompt(context.Background(), "s1")
+		if w.shown || w.snapshots < 2 || w.waited < x86simBiometricPromptWait || (w.lastErr != nil) != e.failing {
+			t.Fatalf("failing=%t: %+v", e.failing, w)
+		}
 	}
 }

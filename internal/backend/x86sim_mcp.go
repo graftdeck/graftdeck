@@ -311,9 +311,13 @@ func (x *X86Sim) CallDeviceTool(ctx context.Context, d Device, name string, args
 	}
 	defer done()
 	if name == "sim_biometric" && (a["action"] == "match" || a["action"] == "nomatch") {
-		waited, shown := x.awaitBiometricPrompt(ctx, d.ID)
-		x.log.Info("x86sim biometric prompt", "event", "x86sim.biometric_prompt", "device", d.ID, "action", a["action"],
-			"shown", shown, "waited_ms", waited.Milliseconds())
+		w := x.awaitBiometricPrompt(ctx, d.ID)
+		attrs := []any{"event", "x86sim.biometric_prompt", "device", d.ID, "action", a["action"], "shown", w.shown,
+			"waited_ms", w.waited.Milliseconds(), "snapshots", w.snapshots}
+		if w.lastErr != nil {
+			attrs = append(attrs, "snapshot_err", truncate(w.lastErr.Error(), 300))
+		}
+		x.log.Info("x86sim biometric prompt", attrs...)
 	}
 	return x.mcpCall(ctx, "tools/call", map[string]any{"name": name, "arguments": a})
 }
@@ -322,55 +326,75 @@ func (x *X86Sim) CallDeviceTool(ctx context.Context, d Device, name string, args
 // x86simBiometricPromptPoll is how often it looks (one structured snapshot each).
 var x86simBiometricPromptWait, x86simBiometricPromptPoll = 6 * time.Second, 250 * time.Millisecond
 
+// promptWait is what awaitBiometricPrompt saw: whether the prompt showed, after how long, in how many snapshots,
+// and the last snapshot error (so a wait that never saw the prompt says whether the snapshots failed or were slow).
+type promptWait struct {
+	shown     bool
+	waited    time.Duration
+	snapshots int
+	lastErr   error
+}
+
 // awaitBiometricPrompt waits until the phone shows its Face ID or Touch ID prompt, at most x86simBiometricPromptWait,
 // so a match or no-match answers the prompt instead of being lost. x86sim drops an answer that comes before the prompt
 // is up: on the Windows test PC (x86sim 0.13.3, iOS 27.3, 15 Dec 2026) a match 2 s after the app's tap was dropped in
 // 4 of 4 tries, and once in a while the prompt then ended with LocalAuthentication error -1000, while a match sent
 // 3.6 s or later unlocked 22 of 22. The prompt showed in snapshots 1.5 to 3.4 s after the tap. Without a prompt the
-// answer is still sent when the wait ends. It returns how long it waited and whether the prompt showed.
-func (x *X86Sim) awaitBiometricPrompt(ctx context.Context, phone string) (time.Duration, bool) {
+// answer is still sent when the wait ends.
+func (x *X86Sim) awaitBiometricPrompt(ctx context.Context, phone string) promptWait {
 	start := time.Now()
 	wait, cancel := context.WithTimeout(ctx, x86simBiometricPromptWait)
 	defer cancel()
 	tick := time.NewTicker(x86simBiometricPromptPoll)
 	defer tick.Stop()
+	var w promptWait
 	for {
-		if x.biometricPromptShown(wait, phone) {
-			return time.Since(start), true
+		w.snapshots++
+		shown, err := x.biometricPromptShown(wait, phone)
+		if err != nil {
+			w.lastErr = err
+		}
+		if shown {
+			w.shown, w.waited = true, time.Since(start)
+			return w
 		}
 		select {
 		case <-wait.Done():
-			return time.Since(start), false
+			w.waited = time.Since(start)
+			return w
 		case <-tick.C:
 		}
 	}
 }
 
-func (x *X86Sim) biometricPromptShown(ctx context.Context, phone string) bool {
+func (x *X86Sim) biometricPromptShown(ctx context.Context, phone string) (bool, error) {
 	r, err := x.mcpCall(ctx, "tools/call", map[string]any{"name": "snapshot", "arguments": map[string]any{"phone": phone, "json": true}})
 	if err != nil {
-		return false
+		return false, err
 	}
 	var res struct {
 		Structured json.RawMessage `json:"structuredContent"`
 		IsError    bool            `json:"isError"`
 	}
-	if json.Unmarshal(r, &res) != nil || res.IsError {
-		return false
+	if err := json.Unmarshal(r, &res); err != nil {
+		return false, err
+	}
+	if res.IsError {
+		return false, errors.New("the snapshot answered an error")
 	}
 	// Any layer: the prompt is SpringBoard's, over the app (uitree keeps only the front app and system alerts).
 	var snap struct {
 		Elements []struct{ Label string } `json:"elements"`
 	}
-	if json.Unmarshal(res.Structured, &snap) != nil {
-		return false
+	if err := json.Unmarshal(res.Structured, &snap); err != nil {
+		return false, err
 	}
 	for _, e := range snap.Elements {
 		if l := strings.TrimSpace(e.Label); l == "Face ID" || l == "Touch ID" {
-			return true
+			return true, nil
 		}
 	}
-	return false
+	return false, nil
 }
 
 // scopeBatch keeps a batch on the session's device and within the offered tools: x86sim gives each step the call's
