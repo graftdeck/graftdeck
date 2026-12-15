@@ -1,0 +1,22 @@
+{
+  "name": "hello-detox",
+  "version": "1.0.0",
+  "private": true,
+  "engines": {
+    "node": ">=22.11.0 <23"
+  },
+  "dependencies": {
+    "react": "19.1.4",
+    "react-native": "0.81.6"
+  },
+  "devDependencies": {
+    "@babel/core": "7.28.3",
+    "@babel/runtime": "7.25.0",
+    "@react-native/babel-preset": "0.81.6",
+    "@react-native/metro-config": "0.81.6",
+    "@react-native-community/cli": "20.0.0",
+    "@react-native-community/cli-platform-android": "20.0.0",
+    "detox": "20.50.1",
+    "jest": "29.7.0"
+  }
+}

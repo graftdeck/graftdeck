@@ -1,0 +1,48 @@
+apply plugin: "com.android.application"
+apply plugin: "org.jetbrains.kotlin.android"
+apply plugin: "com.facebook.react"
+
+react {
+    autolinkLibrariesWithApp()
+}
+
+repositories {
+    exclusiveContent {
+        forRepository {
+            maven { url = uri("$rootDir/../node_modules/detox/Detox-android") }
+        }
+        filter { includeModule("com.wix", "detox") }
+    }
+}
+
+android {
+    namespace = "dev.graftdeck.hellodetox"
+    compileSdk = rootProject.ext.compileSdkVersion
+    buildToolsVersion = rootProject.ext.buildToolsVersion
+    ndkVersion = rootProject.ext.ndkVersion
+
+    defaultConfig {
+        applicationId = "dev.graftdeck.hellodetox"
+        minSdk = rootProject.ext.minSdkVersion
+        targetSdk = rootProject.ext.targetSdkVersion
+        versionCode = 1
+        versionName = "1.0"
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
+
+    testBuildType = System.getProperty("testBuildType", "release")
+
+    buildTypes {
+        release {
+            signingConfig = signingConfigs.debug
+        }
+    }
+}
+
+dependencies {
+    implementation("androidx.appcompat:appcompat:1.7.1")
+    implementation("com.facebook.react:react-android")
+    implementation("com.facebook.react:hermes-android")
+    // Resolve the AAR shipped by the pinned npm package from its local Maven repository.
+    androidTestImplementation("com.wix:detox:+")
+}

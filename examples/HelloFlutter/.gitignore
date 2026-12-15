@@ -1,0 +1,6 @@
+.dart_tool/
+.flutter-plugins-dependencies
+.gradle/
+android/local.properties
+/build/
+/patrol_test/test_bundle.dart
