@@ -485,6 +485,10 @@ func TestAdmissionAndSourceErrors(t *testing.T) {
 			t.Fatal(w.Code, w.Body.String())
 		}
 	}
+	if w := f.call("POST", "/api/sessions", f.cookie, `{"git":"https://169.254.169.254/app"}`); w.Code != 400 ||
+		!strings.Contains(w.Body.String(), "link-local") || !strings.Contains(w.Body.String(), "uploads.git_allowed_hosts") {
+		t.Fatal(w.Code, w.Body.String())
+	}
 	if all, err := f.Manager.Store.List(false); err != nil || len(all) != 0 {
 		t.Fatal("invalid source left history", all, err)
 	}

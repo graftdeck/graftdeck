@@ -419,3 +419,16 @@ func TestPanelMetricsConfig(t *testing.T) {
 		t.Fatalf("invalid env panel.metrics: %v", err)
 	}
 }
+
+func TestGitAllowedHostsConfig(t *testing.T) {
+	cfg, err := Parse([]byte(`{"uploads":{"git_allowed_hosts":["Git.Example.test.","100.64.0.0/10","fd00::/8","::ffff:10.0.0.0/104"]}}`))
+	if err != nil || len(cfg.Uploads.GitAllowedHosts) != 4 {
+		t.Fatalf("valid git destinations: %v, %v", cfg.Uploads.GitAllowedHosts, err)
+	}
+	for _, entry := range []string{"", "*.example.test", "https://git.example.test", "git.example.test:443", "127.1", "10.0.0.0/33", "fd00::1/129"} {
+		raw := fmt.Sprintf(`{"uploads":{"git_allowed_hosts":[%q]}}`, entry)
+		if _, err := Parse([]byte(raw)); err == nil || !strings.Contains(err.Error(), GitAllowedHostsKey) {
+			t.Errorf("invalid git destination %q: %v", entry, err)
+		}
+	}
+}

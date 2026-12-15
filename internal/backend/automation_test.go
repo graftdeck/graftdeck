@@ -81,6 +81,82 @@ func TestExtractAutomationArchiveLimits(t *testing.T) {
 			}
 		}
 	})
+	for _, format := range []tar.Format{tar.FormatPAX, tar.FormatGNU} {
+		t.Run(format.String()+" metadata", func(t *testing.T) {
+			name := "package/" + strings.Repeat("long", 30) + ".txt"
+			var raw bytes.Buffer
+			tw := tar.NewWriter(&raw)
+			if err := tw.WriteHeader(&tar.Header{Name: "package/skipped", Size: 40 << 10}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := tw.Write(make([]byte, 40<<10)); err != nil {
+				t.Fatal(err)
+			}
+			start := raw.Len()
+			if err := tw.WriteHeader(&tar.Header{Name: name, Size: 2, Format: format}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := tw.Write([]byte("ok")); err != nil {
+				t.Fatal(err)
+			}
+			if err := tw.Close(); err != nil {
+				t.Fatal(err)
+			}
+			for _, copies := range []int{1, 64} {
+				var compressed bytes.Buffer
+				gz := gzip.NewWriter(&compressed)
+				// Both writers emit a 512-byte extension header followed by
+				// its payload and padding. Repeat that record before the file.
+				data := raw.Bytes()
+				for _, part := range [][]byte{data[:start], bytes.Repeat(data[start:start+1024], copies), data[start+1024:]} {
+					if _, err := gz.Write(part); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err := gz.Close(); err != nil {
+					t.Fatal(err)
+				}
+				dir := t.TempDir()
+				err := extractAutomationPackage(t.Context(), &compressed, dir, 1<<20, func(rel string) bool { return rel != "skipped" })
+				if copies == 1 {
+					body, readErr := os.ReadFile(filepath.Join(dir, filepath.Base(name)))
+					if err != nil || readErr != nil || string(body) != "ok" {
+						t.Fatalf("one extension: extract %v, read %v, body %q", err, readErr, body)
+					}
+				} else if err == nil || !strings.Contains(err.Error(), "headers exceed") {
+					t.Fatalf("%d metadata records before one file: %v", copies, err)
+				}
+			}
+		})
+	}
+	t.Run("sparse metadata in a skipped file", func(t *testing.T) {
+		var raw, compressed bytes.Buffer
+		tw := tar.NewWriter(&raw)
+		h := &tar.Header{Name: "package/skipped", Size: 2, Format: tar.FormatPAX,
+			PAXRecords: map[string]string{"GNA.sparse.size": "10", "GNA.sparse.numblocks": "1", "GNA.sparse.map": "0,2"}}
+		if err := tw.WriteHeader(h); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tw.Write([]byte("ok")); err != nil {
+			t.Fatal(err)
+		}
+		if err := tw.Close(); err != nil {
+			t.Fatal(err)
+		}
+		gz := gzip.NewWriter(&compressed)
+		// tar.Writer reserves GNU sparse keys. Change the same-length keys in
+		// the extension payload after writing it to exercise the reader.
+		if _, err := gz.Write(bytes.ReplaceAll(raw.Bytes(), []byte("GNA.sparse."), []byte("GNU.sparse."))); err != nil {
+			t.Fatal(err)
+		}
+		if err := gz.Close(); err != nil {
+			t.Fatal(err)
+		}
+		err := extractAutomationPackage(t.Context(), &compressed, t.TempDir(), 1<<20, func(string) bool { return false })
+		if err == nil || !strings.Contains(err.Error(), "unsupported sparse automation archive entry") {
+			t.Fatalf("sparse entry: %v", err)
+		}
+	})
 	t.Run("depth includes skipped paths", func(t *testing.T) {
 		for _, n := range []int{32, 33} {
 			name := "package/" + strings.Repeat("dir/", n-2) + "unused.js"
@@ -240,5 +316,39 @@ func TestAutomationStatusFindsTheBasePath(t *testing.T) {
 	got, err := waitAutomation(ctx, process, rt, base, base+"/wd/hub")
 	if err != nil || got != base+"/wd/hub" {
 		t.Fatalf("base = %q, %v", got, err)
+	}
+}
+
+// TestPinnedAutomationArchives checks real registry bytes supplied by the release check.
+func TestPinnedAutomationArchives(t *testing.T) {
+	cfg := config.Default()
+	uia2 := cfg.Backend.Android.Automation
+	apks := []string{"apks/appium-uiautomator2-server-v" + uia2.Version + ".apk", "apks/appium-uiautomator2-server-debug-androidTest.apk"}
+	for _, tc := range []struct {
+		env      string
+		cfg      config.Automation
+		keep     func(string) bool
+		required []string
+	}{
+		{"GRAFTDECK_CHECK_WDA_TGZ", cfg.Backend.X86Sim.Automation, wdaSourceFile,
+			[]string{"WebDriverAgent.xcodeproj/project.pbxproj", wdaScheme}},
+		{"GRAFTDECK_CHECK_UIA2_TGZ", uia2, func(name string) bool { return name == apks[0] || name == apks[1] }, apks},
+	} {
+		t.Run(tc.cfg.Version, func(t *testing.T) {
+			path := os.Getenv(tc.env)
+			if path == "" {
+				t.Skipf("set %s to the pinned npm tarball", tc.env)
+			}
+			transport := automationHTTPFunc(func(*http.Request) (*http.Response, error) {
+				f, err := os.Open(path)
+				if err != nil {
+					return nil, err
+				}
+				return &http.Response{StatusCode: http.StatusOK, Body: f}, nil
+			})
+			if _, err := cacheAutomationPackage(t.Context(), t.TempDir(), tc.cfg, transport, tc.keep, tc.required...); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }

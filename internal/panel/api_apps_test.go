@@ -45,7 +45,7 @@ func TestGitCheckoutSurvivesAnAutorunFailureUntilSessionCleanup(t *testing.T) {
 	f.KeepUploads = time.Hour
 	bin := t.TempDir()
 	// Stand in for the HTTPS transport, leaving source recognition and the session's filesystem flow real.
-	script := "#!/bin/sh\nif [ \"$1\" = clone ]; then\n  for dst do :; done\n  mkdir -p \"$dst/Example.xcodeproj\"\nfi\n"
+	script := "#!/bin/sh\nwhile [ \"$1\" = -c ]; do shift 2; done\nif [ \"$1\" = clone ]; then\n  for dst do :; done\n  mkdir -p \"$dst/Example.xcodeproj\"\nfi\n"
 	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -67,7 +67,7 @@ func TestGitCheckoutSurvivesAnAutorunFailureUntilSessionCleanup(t *testing.T) {
 		t.Fatalf("job %s did not finish", started.ID)
 		return job{}
 	}
-	first := start("/api/sessions", `{"git":"https://git.example.test/Example.git","run":true}`)
+	first := start("/api/sessions", `{"git":"https://8.8.8.8/Example.git","run":true}`)
 	if first.State != "failed" || !strings.Contains(first.Err, "first launch failed") {
 		t.Fatalf("first run: %+v", first)
 	}

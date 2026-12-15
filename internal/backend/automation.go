@@ -159,23 +159,31 @@ func downloadAutomationPackage(ctx context.Context, dst io.Writer, cfg config.Au
 
 func extractAutomationPackage(ctx context.Context, archive io.Reader, dir string, maxBytes int64, keep func(string) bool) error {
 	const maxEntries, maxPathDepth = 20000, 32
+	const maxHeaderBytes = 32 << 10
 	gz, err := gzip.NewReader(archive)
 	if err != nil {
 		return err
 	}
 	defer gz.Close()
 	expanded := &io.LimitedReader{R: gz, N: maxBytes + 1}
-	tr := tar.NewReader(expanded)
+	record := &io.LimitedReader{R: expanded}
+	tr := tar.NewReader(record)
 	for entries := 0; ; entries++ {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
+		// Next reads the previous entry's padding, all per-file PAX/GNU metadata,
+		// and the next header. File bodies are drained separately below.
+		record.N = maxHeaderBytes + 1
 		h, err := tr.Next()
-		if err == io.EOF {
-			break
-		}
 		if expanded.N == 0 {
 			return errors.New("expanded automation package exceeds size limit")
+		}
+		if record.N == 0 {
+			return fmt.Errorf("automation archive headers exceed %d bytes for one entry", maxHeaderBytes)
+		}
+		if err == io.EOF {
+			break
 		}
 		if err != nil {
 			return err
@@ -193,11 +201,24 @@ func extractAutomationPackage(ctx context.Context, archive io.Reader, dir string
 		if h.Typeflag != tar.TypeDir && h.Typeflag != tar.TypeReg {
 			return fmt.Errorf("unsupported automation archive entry %q (type %d)", h.Name, h.Typeflag)
 		}
+		for key := range h.PAXRecords {
+			if strings.HasPrefix(key, "GNU.sparse.") {
+				return fmt.Errorf("unsupported sparse automation archive entry %q", h.Name)
+			}
+		}
 		rel, ok := strings.CutPrefix(name, "package/")
 		if ok && !filepath.IsLocal(rel) {
 			return fmt.Errorf("unsafe automation archive path %q", h.Name)
 		}
+		record.N = expanded.N
 		if !ok || h.Typeflag == tar.TypeDir || !keep(rel) {
+			_, err := io.Copy(io.Discard, tr)
+			if expanded.N == 0 {
+				return errors.New("expanded automation package exceeds size limit")
+			}
+			if err != nil {
+				return err
+			}
 			continue
 		}
 		if h.Size >= expanded.N {

@@ -376,6 +376,7 @@
     "chunk_idle": "60s",
     "checkout_bytes": 8589934592,
     "max_clones": 2,
+    "git_allowed_hosts": [],
     "inspect_bytes": 4194304,
     "max_xip_mb": 20480,
     "keep_days": 14

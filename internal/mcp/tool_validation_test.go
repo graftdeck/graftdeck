@@ -77,6 +77,7 @@ func TestToolSpecificArgumentsReturnErrors(t *testing.T) {
 	}{
 		{"session_open", map[string]any{"backend": "missing"}, "backend"},
 		{"session_open", map[string]any{"git": "not-a-repository-url"}, "https"},
+		{"session_open", map[string]any{"git": "https://[::ffff:127.0.0.1]/project"}, "loopback"},
 		{"state_save", map[string]any{"session": x.ID, "title": false}, `argument "title" is required`},
 		{"state_delete", map[string]any{"state": ""}, `argument "state" is required`},
 		{"upload_start", map[string]any{"name": "App.zip", "size": "100"}, "an upload needs its size"},

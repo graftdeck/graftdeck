@@ -226,6 +226,24 @@ func TestWebDriverGatewayWithoutAutomationServer(t *testing.T) {
 	}
 }
 
+func TestWebDriverGitSourceUsesNetworkPolicy(t *testing.T) {
+	f := fixture(t)
+	b := &webdriverBroker{s: f.Server}
+	caller := identity.Principal{Kind: "local", Org: f.org}
+	_, err := b.Open(t.Context(), caller, webdriver.Capabilities{
+		"platformName": "iOS", "graftdeck:git": "https://[fd00::1]/app",
+	}, func(webdriver.Driven) error {
+		t.Error("WebDriver session reached tracking")
+		return nil
+	})
+	if err == nil || !strings.Contains(err.Error(), "private") || !strings.Contains(err.Error(), "uploads.git_allowed_hosts") {
+		t.Fatalf("git refusal: %v", err)
+	}
+	if all, err := f.Manager.Store.List(false); err != nil || len(all) != 0 {
+		t.Fatalf("refused source left history: %v, %v", all, err)
+	}
+}
+
 func TestWebDriverToolReachesDevice(t *testing.T) {
 	f := &inspectFake{fake: &fake{}}
 	b, id := newWebDriverToolBroker(t, f)

@@ -174,10 +174,23 @@ func TestIndependentChunks(t *testing.T) {
 func fakeGit(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "git"), []byte(`#!/bin/sh
+if [ "$1" = version ]; then
+ echo "git version ${FAKE_GIT_VERSION:-2.43.0}"
+ exit
+fi
+if [ -n "$GIT_TEST_ARGS" ]; then
+ printf '%s\n' "$@" >> "$GIT_TEST_ARGS"
+ env | cut -d= -f1 | sort > "$GIT_TEST_ARGS.env"
+fi
+while [ "$1" = -c ]; do shift 2; done
 if [ "$1" = clone ]; then
- for d do :; done
+ while [ "$1" != -- ]; do shift; done
+ shift
+ repo=$1
+ d=$2
+ if [ -n "$GIT_TEST_FAIL" ]; then echo "failed $repo" >&2; exit 1; fi
  mkdir -p "$d/.git"
- echo "$6" > "$d/.git/config"
+ echo "$repo" > "$d/.git/config"
  if [ -z "$BAD" ]; then echo "name: Demo" > "$d/project.yml"; fi
 else
  [ "$3 $4 $5" = "remote set-url origin" ] || exit 1
@@ -186,13 +199,13 @@ fi
 `), 0700); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 }
 
 func TestRedactedOrigin(t *testing.T) {
 	fakeGit(t)
 	dst := t.TempDir()
-	repo := "https://user:secret@example.org/app.git"
+	repo := "https://user:secret@8.8.8.8/app.git"
 	if err := Clone(t.Context(), repo, "", dst); err != nil {
 		t.Fatal(err)
 	}
@@ -207,7 +220,7 @@ func TestBadCheckoutRemoved(t *testing.T) {
 	t.Setenv("BAD", "1")
 	root := t.TempDir()
 	s := &Store{Limits: DefaultLimits}
-	if _, _, err := s.Resolve(context.Background(), root, "o", Source{Git: "https://example.org/app"}, nil); err == nil {
+	if _, _, err := s.Resolve(context.Background(), root, "o", Source{Git: "https://8.8.8.8/app"}, nil); err == nil || !strings.Contains(err.Error(), "no app or project") {
 		t.Fatal("empty checkout accepted")
 	}
 	if ents, _ := os.ReadDir(filepath.Join(root, "o")); len(ents) != 0 {
@@ -233,7 +246,7 @@ func TestCheckoutLimits(t *testing.T) {
 	fakeGit(t)
 	root := t.TempDir()
 	s := &Store{Limits: Limits{CheckoutBytes: 2, MaxClones: 1}}
-	src := Source{Git: "https://example.org/project"}
+	src := Source{Git: "https://8.8.8.8/project"}
 	if _, _, err := s.Resolve(t.Context(), root, "o", src, nil); err == nil || !strings.Contains(err.Error(), "size limit") {
 		t.Fatalf("large clone %v", err)
 	}
@@ -301,11 +314,11 @@ func TestCloneWaitsBeforeReservation(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 25*time.Millisecond)
 	defer cancel()
-	if err := resolve(ctx, "https://example.org/app"); err != context.DeadlineExceeded || len(called) != 0 {
+	if err := resolve(ctx, "https://8.8.8.8/app"); err != context.DeadlineExceeded || len(called) != 0 {
 		t.Fatal("reserved for invalid or canceled clone", err)
 	}
 	done := make(chan error, 1)
-	go func() { done <- resolve(t.Context(), "https://example.org/app") }()
+	go func() { done <- resolve(t.Context(), "https://8.8.8.8/app") }()
 	select {
 	case err := <-done:
 		t.Fatal("did not wait", err)

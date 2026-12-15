@@ -19,9 +19,9 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net/netip"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -49,12 +49,14 @@ var DefaultLimits = Limits{
 }
 
 type Store struct {
-	Root           string
-	Limits         Limits
-	KeepDuplicates bool // the Xcode library adopts files by their announced name
-	clones         chan struct{}
-	cloneOnce      sync.Once
-	metaMu         sync.Mutex // read-modify-write of a finished upload's meta.json
+	Root            string
+	Limits          Limits
+	GitAllowedHosts []string
+	lookupGitIP     func(context.Context, string, string) ([]netip.Addr, error)
+	KeepDuplicates  bool // the Xcode library adopts files by their announced name
+	clones          chan struct{}
+	cloneOnce       sync.Once
+	metaMu          sync.Mutex // read-modify-write of a finished upload's meta.json
 }
 
 // Upload is one file being received or received.
@@ -911,52 +913,6 @@ func recognize(dir string, limit int64) (Unpacked, error) {
 
 // ---------- git ----------
 
-// Clone fetches a repository (https only; a token in the address is never logged by Graftdeck) into dst/<its name>.
-func Clone(ctx context.Context, repo, ref, dst string) error {
-	return clone(ctx, repo, ref, dst, DefaultLimits.CloneSizeCheck)
-}
-
-func checkRepository(repo, ref string) error {
-	u, err := url.Parse(repo)
-	if err != nil || u.Scheme != "https" || u.Hostname() == "" {
-		return errors.New("a repository address starts with https://")
-	}
-	if ref != "" && !regexp.MustCompile(`^[A-Za-z0-9._/-]{1,200}$`).MatchString(ref) || strings.HasPrefix(ref, "-") {
-		return fmt.Errorf("%q is not a branch or tag name", ref)
-	}
-	if _, err := exec.LookPath("git"); err != nil {
-		return errors.New("git is not installed on the machine Graftdeck runs on")
-	}
-	return nil
-}
-
-func clone(ctx context.Context, repo, ref, dst string, wait time.Duration) error {
-	if err := checkRepository(repo, ref); err != nil {
-		return err
-	}
-	u, _ := url.Parse(repo)
-	args := []string{"clone", "--depth", "1", "--single-branch"}
-	if ref != "" {
-		args = append(args, "--branch", ref)
-	}
-	args = append(args, "--", repo, filepath.Join(dst, RepoName(repo)))
-	cmd := exec.CommandContext(ctx, "git", args...)
-	cmd.WaitDelay = wait
-	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "GIT_ASKPASS=/bin/false")
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		msg := strings.TrimSpace(string(out))
-		if u.User != nil { // never echo credentials back
-			msg = strings.ReplaceAll(msg, u.User.String(), "***")
-		}
-		if len(msg) > 400 {
-			msg = msg[len(msg)-400:]
-		}
-		return fmt.Errorf("git clone failed: %s", msg)
-	}
-	return exec.CommandContext(ctx, "git", "-C", filepath.Join(dst, RepoName(repo)), "remote", "set-url", "origin", Redact(repo)).Run()
-}
-
 // Redact hides credentials in a repository address (for logs and the session's record).
 func Redact(repo string) string {
 	u, err := url.Parse(repo)
@@ -1011,7 +967,8 @@ func (s *Store) ResolveForSession(ctx context.Context, checkouts, org string, sr
 		if checkouts == "" || org == "" {
 			return "", nil, errors.New("git repositories are not set up here")
 		}
-		if err := checkRepository(src.Git, src.GitRef); err != nil {
+		repo, err := parseRepository(src.Git, src.GitRef)
+		if err != nil {
 			return "", nil, err
 		}
 		s.cloneOnce.Do(func() {
@@ -1030,6 +987,10 @@ func (s *Store) ResolveForSession(ctx context.Context, checkouts, org string, sr
 			return "", nil, errors.New("concurrent clone limit reached, retry shortly")
 		}
 		if err := ctx.Err(); err != nil {
+			return "", nil, err
+		}
+		transport, err := s.gitTransport(ctx, repo)
+		if err != nil {
 			return "", nil, err
 		}
 		if reserve != nil {
@@ -1054,7 +1015,7 @@ func (s *Store) ResolveForSession(ctx context.Context, checkouts, org string, sr
 				_ = os.RemoveAll(dst)
 			}
 		}()
-		if err := s.clone(cctx, src, dst); err != nil {
+		if err := s.clone(cctx, transport, src, dst); err != nil {
 			return "", nil, err
 		}
 		if err := checkoutSize(dst, s.Limits.CheckoutBytes); err != nil {
@@ -1188,7 +1149,7 @@ func (x *Unpacked) RemoveCheckout() {
 }
 
 // Check the growing checkout as well as the finished one.
-func (s *Store) clone(ctx context.Context, src Source, dst string) error {
+func (s *Store) clone(ctx context.Context, transport gitTransport, src Source, dst string) error {
 	interval := s.Limits.CloneSizeCheck
 	if interval <= 0 {
 		interval = DefaultLimits.CloneSizeCheck
@@ -1196,7 +1157,7 @@ func (s *Store) clone(ctx context.Context, src Source, dst string) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	done := make(chan error, 1)
-	go func() { done <- clone(ctx, src.Git, src.GitRef, dst, interval) }()
+	go func() { done <- transport.clone(ctx, src.Git, src.GitRef, dst, interval) }()
 	tick := time.NewTicker(interval)
 	defer tick.Stop()
 	for {

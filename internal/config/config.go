@@ -431,16 +431,17 @@ type Config struct {
 	} `json:"update"`
 
 	Uploads struct {
-		MaxMB          int    `json:"max_mb"`           // largest file one upload may be
-		MaxUnpackedMB  int    `json:"max_unpacked_mb"`  // largest an upload may unpack to
-		MaxFiles       int    `json:"max_files"`        // most files an upload may unpack to
-		CloneSizeCheck string `json:"clone_size_check"` // how often to check a growing checkout
-		ChunkIdle      string `json:"chunk_idle"`       // time without a byte from an upload
-		CheckoutBytes  int64  `json:"checkout_bytes"`   // checkout size including .git
-		MaxClones      int    `json:"max_clones"`       // git checkouts at once
-		InspectBytes   int    `json:"inspect_bytes"`    // most bytes read from one project file
-		MaxXipMB       int    `json:"max_xip_mb"`       // largest Xcode .xip the Xcode library takes
-		KeepDays       int    `json:"keep_days"`        // uploads and git checkouts are removed after this (unless a live session uses them)
+		MaxMB           int      `json:"max_mb"`                      // largest file one upload may be
+		MaxUnpackedMB   int      `json:"max_unpacked_mb"`             // largest an upload may unpack to
+		MaxFiles        int      `json:"max_files"`                   // most files an upload may unpack to
+		CloneSizeCheck  string   `json:"clone_size_check"`            // how often to check a growing checkout
+		ChunkIdle       string   `json:"chunk_idle"`                  // time without a byte from an upload
+		CheckoutBytes   int64    `json:"checkout_bytes"`              // checkout size including .git
+		MaxClones       int      `json:"max_clones"`                  // git checkouts at once
+		GitAllowedHosts []string `json:"git_allowed_hosts,omitempty"` // exact DNS names or CIDRs allowed to reach restricted IPs
+		InspectBytes    int      `json:"inspect_bytes"`               // most bytes read from one project file
+		MaxXipMB        int      `json:"max_xip_mb"`                  // largest Xcode .xip the Xcode library takes
+		KeepDays        int      `json:"keep_days"`                   // uploads and git checkouts are removed after this (unless a live session uses them)
 	} `json:"uploads"`
 
 	Log struct {
@@ -797,6 +798,11 @@ func (c Config) Validate() error {
 	}
 	if c.Uploads.CheckoutBytes <= 0 {
 		errs = append(errs, "uploads.checkout_bytes must be positive")
+	}
+	for _, value := range c.Uploads.GitAllowedHosts {
+		if _, ok := GitAllowedPrefix(value); !ok && GitDNSName(value) == "" {
+			errs = append(errs, fmt.Sprintf("%s entry %q must be a DNS name or CIDR", GitAllowedHostsKey, value))
+		}
 	}
 	if interval, err := time.ParseDuration(c.Panel.RelayErrorInterval); err != nil || interval <= 0 {
 		errs = append(errs, "panel.relay_error_interval must be a positive duration")

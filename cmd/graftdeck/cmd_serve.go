@@ -259,7 +259,7 @@ func openIdentity(cfg config.Config) (*identity.Store, error) {
 }
 
 func newUploads(cfg config.Config) *projects.Store {
-	return &projects.Store{Root: cfg.Paths.Uploads, Limits: projects.Limits{MaxUpload: int64(cfg.Uploads.MaxMB) << 20,
+	return &projects.Store{Root: cfg.Paths.Uploads, GitAllowedHosts: cfg.Uploads.GitAllowedHosts, Limits: projects.Limits{MaxUpload: int64(cfg.Uploads.MaxMB) << 20,
 		MaxUnpacked: int64(cfg.Uploads.MaxUnpackedMB) << 20, MaxFiles: cfg.Uploads.MaxFiles, InspectBytes: int64(cfg.Uploads.InspectBytes),
 		MaxClones: cfg.Uploads.MaxClones, CheckoutBytes: cfg.Uploads.CheckoutBytes, CloneSizeCheck: config.Dur(cfg.Uploads.CloneSizeCheck)}}
 }
