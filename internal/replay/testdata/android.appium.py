@@ -128,6 +128,7 @@ def main():
 
 
 def run_test(driver):
+    driver.terminate_app("com.example.shop")
     driver.activate_app("com.example.shop")
     find(driver, AppiumBy.ID, "com.example.shop:id/login").click()
     field = find(driver, AppiumBy.ANDROID_UIAUTOMATOR, "new UiSelector().text(\"Email\")", (AppiumBy.XPATH, "//*[@content-desc='Email']"))

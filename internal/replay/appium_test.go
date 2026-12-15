@@ -279,3 +279,31 @@ for env, cap in [
     assert driver.typed == "a\x00\n\"'👆 secret-value+${HOME}", driver.typed
     os.environ["GRAFTDECK_URL"] = "http://example.test/wd/hub/"
 `
+
+// A match sent again because the first was dropped folds into the first (match_biometric resends until the app
+// changes); a launch starts the app afresh (live on the Windows test PC, 15 Dec 2026: an attached run with four
+// recorded matches timed out on the second).
+func TestAppiumFoldsRepeatedMatchesAndRestartsTheApp(t *testing.T) {
+	match := Step{Action: "sim_biometric", Args: map[string]any{"action": "match", "kind": "face"}}
+	got, err := Appium(Script{AppID: "dev.example", Backend: "x86sim", Steps: []Step{
+		{Action: "launch", Args: map[string]any{"bundle_id": "dev.example"}},
+		{Action: "sim_biometric", Args: map[string]any{"action": "enroll", "kind": "face"}},
+		match, match, match,
+		{Action: "sim_biometric", Args: map[string]any{"action": "nomatch", "kind": "face"}},
+		match,
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(got)
+	if n := strings.Count(text, "\n    match_biometric(driver,"); n != 2 {
+		t.Errorf("%d match_biometric calls, want 2 (the repeats folded, the one after nomatch kept):\n%s", n, text)
+	}
+	if strings.Count(text, "folded into the previous one") != 2 {
+		t.Errorf("the folded steps are not named:\n%s", text)
+	}
+	restart := `driver.terminate_app("dev.example")` + "\n    " + `driver.activate_app("dev.example")`
+	if !strings.Contains(text, restart) {
+		t.Errorf("the launch does not start the app afresh:\n%s", text)
+	}
+}

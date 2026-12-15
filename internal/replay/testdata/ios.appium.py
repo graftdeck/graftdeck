@@ -115,6 +115,7 @@ def main():
 
 
 def run_test(driver):
+    driver.terminate_app("com.example.shop")
     driver.activate_app("com.example.shop")
     find(driver, AppiumBy.ACCESSIBILITY_ID, "login.button").click()
     field = find(driver, AppiumBy.IOS_PREDICATE, "label == \"Email\"")

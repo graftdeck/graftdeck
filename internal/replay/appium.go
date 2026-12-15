@@ -23,6 +23,12 @@ func Appium(s Script) ([]byte, error) {
 		if i+1 < len(s.Steps) {
 			next = s.Steps[i+1]
 		}
+		if i > 0 && repeatedMatch(s.Steps[i-1], st) {
+			// match_biometric already resends until the app changes: a match sent again because the first was dropped
+			// is part of it, and on its own it would wait for a change that never comes
+			w.line("# Step %d (%s): a repeated match, folded into the previous one", i+1, pythonComment(st.Action))
+			continue
+		}
 		if why := w.step(s.AppID, i+1, st, next); why != "" {
 			w.line("# Step %d (%s) not exported: %s", i+1, pythonComment(st.Action), why)
 		}
@@ -58,6 +64,12 @@ func Appium(s Script) ([]byte, error) {
 	return []byte(out.String()), nil
 }
 
+// repeatedMatch says that st repeats prev's biometric match (the same action and kind, nothing in between).
+func repeatedMatch(prev, st Step) bool {
+	return st.Action == "sim_biometric" && prev.Action == "sim_biometric" && st.str("action") == "match" &&
+		prev.str("action") == "match" && st.str("kind") == prev.str("kind")
+}
+
 func pythonComment(s string) string {
 	return strings.ReplaceAll(oneLine(strings.ToValidUTF8(s, "�")), "\x00", `\0`)
 }
@@ -80,7 +92,11 @@ func (w *appiumScript) line(format string, args ...any) {
 func (w *appiumScript) step(app string, n int, st, next Step) string {
 	switch st.Action {
 	case "launch":
-		w.line("driver.activate_app(%s)", q(cmpOr(st.str("bundle_id"), app)))
+		// a launch starts the app afresh, as Maestro's launchApp does: a test attached to a session whose app already
+		// ran must not inherit its state (the Windows test PC, 15 Dec 2026: an attached run found the app unlocked)
+		id := q(cmpOr(st.str("bundle_id"), app))
+		w.line("driver.terminate_app(%s)", id)
+		w.line("driver.activate_app(%s)", id)
 	case "terminate":
 		w.line("driver.terminate_app(%s)", q(cmpOr(st.str("bundle_id"), app)))
 	case "tap", "long_press":
