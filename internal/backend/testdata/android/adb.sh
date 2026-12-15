@@ -459,8 +459,13 @@ exec-out)
         cat "$root/frame.png";;
     esac;;
 logcat)
+    if [ "$*" = 'logcat -d -b main -v threadtime -v uid -v usec -s GraftdeckNFC:I' ]; then
+        if [ -f "$root/nfc-log" ]; then grep ' GraftdeckNFC' "$root/nfc-log" || true; fi
+        exit
+    fi
     if [ "$*" = 'logcat -b main -t 256 -v threadtime -v uid -v usec -s GraftdeckNFC:I' ]; then
-        if [ -f "$root/nfc-log" ]; then tail -n 256 "$root/nfc-log"; fi
+        # as logcat does: the count applies to the whole buffer, before the tag filter
+        if [ -f "$root/nfc-log" ]; then tail -n 256 "$root/nfc-log" | grep ' GraftdeckNFC' || true; fi
         exit
     fi
     if [ "$*" = 'logcat -d -b main -b crash -v threadtime -v uid' ]; then

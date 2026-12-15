@@ -194,7 +194,9 @@ func (a *Android) expireEmulatorNFC(d Device, tag *androidNFCTag) {
 
 func (a *Android) readNFCLogcat(ctx context.Context, transport string, tag *androidNFCTag) error {
 	out, err := a.output(ctx, "read Emulator NFC events", "exec "+a.adbArgs("-t", transport,
-		"logcat", "-b", "main", "-t", strconv.Itoa(nfcLogLineLimit), "-v", "threadtime", "-v", "uid", "-v", "usec", "-s", "GraftdeckNFC:I"))
+		// -d and the tag filter, then the last lines here: logcat's -t counts the buffer before the filter, so on a
+		// busy device the app's write fell outside the last 256 lines and never arrived (a Windows 11 test PC, 15 Dec 2026).
+		"logcat", "-d", "-b", "main", "-v", "threadtime", "-v", "uid", "-v", "usec", "-s", "GraftdeckNFC:I"))
 	if err != nil {
 		return err
 	}

@@ -605,6 +605,30 @@ func TestAndroidNFCEmulatorAttributesEventsByUID(t *testing.T) {
 	}
 }
 
+// logcat's -t counts lines before the tag filter: on a busy device the app's write fell outside the window and never
+// reached status (a Windows 11 test PC, 15 Dec 2026). Events followed by much other logging still arrive.
+func TestAndroidNFCEmulatorReadsEventsBehindOtherLogging(t *testing.T) {
+	a, root := androidEmulatorFixture(t)
+	d := startFakeAndroid(t, a, "emulator-nfc-busy", "")
+	writeAndroidFile(t, filepath.Join(root, "nfc-app-only"), nil, 0600)
+	raw, err := a.CallDeviceTool(t.Context(), d, "nfc_tag", map[string]any{"action": "present", "package": "dev.graftdeck.explicit",
+		"seconds": 5, "tag": map[string]any{"ndef": []nfcRecord{{Kind: "text", Text: new("original")}}}})
+	present := nfcDeviceResult[nfcTagResult](t, raw, err)
+	log := filepath.Join(root, "nfc-log")
+	var noise strings.Builder
+	for i := range 400 {
+		fmt.Fprintf(&noise, "12-15 09:36:27.%06d 10101  4661  4661 I ActivityManager: unrelated line %d\n", i, i)
+	}
+	writeAndroidFile(t, log, []byte(emulatorTestRead(t, log)+
+		nfcTestLogLine("10101", fmt.Sprintf(`{"id":%q,"event":"write","ndef":[{"kind":"text","text":"from the app"}]}`, present.ID))+
+		noise.String()), 0600)
+	raw, err = a.CallDeviceTool(t.Context(), d, NFCPanelTagTool, map[string]any{"action": "status"})
+	status := nfcDeviceResult[nfcStatus](t, raw, err)
+	if len(status.Writes) != 1 {
+		t.Fatalf("the app's write behind 400 other lines did not arrive: %+v", status)
+	}
+}
+
 func TestAndroidNFCEmulatorKeepsExpiryOnAmbiguousDispatch(t *testing.T) {
 	a, root := androidEmulatorFixture(t)
 	d := startFakeAndroid(t, a, "emulator-nfc-expiry", "")
