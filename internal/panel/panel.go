@@ -103,6 +103,8 @@ type Server struct {
 	// PretranslationStall: an engine's pre-translation without progress for this long is shown as stuck (0: 5 minutes).
 	PretranslationStall time.Duration
 
+	WebDriverCORSOrigins []string // exact browser origins allowed to call WebDriver
+
 	ConfigFile string            // the file the settings page edits
 	ConfigJSON func() any        // the effective configuration (shown read-only next to the file)
 	Restart    func() error      // restarts Graftdeck serve with the saved configuration
@@ -356,7 +358,7 @@ func (s *Server) Handler() http.Handler {
 			http.Error(w, "Graftdeck MCP: POST JSON-RPC here with Authorization: Bearer <token>", http.StatusMethodNotAllowed)
 		})
 	}
-	return s.access(mux)
+	return s.access(s.withWebDriverCORS(mux))
 }
 
 // pageHeaders go out with the page and its files. Scripts and styles come only from this server (so text that

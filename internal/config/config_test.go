@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -38,6 +39,31 @@ func TestLoadFileEnvAndValidation(t *testing.T) {
 	t.Setenv("GRAFTDECK_SESSION_MAX_CONCURRENT", "x")
 	if _, _, err := Load(f); err == nil {
 		t.Fatal("non-numeric int env must fail")
+	}
+}
+
+func TestWebDriverCORSOriginsConfig(t *testing.T) {
+	if got := Default().Panel.WebDriverCORSOrigins; len(got) != 0 {
+		t.Fatalf("default WebDriver CORS origins = %v", got)
+	}
+	want := []string{"https://inspector.appiumpro.com", "http://localhost:4020", "http://127.0.0.1", "http://[::1]:4020"}
+	cfg, err := Parse([]byte(`{"panel":{"webdriver_cors_origins":["https://inspector.appiumpro.com","http://localhost:4020","http://127.0.0.1","http://[::1]:4020"]}}`))
+	if err != nil || !slices.Equal(cfg.Panel.WebDriverCORSOrigins, want) {
+		t.Fatalf("valid WebDriver CORS origins = %v, err = %v", cfg.Panel.WebDriverCORSOrigins, err)
+	}
+	for _, origin := range []string{
+		"", "null", "*", "https://*.appiumpro.com", "inspector.appiumpro.com", "ftp://inspector.appiumpro.com",
+		"https://", "https://:443", "https://example.test/", "https://example.test/path", "https://example.test?",
+		"https://example.test?query", "https://example.test#", "https://example.test#fragment", "https://user@example.test",
+		"https://example.test:", "https://example.test:not-a-port", "https://example.test:65536", "http://[invalid]:4020",
+		"http://::1:4020", "http://[fe80::1%25en0]:4020", "https://a.test,b.test", " https://example.test",
+	} {
+		t.Run(origin, func(t *testing.T) {
+			_, err := Parse(fmt.Appendf(nil, `{"panel":{"webdriver_cors_origins":[%q]}}`, origin))
+			if err == nil || !strings.Contains(err.Error(), "panel.webdriver_cors_origins") {
+				t.Fatalf("invalid origin %q: %v", origin, err)
+			}
+		})
 	}
 }
 

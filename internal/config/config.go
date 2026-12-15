@@ -8,6 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net/netip"
+	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -371,6 +373,8 @@ type Config struct {
 		PublicURL        string `json:"public_url"`
 		PublicURLDefault bool   `json:"-"` // derived after file and environment overrides
 		DeviceURLDefault bool   `json:"-"`
+		// WebDriverCORSOrigins allows these exact browser origins on the WebDriver gateway. Empty disables CORS.
+		WebDriverCORSOrigins []string `json:"webdriver_cors_origins,omitempty"`
 		// DeviceListen: the relay to the backend's device UI (live screen, touch, MCP), e.g. 127.0.0.1:7391; empty
 		// = no relay. DevicePublicURL: its address as browsers open it (default http://<device_listen>).
 		RelayLogPathBytes  int    `json:"relay_log_path_bytes"`
@@ -864,6 +868,11 @@ func (c Config) Validate() error {
 	if err := relay.CheckViewerPath(c.Panel.DeviceViewerPath); err != nil {
 		errs = append(errs, "panel.device_viewer_path "+err.Error())
 	}
+	for _, origin := range c.Panel.WebDriverCORSOrigins {
+		if !validWebDriverCORSOrigin(origin) {
+			errs = append(errs, fmt.Sprintf("panel.webdriver_cors_origins: %q must be an exact http or https origin (scheme://host[:port])", origin))
+		}
+	}
 	switch c.Panel.Metrics {
 	case "off", "local", "token":
 	default:
@@ -873,6 +882,26 @@ func (c Config) Validate() error {
 		return errors.New("invalid config: " + strings.Join(errs, "; "))
 	}
 	return nil
+}
+
+var originHostname = regexp.MustCompile(`^[a-zA-Z0-9._-]+$`)
+
+func validWebDriverCORSOrigin(origin string) bool {
+	u, err := url.Parse(origin)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || origin != u.Scheme+"://"+u.Host || strings.HasSuffix(u.Host, ":") {
+		return false
+	}
+	if port := u.Port(); port != "" {
+		if _, err := strconv.ParseUint(port, 10, 16); err != nil {
+			return false
+		}
+	}
+	host := u.Hostname()
+	if strings.HasPrefix(u.Host, "[") {
+		ip, err := netip.ParseAddr(host)
+		return err == nil && ip.Is6() && ip.Zone() == ""
+	}
+	return originHostname.MatchString(host)
 }
 
 // URL expands {version} in a component's URL.

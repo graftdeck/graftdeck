@@ -81,7 +81,8 @@ func cmdServe(cfg config.Config, _ []string) error {
 		X86SimListen: cfg.Backend.X86Sim.Serve.Listen,
 		Host:         host, CheckEvery: config.Dur(cfg.Session.DeviceCheck), MCP: ms.HTTP(panel.MCPIdentity), MCPServer: ms,
 		Extra: map[string]string{"home": cfg.Paths.Home, "config": cfgFile, "projects": cfg.Paths.Projects, "xcodes": cfg.Paths.Xcodes,
-			"sessions": cfg.Paths.Sessions, "logs": cfg.Paths.Logs}}
+			"sessions": cfg.Paths.Sessions, "logs": cfg.Paths.Logs},
+		WebDriverCORSOrigins: cfg.Panel.WebDriverCORSOrigins}
 
 	srv.CIAudience = cfg.Agents.CIAudience // GitHub Actions OIDC sign-in ("" = panel.public_url)
 	srv.Secrets, srv.SecretsOpenError = secrets, secretsErr

@@ -20,6 +20,8 @@ with guidance. Graftdeck is experimental: settings, the panel API and the MCP to
   platform and app, a test token made with one click, the WebDriver sessions running now (open, end), recent test runs
   and what the gateway serves on each platform. Its API: `GET /api/automation`, `/api/automation/sessions` (and
   `POST .../{id}/end`) and `/api/automation/runs`.
+- **Browser test tools can reach the WebDriver gateway.** `panel.webdriver_cors_origins` lets listed origins (such as
+  the browser version of Appium Inspector) call `/wd/hub` with a token; off by default.
 - **NFC on Android, without hardware.** `device_nfc_tag` presents an NDEF tag (text, URL, MIME, external records;
   writable or read-only) and reports its reads and the app's decoded writes; `device_nfc_apdu` sends APDUs to the app's
   `HostApduService`. On Cuttlefish (Android 15+) Graftdeck joins the virtual NFC radio (Casimir) as a reader or as a

@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"path"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -58,6 +60,39 @@ func (s *Server) webdriverHandler() http.Handler {
 		}
 	}
 	return s.webdriver
+}
+
+func (s *Server) withWebDriverCORS(next http.Handler) http.Handler {
+	if len(s.WebDriverCORSOrigins) == 0 {
+		return next
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		origins := r.Header.Values("Origin")
+		if len(origins) != 1 || !slices.Contains(s.WebDriverCORSOrigins, origins[0]) || !webDriverCORSPath(r.URL.EscapedPath()) {
+			next.ServeHTTP(w, r)
+			return
+		}
+		h := w.Header()
+		h.Set("Access-Control-Allow-Origin", origins[0])
+		h.Add("Vary", "Origin")
+		if r.Method == http.MethodOptions {
+			h.Set("Access-Control-Allow-Methods", "GET, POST, DELETE")
+			h.Set("Access-Control-Allow-Headers", "authorization, content-type")
+			h.Set("Access-Control-Max-Age", "600")
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func webDriverCORSPath(escapedPath string) bool {
+	// Let the mux handle noncanonical paths, including redirects outside WebDriver.
+	if clean := strings.TrimSuffix(escapedPath, "/"); path.Clean(clean) != clean {
+		return false
+	}
+	route := strings.TrimPrefix(escapedPath, "/wd/hub")
+	return route == "/status" || route == "/session" || strings.HasPrefix(route, "/session/")
 }
 
 // Shutdown closes the WebDriver gateway's sessions (their automation servers stop and their Graftdeck sessions close,
