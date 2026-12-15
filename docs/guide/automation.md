@@ -241,10 +241,10 @@ Everything on this page can be set up and looked after by an agent connected to 
 | Tool | What it gives the agent |
 | --- | --- |
 | `webdriver_info` | The gateway's URLs, how to authenticate, the capabilities a session takes, the on-device servers' versions, and the Appium commands the gateway serves, translates or refuses on each platform (read from the gateway's own tables). |
-| `session_inspect` | The screen's elements with their attributes and locators that match only that element (Appium, XCUITest, Espresso, UiAutomator, Maestro), and the page source on request: the Inspect tab as data. |
+| `session_inspect` | The screen's elements with their attributes and locators that match only that element (Appium, XCUITest, Espresso, UiAutomator, Maestro), and the page source on request: the Inspect tab as data. Select one element by ref, or the elements an Appium locator matches (`using`, `value`); on Android, refs change with every snapshot, so use a locator there. |
 | `session_locate` | How many elements an Appium locator (accessibility id, id, xpath, `-ios predicate string`, `-ios class chain`, `-android uiautomator`, ...) matches on the screen now, and which. |
 | `device_sim_biometric` | Enroll, unenroll, match or fail Face ID, Touch ID or Optic ID (iOS) and a fingerprint (Google's Android Emulator). |
-| `session_export_test` | The session's recorded actions as a Python Appium test (`format: "appium"`), a Maestro flow or a Graftdeck replay script. |
+| `session_export_test` | The session's recorded actions as a Python Appium test (`format: "appium"`), a Maestro flow or a Graftdeck replay script. The Appium test restarts the app at its launch step and sends repeated biometric matches once, retrying until the prompt answers. |
 | `webdriver_sessions`, `webdriver_end` | The WebDriver sessions open now (commands, last command, idle deadline), and stopping one that hangs. |
 
 Paste this prompt to have an agent write an Appium test for a running `HelloAgent` session:

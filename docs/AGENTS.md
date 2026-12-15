@@ -491,8 +491,9 @@ look after it through MCP:
 ```
 webdriver_info {}                                   -> URLs, auth, capabilities, server versions, and the Appium
                                                        commands the gateway serves / translates / refuses per platform
-session_inspect {session, ref?, source?, max?}      -> elements with attributes and verified locators (Appium,
-                                                       XCUITest, Espresso, UiAutomator, Maestro); source: page source XML
+session_inspect {session, ref? | using?+value?,     -> elements with attributes and verified locators (Appium,
+                 source?, max?}                        XCUITest, Espresso, UiAutomator, Maestro); using+value: only the
+                                                       elements an Appium locator matches; source: page source XML
 session_locate {session, using, value}              -> how many elements an Appium locator matches now, and which
 device_sim_biometric {session, action, kind?}       -> enroll / unenroll / match / nomatch (Face ID, Touch ID,
                                                        Optic ID on x86sim; fingerprint on Google's Android Emulator)
@@ -504,8 +505,13 @@ webdriver_end {session}                             -> stop the WebDriver sessio
 - `webdriver_info` is built from the gateway's own routing tables, so what it lists is what the code does. It answers
   `available: false` on the stdio server (`graftdeck mcp`), which has no gateway: use the panel's `/mcp`.
 - `session_inspect` and `session_locate` take a new snapshot (as `device_snapshot` does: they need drive rights and
-  refresh the session's refs). Locators are checked against the screen: each matches only its element. Password
+  refresh the session's refs). Locators are checked against the whole screen: each matches only its element. Password
   fields never show their text or value.
+- Refs on Android change with every snapshot, so a ref from one `session_inspect` is gone in the next: select an
+  element there with a locator (`using: "id", value: "<resource id>"`). iOS refs (`@e8`) stay while the UI does.
+- An exported Appium test restarts the app at its launch step (terminate, then activate), so it does not inherit
+  the state the session left; repeated biometric matches become one `match_biometric` call, which retries until the
+  prompt answers.
 - Biometrics: on x86sim the first match after an enrollment is often dropped (5 of 7 tries on x86sim 0.13.3): if the
   app is still locked a few seconds later, send the match again. Android enrollment sets PIN 1111, walks Settings
   and brings the app back; `unenroll` clears the PIN.

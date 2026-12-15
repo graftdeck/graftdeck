@@ -20,6 +20,11 @@ const defaultInspectMax = 200
 
 var inspectRef = regexp.MustCompile(`^@e[0-9]+$`)
 
+// locatorStrategies are the Appium locator strategies uitree.Screen.Find answers.
+var locatorStrategies = []string{
+	"accessibility id", "id", "name", "class name", "xpath", "-ios predicate string", "-ios class chain", "-android uiautomator",
+}
+
 func registerInspect(s *Server, m *session.Manager, who func(Caller) store.Actor, own func(Caller, map[string]any, bool) (string, error)) {
 	snapshot := func(ctx context.Context, c Caller, a map[string]any) (uitree.Screen, error) {
 		id, err := own(c, a, true)
@@ -44,10 +49,12 @@ func registerInspect(s *Server, m *session.Manager, who func(Caller) store.Actor
 	}
 
 	s.Add(Tool{Name: "session_inspect", ReadOnly: true, Permission: identity.PermUse,
-		Description: "Inspect the live UI and pick stable locators for Appium, XCUITest, Espresso, UiAutomator or Maestro tests. Takes one fresh structured device snapshot and checks locator uniqueness across the screen. Refs are the same as device_snapshot's and can change as the UI updates. Request one ref or limit the elements to keep the answer small. XML page source is optional and can be large. Requires control of the session.",
+		Description: "Inspect the live UI and pick stable locators for Appium, XCUITest, Espresso, UiAutomator or Maestro tests. Takes one fresh structured device snapshot and checks locator uniqueness across the screen. Refs are the same as device_snapshot's and can change as the UI updates; on Android they change with every snapshot, so select elements there with an Appium locator (using and value), such as id and a resource id. Request one ref, a locator's matches or fewer elements to keep the answer small. XML page source is optional and can be large. Requires control of the session.",
 		Schema: Object(map[string]any{
 			"session": sessionArg(),
 			"ref":     map[string]any{"type": "string", "pattern": inspectRef.String(), "description": "return only this element's device_snapshot ref, such as @e8"},
+			"using":   map[string]any{"type": "string", "enum": locatorStrategies, "description": "return only the elements an Appium locator matches: its strategy (with value; not with ref)"},
+			"value":   P("string", "the locator's selector, such as dev.example:id/tap for id"),
 			"source":  map[string]any{"type": "boolean", "default": false, "description": "include the full screen's XML page source"},
 			"max":     map[string]any{"type": "integer", "minimum": 1, "maximum": inspect.MaxElements, "default": defaultInspectMax, "description": "maximum elements to return"},
 		}, "session"),
@@ -59,6 +66,18 @@ func registerInspect(s *Server, m *session.Manager, who func(Caller) store.Actor
 					return nil, errors.New("ref must be one device_snapshot element ref such as @e8")
 				}
 				opt.Ref = ref
+			}
+			strategy, hasUsing := a["using"].(string)
+			selector, hasValue := a["value"].(string)
+			_, usingPresent := a["using"]
+			_, valuePresent := a["value"]
+			switch {
+			case usingPresent != hasUsing || valuePresent != hasValue:
+				return nil, errors.New("using and value must be strings")
+			case hasUsing != hasValue:
+				return nil, errors.New("give using and value together")
+			case hasUsing && opt.Ref != "":
+				return nil, errors.New("select elements by ref or by locator (using and value), not both")
 			}
 			if value, present := a["source"]; present {
 				source, ok := value.(bool)
@@ -78,6 +97,14 @@ func registerInspect(s *Server, m *session.Manager, who func(Caller) store.Actor
 			if err != nil {
 				return nil, err
 			}
+			if hasUsing {
+				if opt.Indices, err = screen.Find(strategy, selector); err != nil {
+					return nil, err
+				}
+				if opt.Indices == nil {
+					opt.Indices = []int{}
+				}
+			}
 			result, err := inspect.Build(ctx, screen, nil, opt)
 			if err != nil {
 				return nil, err
@@ -89,10 +116,8 @@ func registerInspect(s *Server, m *session.Manager, who func(Caller) store.Actor
 		Description: "Check an Appium locator before putting it in a test. Takes one fresh structured device snapshot and reports how many elements match and their device_snapshot refs when available. One match confirms uniqueness on this screen. Requires control of the session.",
 		Schema: Object(map[string]any{
 			"session": sessionArg(),
-			"using": map[string]any{"type": "string", "description": "Appium locator strategy", "enum": []string{
-				"accessibility id", "id", "name", "class name", "xpath", "-ios predicate string", "-ios class chain", "-android uiautomator",
-			}},
-			"value": P("string", "the selector to check"),
+			"using":   map[string]any{"type": "string", "description": "Appium locator strategy", "enum": locatorStrategies},
+			"value":   P("string", "the selector to check"),
 		}, "session", "using", "value"),
 		Raw: func(ctx context.Context, c Caller, a map[string]any) (json.RawMessage, error) {
 			strategy, err := Need(a, "using")

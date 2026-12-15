@@ -19,6 +19,7 @@ const MaxElements = uitree.MaxTreeElements
 
 type Options struct {
 	Ref         string // Empty selects all elements.
+	Indices     []int  // Positions in the screen's elements, such as Screen.Find's answer; nil selects all. Not with Ref.
 	Source      bool   // Include the full screen's XML, even with a ref or an element limit.
 	MaxElements int    // Zero uses the package limit.
 }
@@ -28,7 +29,7 @@ type Result struct {
 	App           string
 	Width, Height float64
 	Scale         float64
-	Count         int // Number of elements after ref filtering and before the limit.
+	Count         int // Number of elements after ref or index filtering and before the limit.
 	Truncated     bool
 	Elements      []Element
 	Source        string
@@ -93,15 +94,28 @@ func Build(ctx context.Context, screen uitree.Screen, screenshot []byte, opt Opt
 	if err := ctx.Err(); err != nil {
 		return Result{}, err
 	}
-	first, end := 0, len(screen.Elements)
-	if opt.Ref != "" {
-		first = slices.IndexFunc(screen.Elements, func(e uitree.Element) bool { return e.Ref == opt.Ref })
-		if first == -1 {
+	selected := opt.Indices
+	switch {
+	case opt.Ref != "" && opt.Indices != nil:
+		return Result{}, errors.New("select elements by ref or by index, not both")
+	case opt.Ref != "":
+		i := slices.IndexFunc(screen.Elements, func(e uitree.Element) bool { return e.Ref == opt.Ref })
+		if i == -1 {
 			return Result{}, fmt.Errorf("no element with ref %q in this snapshot", opt.Ref)
 		}
-		end = first + 1
+		selected = []int{i}
+	case selected == nil:
+		selected = make([]int, len(screen.Elements))
+		for i := range selected {
+			selected[i] = i
+		}
 	}
-	count := end - first
+	for _, i := range selected {
+		if i < 0 || i >= len(screen.Elements) {
+			return Result{}, fmt.Errorf("element index %d is outside this snapshot", i)
+		}
+	}
+	count := len(selected)
 	limit := MaxElements
 	if opt.MaxElements > 0 {
 		limit = min(opt.MaxElements, limit)
@@ -116,7 +130,7 @@ func Build(ctx context.Context, screen uitree.Screen, screenshot []byte, opt Opt
 	// Locator uniqueness is checked against the whole screen, including elements outside the response.
 	locators := screen.LocatorIndex()
 	result.Elements = make([]Element, 0, min(count, limit))
-	for i := first; i < min(end, first+limit); i++ {
+	for _, i := range selected[:min(count, limit)] {
 		if err := ctx.Err(); err != nil {
 			return Result{}, err
 		}

@@ -17,7 +17,8 @@ with guidance. Graftdeck is experimental: settings, the panel API and the MCP to
 
 - **Test automation through MCP.** Agents set up and look after Appium testing: `webdriver_info` (the gateway's
   URLs, authentication, capabilities, server versions and the Appium commands it serves, from its own tables),
-  `session_inspect` (elements with verified locators and page source), `session_locate` (check an Appium locator on
+  `session_inspect` (elements with verified locators and page source, all of them, one by ref or those an Appium
+  locator matches, since Android refs change with every snapshot), `session_locate` (check an Appium locator on
   the screen), `session_export_test format: "appium"` (a session as a Python Appium test), `webdriver_sessions` and
   `webdriver_end`. The agent skill and docs/AGENTS.md describe the loop.
 - **Graftdeck as an Appium server and device farm.** Appium and W3C WebDriver clients point at the panel (`/wd/hub`,

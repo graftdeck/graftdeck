@@ -131,6 +131,51 @@ func TestSessionInspectAndroidMasksPasswordsAndCapsElements(t *testing.T) {
 	}
 }
 
+// Android refs change with every snapshot, so session_inspect also selects elements by an Appium locator.
+func TestSessionInspectSelectsByLocator(t *testing.T) {
+	s, dev, f, id := newInspectServer(t, inspectFixture(t, "android-edge.json"))
+	inspectBy := func(args map[string]any) (map[string]any, string) {
+		t.Helper()
+		args["session"] = id
+		return inspectToolResult(t, callTool(t, s, dev, "session_inspect", args))
+	}
+	result, summary := inspectBy(map[string]any{"using": "id", "value": "dev.example:id/tap"})
+	elements := result["elements"].([]any)
+	if result["count"] != 2.0 || result["truncated"] != false || len(elements) != 2 || !strings.Contains(summary, "2 of 2 elements shown") ||
+		elements[0].(map[string]any)["ref"] != "@e1" || elements[1].(map[string]any)["ref"] != "@e2" {
+		t.Fatalf("locator selection %v, %q", result, summary)
+	}
+	if locators := elements[1].(map[string]any)["locators"].([]any); len(locators) != 1 ||
+		locators[0].(map[string]any)["strategy"] != "xpath" {
+		t.Fatalf("locators of a selected element ignore the rest of the screen: %v", locators)
+	}
+	if result, _ = inspectBy(map[string]any{"using": "id", "value": "tap", "max": 1}); result["count"] != 2.0 ||
+		result["truncated"] != true || len(result["elements"].([]any)) != 1 {
+		t.Fatalf("capped locator selection %v", result)
+	}
+	if result, summary = inspectBy(map[string]any{"using": "id", "value": "missing"}); result["count"] != 0.0 ||
+		len(result["elements"].([]any)) != 0 || !strings.Contains(summary, "0 of 0") {
+		t.Fatalf("no match %v, %q", result, summary)
+	}
+	requireToolError(t, s, dev, "session_inspect", map[string]any{"session": id, "using": "xpath", "value": ""}, "invalid selector")
+	calls := len(f.devices)
+	for _, tc := range []struct {
+		args map[string]any
+		want string
+	}{
+		{map[string]any{"using": "id"}, "give using and value together"},
+		{map[string]any{"value": "tap"}, "give using and value together"},
+		{map[string]any{"using": "id", "value": 1}, "using and value must be strings"},
+		{map[string]any{"using": "id", "value": "tap", "ref": "@e1"}, "not both"},
+	} {
+		tc.args["session"] = id
+		requireToolError(t, s, dev, "session_inspect", tc.args, tc.want)
+	}
+	if len(f.devices) != calls {
+		t.Fatalf("invalid locator arguments reached the device: %v", f.devices[calls:])
+	}
+}
+
 func TestSessionLocateMatchesAndSelectorErrors(t *testing.T) {
 	s, dev, f, id := newInspectServer(t, inspectFixture(t, "android-edge.json"))
 	locate := func(using, value string) map[string]any {

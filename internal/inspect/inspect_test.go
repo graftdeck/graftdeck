@@ -81,6 +81,40 @@ func TestBuildAndroidKeepsLocatorVerificationAcrossFilteredElements(t *testing.T
 	}
 }
 
+// Index selection returns the chosen elements in order and keeps locators checked against the whole screen.
+func TestBuildSelectsElementsByIndex(t *testing.T) {
+	screen, err := Parse(fixture(t, "android-edge.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	indices, err := screen.Find("id", "tap")
+	if err != nil || len(indices) != 2 {
+		t.Fatalf("fixture has two tap buttons: %v %v", indices, err)
+	}
+	result, err := Build(t.Context(), screen, nil, Options{Indices: indices})
+	if err != nil || result.Count != 2 || len(result.Elements) != 2 || result.Truncated ||
+		result.Elements[0].Ref != "@e1" || result.Elements[1].Ref != "@e2" {
+		t.Fatalf("selected %+v, %v", result, err)
+	}
+	for _, e := range result.Elements {
+		if len(e.Locators) != 1 || e.Locators[0].Strategy != "xpath" { // the id is shared, so only a positional locator is unique
+			t.Fatalf("locators of %s were checked against the selection only: %+v", e.Ref, e.Locators)
+		}
+	}
+	if result, err = Build(t.Context(), screen, nil, Options{Indices: indices, MaxElements: 1}); err != nil ||
+		result.Count != 2 || !result.Truncated || len(result.Elements) != 1 || result.Elements[0].Ref != "@e1" {
+		t.Fatalf("capped selection %+v, %v", result, err)
+	}
+	if result, err = Build(t.Context(), screen, nil, Options{Indices: []int{}}); err != nil || result.Count != 0 || len(result.Elements) != 0 {
+		t.Fatalf("an empty selection returned %+v, %v", result, err)
+	}
+	for _, opt := range []Options{{Indices: []int{len(screen.Elements)}}, {Indices: []int{-1}}, {Ref: "@e1", Indices: []int{0}}} {
+		if _, err := Build(t.Context(), screen, nil, opt); err == nil {
+			t.Errorf("Build accepted %+v", opt)
+		}
+	}
+}
+
 func TestBuildMasksPasswordContents(t *testing.T) {
 	for _, platform := range []string{"ios", "android"} {
 		t.Run(platform, func(t *testing.T) {
