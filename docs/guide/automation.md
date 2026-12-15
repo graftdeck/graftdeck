@@ -2,6 +2,14 @@
 
 Graftdeck runs UI tests on iOS simulators (`x86sim`) and Android devices (Google's Android Emulator, Cuttlefish, and experimental physical phones). You can run Appium and W3C WebDriver suites against Graftdeck, inspect screens and copy locators in the panel, drive Face ID, Touch ID, and fingerprint prompts, and test an Android app's NFC code (tags and card emulation) without hardware, from the panel, an AI agent, or a test.
 
+## Start in the panel: the Automation page
+
+**Automation** in the panel's sidebar gathers what a test needs: the gateway's address, a ready snippet for Python,
+Java, WebdriverIO, Robot Framework, Appium Inspector or curl with the platform and app you choose (an upload, a server
+project or a running session), a button that makes a test token (shown once), the WebDriver sessions running now (open
+one live, or end it), the recent test runs of your team's sessions, and what the gateway serves on each platform.
+Inspect, Biometrics and NFC are on each device's page.
+
 ## What works with what
 
 
@@ -347,7 +355,7 @@ Graftdeck simulates biometric enrollment and authentication on supported engines
 | Engine | Supported biometrics | Details |
 | --- | --- | --- |
 | iOS (`x86sim`) | Face ID (`face`), Touch ID (`touch`), Optic ID (`optic`) | Tested with `LAContext`: enroll, tap **Unlock**, match → `"Unlocked"`; nomatch → `"Face Not Recognized"` / `"Try Face ID Again"`. |
-| Android (Google's Android Emulator) | Fingerprint (`touch` or empty `kind`) | `enroll` sets a Graftdeck-owned PIN (`1111`), walks the Pixel Imprint wizard, and touches the emulator's sensor. `match` touches finger `1`, `nomatch` touches finger `2`, and `unenroll` clears the PIN. Tested with `BiometricPrompt` → `"Unlocked"` on match. |
+| Android (Google's Android Emulator) | Fingerprint (`touch` or empty `kind`) | `enroll` sets a Graftdeck-owned PIN (`1111`, recorded for that emulator, session and Android user), walks the Pixel Imprint wizard (it stops if a window other than Settings comes to the front), and touches the emulator's sensor. `match` touches finger `1`, `nomatch` touches finger `2`, and `unenroll` clears the PIN. Tested with `BiometricPrompt` → `"Unlocked"` on match. |
 | Android face unlock | Not supported | Not simulated by the emulator. |
 | Android Cuttlefish and physical phones | Not supported | Biometric calls return unsupported (`501`). |
 
@@ -419,7 +427,10 @@ A tag is JSON: `uid` (hex, optional: a random 7-byte UID), `ndef` records (`{"ki
 `{"kind": "uri", "uri"}`, `{"kind": "mime", "mime", "data_base64"}`, `{"kind": "external", "type", "data_base64"}`; at
 most 16, 8 KiB of payload), `writable` (default `true`) and `max_size` (the NDEF file, default 2048 bytes). It stays
 presented for `seconds` (1–300, default 30) or until removed; on Cuttlefish the phone reads it again about once a second,
-as it does a real tag left on it.
+as it does a real tag left on it, and repeated reads show as one event with a count. Status keeps the last 64 events
+(128 KiB) of a tag. On the Emulator each event says where it came from: `helper` (Graftdeck's helper app) or
+`app-reported` (the app under test, through graftdeck-nfc); an app cannot mark a tag delivered or change a read-only
+tag. The library refuses tag I/O after the tag's expiry, and an app's write of up to 8 KiB arrives whole.
 
 ### In the panel
 
@@ -461,7 +472,7 @@ tag it can read and write; in release builds the library only passes through to 
 
 - **WebDriver gateway**: downloads pinned `appium-webdriveragent` (`17.1.11`) on iOS and `appium-uiautomator2-server` (`11.6.1`) on Android on first use and checks their SHA-512 digests before running. The first WebDriverAgent build on `x86sim` takes roughly 1–2 minutes before being cached.
 - **NFC**: Android only. Cuttlefish (Android 15+) has tags, tag I/O and card emulation over Casimir; NFC-A Type 4 tags only (Casimir does not exchange data for Type 2/NTAG/MIFARE or NFC-B/F/V); the engine must run on the panel host. The Emulator delivers tags as intents; tag I/O needs the graftdeck-nfc library. A tag presented from one Graftdeck process is seen by that process only (status and remove from the same one).
-- **Biometrics**: Android fingerprint works on Google's Android Emulator only (not Cuttlefish, not physical phones). Android face unlock is not simulated. Enrolling a fingerprint on Android sets PIN `1111` until unenrolled.
+- **Biometrics**: Android fingerprint works on Google's Android Emulator only (not Cuttlefish, not physical phones). Android face unlock is not simulated. Enrolling a fingerprint on Android sets PIN `1111` until unenrolled. If Graftdeck stopped while setting that PIN, the next enroll or unenroll says so and names the manual step (clear the PIN in Settings) instead of guessing whose PIN it is.
 - **Maestro**: server-side `session_test` flows run on Android only and need `backend.android.maestro` and `backend.android.source_builds`. Running Maestro on iOS is not supported yet.
 - **XCTest / XCUITest**: runs on one simulator; xcodebuild parallel testing is kept off on `x86sim`.
 - **Android Espresso on Cuttlefish Android 17**: suites built with an older Espresso fail with `NoSuchMethodException: android.hardware.input.InputManager.getInstance`. Run them on Google's Android Emulator (API 35) instead.

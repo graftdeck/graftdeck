@@ -15,6 +15,11 @@ with guidance. Graftdeck is experimental: settings, the panel API and the MCP to
 
 ### Added
 
+- **An Automation page in the panel.** Everything for running Appium and WebDriver tests in one place: the gateway's
+  address, a ready snippet for Python, Java, WebdriverIO, Robot Framework, Appium Inspector or curl with the chosen
+  platform and app, a test token made with one click, the WebDriver sessions running now (open, end), recent test runs
+  and what the gateway serves on each platform. Its API: `GET /api/automation`, `/api/automation/sessions` (and
+  `POST .../{id}/end`) and `/api/automation/runs`.
 - **NFC on Android, without hardware.** `device_nfc_tag` presents an NDEF tag (text, URL, MIME, external records;
   writable or read-only) and reports its reads and the app's decoded writes; `device_nfc_apdu` sends APDUs to the app's
   `HostApduService`. On Cuttlefish (Android 15+) Graftdeck joins the virtual NFC radio (Casimir) as a reader or as a
@@ -273,6 +278,20 @@ with guidance. Graftdeck is experimental: settings, the panel API and the MCP to
 
 ### Fixed
 
+- **A fresh install with a newer iOS runtime gets its iPhones.** With iOS 27.3 the newest runtime and Xcode 27.2, a
+  zero-install on the Windows test PC ended with no iPhone: x86sim 0.13.3 picked iOS 27.2 for the pool and for
+  pre-translation, and the failed pool was then refused as "in use". A new pool now uses the newest installed runtime
+  that x86sim accepts for the model, an empty pool left by a failed start is made again, pre-translation names the
+  pool's device, and the installers no longer say "iOS is installed" when no iPhone became ready: they print why.
+- **Appium clients learn why a session was not created.** The gateway's "could not create a device automation
+  session" now ends with Graftdeck's reason, such as an engine that does not build Android apps from source (upload an
+  APK).
+- **Emulator NFC events no longer go missing on a busy device**, and NFC status stays bounded (64 events, repeated
+  reads counted).
+- The Android fingerprint wizard checks that the focused window belongs to Settings (package, uid, user), not just its
+  title; isolated Emulators wait for their adb transport after registering; x86sim pool cleanup leaves time for the
+  reset and keeps apps the pool's template has.
+
 - **x86sim no longer restarts the app under test for each WebDriver session.** WebDriverAgent's UI target is now its
   own runner: x86sim installs the UI target at every test start, which restarted the session's app even with
   `appium:forceAppLaunch: false`.
@@ -455,6 +474,9 @@ with guidance. Graftdeck is experimental: settings, the panel API and the MCP to
   address of its host is public: loopback, private, link-local (cloud metadata), CGNAT and other reserved addresses
   are refused, the clone is pinned to the checked address (Git 2.37 or newer), redirects are refused and proxies and
   inherited Git settings are ignored. `uploads.git_allowed_hosts` lists hosts or CIDRs of an internal git server.
+- Emulator NFC events are attributed by logcat uid: the app under test cannot mark a tag delivered, change a read-only
+  tag or pass its own messages off as Graftdeck's helper.
+- Git clones ignore `GIT_SSL_*` overrides (such as `GIT_SSL_NO_VERIFY`) and always verify certificates.
 - Automation archives (WebDriverAgent, UiAutomator2) are limited to 32 KiB of tar headers per entry, PAX and GNU
   metadata included, and sparse entries are refused.
 

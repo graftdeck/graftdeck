@@ -424,7 +424,10 @@ If you run Graftdeck from a shell, prepend those directories to `PATH` in that s
 ### iOS ready devices
 
 Set `backend.x86sim.pool.size` to the number of booted iPhones to keep ready (default 0) and restart Graftdeck. Keep
-`backend.x86sim.pool.name` reserved for this installation. Leave it empty to derive a name from `paths.home`.
+`backend.x86sim.pool.name` reserved for this installation. Leave it empty to derive a name from `paths.home`. With
+`backend.x86sim.pool.os` empty, a new pool uses the newest installed iOS runtime that x86sim accepts for the model
+(an older one when x86sim refuses the newer), and keeps that build for its refills; set it to pin a version. A pool
+whose first start failed and left no device is made again on the next refill.
 Graftdeck records a fresh marker and the template folder inode after startup. The engine command and shell must
 see the same folder. An older record, a missing marker or a replacement folder blocks leasing and maintenance.
 Check engine access first. To re-adopt, drain pooled sessions, stop Graftdeck and inspect `x86sim pool status --pool NAME --json`.
@@ -838,7 +841,9 @@ an unknown key id), so the panel host needs outbound HTTPS to it. A token must c
   address of its host is public; loopback, private, link-local, CGNAT and other reserved addresses are refused (the
   error names the class). For an internal git server, list its host name or network in `uploads.git_allowed_hosts`
   (for example `["git.internal.example", "10.20.0.0/16"]`). Clones are pinned to the checked address (Git 2.37 or
-  newer), do not follow redirects and ignore proxy variables and the server's Git configuration.
+  newer), do not follow redirects and ignore proxy variables and the server's Git configuration. Certificates are
+  checked against the system's trust store: `GIT_SSL_*` variables (such as `GIT_SSL_NO_VERIFY` or `GIT_SSL_CAINFO`) are
+  ignored, so add an internal certificate authority to the system store.
 - **Check source limits.** Panel and restricted MCP projects must resolve inside `paths.projects`. Move externally linked repositories inside that folder or use a Git source. Only installation admins can use outside paths in MCP, including local stdio with `GRAFTDECK_MCP_ADMIN=1`. Dangling internal archive links are allowed. Directories, symlinks and skipped metadata count toward `uploads.max_files`. The tar byte budget includes headers and padding. Increase `uploads.max_unpacked_mb` for archives close to that limit. Git has a separate `uploads.checkout_bytes` budget (8 GiB, including `.git` and temporary packs). `uploads.max_clones` defaults to two per serving process across all teams. A busy request waits up to five seconds for a slot before asking you to retry.
 - **Recover pending releases locally.** Graftdeck retries `release_pending` sessions and keeps their slots reserved. If the engine has been removed, first verify that the device is gone and its links are invalid. Only then run the command below with the exact `pending_device` from the session record. This records your confirmation and frees the slot without contacting the engine.
 
