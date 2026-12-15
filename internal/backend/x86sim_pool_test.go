@@ -843,6 +843,43 @@ func TestX86SimPoolRemovesLeftoverAppsBeforeReuse(t *testing.T) {
 	}
 }
 
+// The take's own record of the apps already there is made before Graftdeck removes them, so x86sim's apps reset at
+// the end of that lease keeps them: the release removes the lease's user apps itself, and erases if it cannot.
+func TestX86SimPoolReleaseRemovesTheLeasesApps(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		uninstallFails bool
+		reset          string
+	}{{"removed", false, "apps"}, {"erased when removal fails", true, "erase"}} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := fakeX86SimPool(t)
+			f.pool.Reset = "apps"
+			f.SetPoolSingleOrganization(func() string { return "first" })
+			f.markOwned(t)
+			f.write(t, "status", freeProbePool)
+			f.write(t, "after_take", strings.Replace(leasedProbePool("first"), `"reset":"erase"`, `"reset":"apps"`, 1))
+			ctx := WithLeaseSession(t.Context(), "first")
+			d, ok := f.tryPool(ctx, "first", Target{Device: f.pool.Model}, nil)
+			if !ok {
+				t.Fatal("expected a pooled lease")
+			}
+			f.write(t, "apps", `{"apps":{"org.mine":{"ApplicationType":"User","CFBundleIdentifier":"org.mine"}}}`)
+			if tc.uninstallFails {
+				f.write(t, "uninstall_error", "x")
+			}
+			if err := f.Release(ctx, d); err != nil {
+				t.Fatal(err)
+			}
+			calls := f.calls(t)
+			uninstall := slices.Index(calls, "--phone|gdprobe-1|uninstall|org.mine")
+			release := slices.Index(calls, "pool|release|gdprobe-1|--pool|gdprobe|--reset|"+tc.reset)
+			if uninstall < 0 || release < uninstall {
+				t.Fatalf("want the uninstall before a release with reset %s; calls %q", tc.reset, calls)
+			}
+		})
+	}
+}
+
 func TestX86SimPoolSameNameReplacement(t *testing.T) {
 	f := fakeX86SimPool(t)
 	ctx := t.Context()
