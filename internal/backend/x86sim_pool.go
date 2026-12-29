@@ -242,6 +242,8 @@ func (x *X86Sim) readPool(ctx context.Context) (x86simPoolStatus, error) {
 			return s, errors.New("x86sim returned an invalid pool member")
 		}
 		switch m.State {
+		case "broken": // its re-clone failed after a reset: never free, and `pool up` makes it again
+			s.Members[i].Ready = false
 		case "free", "leased", "resetting":
 		default:
 			return s, errors.New("x86sim returned an invalid pool member state")

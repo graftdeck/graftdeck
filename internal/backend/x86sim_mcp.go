@@ -208,7 +208,11 @@ func (x *X86Sim) mcpCall(ctx context.Context, method string, params any) (json.R
 		if err := x.mcpInit(ctx); err != nil {
 			return nil, err
 		}
-		r, err := x.rpc(ctx, method, params, x.nextID())
+		id := x.nextID()
+		r, err := x.rpc(ctx, method, params, id)
+		if err != nil && ctx.Err() != nil && method == "tools/call" {
+			x.cancelCall(ctx, id)
+		}
 		if errors.Is(err, errSessionGone) && attempt == 0 {
 			c := x.mcp()
 			c.mu.Lock()
@@ -246,6 +250,12 @@ func (x *X86Sim) DeviceTools(ctx context.Context) ([]ToolDef, error) {
 	return tools, nil
 }
 
+// x86simFlowTools (from x86sim 0.19) are never offered, whatever deny_tools says: flow_shrink's `check` is a shell command
+// that x86sim runs on the host, a flow's setup restores saved states of the whole engine and erases the phone, and a
+// flow reads and writes files on the host. Its steps would also miss the timeline and the masking of secrets.
+// Graftdeck has its own: batch, session_replay and session_export_test.
+var x86simFlowTools = []string{"flow_run", "flow_shrink", "flow_record"}
+
 func deviceToolsFrom(r json.RawMessage, deny []string) ([]ToolDef, error) {
 	var l struct {
 		Tools []ToolDef `json:"tools"`
@@ -256,6 +266,9 @@ func deviceToolsFrom(r json.RawMessage, deny []string) ([]ToolDef, error) {
 	// Pool leases belong to Graftdeck's session manager even when a custom
 	// deny_tools list replaces the defaults from an older installation.
 	denied := map[string]bool{"phone_take": true, "phone_release": true, "phone_park": true, "pool_status": true}
+	for _, n := range x86simFlowTools {
+		denied[n] = true
+	}
 	for _, d := range deny {
 		denied[d] = true
 	}
@@ -278,11 +291,11 @@ func (x *X86Sim) CallDeviceTool(ctx context.Context, d Device, name string, args
 	if err != nil {
 		return nil, err
 	}
-	ok := false
+	offered := map[string]bool{}
 	for _, t := range tools {
-		ok = ok || t.Name == name
+		offered[t.Name] = true
 	}
-	if !ok {
+	if !offered[name] {
 		return nil, fmt.Errorf("%s is not a device tool Graftdeck offers (see backend.x86sim.deny_tools)", name)
 	}
 	a := map[string]any{}
@@ -290,17 +303,9 @@ func (x *X86Sim) CallDeviceTool(ctx context.Context, d Device, name string, args
 		a[k] = v
 	}
 	a["phone"] = d.ID
+	var steps []any
 	if name == "batch" {
-		offered := map[string]bool{}
-		tools, err := x.DeviceTools(ctx)
-		if err != nil {
-			return nil, err
-		}
-		for _, t := range tools {
-			offered[t.Name] = true
-		}
-		steps, err := x.scopeBatch(a["steps"], offered)
-		if err != nil {
+		if steps, err = x.scopeBatch(a["steps"], offered); err != nil {
 			return nil, err
 		}
 		a["steps"] = steps
@@ -318,6 +323,9 @@ func (x *X86Sim) CallDeviceTool(ctx context.Context, d Device, name string, args
 			attrs = append(attrs, "snapshot_err", truncate(w.lastErr.Error(), 300))
 		}
 		x.log.Info("x86sim biometric prompt", attrs...)
+	}
+	if name == "batch" {
+		return x.runBatch(ctx, a, steps, offered["wait"])
 	}
 	return x.mcpCall(ctx, "tools/call", map[string]any{"name": name, "arguments": a})
 }

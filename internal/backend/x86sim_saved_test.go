@@ -189,6 +189,26 @@ func TestNativeSavedToolCannotBypassOrganizationCatalog(t *testing.T) {
 	}
 }
 
+// x86sim's flow tools run a shell command on the host (flow_shrink's check) and restore engine-wide states: they stay
+// out of the offered tools, and so out of a batch, even when deny_tools replaces the defaults.
+func TestFlowToolsAreNeverOffered(t *testing.T) {
+	var names []string
+	for _, n := range append([]string{"wait"}, x86simFlowTools...) {
+		names = append(names, fmt.Sprintf(`{"name":%q,"inputSchema":{"properties":{"phone":{"type":"string"}}}}`, n))
+	}
+	tools, err := deviceToolsFrom([]byte(`{"tools":[`+strings.Join(names, ",")+`]}`), []string{"something_else"})
+	if err != nil || len(tools) != 1 || tools[0].Name != "wait" {
+		t.Fatalf("offered %+v, %v", tools, err)
+	}
+	x := &X86Sim{}
+	if _, err := x.scopeBatch([]any{map[string]any{"tool": "flow_shrink", "check": "id"}}, map[string]bool{"wait": true}); err == nil {
+		t.Fatal("a flow tool was allowed in a batch")
+	}
+	if _, err := x.scopeBatch([]any{map[string]any{"tool": "wait", "ms": 200}}, map[string]bool{"wait": true}); err != nil {
+		t.Fatalf("wait in a batch: %v", err)
+	}
+}
+
 // A failed save says why, in x86sim's own words: on the Windows test PC a save read only "exit status 1".
 func TestX86SimSavedCommandCarriesTheEnginesReason(t *testing.T) {
 	f := fakeX86SimPool(t)

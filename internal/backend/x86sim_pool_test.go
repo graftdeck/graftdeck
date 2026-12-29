@@ -1330,6 +1330,27 @@ func TestX86SimPoolReadsAMissingMemberListedByItsID(t *testing.T) {
 	}
 }
 
+// A member whose re-clone failed is "broken" in x86sim until `pool up` makes it again: the pool stays readable and the
+// member is never handed out, whatever its row says.
+func TestX86SimPoolReadsABrokenMember(t *testing.T) {
+	f := fakeX86SimPool(t)
+	ctx := t.Context()
+	if state, diagnostic, _ := f.refillPool(ctx); state != "refill completed" || diagnostic != "" {
+		t.Fatalf("up: %s %s", state, diagnostic)
+	}
+	broken := strings.Replace(freeProbePool, `"state":"free"`, `"state":"broken"`, 1)
+	if broken == freeProbePool {
+		t.Fatal("fixture did not change; update the replacement string")
+	}
+	f.write(t, "status", broken)
+	if p, err := f.PoolStatus(ctx); err != nil || p.Ready != 0 {
+		t.Fatalf("status with a broken member: %+v, %v", p, err)
+	}
+	if s, err := f.readPool(ctx); err != nil || s.Members[0].Ready {
+		t.Fatalf("a broken member reads as ready: %+v, %v", s.Members, err)
+	}
+}
+
 // A pool status killed by a signal (seen 12 Dec when a service restart stopped the unit during a lease renewal) says
 // so instead of a puzzling "exited -1".
 func TestX86SimPoolStatusKilledBySignal(t *testing.T) {
