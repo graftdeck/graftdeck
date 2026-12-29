@@ -956,10 +956,11 @@ func TestInstallerAcceptsChunksMissingAfterAFinishedRun(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
 		state     string // pretranslation answers after the start request: "run" = running once, then idle
+		limit     string // the wait ends as soon as all is ready, so only the case that is never ready takes its limit
 		wantReady bool
 	}{
-		{name: "run seen and finished", state: "run", wantReady: true},
-		{name: "no run seen", state: "idle", wantReady: false},
+		{name: "run seen and finished", state: "run", limit: "60", wantReady: true},
+		{name: "no run seen", state: "idle", limit: "4", wantReady: false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir, cfg := fakeDeviceConfig(t)
@@ -985,7 +986,7 @@ case "$*" in
   *GET*x86sim/overview) echo '{"pool":{"size":2,"ready":2}}' ;;
   *) exit 3 ;;
 esac`)
-			out := waitForDevices(t, dir, "--ready-timeout-seconds", "4")
+			out := waitForDevices(t, dir, "--ready-timeout-seconds", tc.limit)
 			ready := strings.Contains(out, "Ready: 2 iPhone(s) and 0 Android device(s) waiting.")
 			if ready != tc.wantReady {
 				t.Fatalf("ready = %v, want %v:\n%s", ready, tc.wantReady, out)
