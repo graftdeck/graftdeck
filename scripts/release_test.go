@@ -62,6 +62,9 @@ Headline: Android screen sizes and faster pools
 ## [1.1.0] - 2026-12-12
 
 - Older.
+
+[Unreleased]: https://example.com/compare/v1.2.0...main
+[1.2.0]: https://example.com/releases/tag/v1.2.0
 `), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -83,7 +86,7 @@ Headline: Android screen sizes and faster pools
 		t.Fatalf("unwrapped notes %q, %v", out, err)
 	}
 	if got, err := notes("1.1.0"); err != nil || got != "- Older.\n" {
-		t.Fatalf("the last section runs to the end of the file: %q, %v", got, err)
+		t.Fatalf("the last section ends before the version links: %q, %v", got, err)
 	}
 	if _, err := notes("v1.3.0"); err == nil {
 		t.Fatal("a stable version without a CHANGELOG section was released with empty notes")
