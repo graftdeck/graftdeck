@@ -266,7 +266,7 @@ func TestWebDriverCommandAdmissionKeepsSessionActive(t *testing.T) {
 		}
 	}
 	age()
-	finish, err := m.BeginWebDriverCommand(t.Context(), s.ID)
+	finish, err := m.BeginWebDriverCommand(t.Context(), store.Actor{Kind: "agent", Name: "ci"}, s.ID, false)
 	if err != nil {
 		t.Fatal(err)
 	}

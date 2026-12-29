@@ -221,6 +221,8 @@ func (s *Server) session(w http.ResponseWriter, r *http.Request) {
 	org := s.sessionOrg(x.Org)
 	resp := map[string]any{"session": x, "files": files, "jobs": s.jobs.snapshot(id), "caps": map[string]bool{},
 		"can_drive": p.CanSession(org, x.Owner, true), "mine": x.Owner != "" && x.Owner == p.Subject()}
+	x.Control = x.Held(time.Now()) // an expired hold is none
+	resp["control_mine"] = x.Control != nil && x.Control.By == p.Subject()
 	if b, err := s.Manager.Backend(x.Backend); err == nil {
 		resp["caps"] = caps(b)
 	}
@@ -350,6 +352,23 @@ func (s *Server) screenshot(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, map[string]string{"file": filepath.Base(p)})
+}
+
+// takeOver gives the device to the signed-in person; handBack lets agents act on it again.
+func (s *Server) takeOver(w http.ResponseWriter, r *http.Request) {
+	s.control(w, r, s.Manager.TakeOver)
+}
+func (s *Server) handBack(w http.ResponseWriter, r *http.Request) {
+	s.control(w, r, s.Manager.HandBack)
+}
+
+func (s *Server) control(w http.ResponseWriter, r *http.Request, do func(context.Context, store.Actor, string) (*store.Session, error)) {
+	x, err := do(r.Context(), actor(r), r.PathValue("id"))
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	writeJSON(w, map[string]any{"control": x.Held(time.Now())})
 }
 
 func (s *Server) down(w http.ResponseWriter, r *http.Request) {

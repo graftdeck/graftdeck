@@ -208,6 +208,50 @@ test("the device page updates capacity queue positions and clears them on failur
   assert.match(nodes["#simStage"].innerHTML, /Timed out waiting for room/);
 });
 
+test("a person takes the device over on its page and hands it back", async () => {
+  const response = {session: {state: "ready", backend: "x86sim", device: "iPhone"}, can_drive: true, caps: {}};
+  const nodes = Object.fromEntries(["page", "simHead", "simPreparing", "simStage", "simUnmax", "simPane", "aControl"].map(id => ["#" + id, {}]));
+  nodes["#page"].addEventListener = () => {};
+  const calls = [], questions = [];
+  let answer = false;
+  const ui = {
+    document: {}, S: {timers: []}, page() {}, onLeave() {}, $: sel => nodes[sel], $$: () => [], every() {},
+    esc: x => String(x ?? "").replaceAll("<", "&lt;"), ic: String, chip: String, tag: x => `[${x}]`, ago: String, dt: () => "", tm: String, can: () => false,
+    conn: assert.ifError, R: () => 1, setInterval: fn => fn, toast() {},
+    ask: async (...q) => { questions.push(q.join(" ")); return answer; },
+    api: async (path, opts) => { if (opts) calls.push(`${opts.method} ${path}`); return structuredClone(response); },
+  };
+  vm.runInNewContext(script("simulators"), ui);
+  vm.runInNewContext(script("inspector"), ui);
+  await ui.simOne("a b/1", "info");
+  const [refresh] = ui.S.timers, head = () => nodes["#simHead"].innerHTML;
+  assert.match(head(), /id="aControl"[^>]*>user<span class="lbl">Take over</);
+  assert.doesNotMatch(head(), /class="banner"/);
+  await nodes["#aControl"].onclick();
+  assert.deepEqual(calls, ["POST /api/sessions/a%20b%2F1/control"]);
+  Object.assign(response, {control_mine: true});
+  response.session.control = {name: "sam@example.com", until: "18:20"};
+  await refresh();
+  assert.match(head(), /Hand back</);
+  assert.match(head(), /<b>You have this device until 18:20\.<\/b> Agents can look but not act/);
+  await nodes["#aControl"].onclick();
+  assert.equal(calls.at(-1), "DELETE /api/sessions/a%20b%2F1/control");
+  assert.equal(questions.length, 0, "one's own hold ends without a question");
+  response.control_mine = false;
+  response.session.control = {name: "<Kim>", until: "18:40"};
+  await refresh();
+  assert.match(head(), /&lt;Kim> has this device until 18:40/);
+  const before = calls.length;
+  await nodes["#aControl"].onclick();
+  assert.equal(calls.length, before, "someone else's hold stays when the question is declined");
+  answer = true;
+  await nodes["#aControl"].onclick();
+  assert.equal(calls.length, before + 1);
+  response.can_drive = false;
+  await refresh();
+  assert.doesNotMatch(head(), /id="aControl"/);
+});
+
 test("the device page offers Export to a viewer of a closed session", async () => {
   const response = {session: {state: "closed", backend: "x86sim", device: "iPhone", reason: "idle"}, can_drive: false, caps: {}};
   const nodes = Object.fromEntries(["page", "simHead", "simPreparing", "simStage", "simUnmax", "simPane", "aExport"].map(id => ["#" + id, {}]));

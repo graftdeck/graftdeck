@@ -275,6 +275,8 @@ func (s *Server) Handler() http.Handler {
 	sess(mux, "GET /api/sessions/{id}/test/{run}/{file}", false, s.testArtifact)
 	sess(mux, "POST /api/sessions/{id}/screenshot", true, s.screenshot)
 	sess(mux, "POST /api/sessions/{id}/down", true, s.down)
+	sess(mux, "POST /api/sessions/{id}/control", true, s.takeOver)
+	sess(mux, "DELETE /api/sessions/{id}/control", true, s.handBack)
 	sess(mux, "POST /api/sessions/{id}/live", false, s.live)
 	sess(mux, "GET /api/sessions/{id}/thumb", false, s.thumb)
 	sess(mux, "GET /api/sessions/{id}/apps", false, s.apps)

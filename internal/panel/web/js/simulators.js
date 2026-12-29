@@ -524,8 +524,9 @@ async function simOne(id, tab0) {
   const head = () => {
     const s = d.session, drive = d.can_drive, on = s.state === "ready", rec = s.stats && s.stats.recording;
     $("#simHead").innerHTML = `<div class="simhead"><a class="btn ghost icon" href="#/devices" aria-label="Back to Devices">${ic("back")}</a>
-      <div class="t"><b class="trunc" style="display:block">${esc(simTitle(s))}</b><span class="trunc">${esc(s.device)} · ${esc(actorName({...s, mine: d.mine}))} · ${esc(ago(s.created))}</span></div>${chip(s.state)}${on && !drive ? tag("watch only") : ""}
-      <div class="actions">${on && drive ? `${s.project ? `<button class="btn" id="aRun" title="Build, install and open the app again">${ic("play")}<span class="lbl">Run again</span></button>` : ""}
+      <div class="t"><b class="trunc" style="display:block">${esc(simTitle(s))}</b><span class="trunc">${esc(s.device)} · ${esc(actorName({...s, mine: d.mine}))} · ${esc(ago(s.created))}</span></div>${chip(s.state)}${on && !drive ? tag("watch only") : ""}${on && s.control ? tag(d.control_mine ? "you have it" : s.control.name + " has it") : ""}
+      <div class="actions">${on && drive ? `<button class="btn ${s.control ? "primary" : ""}" id="aControl" title="${s.control ? "Agents can act on this device again" : "Agents can look but not act until you hand it back"}">${ic("user")}<span class="lbl">${s.control ? "Hand back" : "Take over"}</span></button>
+        ${s.project ? `<button class="btn" id="aRun" title="Build, install and open the app again">${ic("play")}<span class="lbl">Run again</span></button>` : ""}
         <button class="btn" id="aShot" title="Screenshot">${ic("camera")}<span class="lbl">Screenshot</span></button>
         ${d.caps?.saved_states ? `<button class="btn" id="aSaveState">Save state</button>` : ""}
         ${d.caps?.record ? `<button class="btn ${rec ? "danger" : ""}" id="aRec" title="${rec ? "Stop recording" : "Record the screen"}">${ic(rec ? "stop" : "rec")}<span class="lbl">${rec ? "Stop recording" : "Record"}</span></button>` : ""}
@@ -534,7 +535,12 @@ async function simOne(id, tab0) {
         ${typeof nfcButton === "function" ? nfcButton(d) : ""}` : ""}
         <a class="btn" id="aExport" href="${esc(exportURL(id))}" download title="Activity and logs in one file to share, secrets masked">${ic("download")}<span class="lbl">Export</span></a>
         ${on ? `<button class="btn icon" id="aMax" title="Full screen" aria-label="Full screen">${ic("expand")}</button>` : ""}
-        ${drive && ["ready", "lost", "preparing"].includes(s.state) ? `<button class="btn danger" id="aStop">${ic("stop")}<span class="lbl">Stop</span></button>` : ""}</div></div>`;
+        ${drive && ["ready", "lost", "preparing"].includes(s.state) ? `<button class="btn danger" id="aStop">${ic("stop")}<span class="lbl">Stop</span></button>` : ""}</div></div>
+      ${on && s.control ? `<div class="banner" role="status">${ic("user")}<span><b>${d.control_mine ? "You have" : esc(s.control.name) + " has"} this device until ${esc(tm(s.control.until))}.</b> Agents can look but not act. A test that was already running finishes.</span></div>` : ""}`;
+    if ($("#aControl")) $("#aControl").onclick = async () => {
+      if (s.control && !d.control_mine && !await ask("Hand this device back?", `${s.control.name} took it over. Agents will be able to act on it again.`, "Hand back")) return;
+      act(() => api(`/api/sessions/${encodeURIComponent(id)}/control`, {method: s.control ? "DELETE" : "POST"}), s.control ? "Agents can act again" : "The device is yours");
+    };
     if ($("#aBiometric")) bindBiometric(id, d, $("#aBiometric"));
     if ($("#aNfc") && typeof bindNfc === "function") bindNfc(id, d, $("#aNfc"));
     if ($("#aRun")) $("#aRun").onclick = () => act(() => api(`/api/sessions/${encodeURIComponent(id)}/run`, {method: "POST", body: {}}), "Running again…");
@@ -606,7 +612,7 @@ async function simOne(id, tab0) {
   $$("[data-tab]").forEach(b => b.onclick = () => setTab(b.dataset.tab));
   $("#page").addEventListener("click", e => { const g = e.target.closest("[data-goto]"); if (g) setTab(g.dataset.goto, g.dataset.query || ""); });
   const preparation = $("#simPreparing");
-  const draw = () => { const s = d.session, k = JSON.stringify([s.state, s.reason, s.stats?.recording, s.stats?.crash, d.progress, (d.jobs || []).map(j => j.state), d.can_drive, !!d.preparing?.waiting]); showEnginePreparing(preparation, d.preparing); if (k === key) return; key = k; head(); stage(); };
+  const draw = () => { const s = d.session, k = JSON.stringify([s.state, s.reason, s.stats?.recording, s.stats?.crash, d.progress, (d.jobs || []).map(j => j.state), d.can_drive, s.control, d.control_mine, !!d.preparing?.waiting]); showEnginePreparing(preparation, d.preparing); if (k === key) return; key = k; head(); stage(); };
   const refresh = async () => {
     const state = d.session.state;
     d = await api("/api/sessions/" + encodeURIComponent(id)); draw();

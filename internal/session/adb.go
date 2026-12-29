@@ -20,6 +20,9 @@ func (m *Manager) ADBEndpoint(ctx context.Context, actor store.Actor, id string)
 	if err != nil {
 		return "", err
 	}
+	if err := m.heldFrom(s, actor, "adb tunnel"); err != nil {
+		return "", err
+	}
 	b, err := m.Backend(s.Backend)
 	if err != nil {
 		return "", err
@@ -139,6 +142,7 @@ type opCancels struct {
 	mu       sync.Mutex
 	running  map[string]map[*opEntry]struct{}
 	inflight map[string]int
+	agents   map[string]map[*context.CancelCauseFunc]struct{} // agents' device calls, which TakeOver stops
 }
 
 type opEntry struct {

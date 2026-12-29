@@ -2,7 +2,8 @@
 
 Graftdeck gives an agent an iOS simulator and an Xcode build on a machine that may not be a Mac, through one MCP
 server. Everything an agent does lands in the session's timeline, which the person who runs Graftdeck watches in the
-panel (and can take over: the live screen in the panel is the same device).
+panel. They can use the same live screen, and **Take over** on the session's page keeps agents from acting on the device
+until it is handed back.
 
 ## Connect
 
@@ -227,6 +228,12 @@ session_close {session}
   tool call, run, test, app action, or live screen opened or renewed) is closed and its device goes back to the pool,
   and so is one open longer than `session.max_lifetime` (default `12h`, `"0"` turns it off). A session with a build or
   a test run still going is left until it ends.
+- When a person takes the device over, every call that acts on it (taps, runs, tests, app actions, WebDriver commands,
+  `session_close`) fails with "NAME has taken this device over until HH:MM UTC at the latest", and a device tool that was
+  running stops. Snapshots, screenshots and logs still work. Do not retry in a loop and do not open another session to get
+  around it: call `session_wait`, which returns once the device is handed back, then look at the screen again before you
+  go on. `session_get` and `session_wait` show the hold as `control`. A token cannot take a device over or hand one back.
+  `session.takeover` (default `30m`) is how long a hold lasts at most.
 
 ### Android workflow
 
@@ -574,7 +581,9 @@ Device tools (`device_*`): the backend's own MCP tools that act on one device (x
 fills in that session's device (in `batch`, every step's own `phone` is removed and a step with a tool Graftdeck does not
 offer refuses the call), so an agent never holds the backend's tokens. A tool's arguments were checked on 11 Dec: no
 forwarded x86sim tool names a device other than through `phone`. Tools that
-act on the host or delete devices are not offered (`backend.x86sim.deny_tools`). Their descriptions are x86sim's own;
+act on the host or delete devices are not offered (`backend.x86sim.deny_tools`), and x86sim's own test flows (`flow_run`,
+`flow_shrink`, `flow_record`) never are: they can run a shell command on the host and restore saved states of the whole
+engine. Use `device_batch`, `session_replay` and `session_export_test` instead. Their descriptions are x86sim's own;
 `backend.x86sim.watch_tools` lists the tools a viewer may use. Every other device tool requires drive rights. Options
 that write a screenshot to a path, restart an app, clear a log, change text size, or reload a page also require drive rights.
 

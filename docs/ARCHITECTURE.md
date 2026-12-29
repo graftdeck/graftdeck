@@ -46,6 +46,15 @@ Housekeeping checks live devices (`session.device_check`), closes sessions that 
 (default `10m`), reaps sessions stuck preparing or closing, and closes ready sessions unused past
 `session.idle_timeout` (default `2h`) or open longer than `session.max_lifetime` (default `12h`).
 
+A person can take a session's device over in the panel (`internal/session/control.go`). The hold is in the session's
+record (`control`: who, since, until), so every process sees it. While it lasts, whatever acts on the device for an agent
+(a token, local or not) is refused with `ErrHeld`: device tools, runs, tests, app actions, secrets, WebDriver commands, new
+control links and adb tunnels, and closing the session. Calls that act and are under way are cancelled; a call registers
+first and then reads the record, so neither side misses the other. Tools that only look (`backend.x86sim.watch_tools`,
+Android tools marked `readOnlyHint`) go on. It ends on **Hand back**, after `session.takeover` (default `30m`) or with
+the session. It keeps people and agents out of each other's way; it is not a security boundary: a build or test that was
+already running finishes, and a control link or adb tunnel opened before keeps working.
+
 ## Who did what
 Every session belongs to an organization and an owner (`user:<id>`, `token:<id>` for an agent token, or `local`). Every
 event carries the actor of that call: the signed-in person's name, the token's name (`agent`), or `system:device-check`

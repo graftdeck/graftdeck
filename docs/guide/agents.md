@@ -115,7 +115,13 @@ With a `developer` or `admin` token, an agent can:
 - Type encrypted organization secrets (stored under **Team > Secrets**) into password fields using `device_type_secret` without ever seeing the secret values.
 - Run XCTest, Android instrumentation tests, and Android Maestro flows, read build/test/app logs, and export or replay recorded sessions as tests (a Graftdeck replay script, a Maestro flow or a Python Appium test).
 - Prepare and look after Appium testing: read the gateway's URLs, capabilities and supported commands (`webdriver_info`), get verified locators for every element on the screen (`session_inspect`), check a locator before using it (`session_locate`), enroll and match Face ID, Touch ID or a fingerprint (`device_sim_biometric`), and list or stop running WebDriver sessions (`webdriver_sessions`, `webdriver_end`). See [Test automation](automation.md#with-an-ai-agent-mcp).
-- Create a live browser link (`session_live_link`) so you can watch or take over the device.
+- Create a live browser link (`session_live_link`) so you can watch or use the device.
+
+**Take over.** Press **Take over** on a device's page when you want it to yourself: the agent's taps, runs, tests and
+WebDriver commands are refused with your name and the time, while it can still read the screen and the logs. Press **Hand
+back** when you are done and a waiting agent goes on. The hold ends by itself after 30 minutes (`session.takeover`); press
+**Take over** again after that if you need longer. A batch of taps stops after
+the step under way; a build or test that was already running finishes first.
 
 Graftdeck never takes an Apple ID, raw Apple password, or signing keys through MCP, and never accepts third-party licences on your behalf.
 

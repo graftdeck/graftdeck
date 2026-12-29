@@ -101,7 +101,7 @@ Appium's drivers do some work themselves rather than on that server; the gateway
 | Contexts | `NATIVE_APP` only; web views are not reachable through the gateway yet | Same |
 | Files (push, pull), Appium screen recording | Unsupported | Unsupported |
 
-An unsupported command answers W3C `unsupported operation` with the reason. Tried on real devices (15 Dec 2026, an iPhone 17 Pro on `x86sim` 0.13.3 and Android 15 (API 35) on Google's Emulator): app activate, terminate, state and installed; keyboard state; deep links; swipe gestures; clipboard; location; orientation; the Home button and Android key codes; biometrics; contexts; refused file pushes and `file:` URLs. The other rows follow Appium's drivers but were not tried live.
+An unsupported command answers W3C `unsupported operation` with the reason. Tried on real devices (15 Dec 2026, an iPhone 17 Pro on `x86sim` 0.13.3 and Android 15 (API 35) on Google's Emulator): app activate, terminate, state and installed; keyboard state; deep links; swipe gestures; clipboard; location; orientation; the Home button and Android key codes; biometrics; contexts; refused file pushes and `file:` URLs. The HelloAgent suite (taps, page source, app states, Face ID and fingerprints) passed again on `x86sim` 0.23.0 on 29 Dec 2026. The other rows follow Appium's drivers but were not tried live.
 
 ### Python (`Appium-Python-Client` 5)
 
@@ -481,6 +481,7 @@ tag it can read and write; in release builds the library only passes through to 
 - **Android Espresso on Cuttlefish Android 17**: suites built with an older Espresso fail with `NoSuchMethodException: android.hardware.input.InputManager.getInstance`. Run them on Google's Android Emulator (API 35) instead.
 - **Own Appium server (`graftdeck adb`)**: Android only, and the Android engine must run on the panel host (not over `ssh`).
 - **Timeouts**: idle WebDriver sessions close after `appium:newCommandTimeout` (default `300` s, max `3600` s). Graftdeck sessions are also bounded by `session.idle_timeout` and `session.max_lifetime`.
+- **Taken over by a person**: while someone holds the device (**Take over** on its page), commands that act answer `unknown error` with who has it; `GET` commands and finding elements still work, and the WebDriver session goes on after the hand-back. If the test ends meanwhile, the device stays with the person.
 - **Screen recording**: `session_record` and `session_test {record: true}` work on `x86sim` only; Android does not support screen recording yet.
 - **Large screens in Inspect**: a screen with more than 5,000 elements, or an Android tree deeper than 256 levels, is refused with an error; page source is cut at 2 MiB.
 - **Passwords in Inspect and exports**: secure and password fields never include their text or value in Inspect or page source dumps, and exported tests replace typed secrets with `${VAR}` variables.

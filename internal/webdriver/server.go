@@ -46,7 +46,8 @@ type Broker interface {
 	Open(ctx context.Context, c Caller, caps Capabilities, track func(Driven) error) (Driven, error)
 	Close(ctx context.Context, c Caller, d Driven) error
 	Check(ctx context.Context, c Caller, session string) error
-	BeginCommand(ctx context.Context, session string) (finish func(), err error)
+	// BeginCommand admits a command; reads: it only looks at the device. ErrDeviceHeld says a person has the device.
+	BeginCommand(ctx context.Context, c Caller, session string, reads bool) (finish func(), err error)
 	Biometric(ctx context.Context, c Caller, session, action, kind string) error
 	Tool(ctx context.Context, c Caller, session, name string, args map[string]any) (json.RawMessage, error)
 	Record(ctx context.Context, c Caller, session, method, path string, status int, took time.Duration)
@@ -254,7 +255,11 @@ func (s *Server) serveSession(w http.ResponseWriter, r *http.Request, caller Cal
 	stop := context.AfterFunc(d.commandContext, cancel)
 	defer stop()
 	defer cancel()
-	finish, err := s.broker.BeginCommand(ctx, id)
+	finish, err := s.broker.BeginCommand(ctx, caller, id, commandReads(r.Method, commandPath))
+	if held := (ErrDeviceHeld{}); errors.As(err, &held) { // the session lives on: only this command is refused
+		s.record(r.WithContext(ctx), caller, id, writeError(w, "unknown error", held.Error()), started)
+		return
+	}
 	if err != nil {
 		writeError(w, "invalid session id", "WebDriver command could not be admitted")
 		return
@@ -285,6 +290,16 @@ func (s *Server) serveSession(w http.ResponseWriter, r *http.Request, caller Cal
 		status = s.proxy(w, r.WithContext(ctx), d, suffix, body)
 	}
 	s.record(r.WithContext(ctx), caller, id, status, started)
+}
+
+// ErrDeviceHeld is a broker's answer to a command while a person has the device; Why is for the client.
+type ErrDeviceHeld struct{ Why string }
+
+func (e ErrDeviceHeld) Error() string { return e.Why }
+
+// commandReads says whether a command only looks at the device: a GET, or a search for elements.
+func commandReads(method, path string) bool {
+	return method == http.MethodGet || method == http.MethodPost && (strings.HasSuffix(path, "/element") || strings.HasSuffix(path, "/elements"))
 }
 
 func validID(id string) bool {

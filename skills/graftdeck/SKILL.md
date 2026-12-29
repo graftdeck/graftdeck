@@ -236,7 +236,10 @@ Prepare a device once (sign in, accept prompts, seed data), then reuse it:
 ## Working with a person
 
 - `session_live_link {session}` gives an expiring browser link to the live screen with touch and keys, for a person
-  to watch or take over. `session_record {session, action: "start"|"stop"}` records an MP4 (at most 300 s).
+  to watch or use. `session_record {session, action: "start"|"stop"}` records an MP4 (at most 300 s).
+- "NAME has taken this device over" means a person pressed **Take over**: you can look but not act. Do not retry and do
+  not open another session to get around it. Call `session_wait` (it returns once the device is handed back), then take a
+  new snapshot before you go on: the screen has probably changed.
 - For a password or API key an app needs, use your organization's stored secrets: `secrets_list` lists their names
   (an admin stores them under **Team › Secrets** or `PUT /api/org/secrets/{name}`), and `device_type_secret {session,
   name, target?}` types one into a password field only (iOS `securefield`, Android `password`) without showing you the

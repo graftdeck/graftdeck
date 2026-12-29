@@ -35,6 +35,9 @@ func (m *Manager) TypeSecret(ctx context.Context, actor store.Actor, id, name, v
 	if !ok {
 		return ErrNotSupported{b.Name(), "typing into the device"}
 	}
+	if err := m.heldFrom(s, actor, "type a secret"); err != nil {
+		return err
+	}
 	l, done := m.logger(s, actor)
 	defer done()
 	start := time.Now()

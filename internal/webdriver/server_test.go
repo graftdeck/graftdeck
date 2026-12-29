@@ -53,6 +53,7 @@ type fakeBroker struct {
 	url        string
 	owners     map[string]Caller
 	unready    map[string]bool
+	held       string // why commands that act are refused
 	opens      []Capabilities
 	checks     []checkCall
 	closes     []Driven
@@ -156,7 +157,10 @@ func (b *fakeBroker) Tool(_ context.Context, c Caller, id, name string, args map
 	return b.toolResult, b.toolError
 }
 
-func (b *fakeBroker) BeginCommand(ctx context.Context, id string) (func(), error) {
+func (b *fakeBroker) BeginCommand(ctx context.Context, _ Caller, id string, reads bool) (func(), error) {
+	if b.held != "" && !reads {
+		return nil, ErrDeviceHeld{b.held}
+	}
 	if b.onCommand != nil {
 		return b.onCommand(ctx, id)
 	}
@@ -1044,6 +1048,35 @@ func TestProxyRegistersCommandUntilDispatchCompletes(t *testing.T) {
 	got := call(s, http.MethodGet, "/session/"+id+"/source", "", "Bearer alpha")
 	if got.Code != 200 || active.Load() {
 		t.Fatalf("dispatch returned HTTP %d with active registration %v", got.Code, active.Load())
+	}
+}
+
+// While a person has the device, a test's commands that act fail with the reason and the ones that look still work;
+// its WebDriver session is the same one once the device is back.
+func TestHeldDeviceRefusesOnlyCommandsThatAct(t *testing.T) {
+	inner := startInner(t, nil)
+	b := inner.broker()
+	s := testServer(t, b, Options{})
+	id := create(t, s, "/session", iosRequest)
+	b.held = "Sam has taken this device over"
+	before := len(inner.requests())
+	for _, c := range [][2]string{{"POST", "/element/e1/click"}, {"POST", "/actions"}, {"DELETE", "/actions"}, {"POST", "/url"}, {"POST", "/execute/sync"}} {
+		w := call(s, c[0], "/session/"+id+c[1], `{}`, "Bearer alpha")
+		if w.Code != http.StatusInternalServerError || !strings.Contains(w.Body.String(), `"unknown error"`) || !strings.Contains(w.Body.String(), b.held) {
+			t.Fatalf("%s %s on a held device: HTTP %d %s", c[0], c[1], w.Code, w.Body)
+		}
+	}
+	if n := len(inner.requests()) - before; n != 0 {
+		t.Fatalf("%d refused commands reached the device", n)
+	}
+	for _, c := range [][2]string{{"GET", "/source"}, {"GET", "/screenshot"}, {"POST", "/element"}, {"POST", "/element/e1/elements"}} {
+		if w := call(s, c[0], "/session/"+id+c[1], `{"using":"id","value":"x"}`, "Bearer alpha"); w.Code != http.StatusOK {
+			t.Fatalf("%s %s only looks: HTTP %d %s", c[0], c[1], w.Code, w.Body)
+		}
+	}
+	b.held = ""
+	if w := call(s, "POST", "/session/"+id+"/element/e1/click", `{}`, "Bearer alpha"); w.Code != http.StatusOK {
+		t.Fatalf("after the hand-back: HTTP %d %s", w.Code, w.Body)
 	}
 }
 

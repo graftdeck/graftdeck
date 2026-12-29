@@ -19,8 +19,8 @@ import (
 )
 
 // x86simTools are the x86sim MCP tools that take a phone (the ones Graftdeck can bind to a session) in x86sim
-// v0.13.3, the version config pins: every {"name": ...} in tools/launcher/core/src/bin/mcp_parts/*.rs at tag v0.13.3
-// whose definition has a "phone" property. Graftdeck reads the real list from the engine at run time
+// v0.23.0, the version config pins: every {"name": ...} in tools/launcher/core/src/bin/mcp_parts/*.rs at tag v0.23.0
+// whose definition has a "phone" property, less the flow tools the backend never offers (x86simFlowTools). Graftdeck reads the real list from the engine at run time
 // (X86Sim.DeviceTools); this stands in for it.
 var x86simTools = strings.Fields(`aot_status app_install app_launch app_list app_logs app_state app_terminate
 	app_uninstall ax_action ax_audit ax_inspect batch debug_command debug_start debug_stop drag expect feature_get
@@ -29,9 +29,9 @@ var x86simTools = strings.Fields(`aot_status app_install app_launch app_list app
 	set_value sim_addmedia sim_appinfo sim_biometric sim_button sim_capture sim_clone sim_crown sim_delete sim_diagnose
 	sim_documents sim_env sim_erase sim_fidelity sim_fold sim_gamepad sim_getenv sim_gpu sim_install_app_data
 	sim_keyboard sim_keychain_reset sim_limits sim_locale sim_location sim_logverbose sim_memory_warning
-	sim_orientation sim_pair sim_pasteboard sim_pause sim_pointer sim_privacy sim_processes sim_push sim_record_video
-	sim_restart sim_resume sim_saved sim_screenshot sim_shake sim_start sim_status_bar sim_stop sim_system
-	sim_timezone sim_translator sim_ui sim_upgrade snapshot swipe tap type wait_for web_console web_dom web_eval
+	sim_orientation sim_pair sim_pasteboard sim_pause sim_pointer sim_privacy sim_processes sim_push sim_record_audio
+	sim_record_video sim_recover sim_restart sim_resume sim_saved sim_screenshot sim_shake sim_start sim_status_bar sim_stop sim_system
+	sim_timezone sim_translator sim_ui sim_upgrade snapshot swipe tap type wait wait_for web_console web_dom web_eval
 	web_network web_targets x86sim xctest_run`)
 
 // x86simEngine offers those tools less Graftdeck's default deny list, as X86Sim.DeviceTools does.

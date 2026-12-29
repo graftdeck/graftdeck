@@ -54,11 +54,15 @@ type Manager struct {
 	LinkTTL time.Duration
 	// IdleTimeout closes a ready session nobody used for this long, and MaxLifetime one open longer than this (0: never).
 	IdleTimeout, MaxLifetime time.Duration
-	tunnels                  adbTunnels
-	ops                      opCancels
-	testRecordings           sync.Map // session ID to completion channel for an active test recording
-	endingMu                 sync.Mutex
-	ending                   []func(ctx context.Context, id string) // OnSessionEnding
+	// HoldTTL is how long a person keeps a device they took over (session.takeover); WatchTools are the x86sim device
+	// tools that only look (backend.x86sim.watch_tools), which agents keep meanwhile.
+	HoldTTL        time.Duration
+	WatchTools     []string
+	tunnels        adbTunnels
+	ops            opCancels
+	testRecordings sync.Map // session ID to completion channel for an active test recording
+	endingMu       sync.Mutex
+	ending         []func(ctx context.Context, id string) // OnSessionEnding
 	// LaunchCheck: how long after a launch Run asks the backend whether the app still runs (session.launch_check).
 	// An app that closed by then is reported as a crash with its reason, not as running. 0: no check.
 	LaunchCheck     time.Duration
@@ -152,14 +156,18 @@ func (m *Manager) note(ctx context.Context, id string, actor store.Actor, activi
 
 var errWebDriverNotReady = errors.New("the WebDriver session is no longer ready")
 
-// BeginWebDriverCommand admits an external command and keeps the idle sweep away until it finishes.
-func (m *Manager) BeginWebDriverCommand(ctx context.Context, id string) (func(), error) {
+// BeginWebDriverCommand admits an external command and keeps the idle sweep away until it finishes. reads: the
+// command only looks at the device, so a person's hold does not stop it.
+func (m *Manager) BeginWebDriverCommand(ctx context.Context, actor store.Actor, id string, reads bool) (func(), error) {
 	finish := m.toolStarted(id)
 	s, err := m.Store.Get(id)
 	if err == nil {
 		if s.State != store.Ready {
 			err = errWebDriverNotReady
-		} else {
+		} else if !reads {
+			err = m.heldFrom(s, actor, "WebDriver command")
+		}
+		if err == nil {
 			err = m.refreshWebDriverActivity(ctx, s)
 		}
 	}
@@ -536,6 +544,14 @@ func (m *Manager) begin(id, name string, actor store.Actor) (*op, error) {
 		unlock()
 		return nil, err
 	}
+	switch name {
+	case "screenshot", "record start", "record stop": // these only look
+	default:
+		if err := m.heldFrom(s, actor, name); err != nil {
+			unlock()
+			return nil, err
+		}
+	}
 	l, closeLog := m.logger(s, actor)
 	// the model and runtime say which simulator platform builds and tests are for (an Apple TV runs tvOS apps)
 	return &op{s: s, b: b, d: backend.Device{ID: s.Endpoints["device"], Name: s.Device, Runtime: s.Runtime}, l: l, done: func() { closeLog(); unlock() }}, nil
@@ -771,6 +787,9 @@ func (m *Manager) RunSource(ctx context.Context, actor store.Actor, id, scheme s
 			message = "build done (incremental workspace)"
 		}
 		l.Info(message, "event", "build.end", "ok", true, "duration_ms", res.Duration.Milliseconds(), "app", res.App, "bundle_id", res.BundleID, "log", logName, "incremental", res.Incremental)
+	}
+	if err := m.StillFree(id, actor, "install"); err != nil {
+		return res, err
 	}
 	// The same app as the last install (the build changed nothing): relaunch it without installing again.
 	fp := ""
@@ -1033,6 +1052,9 @@ func (m *Manager) AppLog(ctx context.Context, id, bundleID string, lines int, fo
 // LiveLink hands a viewer (who: a stable id of the person or agent) a live-screen link of the session's device;
 // control=false makes it watch-only. Each viewer has one link at a time: a new one ends their previous one.
 func (m *Manager) LiveLink(ctx context.Context, actor store.Actor, id, who string, control bool) (backend.LiveLink, error) {
+	if err := m.refuseHeldLink(id, actor, control); err != nil {
+		return backend.LiveLink{}, err
+	}
 	return m.liveLink(ctx, actor, id, who, "-agent", m.LinkTTL, control, false)
 }
 
@@ -1198,6 +1220,9 @@ func (m *Manager) Down(ctx context.Context, actor store.Actor, id, reason string
 	s, err := m.Store.Update(id, func(x *store.Session) error {
 		if !x.State.Live() || x.State == store.Releasing {
 			return fmt.Errorf("session %s is already %s", id, x.State)
+		}
+		if h := x.Held(time.Now()); h != nil && bound(actor) {
+			return ErrHeld{*h}
 		}
 		queueClose(x, reason)
 		return nil
@@ -1406,8 +1431,8 @@ func (m *Manager) closeIdle(ctx context.Context) (int, []error) {
 		var why string
 		expired := m.MaxLifetime > 0 && now.Sub(s.Created) > m.MaxLifetime
 		switch {
-		case !expired && (m.hasADBTunnel(s.ID) || m.toolsInFlight(s.ID)):
-			continue // a developer's adb, or a device tool call under way, is using the device
+		case !expired && (m.hasADBTunnel(s.ID) || m.toolsInFlight(s.ID) || s.Held(now) != nil):
+			continue // a developer's adb, a device tool call under way, or a person who took it over is using the device
 		case expired:
 			why = fmt.Sprintf("closed: open longer than session.max_lifetime (%s)", m.MaxLifetime)
 		case m.IdleTimeout > 0 && now.Sub(s.LastActive) > m.IdleTimeout:
@@ -1866,12 +1891,20 @@ func (m *Manager) CallDeviceTool(ctx context.Context, actor store.Actor, id, too
 	if !ok {
 		return nil, ErrNotSupported{b.Name(), "device tools (tap, type, snapshot)"}
 	}
+	if bound(actor) && !m.readsOnly(ctx, b, dt, tool, args) {
+		// Registered first, then checked: a take-over in between finds this call, or this call finds the hold.
+		var stop func()
+		ctx, stop = m.stoppable(ctx, id)
+		defer stop()
+		if err := m.StillFree(id, actor, tool); err != nil {
+			return nil, err
+		}
+	}
 	defer m.toolStarted(id)()
 	l, done := m.logger(s, actor)
 	defer done()
 	start := time.Now()
 	r, err := dt.CallDeviceTool(backend.WithLeaseSession(ctx, id), backend.Device{ID: s.Endpoints["device"]}, tool, args)
-	err = hideReplayVars(ctx, err) // before the log below and the caller's
 	isErr := false
 	if err == nil {
 		var res struct {
@@ -1880,6 +1913,10 @@ func (m *Manager) CallDeviceTool(ctx context.Context, actor store.Actor, id, too
 		_ = json.Unmarshal(r, &res)
 		isErr = res.IsError
 	}
+	if held := (ErrHeld{}); (err != nil || isErr) && errors.As(context.Cause(ctx), &held) {
+		err, isErr = held, false // TakeOver ended the call; an Android batch answers what it had done, not why it ended
+	}
+	err = hideReplayVars(ctx, err) // before the log below and the caller's
 	step, shown := m.record(ctx, id, tool, args, r, err != nil || isErr)
 	summary := summarizeArgs(shown)
 	if err != nil {

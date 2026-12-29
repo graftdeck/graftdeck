@@ -26,7 +26,7 @@
       "version": "ubuntu:24.04"
     },
     "x86sim": {
-      "version": "0.13.3",
+      "version": "0.23.0",
       "url": "https://github.com/x86sim/x86sim/releases/download/v{version}/x86sim-{version}-x86_64.AppImage"
     },
     "swift": {
@@ -65,6 +65,8 @@
     "idle_timeout": "2h",
     "project_keep": "168h",
     "max_lifetime": "12h",
+    // How long a person who takes a device over keeps agents from acting on it.
+    "takeover": "30m",
     "build_tail_bytes": 6000,
     "max_concurrent": 0,
     "room_wait": "10m",

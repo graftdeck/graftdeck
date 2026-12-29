@@ -79,6 +79,23 @@ type Session struct {
 	AdmissionPending bool              `json:"admission_pending,omitempty"`
 	DeviceQueued     *time.Time        `json:"device_queued,omitempty"`
 	Waiting          *RoomWaiting      `json:"waiting,omitempty"`
+	Control          *Control          `json:"control,omitempty"` // the person who took the device over from agents (read it with Held)
+}
+
+// Control is a person's hold on a session's device: agents look but do not act until it ends.
+type Control struct {
+	By    string    `json:"by"` // the person's subject (user:<id>)
+	Name  string    `json:"name"`
+	Since time.Time `json:"since"`
+	Until time.Time `json:"until"` // it ends by itself then
+}
+
+// Held is the hold in force at now, nil when nobody has the device.
+func (s *Session) Held(now time.Time) *Control {
+	if s.Control == nil || !s.State.Live() || !now.Before(s.Control.Until) {
+		return nil
+	}
+	return s.Control
 }
 
 type RoomWaiting struct {

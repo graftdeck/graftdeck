@@ -69,7 +69,9 @@ install, launch; on failure: the build log's first error lines, then its tail; s
 session_screenshot (pixels) -> act with device_tap / device_type / device_swipe ... (every device_* tool acts on your
 session's own device; pass "session") -> read the app's log with session_app_log -> edit code -> session_run again ->
 session_close when done (a session holds a simulator and memory until closed).
-A person can watch and use the same device: session_live_link gives a link for a browser. Every call you make is in
+A person can watch and use the same device: session_live_link gives a link for a browser. They can also take it over on the
+session's page: your calls that act are then refused while you can still look, and session_wait returns once they hand
+it back. Every call you make is in
 the session's timeline (session_timeline). Read-only tools change nothing. Admin tools (devices outside sessions,
 configuration, restart) manage the installation itself. Use engine_list, engine_settings_get and xcodes_list to
 inspect an installation. Tools that start installation jobs return an ID; job_get reads their state and log tail.
@@ -390,8 +392,12 @@ func Register(s *Server, d Deps) {
 				if err != nil {
 					return nil, err
 				}
-				if x.State != store.Preparing && x.State != store.Closing || time.Now().After(end) {
+				held := x.Held(time.Now())
+				if x.State != store.Preparing && x.State != store.Closing && held == nil || time.Now().After(end) {
 					result := map[string]any{"session": id, "state": x.State, "reason": x.Reason, "device": x.Endpoints["device"]}
+					if held != nil {
+						result["control"] = held
+					}
 					if p := m.SessionPreparing(ctx, x); p != nil {
 						result["preparing"] = p
 					}
@@ -642,7 +648,7 @@ func Register(s *Server, d Deps) {
 			return []Content{Text(b.String())}, nil
 		}})
 
-	s.Add(Tool{Name: "session_live_link", Description: "An expiring browser link to the session's live screen with touch and keys, for a person to watch or take over. Requires a backend with a live screen and a public relay URL.",
+	s.Add(Tool{Name: "session_live_link", Description: "An expiring browser link to the session's live screen with touch and keys, for a person to watch or use. While a person has taken the device over (session_get: control) an agent gets no new link. Requires a backend with a live screen and a public relay URL.",
 		Schema: Object(map[string]any{"session": sessionArg()}, "session"),
 		Run: func(ctx context.Context, c Caller, a map[string]any) ([]Content, error) {
 			id, err := own(c, a, true)
@@ -1014,7 +1020,7 @@ func deviceTool(m *session.Manager, name string, def backend.ToolDef, watch map[
 			if x, err := m.Store.Get(Str(a, "session")); err == nil {
 				watchSafe = watch[x.Backend]
 			}
-			id, err := own(c, a, !watchSafe || deviceToolWrites(tool, a))
+			id, err := own(c, a, !watchSafe || session.ToolWrites(tool, a))
 			if err != nil {
 				return nil, err
 			}
@@ -1026,36 +1032,6 @@ func deviceTool(m *session.Manager, name string, def backend.ToolDef, watch map[
 			}
 			return m.CallDeviceTool(ctx, who(c), id, tool, args)
 		}}
-}
-
-// These optional arguments turn a read into a change on the device or engine.
-func deviceToolWrites(tool string, args map[string]any) bool {
-	var key string
-	switch tool {
-	case "screenshot", "sim_screenshot":
-		key = "path"
-	case "app_logs":
-		key = "relaunch"
-	case "ax_audit":
-		key = "dynamic_type"
-	case "net_log":
-		key = "clear"
-	case "web_console", "web_network":
-		key = "reload"
-	default:
-		return false
-	}
-	v, ok := args[key]
-	if !ok {
-		return false
-	}
-	switch x := v.(type) {
-	case bool:
-		return x
-	case string:
-		return x != ""
-	}
-	return true
 }
 
 func capList(b backend.Backend) []string {

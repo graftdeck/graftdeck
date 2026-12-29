@@ -226,7 +226,8 @@ pre.log { margin: 0; padding: 12px 14px; background: var(--raised); border-radiu
 /* ---------- a simulator ---------- */
 .simhead { display: flex; align-items: center; gap: 12px; min-height: 61px; padding: 10px 20px; border-bottom: 1px solid var(--line); background: var(--surface); flex-wrap: wrap; }
 .simhead .t { min-width: 0; } .simhead .t b { font-size: 15px; } .simhead .t span { color: var(--text-2); font-size: 12.5px; display: block; }
-.simhead .actions { display: flex; gap: 8px; margin-left: auto; }
+.simhead .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-left: auto; min-width: 0; }
+#simHead .banner { margin: 10px 20px; }
 /* the one row is exactly as tall as the window allows: a long activity list scrolls in its own pane and never makes
    the screen's frame taller than what is visible */
 .simbody { display: grid; grid-template-columns: minmax(0, 1fr) minmax(340px, 420px); grid-template-rows: minmax(0, 1fr); height: calc(100vh - 61px); }

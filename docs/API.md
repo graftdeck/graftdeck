@@ -73,6 +73,7 @@ The secrets routes answer 501 when the vault did not open (Graftdeck's log says 
 | GET | `/api/sessions/{id}/test-export[?format=graftdeck\|maestro]` | watch | the session's recorded device actions as a test: `application/json` replay script (default; `session_replay` runs it) or `application/yaml` Maestro flow, as an attachment. 400 for another format, or for a Maestro flow of a session that launched no app |
 | POST | `/api/sessions/{id}/live` | watch | `{url, expires, control}`: the live frame. Use `?role=view` for a separate watch-only share link |
 | GET | `/api/sessions/{id}/thumb` | watch | `image/jpeg`: a small picture of the device's screen for lists (kept 3 s); 404 when the engine has none or the session is not ready |
+| POST, DELETE | `/api/sessions/{id}/control` | drive | take the device over from agents for `session.takeover`; hand it back. Browser sign-in only (a token gets 403); 409 while someone else has it. `GET /api/sessions/{id}` shows the hold as `session.control` and `control_mine` |
 | POST | `/api/sessions/{id}/run` · `/screenshot` · `/record/{start\|stop}` · `/apps/{bundle}/{action}` · `/down` | drive | |
 | POST | `/api/sessions/{id}/test` | drive | `{scheme, target, app, test_bundle, component, retry_failed, flow, env, record}` → 202 test job; `retry_failed` (0–3) runs each failed test again, alone; `flow` and `env` run an Android Maestro flow; `record` keeps a video of the run (the result's `video`) |
 | POST | `/api/sessions/{id}/adb` | drive | Android only: with `Connection: Upgrade` and `Upgrade: graftdeck-adb`, 101 and the connection becomes a raw TCP tunnel to the device's adbd (what `graftdeck adb` uses); 426 without the upgrade, 409 if the session stops being ready before tracking, 501 if unsupported, 502 if adbd is unreachable. Closes when the session stops being ready |
@@ -108,7 +109,7 @@ full and how long the open waited. `POST /api/sessions/{id}/down` withdraws the 
 Pass `{state: "<id>"}` to `POST /api/sessions` to open a device from a saved state. The state supplies the x86sim
 engine, model and runtime. If the request supplies a model or runtime as well, it must match. An app or project
 can still be attached to the session. Unknown IDs and IDs from another organization both return 404. Android
-saved states are not supported yet. The saved-device commands use x86sim 0.13.0.
+saved states are not supported yet. The saved-device commands need x86sim 0.13.0 or newer.
 
 Save clears the source device's clipboard before copying. Restore clears the clipboard before the new session
 becomes ready. The copy contains the device's apps, data, accounts

@@ -182,8 +182,11 @@ func Failure(err error) Result {
 	var busy store.ErrBusy
 	var ns session.ErrNotSupported
 	var un backend.ErrUnsupported
+	var held session.ErrHeld
 	switch {
-	case errors.As(err, &busy), errors.Is(err, backend.ErrSavedStateLimit), errors.Is(err, backend.ErrSavedStateBusy):
+	case errors.Is(err, session.ErrPersonOnly):
+		code = http.StatusForbidden
+	case errors.As(err, &busy), errors.As(err, &held), errors.Is(err, backend.ErrSavedStateLimit), errors.Is(err, backend.ErrSavedStateBusy):
 		code = http.StatusConflict
 	case errors.As(err, &ns), errors.As(err, &un):
 		code = http.StatusNotImplemented

@@ -19,6 +19,7 @@ import (
 	"github.com/graftdeck/graftdeck/internal/logx"
 	"github.com/graftdeck/graftdeck/internal/mcp"
 	"github.com/graftdeck/graftdeck/internal/projects"
+	"github.com/graftdeck/graftdeck/internal/session"
 	"github.com/graftdeck/graftdeck/internal/store"
 	"github.com/graftdeck/graftdeck/internal/webdriver"
 )
@@ -189,6 +190,9 @@ func (b *webdriverBroker) Open(ctx context.Context, c webdriver.Caller, caps web
 			(be.Name() == "android") != (platform == "android") {
 			return webdriver.Driven{}, fmt.Errorf("graftdeck:session %s is not an open %s session", id, platform)
 		}
+		if err := m.StillFree(id, who, "WebDriver session"); err != nil {
+			return webdriver.Driven{}, err
+		}
 		attached = true
 	} else {
 		name, _, err := b.engineFor(platform)
@@ -303,6 +307,11 @@ func (b *webdriverBroker) Close(ctx context.Context, c webdriver.Caller, d webdr
 		b.mu.Unlock()
 		go func() {
 			err := b.s.Manager.Down(context.WithoutCancel(ctx), who, d.Session, "its WebDriver session ended")
+			if held := (session.ErrHeld{}); errors.As(err, &held) {
+				// a person has the device: it stays theirs, and session.idle_timeout closes it later
+				logx.For("webdriver").Info("device kept for the person who took it over", "event", "webdriver.release_held", "session_id", d.Session)
+				err = nil
+			}
 			select {
 			case done <- err:
 				err = nil // Close received the outcome.
@@ -458,8 +467,16 @@ func (b *webdriverBroker) androidAppState(ctx context.Context, id, bundle string
 	return json.Marshal(map[string]any{"structuredContent": map[string]any{"apps": []any{app}}})
 }
 
-func (b *webdriverBroker) BeginCommand(ctx context.Context, id string) (func(), error) {
-	return b.s.Manager.BeginWebDriverCommand(ctx, id)
+func (b *webdriverBroker) BeginCommand(ctx context.Context, c webdriver.Caller, id string, reads bool) (func(), error) {
+	p, err := b.principal(c)
+	if err != nil {
+		return nil, err
+	}
+	finish, err := b.s.Manager.BeginWebDriverCommand(ctx, principalActor(p), id, reads)
+	if held := (session.ErrHeld{}); errors.As(err, &held) {
+		return nil, webdriver.ErrDeviceHeld{Why: held.Error()}
+	}
+	return finish, err
 }
 
 func (b *webdriverBroker) Record(ctx context.Context, c webdriver.Caller, id, method, path string, status int, took time.Duration) {

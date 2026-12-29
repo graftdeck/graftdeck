@@ -253,6 +253,7 @@ type Config struct {
 		Memory           string `json:"memory"`             // per-session memory limit (container --memory)
 		IdleTimeout      string `json:"idle_timeout"`       // close a ready session unused this long; reap one stuck opening or closing (Go duration)
 		MaxLifetime      string `json:"max_lifetime"`       // close a session open this long, busy or not between operations ("0": never)
+		TakeOver         string `json:"takeover"`           // how long a person who takes a device over keeps agents from acting on it
 		BuildTailBytes   int    `json:"build_tail_bytes"`
 		// MaxConcurrent caps live sessions across the installation; 0 (the default) sets no cap of its own, so the
 		// engines' room (x86sim's memory and load checks, Android's automatic capacity) and each organization's
@@ -461,6 +462,7 @@ const (
 	DefaultPasswordChecks = 4
 	DefaultStreamRecheck  = "30s"
 	DefaultControlTTL     = "15m"
+	DefaultTakeOver       = "30m"
 	DefaultChunkIdle      = "60s"
 	DefaultLegacyTTL      = "720h"
 	DefaultCloneSizeCheck = "1s"
@@ -495,7 +497,7 @@ func Default() Config {
 	c.Engine.Image = "graftdeck/toolchain"
 	c.Engine.Security = []string{"seccomp=unconfined", "apparmor=unconfined"}
 	c.Versions.Base = Component{Version: "ubuntu:24.04"}
-	c.Versions.X86Sim = Component{Version: "0.13.3", URL: "https://github.com/x86sim/x86sim/releases/download/v{version}/x86sim-{version}-x86_64.AppImage"}
+	c.Versions.X86Sim = Component{Version: "0.23.0", URL: "https://github.com/x86sim/x86sim/releases/download/v{version}/x86sim-{version}-x86_64.AppImage"}
 	c.Versions.Swift = Component{Version: "6.4.3"}
 	c.Versions.LibPlist = Component{Version: "2.8.1", URL: "https://github.com/libimobiledevice/libplist/releases/download/{version}/libplist-{version}.tar.bz2"}
 	c.Versions.LibIMDGlue = Component{Version: "1.3.3", URL: "https://github.com/libimobiledevice/libimobiledevice-glue/releases/download/{version}/libimobiledevice-glue-{version}.tar.bz2"}
@@ -508,6 +510,7 @@ func Default() Config {
 	c.Session.IdleTimeout = "2h"
 	c.Session.ProjectKeep = DefaultProjectKeep
 	c.Session.MaxLifetime = "12h"
+	c.Session.TakeOver = DefaultTakeOver
 	c.Session.MaxConcurrent = 0
 	c.Session.RoomWait = "10m"
 	c.Session.BuildTailBytes = DefaultBuildTailBytes
@@ -853,6 +856,9 @@ func (c Config) Validate() error {
 	}
 	if d, err := time.ParseDuration(c.Session.MaxLifetime); err != nil || d < 0 {
 		errs = append(errs, fmt.Sprintf("session.max_lifetime %q is not a duration (e.g. 12h; 0 never closes a session for its age)", c.Session.MaxLifetime))
+	}
+	if d, err := time.ParseDuration(c.Session.TakeOver); err != nil || d <= 0 {
+		errs = append(errs, fmt.Sprintf("session.takeover %q must be a positive duration (e.g. 30m)", c.Session.TakeOver))
 	}
 	for name, d := range map[string]string{"session.idle_timeout": c.Session.IdleTimeout, "session.device_check": c.Session.DeviceCheck,
 		"session.launch_check": c.Session.LaunchCheck, "panel.pretranslation_stall": c.Panel.PretranslationStall, "panel.hosted_timeout": c.Panel.HostedTimeout, "backend.x86sim.boot_off_grace": c.Backend.X86Sim.BootOffGrace,
