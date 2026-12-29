@@ -7,6 +7,13 @@ request. [docs/RELEASING.md](docs/RELEASING.md) explains how this file is used. 
 
 ## [Unreleased]
 
+## [0.9.1] - 2026-12-30
+
+Headline: Faster pool iPhones, and the whole phone in view
+
+A small release after 0.9.0: a pool iPhone is ready in about two thirds of a second, a device's page shows the whole
+phone again, and the README has a new demo with **Take over**.
+
 ### Changed
 
 - **An iPhone from the ready pool opens faster:** 0.66 s instead of 0.87 s on the test PC (medians of seven opens).
@@ -676,5 +683,6 @@ settings, the panel API and the MCP tools may still change before 1.0.
   refused as well.
 - **Go 1.27.5 or newer** for builds (GO-2026-7052 in net/http's HTTP/2).
 
-[Unreleased]: https://github.com/graftdeck/graftdeck/compare/v0.9.0...main
+[Unreleased]: https://github.com/graftdeck/graftdeck/compare/v0.9.1...main
+[0.9.1]: https://github.com/graftdeck/graftdeck/compare/v0.9.0...v0.9.1
 [0.9.0]: https://github.com/graftdeck/graftdeck/releases/tag/v0.9.0

@@ -15,7 +15,7 @@
 
 [Quick start](#quick-start) · [Connect your agent](#connect-your-agent) · [Engines](#engines-and-requirements) · [Documentation](#documentation) · [Guide site](https://graftdeck.github.io/graftdeck/)
 
-<img src="docs/screens/demo.gif" alt="A 70-second run of Graftdeck on Linux (WSL 2 on one Windows 11 PC), shown in a browser window on a Linux desktop: an iPhone opened from the browser panel and used by touch, an app built, run and tapped over MCP on an iPhone and an Android with the app's live log, XCTest and Maestro results, Platforms, Engines, connecting an agent, team CI sign-in and secrets, the Inspect tab's locators with an agent exporting an Appium test, and the HelloAgent Appium test unlocking the app with Face ID through Graftdeck's WebDriver gateway" width="100%">
+<img src="docs/screens/demo.gif" alt="A 68-second run of Graftdeck on Linux (WSL 2 on one Windows 11 PC), shown in a browser window on a Linux desktop: an iPhone opened from the browser panel and used by touch, an app built, run and tapped over MCP, a person taking the iPhone over while the agent's tap is refused and handing it back, the same app on an Android device with its live log, XCTest and Maestro results, Platforms, Engines, connecting an agent, team CI sign-in and secrets, the Inspect tab's locators with an agent exporting an Appium test, and the HelloAgent Appium test unlocking the app with Face ID through Graftdeck's WebDriver gateway" width="100%">
 
 <sub>Recorded on the Windows test PC, sped up where marked; the MCP calls come from a script with an agent token, and the Appium test is the shipped HelloAgent example.</sub>
 
@@ -28,7 +28,7 @@
 
 Graftdeck is a self-hosted layer over x86sim, Android Cuttlefish, Google's Android Emulator, and (experimental) physical Android phones and xnulinux. Its browser panel and MCP server give teammates and agents a shared way to open devices, build and test apps, and control the same live screen.
 
-<img src="docs/screens/device-ios.png" alt="Graftdeck showing a live iPhone running the HelloWorld sample beside the session activity timeline" width="100%">
+<img src="docs/screens/device-ios.png" alt="Graftdeck showing a live iPhone running the HelloAgent sample beside the session's activity, with Take over and the other device actions above" width="100%">
 
 ## Why Graftdeck
 

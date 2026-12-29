@@ -10,7 +10,7 @@ function page() {} // docs.js registers the panel page; this site routes itself
 
 const REPO = "https://github.com/graftdeck/graftdeck";
 // the README's demo (docs/screens/demo.gif); the site plays the same recording as a video
-const DEMO = "A 70-second run of Graftdeck on Linux (WSL 2 on one Windows 11 PC), shown in a browser window on a Linux desktop: an iPhone opened from the browser panel and used by touch, an app built, run and tapped over MCP on an iPhone and an Android with the app's live log, XCTest and Maestro results, Platforms, Engines, connecting an agent, team CI sign-in and secrets, the Inspect tab's locators with an agent exporting an Appium test, and the HelloAgent Appium test unlocking the app with Face ID through Graftdeck's WebDriver gateway";
+const DEMO = "A 68-second run of Graftdeck on Linux (WSL 2 on one Windows 11 PC), shown in a browser window on a Linux desktop: an iPhone opened from the browser panel and used by touch, an app built, run and tapped over MCP, a person taking the iPhone over while the agent's tap is refused and handing it back, the same app on an Android device with its live log, XCTest and Maestro results, Platforms, Engines, connecting an agent, team CI sign-in and secrets, the Inspect tab's locators with an agent exporting an Appium test, and the HelloAgent Appium test unlocking the app with Face ID through Graftdeck's WebDriver gateway";
 let guides = [], release = "";
 
 async function loadGuides() {
