@@ -7,14 +7,24 @@ request. [docs/RELEASING.md](docs/RELEASING.md) explains how this file is used. 
 
 ## [Unreleased]
 
-Headline: First public release candidate: ready device pools, MCP for agents, guided engines
+## [0.9.0] - 2026-12-29
 
-The first public release candidate. iPhone and Android devices open in about a second from ready pools, agents drive
-them over MCP with the screen as text, teams share them from the panel, and engines are added, switched and removed
-with guidance. Graftdeck is experimental: settings, the panel API and the MCP tools may still change before 1.0.
+Headline: First public release: ready device pools, MCP for agents, guided engines
+
+The first public release, after fifteen release candidates. iPhone and Android devices open in about a second from
+ready pools, agents drive them over MCP with the screen as text, a person can take a device over from an agent, teams
+share them from the panel, and engines are added, switched and removed with guidance. Graftdeck is experimental:
+settings, the panel API and the MCP tools may still change before 1.0.
 
 ### Added
 
+- **Take a device over from an agent.** **Take over** on a device's page keeps agents from acting on it: their taps,
+  runs, tests, app actions, WebDriver commands, new control links and `session_close` are refused with who has the device
+  and until when, and a device tool that was running stops, a batch after the step under way. They can still read the
+  screen and the logs, and `session_wait` returns once the person presses **Hand back**. The hold ends by itself after
+  `session.takeover` (new setting, default `30m`), belongs to one person at a time, and is in the session's timeline
+  with every refusal; a token can neither take a device over nor hand one back. API: `POST` and `DELETE /api/sessions/{id}/control`. The idea comes
+  from mobile-runner (nassim-arifette/mobile-runner).
 - **An Automation page in the panel.** Everything for running Appium and WebDriver tests in one place: the gateway's
   address, a ready snippet for Python, Java, WebdriverIO, Robot Framework, Appium Inspector or curl with the chosen
   platform and app, a test token made with one click, the WebDriver sessions running now (open, end), recent test runs
@@ -279,9 +289,13 @@ with guidance. Graftdeck is experimental: settings, the panel API and the MCP to
 - **Android source builds use Gradle's build cache** (`--build-cache`): a project built before on the engine host
   rebuilds from cached task outputs. A clean build of Google's architecture-samples took 13.8 s instead of 33.8 s
   (Windows 11 test PC, WSL2).
-- **x86sim 0.13.3** is the default engine release. It takes upstream fixes for screenshots, simulated touches and
-  `/var/mobile`. On the Windows test PC (14 Dec 2026) HelloWorld built, ran and was tapped on it, and a real app's 16
-  unit tests passed.
+- **x86sim 0.23.0** is the default engine release (the release candidates ended on 0.13.3). On the Windows test PC
+  (29 Dec 2026) the HelloAgent example built, ran and was tapped on it, its three unit tests passed, the Appium and
+  Face ID checks passed (nine of nine matches at the first try), and a recording and a saved device with its restore
+  worked. An existing installation keeps the x86sim it has until you update it (docs/INSTALL.md, Updates).
+- **x86sim's flow tools are not offered to agents.** `flow_run`, `flow_shrink` and `flow_record` (x86sim 0.19 and newer)
+  can run a shell command on the host and restore saved states of the whole engine, so they stay out whatever
+  `backend.x86sim.deny_tools` says. `device_wait` is new for agents, also as a step of `device_batch`.
 - **Android live screens use the scrcpy 5.1 server** (its server protocol is the same as 5.0.1's). A missing pinned
   server file is now fetched in the background when the Android pool starts and when a live screen has to fall back
   to `screenrecord`, so a version change no longer leaves live screens on `screenrecord` until someone fetches it
@@ -289,6 +303,13 @@ with guidance. Graftdeck is experimental: settings, the panel API and the MCP to
 
 ### Fixed
 
+- **A device tool ends on the iPhone when its call ends.** When an agent left or cancelled a call, x86sim was not told: a
+  long wait kept the iPhone busy for the next call, and a `device_batch` ran to its last step. Graftdeck now cancels the
+  call in x86sim, and a batch stops after the step under way.
+- **A device page's buttons stay in reach on a narrow window.** From about 1100 pixels down, Export, Full screen and Stop
+  ran off the right edge; the row now wraps.
+- **One broken pool iPhone no longer hides the pool.** x86sim marks a pool device whose re-clone failed as `broken` until
+  the next refill makes it again; Graftdeck took that state for an invalid answer and reported no pool at all.
 - **A new iPhone pool is Graftdeck's from its first minute.** Ownership was recorded only after `x86sim pool up`
   returned, so a fresh install of v0.9.0-rc.14 showed "Cannot verify x86sim template ownership. Drain the pool…" for
   the minutes the first members took to boot, and an up that ran past `up_timeout` would have left a pool no refill
@@ -642,4 +663,5 @@ with guidance. Graftdeck is experimental: settings, the panel API and the MCP to
   refused as well.
 - **Go 1.27.5 or newer** for builds (GO-2026-7052 in net/http's HTTP/2).
 
-[Unreleased]: https://github.com/graftdeck/graftdeck/commits/main
+[Unreleased]: https://github.com/graftdeck/graftdeck/compare/v0.9.0...main
+[0.9.0]: https://github.com/graftdeck/graftdeck/releases/tag/v0.9.0

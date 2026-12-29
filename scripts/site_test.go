@@ -77,34 +77,19 @@ func TestSiteBuildPutsTheGuidesTogether(t *testing.T) {
 func TestSiteOverviewMatchesTheReadme(t *testing.T) {
 	site, err := os.ReadFile("../site/site.js")
 	must(t, err)
-	tagged := regexp.MustCompile(`https://github\.com/graftdeck/graftdeck/releases/download/v[0-9][^/\s]*`)
-	releases := map[string]string{} // the release each document's install commands name
+	// The documents install the newest stable release, so a new one needs no edit here.
+	const latest = "https://github.com/graftdeck/graftdeck/releases/latest/download"
 	for _, doc := range []string{"../README.md", "../docs/guide/getting-started.md"} {
 		b, err := os.ReadFile(doc)
 		must(t, err)
-		for _, u := range tagged.FindAllString(string(b), -1) {
-			if prev, ok := releases[doc]; ok && prev != u {
-				t.Errorf("%s names two releases in its install commands: %s and %s", doc, prev, u)
-			}
-			releases[doc] = u
-		}
 		for _, want := range []string{`irm DOWNLOAD/install.ps1 | iex`, `curl -fsSLO DOWNLOAD/install.sh && bash install.sh`} {
-			found := false
-			for _, line := range strings.Split(string(b), "\n") {
-				if tagged.ReplaceAllString(strings.TrimSpace(line), "DOWNLOAD") == want {
-					found = true
-				}
-			}
-			if !found {
-				t.Errorf("%s has no install command %q (with a release's download address)", doc, want)
+			if !strings.Contains(string(b), "\n"+strings.ReplaceAll(want, "DOWNLOAD", latest)+"\n") {
+				t.Errorf("%s has no install command %q (with %s)", doc, want, latest)
 			}
 			if !strings.Contains(string(site), "`"+strings.ReplaceAll(want, "DOWNLOAD", "${download}")+"`") {
 				t.Errorf("site/site.js does not offer %q as %s does", want, doc)
 			}
 		}
-	}
-	if releases["../README.md"] != releases["../docs/guide/getting-started.md"] {
-		t.Errorf("README.md installs %s but the getting-started guide installs %s", releases["../README.md"], releases["../docs/guide/getting-started.md"])
 	}
 	readme, err := os.ReadFile("../README.md")
 	must(t, err)

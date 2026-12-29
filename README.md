@@ -34,8 +34,8 @@ Graftdeck is a self-hosted layer over x86sim, Android Cuttlefish, Google's Andro
 
 - **Use the PC or Linux server you already have.** Run the engines on x86-64 Linux or Windows through WSL2.
 - **Work across Apple platforms and Android.** Open an iPhone, iPad, Apple TV or Android device from the same panel and use the same MCP session tools.
-- **Start in about a second from a ready pool.** Both platforms reached session readiness in under a second on the measured WSL2 host.
-- **Give agents a screen they can read.** Agents can inspect UI elements as text and tap them by reference. A teammate can watch and take over from the browser.
+- **Start in about a second from a ready pool.** On the measured WSL2 host an Android device was ready in 0.2 s and an iPhone in about 1 s.
+- **Give agents a screen they can read.** Agents can inspect UI elements as text and tap them by reference. A teammate can watch, and take the device over in the browser: the agent can still look but not act until it is handed back.
 - **Run your Appium suites on it.** Point Appium or WebDriver tests (Python, Java, WebdriverIO) at Graftdeck and it works as a device farm: the panel's **Automation** page gives a ready snippet and a token and shows what runs, Inspect gives locators that match one element, Face ID and fingerprints are simulated, and agents manage it all over MCP.
 - **Test NFC without a phone.** Present NDEF tags to an Android app and send APDUs to its card emulation: on Cuttlefish over its virtual NFC radio, on the Android Emulator as NFC intents, from the panel, an agent or an Appium test.
 - **Share access with your team.** Use organizations, roles, invite links, and a timeline that shows who acted in each session.
@@ -77,14 +77,14 @@ New to Graftdeck? The [step-by-step guides](docs/guide/README.md) explain, befor
 your own PC or a server, what the Android licence question means, how to get Xcode and how to connect an agent. They
 are the same guides as the panel's **Docs** page.
 
-Install a release candidate with its own installer (the [releases page](https://github.com/graftdeck/graftdeck/releases) has the newest):
+Install the newest release (the [releases page](https://github.com/graftdeck/graftdeck/releases) lists every version):
 
 ```powershell
-irm https://github.com/graftdeck/graftdeck/releases/download/v0.9.0-rc.15/install.ps1 | iex
+irm https://github.com/graftdeck/graftdeck/releases/latest/download/install.ps1 | iex
 ```
 
 ```bash
-curl -fsSLO https://github.com/graftdeck/graftdeck/releases/download/v0.9.0-rc.15/install.sh && bash install.sh
+curl -fsSLO https://github.com/graftdeck/graftdeck/releases/latest/download/install.sh && bash install.sh
 ```
 
 Or install from a checkout. Clone the repository and build a `graftdeck-linux-amd64` binary with Go 1.27.5 or newer:
@@ -211,7 +211,7 @@ Android source builds also need an SDK configured on the engine host and permiss
 | CPU | x86-64 with 8 threads, virtualization on in the BIOS/UEFI | 12 cores or more | Ryzen 9 5900X, 12 cores / 24 threads |
 | Memory | 16 GB | 32 GB, of which WSL2 may use 24 GB | 32 GB (WSL2 had its default half, 15.9 GB, for the timings below and 23 GB for [Tested apps](#tested-apps)) |
 | Free disk | 60 GB on an SSD | 100 GB or more on an NVMe SSD | NVMe SSD |
-| GPU | Not needed: simulators draw on the CPU | A Vulkan 1.3 GPU on native Linux | RTX 4070 (WSL2 offers it as Vulkan 1.2, so unused) |
+| GPU | Not needed: simulators draw on the CPU | A Vulkan 1.3 GPU on native Linux | RTX 4070 (not used under WSL2) |
 
 On Windows, WSL2 gives Linux half of the PC's memory by default. With 24 GB or more, the installer raises that limit
 to all but 8 GB (`-WslMemoryGB` changes it). Each ready or running device needs memory of its own: about 3.5 GB per
@@ -223,13 +223,13 @@ unless you choose otherwise (`-Ksm off`), so idle pool iPhones share their ident
 
 ### Performance on WSL2
 
-Measured on 12 Dec 2026 on the test PC above, with 15.9 GB available to WSL2.
+Measured on 12 Dec 2026 on the test PC above, with 15.9 GB available to WSL2; rows with another date say so.
 
 | Operation | Measured time | Comparison |
 | --- | ---: | --- |
 | Android session open to ready | 0.27 s from the pool | 39–46 s cold |
 | Android session on Google's Emulator open to ready (13 Dec, 23 GB) | 0.19 s from the pool (2.4 s at the MCP client over an SSH tunnel) | 31–37 s with no pool |
-| iPhone session open to ready | 0.54–0.9 s from the pool | 110–220 s cold |
+| iPhone session open to ready (29 Dec, 23 GB, x86sim 0.23.0) | 0.95–1.9 s from the pool, five opens | 82 s cold |
 | Next iPhone session immediately after the first | 18 s | Waited for the roughly 3 s device reset and avoided a cold boot |
 | HelloWorld build | 1.0–1.8 s incremental | 5.1 s cold |
 | **Run again** with an unchanged app | 9.3 s with installation skipped | 35–52 s before install skipping |
@@ -237,7 +237,7 @@ Measured on 12 Dec 2026 on the test PC above, with 15.9 GB available to WSL2.
 
 The installer sized the pools from available memory and finished with `Ready: 1 iPhone(s) and 1 Android device(s) waiting.` A rerun on the configured host took about four minutes.
 
-The iOS screen rendered on the CPU at about 24 frames per second while paging. The WSL2 GPU path offered Vulkan 1.2, and x86sim requires Vulkan 1.3 for GPU rendering.
+The iOS screen rendered on the CPU at about 24 frames per second while paging. x86sim 0.23.0 still found no usable GPU in WSL2 on this PC (29 Dec 2026) and drew on its CPU renderer.
 
 An Android device boots in 55–56 s at any of its screen sizes, uses about 200 % CPU for the first minutes after boot
 and 11–14 % at rest after six minutes. Opening Settings then takes 1.2–1.7 s. The pools hide the boot: a ready device
@@ -311,9 +311,7 @@ Bring your own Xcode and review the terms that apply to your host. The operator 
   builds are covered by automated tests only; their runtimes were not installed on a test host.
 - **Test runs that end early.** A test run stops when the call that started it is closed (its client cancels it or
   reaches its own time limit). Its result keeps the tests that had finished, marked `partial`; the rest did not run.
-- **Release candidates.** `graftdeck update` follows the newest stable release, which skips release candidates. To
-  move from one release candidate to the next, pass its download address with `--url`
-  ([Updates](docs/INSTALL.md#updates)). The v0.9.0-rc.10 candidate's Windows installer ran on a clean WSL2 distro of
+- **Installation from nothing.** The v0.9.0-rc.10 candidate's Windows installer ran on a clean WSL2 distro of
   the test PC with Google's Emulator (14 Dec 2026): 33 minutes to two ready iPhones and a ready Android 16 device,
   Xcode and the iOS runtime included, with only `android-sdk-license` recorded in the new SDK. An iOS-only clean
   install (13 Dec) took 30 minutes, and HelloWorld then ran on a pool device ready in 2.0 s.

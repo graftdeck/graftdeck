@@ -16,15 +16,7 @@ See [Requirements](#requirements) for RAM and disk space. For arm64 Linux, see [
 
 ## 2. Install
 
-The commands below use the releases of [graftdeck/graftdeck](https://github.com/graftdeck/graftdeck); a fork uses its own `OWNER/NAME`. The `latest` links take the newest stable release. Until the first stable release, use a release candidate's own installer: an installer downloaded from a release installs that release. For example, for `v0.9.0-rc.15`:
-
-```bash
-curl -fsSLO https://github.com/graftdeck/graftdeck/releases/download/v0.9.0-rc.15/install.sh && bash install.sh
-```
-
-```powershell
-irm https://github.com/graftdeck/graftdeck/releases/download/v0.9.0-rc.15/install.ps1 | iex
-```
+The commands below use the releases of [graftdeck/graftdeck](https://github.com/graftdeck/graftdeck); a fork uses its own `OWNER/NAME`. The `latest` links take the newest stable release.
 
 The [releases page](https://github.com/graftdeck/graftdeck/releases) lists every version. You can also install from a checkout as in the README.
 
@@ -166,8 +158,8 @@ The Linux installer (`install.sh`) accepts these x86sim options:
 - `--x86sim auto|yes|no`: `auto` (default) installs x86sim on x86-64 Linux when none is found; `yes` reinstalls it; `no` skips it.
 - `--x86sim-repo OWNER/NAME`: GitHub repository for x86sim releases (default `x86sim/x86sim`).
 - `--x86sim-version latest|vX.Y.Z`: x86sim release tag (default: the release this Graftdeck is pinned to,
-  `X86SIM_TESTED` in install.sh, now v0.13.3 (13 Dec 2026, run on the Windows test PC on 14 Dec); its end-to-end installer run
-  is pending, the last one ran v0.12.9. `latest` takes the newest, which may not have been tested).
+  `X86SIM_TESTED` in install.sh, now v0.23.0, run on the Windows test PC on 29 Dec 2026). `latest` takes the newest,
+  which may not have been tested.
 - `--x86sim-url BASE`: mirror folder holding `SHA256SUMS` and the AppImage.
 - `--x86sim-from FILE`: local x86sim AppImage file.
 - `--x86sim-dir DIR`: install directory (default `~/.local/share/graftdeck/x86sim`).
@@ -904,11 +896,11 @@ your own `scripts/release.sh` build), put them in a folder and pass `--url file:
 
 A `--from` install has no update address until you set `update.url`. Use a moving latest-release address whose `VERSION`, binary, and checksum advance together.
 
-The installers set `update.url` to the newest stable release, which skips release candidates. To move from one
-release candidate to the next, name its release:
+The installers set `update.url` to the newest stable release, which skips release candidates; a v0.9.0 release
+candidate moves on to v0.9.0 with a plain `graftdeck update`. To try a release candidate, name its release:
 
 ```bash
-graftdeck update --url https://github.com/graftdeck/graftdeck/releases/download/v0.9.0-rc.15
+graftdeck update --url https://github.com/graftdeck/graftdeck/releases/download/vX.Y.Z-rc.N
 ```
 
 Restart the service after an update.
@@ -924,6 +916,11 @@ On macOS:
 ```bash
 launchctl kickstart -k gui/$(id -u)/dev.graftdeck.serve
 ```
+
+`graftdeck update` leaves x86sim as it is. To move an existing installation to the x86sim release this Graftdeck was
+tested with, stop the service and run the release's `install.sh` again with `--x86sim yes` (on Windows inside the WSL
+distro); `x86sim update` takes x86sim's newest instead. Each version unpacks beside the older one, and iOS is
+pre-translated again once: a minute or more, during which no pool iPhone is ready.
 
 ### Backups and restore
 
