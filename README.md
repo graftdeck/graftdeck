@@ -34,7 +34,7 @@ Graftdeck is a self-hosted layer over x86sim, Android Cuttlefish, Google's Andro
 
 - **Use the PC or Linux server you already have.** Run the engines on x86-64 Linux or Windows through WSL2.
 - **Work across Apple platforms and Android.** Open an iPhone, iPad, Apple TV or Android device from the same panel and use the same MCP session tools.
-- **Start in about a second from a ready pool.** On the measured WSL2 host an Android device was ready in 0.2 s and an iPhone in about 1 s.
+- **Start in under a second from a ready pool.** On the measured WSL2 host an Android device was ready in 0.2 s and an iPhone in 0.7 s.
 - **Give agents a screen they can read.** Agents can inspect UI elements as text and tap them by reference. A teammate can watch, and take the device over in the browser: the agent can still look but not act until it is handed back.
 - **Run your Appium suites on it.** Point Appium or WebDriver tests (Python, Java, WebdriverIO) at Graftdeck and it works as a device farm: the panel's **Automation** page gives a ready snippet and a token and shows what runs, Inspect gives locators that match one element, Face ID and fingerprints are simulated, and agents manage it all over MCP.
 - **Test NFC without a phone.** Present NDEF tags to an Android app and send APDUs to its card emulation: on Cuttlefish over its virtual NFC radio, on the Android Emulator as NFC intents, from the panel, an agent or an Appium test.
@@ -229,7 +229,7 @@ Measured on 12 Dec 2026 on the test PC above, with 15.9 GB available to WSL2; ro
 | --- | ---: | --- |
 | Android session open to ready | 0.27 s from the pool | 39–46 s cold |
 | Android session on Google's Emulator open to ready (13 Dec, 23 GB) | 0.19 s from the pool (2.4 s at the MCP client over an SSH tunnel) | 31–37 s with no pool |
-| iPhone session open to ready (29 Dec, 23 GB, x86sim 0.23.0) | 0.95–1.9 s from the pool, five opens | 82 s cold |
+| iPhone session open to ready (30 Dec, 23 GB, x86sim 0.23.0) | 0.64–0.89 s from the pool, seven opens (median 0.66 s; v0.9.0 0.84–1.33 s, median 0.87 s) | 82 s cold |
 | Next iPhone session immediately after the first | 18 s | Waited for the roughly 3 s device reset and avoided a cold boot |
 | HelloWorld build | 1.0–1.8 s incremental | 5.1 s cold |
 | **Run again** with an unchanged app | 9.3 s with installation skipped | 35–52 s before install skipping |

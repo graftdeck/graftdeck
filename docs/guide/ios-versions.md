@@ -47,7 +47,7 @@ During a Windows install, `install.ps1` downloads the newest stable iOS runtime 
 
 Graftdeck's iOS ready pool (`backend.x86sim.pool.size`) keeps booted simulators of **one** model and **one** iOS version waiting.
 
-- **Pool version and model**: a new session opens in about a second (`0.95–1.9 s` measured on the WSL2 test PC with x86sim 0.23.0).
+- **Pool version and model**: a new session opens in under a second (`0.64–0.89 s` measured on the WSL2 test PC with x86sim 0.23.0).
 - **Any other installed iOS version or model**: Graftdeck starts a cold simulator for that session instead. Cold boots take about 2 to 4 minutes (`110–220 s` measured on the WSL2 test PC).
 
 Each ready or running iPhone uses about 3.5 GB of RAM on the engine machine.

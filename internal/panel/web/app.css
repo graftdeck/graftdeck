@@ -228,9 +228,11 @@ pre.log { margin: 0; padding: 12px 14px; background: var(--raised); border-radiu
 .simhead .t { min-width: 0; } .simhead .t b { font-size: 15px; } .simhead .t span { color: var(--text-2); font-size: 12.5px; display: block; }
 .simhead .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-left: auto; min-width: 0; }
 #simHead .banner { margin: 10px 20px; }
-/* the one row is exactly as tall as the window allows: a long activity list scrolls in its own pane and never makes
-   the screen's frame taller than what is visible */
-.simbody { display: grid; grid-template-columns: minmax(0, 1fr) minmax(340px, 420px); grid-template-rows: minmax(0, 1fr); height: calc(100vh - 61px); }
+/* the one row is what the header leaves of the window, however many lines its buttons and the take-over note need: a
+   long activity list scrolls in its own pane and never makes the screen's frame taller than what is visible */
+#page:has(> #simHead) { display: flex; flex-direction: column; height: 100vh; }
+#simHead { flex: none; }
+.simbody { display: grid; grid-template-columns: minmax(0, 1fr) minmax(340px, 420px); grid-template-rows: minmax(0, 1fr); flex: 1; min-height: 360px; }
 .simbody.solo { grid-template-columns: minmax(0, 1fr); }
 .stage { position: relative; min-width: 0; background: var(--bg); display: flex; }
 .stage iframe { flex: 1; width: 100%; height: 100%; border: 0; background: var(--bg); }
@@ -302,7 +304,8 @@ html.has-max { overflow: hidden; }
   .menu button, .menu a { height: 44px; }
   .toast { left: 12px; right: 12px; bottom: 76px; }
   .kv { grid-template-columns: minmax(0, 1fr); gap: 2px 0; } .kv dd { margin-bottom: 8px; }
-  .simbody { grid-template-columns: minmax(0, 1fr); grid-template-rows: none; height: auto; }
+  #page:has(> #simHead) { display: block; height: auto; }
+  .simbody { grid-template-columns: minmax(0, 1fr); grid-template-rows: none; min-height: 0; }
   .stage { height: calc(100vh - 170px); min-height: 420px; }
   .simside { border-left: 0; border-top: 1px solid var(--line); }
   .simhead { padding: 8px 12px; } .simhead .actions .lbl { display: none; }

@@ -9,11 +9,14 @@ request. [docs/RELEASING.md](docs/RELEASING.md) explains how this file is used. 
 
 ### Changed
 
-- **An iPhone from the ready pool opens faster.** Opening one asked x86sim four times for the same folder, about 60 ms
-  each time; Graftdeck now asks once and still checks the folder itself on every use.
+- **An iPhone from the ready pool opens faster:** 0.66 s instead of 0.87 s on the test PC (medians of seven opens).
+  Opening one asked x86sim four times for the same folder, about 60 ms each time; Graftdeck now asks once and still
+  checks the folder itself on every use.
 
 ### Fixed
 
+- **The whole phone is visible on a device's page.** With the **Take over** button the header needs two lines in many
+  windows, and the page still left room for one, so the bottom of the screen was cut off.
 - **`install.ps1 -DryRun` shows the whole plan on a PC with little free disk.** It warns that a real run would stop;
   before, the dry run itself stopped there.
 

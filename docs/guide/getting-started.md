@@ -75,7 +75,7 @@ Until the owner account exists there is no organization: the setup code already 
 3. Select **Devices > New device**.
 4. Pick a platform (iOS or Android), a device model, and a version.
 5. Optionally attach an app: upload a zipped source project (such as [examples/HelloWorld](../../examples/HelloWorld/README.md) once the iOS SDK is ready), a zipped `.app`, an `.ipa`, or an `.apk`.
-6. Start the device. A device from the ready pool opens in about a second; a cold boot takes longer.
+6. Start the device. A device from the ready pool opens in under a second; a cold boot takes longer.
 
 ## Next steps
 
