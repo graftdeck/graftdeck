@@ -41,6 +41,24 @@ func TestPullRequestTitleFollowsConventionalCommitsAndPicksTheLabels(t *testing.
 	}
 }
 
+// GitHub blocks pull_request_target on public repositories (2 December 2026): the required checks PR title and PR tests
+// used it, never started, and held every pull request.
+func TestWorkflowsStayOffTheBlockedPullRequestEvent(t *testing.T) {
+	files, err := filepath.Glob("../.github/workflows/*.yml")
+	if err != nil || len(files) == 0 {
+		t.Fatal("no workflows found", err)
+	}
+	for _, f := range files {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(b), "\n  pull_request_target:") {
+			t.Errorf("%s runs on pull_request_target, which never starts here", f)
+		}
+	}
+}
+
 func TestReleaseNotesComeFromTheVersionsChangelogSection(t *testing.T) {
 	changelog := filepath.Join(t.TempDir(), "CHANGELOG.md")
 	if err := os.WriteFile(changelog, []byte(`# Changelog

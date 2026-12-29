@@ -1,22 +1,67 @@
 name: Labeler
 
-# Labels a pull request by the parts of Graftdeck it changes (.github/labeler.yml). pull_request_target gives the
-# token write access to labels; actions/labeler reads only the list of changed files and runs none of their code.
+# Labels a pull request by the parts of Graftdeck it changes (.github/labeler.yml) and by its title's type, which
+# sorts the release notes. A pull request from a fork has no write access, so this runs from the default branch once
+# PR title is done; it reads the title and the list of changed files and never checks out or runs the pull request's
+# code.
 on:
-  pull_request_target:
-    types: [opened, reopened, synchronize]
+  workflow_run:
+    workflows: [PR title]
+    types: [completed]
 
 permissions: {}
 
 jobs:
   label:
-    name: Label by changed paths
+    name: Label by type and changed paths
+    if: github.event.workflow_run.event == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: read
       pull-requests: write
+      issues: write
     steps:
-      - uses: actions/labeler@bf12e9b00b37c5c0ca2b87b79b2daf7891dbda13 # v7.0.0
+      - name: Checkout the default branch's script and rules
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/pr-title.sh
+            .github/labeler.yml
+          sparse-checkout-cone-mode: false
+
+      - name: Find the pull request
+        id: pr
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+          # workflow_run names no pull request for a fork, so it is the open one whose head is the checked commit
+          n=$(gh api --paginate "repos/$REPO/pulls?state=open&per_page=100" --jq ".[] | select(.head.sha == \"$HEAD_SHA\") | .number" | head -n 1)
+          [ -n "$n" ] || echo "No open pull request has $HEAD_SHA as its head any more: nothing to label."
+          echo "number=$n" >> "$GITHUB_OUTPUT"
+
+      - name: Label the changed parts
+        if: steps.pr.outputs.number != ''
+        uses: actions/labeler@bf12e9b00b37c5c0ca2b87b79b2daf7891dbda13 # v7.0.0
+        with:
+          pr-number: ${{ steps.pr.outputs.number }}
           sync-labels: true
+
+      - name: Label the type
+        if: steps.pr.outputs.number != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ steps.pr.outputs.number }}
+        run: |
+          set -euo pipefail
+          TITLE=$(gh api "repos/$REPO/pulls/$PR" --jq .title)
+          export TITLE
+          labels=$(bash scripts/pr-title.sh) || { echo "The title does not fit yet: no type label."; exit 0; }
+          for l in $labels; do
+            gh api --method POST "repos/$REPO/issues/$PR/labels" -f "labels[]=$l" >/dev/null || echo "::warning::Could not add label $l (run scripts/github-setup.sh to create the labels)."
+          done

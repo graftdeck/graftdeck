@@ -2,10 +2,10 @@ name: PR tests
 
 # Code changes come with tests (scripts/pr-tests.sh). A pull request that changes code but no test fails this check
 # unless its description has `Tests: none (the reason)` or a maintainer adds the no-tests-needed label.
-# pull_request_target runs this repository's script from the base branch; the pull request's code is never checked
-# out or run, and its description is read from the environment.
+# The job can only read and runs the base branch's script; the pull request's code is never checked out or run, and
+# its description is read from the environment.
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, edited, reopened, synchronize, labeled, unlabeled]
 
 permissions: {}
@@ -19,10 +19,11 @@ jobs:
       contents: read
       pull-requests: read
     steps:
-      - name: Checkout repository
+      - name: Checkout the base branch's script
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          ref: ${{ github.base_ref }}
           sparse-checkout: scripts/pr-tests.sh
           sparse-checkout-cone-mode: false
 
