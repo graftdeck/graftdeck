@@ -990,6 +990,50 @@ func TestX86SimPoolRemovesLeftoverAppsBeforeReuse(t *testing.T) {
 	}
 }
 
+// Starting x86sim takes about 60 ms on the Windows test PC, and one open asked it for the template's folder four times.
+func TestX86SimPoolAsksForTheTemplatesFolderOnce(t *testing.T) {
+	f := fakeX86SimPool(t)
+	f.pool.Reset = "apps"
+	f.SetPoolSingleOrganization(func() string { return "first" })
+	f.markOwned(t)
+	f.pool.templatePath.Store(nil) // as after a restart of Graftdeck
+	f.write(t, "calls", "")
+	asked := func() (n int) {
+		for _, c := range f.calls(t) {
+			if strings.HasPrefix(c, "device|path|") {
+				n++
+			}
+		}
+		return n
+	}
+	for _, id := range []string{"first", "second"} { // the second lease also looks for left-over apps
+		f.write(t, "status", freeProbePool)
+		f.write(t, "after_take", strings.Replace(leasedProbePool(id), `"reset":"erase"`, `"reset":"apps"`, 1))
+		d, ok := f.tryPool(t.Context(), id, Target{Device: f.pool.Model}, nil)
+		if !ok {
+			t.Fatalf("no lease for %s; calls %q", id, f.calls(t))
+		}
+		if err := f.Boot(WithLeaseSession(t.Context(), id), d); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := asked(); n != 1 {
+		t.Fatalf("asked for the template's folder %d times; calls %q", n, f.calls(t))
+	}
+
+	// A remembered folder that is gone is asked for again, and the marker decides.
+	owner, _ := f.poolOwner()
+	gone := filepath.Join(f.dir, "moved", "device-a64-gdprobe-template")
+	f.pool.templatePath.Store(&gone)
+	if inode, err := f.templateInode(t.Context(), owner, false); err != nil || inode != owner.Inode || asked() != 2 {
+		t.Fatalf("inode %d (want %d), %v, asked %d times", inode, owner.Inode, err, asked())
+	}
+	f.pool.templatePath.Store(&gone)
+	if apps, err := f.templateUserApps(t.Context(), owner.Template); err == nil {
+		t.Fatalf("a missing template folder was read as one without apps: %v", apps)
+	}
+}
+
 // The take's own record of the apps already there is made before Graftdeck removes them, so x86sim's apps reset at
 // the end of that lease keeps them: the release removes the lease's user apps itself, and erases if it cannot.
 func TestX86SimPoolReleaseRemovesTheLeasesApps(t *testing.T) {

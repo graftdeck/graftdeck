@@ -7,6 +7,11 @@ request. [docs/RELEASING.md](docs/RELEASING.md) explains how this file is used. 
 
 ## [Unreleased]
 
+### Changed
+
+- **An iPhone from the ready pool opens faster.** Opening one asked x86sim four times for the same folder, about 60 ms
+  each time; Graftdeck now asks once and still checks the folder itself on every use.
+
 ### Fixed
 
 - **`install.ps1 -DryRun` shows the whole plan on a PC with little free disk.** It warns that a real run would stop;

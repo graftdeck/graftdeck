@@ -34,6 +34,7 @@ type x86simPool struct {
 	lockRetry     time.Duration
 	generatedName bool
 	refillFailure atomic.Pointer[string]
+	templatePath  atomic.Pointer[string] // see templateDir
 
 	singleOrganization func() string
 }
@@ -583,16 +584,15 @@ func (x *X86Sim) removeUserApps(ctx context.Context, d Device) ([]string, error)
 // between refills, and x86sim's listapps needs a running device: on the Windows test PC it gave up after 60 s ("is the
 // device booted?"), so every release erased its member and the next session booted a new phone (15 Dec 2026).
 func (x *X86Sim) templateUserApps(ctx context.Context, template string) (map[string]bool, error) {
-	out, code, err := x.poolCommand(ctx, x.pool.quick, "device", "path", template)
-	dir := strings.TrimSuffix(out, "\n")
-	if err != nil || code != 0 || !filepath.IsAbs(dir) || filepath.Clean(dir) != dir || strings.ContainsAny(dir, "\r\n\x00") || filepath.Base(dir) != "device-a64-"+template {
-		return nil, fmt.Errorf("x86sim device path %s: exit %d %v", template, code, err)
+	dir, _, err := x.templateDir(ctx, template)
+	if err != nil {
+		return nil, err
 	}
 	const read = `import glob, os, plistlib, sys
 for p in sorted(glob.glob(os.path.join(sys.argv[1], "data/Containers/Bundle/Application/*/*.app/Info.plist"))):
     with open(p, "rb") as f:
         print(plistlib.load(f).get("CFBundleIdentifier", ""))`
-	out, code, err = x.poolRun(ctx, x.pool.quick, x.Shell, "test ! -L "+shellQuote(dir)+" && python3 -c "+shellQuote(read)+" "+shellQuote(dir))
+	out, code, err := x.poolRun(ctx, x.pool.quick, x.Shell, "test -d "+shellQuote(dir)+" && test ! -L "+shellQuote(dir)+" && python3 -c "+shellQuote(read)+" "+shellQuote(dir))
 	if err != nil || code != 0 {
 		return nil, fmt.Errorf("listing the template's app bundles: exit %d %v", code, err)
 	}
@@ -748,18 +748,49 @@ func (x *X86Sim) templateInode(ctx context.Context, owner x86simPoolOwner, creat
 	}
 	ctx, cancel := context.WithTimeout(ctx, x.pool.quick)
 	defer cancel()
-	out, code, err := x.poolCommand(ctx, x.pool.quick, "device", "path", owner.Template)
-	dir := strings.TrimSuffix(out, "\n")
-	if err != nil || code != 0 || !filepath.IsAbs(dir) || filepath.Clean(dir) != dir || strings.ContainsAny(dir, "\r\n\x00") || filepath.Base(dir) != "device-a64-"+owner.Template {
+	dir, known, err := x.templateDir(ctx, owner.Template)
+	if err != nil {
 		return 0, errors.New(poolAdoption)
 	}
+	inode, err := x.markedInode(ctx, owner, dir, create)
+	if err != nil && known && ctx.Err() == nil {
+		// The remembered folder no longer carries the marker: ask x86sim where the template is now.
+		x.pool.templatePath.Store(nil)
+		if dir, _, err = x.templateDir(ctx, owner.Template); err == nil {
+			inode, err = x.markedInode(ctx, owner, dir, create)
+		}
+	}
+	if err != nil {
+		return 0, errors.New(poolAdoption)
+	}
+	return inode, nil
+}
+
+// templateDir is the folder of the pool's template, and whether it was known already. x86sim is asked for it once:
+// starting x86sim takes about 60 ms (Windows test PC, 29 Dec 2026) and opening one pool iPhone asked four times. Only
+// the path is remembered; whether the folder is there and is ours is looked at on every use.
+func (x *X86Sim) templateDir(ctx context.Context, template string) (dir string, known bool, err error) {
+	if p := x.pool.templatePath.Load(); p != nil && filepath.Base(*p) == "device-a64-"+template {
+		return *p, true, nil
+	}
+	out, code, err := x.poolCommand(ctx, x.pool.quick, "device", "path", template)
+	dir = strings.TrimSuffix(out, "\n")
+	if err != nil || code != 0 || !filepath.IsAbs(dir) || filepath.Clean(dir) != dir || strings.ContainsAny(dir, "\r\n\x00") || filepath.Base(dir) != "device-a64-"+template {
+		return "", false, fmt.Errorf("x86sim device path %s: exit %d %v", template, code, err)
+	}
+	x.pool.templatePath.Store(&dir)
+	return dir, false, nil
+}
+
+// markedInode is the inode of the template's folder, which must carry this installation's marker.
+func (x *X86Sim) markedInode(ctx context.Context, owner x86simPoolOwner, dir string, create bool) (uint64, error) {
 	marker := shellQuote(".graftdeck-" + owner.Marker)
 	line := "test ! -L " + shellQuote(dir) + " && cd " + shellQuote(dir) + " && "
 	if create {
 		line += "umask 077 && mkdir " + marker + " && "
 	}
 	line += "test -d " + marker + " && test ! -L " + marker + " && ls -di ."
-	out, code, err = x.poolRun(ctx, x.pool.quick, x.Shell, line)
+	out, code, err := x.poolRun(ctx, x.pool.quick, x.Shell, line)
 	fields := strings.Fields(out)
 	if err != nil || code != 0 || len(fields) != 2 || fields[1] != "." {
 		return 0, errors.New(poolAdoption)
