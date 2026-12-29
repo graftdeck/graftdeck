@@ -7,6 +7,11 @@ request. [docs/RELEASING.md](docs/RELEASING.md) explains how this file is used. 
 
 ## [Unreleased]
 
+### Fixed
+
+- **`install.ps1 -DryRun` shows the whole plan on a PC with little free disk.** It warns that a real run would stop;
+  before, the dry run itself stopped there.
+
 ## [0.9.0] - 2026-12-29
 
 Headline: First public release: ready device pools, MCP for agents, guided engines

@@ -321,7 +321,9 @@ try {
 } catch { }
 Say "This PC: $hostMemoryGB GB of memory, $freeGB GB free on $wslDrive (where WSL keeps the distro)."
 if ($freeGB -ge 0 -and $freeGB -lt 25) {
-  throw "Only $freeGB GB is free on $wslDrive. Graftdeck needs about 60 GB there (an iOS runtime takes about 27 GB, Xcode more while it unpacks). Free some space and run the installer again."
+  $tooSmall = "Only $freeGB GB is free on $wslDrive. Graftdeck needs about 60 GB there (an iOS runtime takes about 27 GB, Xcode more while it unpacks). Free some space and run the installer again."
+  if (-not $DryRun) { throw $tooSmall }
+  Write-Warning "$tooSmall (A real run stops here; this dry run shows the rest of the plan.)"
 }
 if ($freeGB -ge 25 -and $freeGB -lt 60) { Write-Warning "$freeGB GB is free on $wslDrive; about 60 GB is recommended (iOS runtime about 27 GB, Xcode, the Android image about 3 GB)." }
 if ($hostMemoryGB -gt 0 -and $hostMemoryGB -lt 16) { Write-Warning "This PC has $hostMemoryGB GB of memory; 16 GB is the minimum for an iPhone simulator, and 32 GB is recommended." }
