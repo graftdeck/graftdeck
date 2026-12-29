@@ -86,7 +86,7 @@ Revoke button; only its SHA-256 is stored.
 | Role | Tools | Sessions |
 |---|---|---|
 | viewer | read-only tools (`status`, `backends`, `devices_models`, `sessions_list`, `session_wait`, `session_get`, `session_apps`, `session_app_log`, `session_timeline`, `session_log`, `session_export_test`, `states_list`, `secrets_list`, `webdriver_info`, `webdriver_sessions`, watch-safe device tools) | sees the organization's sessions |
-| developer | + `session_open`, `session_run`, `session_test`, `session_screenshot`, `session_app`, `session_live_link`, `session_record`, `session_close`, `session_replay`, `state_save`, `state_delete`, `upload_start`, `device_type_secret`, device tools that act | drives its own sessions |
+| developer | + `session_open`, `session_run`, `session_test`, `session_screenshot`, `session_app`, `session_live_link`, `session_record`, `session_close`, `session_replay`, `session_replay_together`, `state_save`, `state_delete`, `upload_start`, `device_type_secret`, device tools that act | drives its own sessions |
 | admin | session tools across the organization | drives every session of the organization |
 | installation admin (personal token of one, or stdio with `GRAFTDECK_MCP_ADMIN=1`) | installation tools in [Administering Graftdeck](#administering-graftdeck), plus `devices_list`, `device_power`, `hosted_screen`, `hosted_input` and `session_exec` when `panel.allow_exec` is on | every session |
 
@@ -484,13 +484,41 @@ commands), and a step whose link or app id holds `${` is left out with a note. A
 through the same device tools (the session's lease, your role and the timeline apply to every step). It looks for a
 step's element for up to `wait_s` seconds (default 5, at most 60): engines with `wait_for` (both x86sim and Android)
 find it by `id:` or label themselves, and other engines read new snapshots and tap the element's fresh ref. It stops at the first failing step and
-answers each step's result (`ok`, `attempts`, `ms`, `error`), the failure and a screenshot of it (`file`, and `url`
-your token can GET). A replayed session is recorded too, with the same variables.
+answers each step's result (`ok`, `attempts`, `ms`, `error`), the failure with what the step `before` it answered (a tap
+answers with the screen it left) and a screenshot (`file`, and `url` your token can GET). A replayed session is recorded too, with the same variables.
 
 ```
 session_export_test {session: "2026…-ab12cd"}               -> {"schema": "graftdeck.replay/v1", "steps": [...]}
 session_open {...} -> session_wait -> session_run {session}     (install the app on a fresh device)
 session_replay {session, script, vars: {"PASSWORD": "..."}}  -> {"passed": true, "results": [...]}
+```
+
+### The same test on an iPhone and an Android device
+
+`session_replay_together {sessions, from | script, vars, wait_s}` runs one script on up to 8 sessions of an organization
+at the same time and compares them step by step. `from` takes the script from a session's recorded actions, `script`
+passes one. In the panel it is **Devices › Side by side › Run on both**. The idea comes from
+[mobile-runner](https://github.com/nassim-arifette/mobile-runner)'s `run_matrix`.
+
+A script recorded on one platform is adapted to the other:
+
+- `launch` and `terminate` of the script's own app act on the app each session runs, whatever its bundle id or package.
+  A launch starts the app from the beginning on every device (alone, `session_app` brings an Android app that already
+  runs forward as it was).
+- An element is found by the name of its id (`dev.shop:id/login` on Android is `login` on iOS), else by its label. Give
+  both apps the same ids and the test does not depend on the text.
+- What belongs to one platform cannot be adapted: a tap on a bare point, or the launch of an app other than the
+  script's own. The answer then names every such step, and nothing runs on any device.
+
+You must be allowed to drive every session, and no person may have taken one over. A session that fails does not stop
+the others. The answer:
+
+```
+{"passed": false, "steps": [{"step": 2, "action": "tap", "what": "tap button \"Buy\" id=buy"}, ...],
+ "devices": [{"session": "…", "platform": "iOS", "state": "passed", "ms": 2140, "results": [...]},
+             {"session": "…", "platform": "Android", "state": "failed", "failed": {"step": 2, "error": "…", "screenshot": {...}}}],
+ "differs": [2],            the steps some sessions passed and others failed
+ "rerun": ["…"]}            pass these as sessions to run only the failed ones again
 ```
 
 ## Appium tests, locators and biometrics
@@ -567,7 +595,7 @@ RevenueCat, test plans) on 12 Dec 2026:
 Graftdeck's own tools: `status`, `backends`, `sessions_list`, `session_open`, `states_list`, `state_save`,
 `state_delete`, `upload_start`, `session_wait`, `session_get`, `session_run`, `session_test`, `session_screenshot`
 (PNG), `session_apps`, `session_app` (launch, terminate, uninstall), `session_app_log`, `session_timeline`,
-`session_log`, `session_export_test`, `session_replay`, `session_inspect`, `session_locate`, `webdriver_info`,
+`session_log`, `session_export_test`, `session_replay`, `session_replay_together`, `session_inspect`, `session_locate`, `webdriver_info`,
 `webdriver_sessions`, `webdriver_end`, `device_type_secret` (types a stored secret of the session's
 organization into a password field only (the focused one or `target`); the answer and the timeline say only "typed
 secret NAME"), `secrets_list` (names only), `session_live_link` (a browser link to the live screen for a person),

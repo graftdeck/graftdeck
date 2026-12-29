@@ -245,6 +245,7 @@ func (s *Server) Handler() http.Handler {
 	h("GET /api/docs/{name}", identity.PermView, s.doc)
 	h("GET /api/options", identity.PermView, s.options)
 	h("GET /api/jobs", identity.PermView, s.listJobs)
+	h("POST /api/together", identity.PermUse, s.together)
 	h("GET /api/automation", identity.PermView, s.automationInfo)
 	h("GET /api/automation/sessions", identity.PermView, s.automationSessions)
 	sess(mux, "POST /api/automation/sessions/{id}/end", true, s.automationEnd)

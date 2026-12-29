@@ -166,7 +166,9 @@ Open a session with the project (or built app plus test bundle), wait for `ready
   on a retry counts as passed, is listed in `retries`, and increments `flaky`.
 - `session_export_test {session, format?: "graftdeck"|"maestro"}` turns a session's recorded device actions into a
   replay script or Maestro flow (password-field text becomes `${NAME}` variables). `session_replay {session, script,
-  vars?, wait_s?}` runs a Graftdeck replay script on a session.
+  vars?, wait_s?}` runs it on one session, `session_replay_together {sessions, from: SESSION | script, ...}` on several
+  at once, iPhone and Android mixed: `differs` lists the steps they disagree on, `rerun` the sessions to repeat. Record
+  taps by `id:` or label: a bare point cannot run on the other platform.
 
 Reading the answer:
 

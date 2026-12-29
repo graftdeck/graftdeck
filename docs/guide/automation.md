@@ -23,7 +23,7 @@ Inspect, Biometrics and NFC are on each device's page.
 | Maestro | Works on Android; not supported on iOS | Run flows on the engine with `session_test {session, flow: "..."}` (needs `backend.android.maestro` and `backend.android.source_builds`), or from your machine over `graftdeck adb`. You can still export a Maestro flow from an iOS or Android session. |
 | XCTest / XCUITest | Works on iOS | Run from the session's **Tests** tab, MCP `session_test`, or the included GitHub Action. Runs on one simulator (xcodebuild parallel testing is kept off on `x86sim`). |
 | Android instrumentation (Espresso, UiAutomator) | Works on Android | Run from the session's **Tests** tab, MCP `session_test`, or the GitHub Action, from a Gradle source project or a zip with the app and test APKs. |
-| Graftdeck's own MCP agent tools | Works on iOS and Android | Connect an MCP client to `/mcp` ([Connecting AI agents](agents.md)). Use `session_export_test` and `session_replay` to replay recorded sessions without a model. |
+| Graftdeck's own MCP agent tools | Works on iOS and Android | Connect an MCP client to `/mcp` ([Connecting AI agents](agents.md)). Use `session_export_test` and `session_replay` to replay recorded sessions without a model, and `session_replay_together` to run one on an iPhone and an Android device at once. |
 | Detox | Works on Android: checked live (15 Dec 2026) with Detox 20.50.1 and React Native 0.81.6 on Google's Emulator through `graftdeck adb` (`examples/HelloDetox`). On iOS, Detox expects macOS `xcrun simctl` and is not supported on `x86sim`. | Open a session, run `graftdeck adb SESSION -listen 127.0.0.1:PORT`, `adb connect 127.0.0.1:PORT`, then Detox's `android.attached` configuration with that serial. |
 | Flutter integration tests / Patrol | Works on Android: checked live (15 Dec 2026) with Flutter 3.50.3 (`flutter test integration_test`) and Patrol 4.0.1 on Google's Emulator through `graftdeck adb` (`examples/HelloFlutter`). Turn Impeller off for the Emulator's software renderer: with it the emulator crashed (qemu SIGILL). On iOS, their CLIs expect macOS `xcodebuild`/`simctl`; prebuilt XCTest/XCUITest bundles can still run via `session_test`. | Same tunnel as Detox, then `flutter test integration_test -d 127.0.0.1:PORT` or `patrol test --device 127.0.0.1:PORT` (the Patrol CLI must match the `patrol` package version). |
 
@@ -349,6 +349,22 @@ Open any live device in the panel and select the **Inspect** tab to examine the 
 - **Page source**: inspect or copy the full XML page source (WebDriverAgent format on iOS, UiAutomator2 format on Android).
 - **Tap and Type**: trigger **Tap** or **Type** on the selected element right from the inspector. Actions go through Graftdeck's device tools, so they appear in the session's activity timeline and are captured for test export.
 - **Export as test**: click **Export as test** and choose **Maestro** (YAML flow), **Graftdeck replay** (JSON script for `session_replay`) or **Appium** (a Python test for the WebDriver gateway: set `GRAFTDECK_URL`, `GRAFTDECK_TOKEN` and `GRAFTDECK_SESSION` or `GRAFTDECK_PROJECT`). Stored secrets and text typed into password fields are replaced with `${VAR}` placeholders.
+
+## The same test on an iPhone and an Android device
+
+**Devices › Side by side** shows two running devices next to each other, both usable. **Run on both** takes the actions
+recorded on one of them (an agent's taps, or your own through its **Inspect** tab), or a Graftdeck replay file, and runs
+them on both at the same time:
+
+- The table fills step by step with each device's time, and marks the steps the two did not agree on.
+- A launch starts the app from the beginning on both.
+- A device that fails stops there with the error and what its screen showed; the other one finishes.
+- After a fix, **Run again on Android** repeats only the device that failed and keeps the other one's results.
+
+Elements are found by the name of their id (`accessibilityIdentifier` on iOS, `resource-id` or a Compose test tag on
+Android), else by their label, so give both apps the same ids. A step that touches a bare point of one platform's screen
+cannot run on the other: Graftdeck names it and runs nothing. Agents do the same with `session_replay_together`
+([Connecting AI agents](agents.md)).
 
 ## Face ID, Touch ID and fingerprint
 

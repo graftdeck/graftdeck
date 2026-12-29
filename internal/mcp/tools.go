@@ -90,9 +90,7 @@ func sessionArg() map[string]any {
 // Register adds Graftdeck's own tools; device tools are added through s.Dynamic.
 func Register(s *Server, d Deps) {
 	m := d.Manager
-	who := func(c Caller) store.Actor {
-		return store.Actor{Kind: "agent", Name: c.Name(), Org: c.sessionOrg(c.P.Org), Owner: c.P.Subject()}
-	}
+	who := Caller.actor
 	effective := config.Default()
 	cfgLoaded := false
 	stateAudit := d.Audit

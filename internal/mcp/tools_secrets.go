@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/graftdeck/graftdeck/internal/store"
 	"github.com/graftdeck/graftdeck/internal/vault"
 )
 
@@ -66,8 +65,7 @@ func registerSecrets(s *Server, d Deps) {
 			if err != nil {
 				return nil, err
 			}
-			actor := store.Actor{Kind: "agent", Name: c.Name(), Org: c.sessionOrg(c.P.Org), Owner: c.P.Subject()}
-			if err := m.TypeSecret(ctx, actor, id, name, value, target); err != nil {
+			if err := m.TypeSecret(ctx, c.actor(), id, name, value, target); err != nil {
 				return nil, err
 			}
 			return []Content{Text("typed secret " + name)}, nil

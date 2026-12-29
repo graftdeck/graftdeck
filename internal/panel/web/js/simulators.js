@@ -358,13 +358,14 @@ function simList(parts, q) {
   $("#page").innerHTML = `<div class="page">${phead("Devices", {actions: can("use") ? `<button class="btn primary" id="simNew">${ic("plus")}<span class="lbl">New device</span></button>` : ""})}
     <div id="simSetup"></div>${hist ? "" : '<div id="readyDevices" style="margin-bottom:18px"></div>'}
     <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:14px"><div class="seg"><a href="#/devices" class="${hist ? "" : "on"}">Running</a><a href="#/devices?view=history" class="${hist ? "on" : ""}">History</a></div>
-      <label class="check small" id="simMineL" hidden><input type="checkbox" id="simMine">Only mine</label><span class="sp"></span>${hist ? `<input class="input search" id="simQ" type="search" placeholder="Search" aria-label="Search the history">` : ""}</div>
+      <label class="check small" id="simMineL" hidden><input type="checkbox" id="simMine">Only mine</label><span class="sp"></span><a class="btn sm" id="simPair" href="#/together" hidden>${ic("phone")}Side by side</a>${hist ? `<input class="input search" id="simQ" type="search" placeholder="Search" aria-label="Search the history">` : ""}</div>
     <div id="simL">${skel(3)}</div></div>`;
   if ($("#simNew")) $("#simNew").onclick = () => newDevice();
   let list = [];
   const draw = () => {
     const mineOnly = $("#simMine").checked, query = ($("#simQ")?.value || "").toLowerCase();
     $("#simMineL").hidden = !list.some(s => !s.mine);
+    $("#simPair").hidden = hist || list.filter(s => s.state === "ready").length < 2;
     const l = list.filter(s => (hist ? !live(s) : live(s)) && (!mineOnly || s.mine) && (!query || [simTitle(s), s.device, s.actor?.name, s.state, s.backend].join(" ").toLowerCase().includes(query)));
     if (!l.length) { $("#simL").innerHTML = `<div class="list">${hist ? empty("Nothing here yet", "Devices you close show up here with their logs and recordings.")
       : empty("No device is running", can("use") ? "Open a device to run your app." : "You can watch devices your team opens.")}</div>`;
@@ -450,7 +451,7 @@ const stepsHTML = p => `<div class="steps">${p.filter(s => s.state !== "skipped"
 function liveScreen(el, id, device) {
   const path = `/api/sessions/${encodeURIComponent(id)}/live`;
   let current, pending, slot, renewal, timeout, stopped = false;
-  const wait = $("#simWait", el);
+  const wait = $("[data-wait]", el);
   const discard = () => {
     clearTimeout(timeout);
     window.removeEventListener("message", message);
@@ -575,7 +576,7 @@ async function simOne(id, tab0) {
       if (liveFor !== frame) { // Keep the frame through ordinary polls.
         stopScreen?.();
         liveFor = frame;
-        el.innerHTML = `<div id="simNote"></div><div class="center" id="simWait" style="text-align:center"><span class="spin"></span></div>`;
+        el.innerHTML = `<div id="simNote"></div><div class="center" data-wait style="text-align:center"><span class="spin"></span></div>`;
         stopScreen = liveScreen(el, id, s.device);
       }
       if ($("#simNote")) $("#simNote").innerHTML = note;

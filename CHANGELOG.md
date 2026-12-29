@@ -7,6 +7,23 @@ request. [docs/RELEASING.md](docs/RELEASING.md) explains how this file is used. 
 
 ## [Unreleased]
 
+### Added
+
+- **The same test on an iPhone and an Android device, at the same time.** **Devices › Side by side** shows two running
+  devices next to each other, both usable, and **Run on both** plays what was recorded on one of them (or a Graftdeck
+  replay file) on both. The result fills step by step with each device's time and marks the steps they did not agree
+  on; a failed device shows its error and its screen, and **Run again on …** repeats only that one. A script recorded on
+  one platform is adapted to the other: its own app becomes each session's app, elements are found by the name of their
+  id or by their label, and a launch starts the app from the beginning on both. A step that only one platform's screen
+  can take (a tap on a bare point) is named before any device is touched. Agents use `session_replay_together` (up to 8
+  sessions), other clients `POST /api/together`. The idea comes from mobile-runner's `run_matrix`
+  (nassim-arifette/mobile-runner).
+
+### Changed
+
+- **A failed replay step says what the step before it answered** (`failed.before`): an engine's tap answers with the
+  screen it left, so a tap that did nothing shows.
+
 ## [0.9.1] - 2026-12-30
 
 Headline: Faster pool iPhones, and the whole phone in view

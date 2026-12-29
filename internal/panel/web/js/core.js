@@ -1,7 +1,7 @@
 "use strict";
 // Graftdeck panel, shared code: helpers, the dialog and menu, the menu bar and the router. docs/UI.md describes the
 // screens. Every area is its own file in js/ and registers its page with page(); boot.js starts the app.
-// Routes: #/devices[/<id>[/<tab>]], #/apps, #/automation, #/agents, #/team[/<tab>], #/account, and for the installation's
+// Routes: #/devices[/<id>[/<tab>]], #/together[/<id>/<id>], #/apps, #/automation, #/agents, #/team[/<tab>], #/account, and for the installation's
 // admins #/versions[/<engine>], #/engines[/<name>[/<tab>]], #/settings[/<tab>]. Signed out: js/auth.js.
 
 // ---------- helpers ----------
@@ -136,8 +136,8 @@ function openDialog({title, body, footer = "", size = "", onClose = null}) {
 }
 // formDialog is a dialog with one form. submit(form, dialog) does the work: an error it throws shows in the dialog;
 // returning false keeps the dialog open (after dialog.result showed what was made).
-function formDialog({title, body, ok = "Save", size = "", danger = false, submit}) {
-  const d = openDialog({title, size, body: `<form novalidate>${body}</form>`,
+function formDialog({title, body, ok = "Save", size = "", danger = false, submit, onClose = null}) {
+  const d = openDialog({title, size, onClose, body: `<form novalidate>${body}</form>`,
     footer: `<span class="msg" role="alert"></span><button class="btn" type="button" data-close>Cancel</button><button class="btn primary ${danger ? "danger solid" : ""}" type="button" data-ok>${esc(ok)}</button>`});
   const form = $("form", d.el), msg = $(".msg", d.el);
   const run = async e => {

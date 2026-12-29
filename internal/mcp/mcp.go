@@ -26,6 +26,7 @@ import (
 	"github.com/graftdeck/graftdeck/internal/config"
 	"github.com/graftdeck/graftdeck/internal/identity"
 	"github.com/graftdeck/graftdeck/internal/logx"
+	"github.com/graftdeck/graftdeck/internal/store"
 )
 
 // ProtocolVersion is the newest MCP revision with the initialize handshake this server speaks: initialize gets the
@@ -91,6 +92,9 @@ type Caller struct {
 	Holds func() bool
 	// DefaultOrg owns sessions from before organizations existed.
 	DefaultOrg string
+	// Person: someone signed in to the panel, not an agent, so a device they have taken over answers them. Only the
+	// panel sets it (ReplayTogether); an /mcp request never carries it.
+	Person     bool
 	legacyOrg  func() string
 	lifetime   context.Context
 	disconnect context.CancelFunc
@@ -138,6 +142,15 @@ func (c Caller) Name() string {
 		return c.Client
 	}
 	return c.P.Name()
+}
+
+// actor is who a session's timeline and its take-over rules see behind this caller's calls.
+func (c Caller) actor() store.Actor {
+	kind := "agent"
+	if c.Person {
+		kind = "human"
+	}
+	return store.Actor{Kind: kind, Name: c.Name(), Org: c.sessionOrg(c.P.Org), Owner: c.P.Subject()}
 }
 
 // key binds an MCP session id to the rights it was opened with.

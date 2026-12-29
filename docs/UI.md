@@ -51,7 +51,16 @@ Settings        general · people · teams · activity · logs · advanced
   reported. `[Open]` starts a session with the pool's model and image for people who can use devices.
 - `Running | History`. "Only mine" appears when teammates or agents have devices too. Running cards show the app or
   empty simulator/emulator, the device, and the current step or who opened it and when.
+- `[Side by side]` appears with two or more running devices.
 - History shows closed sessions with a search box. Installation admins see the setup checklist while it is incomplete.
+
+### Side by side
+
+`#/together/<session>/<session>`: two live screens, each with a list to choose its device, and **Same test on both**
+beside them. The test is what was recorded on one of the two, or a replay file; its variables are asked for in a dialog.
+The result fills while the devices work: one row a step, one column a device, a step they did not agree on marked. A
+failed device shows its error, its screen and `[Run again on …]`. The last run of the two devices is there again after a
+reload, without that button (the page keeps the script and its values only while it is open).
 
 ### New device (dialog)
 

@@ -66,6 +66,13 @@ func (w jobWriter) Write(p []byte) (int, error) {
 // output is where a job writes what a person should see.
 func (j *Jobs) Output(jb *Job) io.Writer { return jobWriter{j: j, jb: jb} }
 
+// Show gives a running job a result to be read while it works. The result locks itself: it is read (as JSON) at any time.
+func (j *Jobs) Show(jb *Job, result any) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	jb.Result = result
+}
+
 // get returns a copy of one job.
 func (j *Jobs) Get(id string) (Job, bool) {
 	j.mu.Lock()
@@ -150,8 +157,8 @@ func (j *Jobs) Snapshot(sessionID string) []Job {
 	for _, x := range j.list {
 		if sessionID == "" || x.Session == sessionID {
 			c := *x
-			if x.Kind == "test" {
-				c.Result = nil // the Tests pane reads the latest saved result separately
+			if x.Kind == "test" || x.Kind == "together" {
+				c.Result = nil // the Tests pane reads the latest saved result separately; a joint run's is in /api/jobs/{jid}
 			}
 			if n := len(x.Log); n > 0 { // the list carries the last line only; /api/jobs/{jid} has them all
 				c.Log = []string{x.Log[n-1]}

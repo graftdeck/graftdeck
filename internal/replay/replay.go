@@ -71,6 +71,8 @@ type Element struct {
 	Field     bool     `json:"field,omitempty"`     // it takes typed text
 	Focused   bool     `json:"focused,omitempty"`
 	Ref       string   `json:"-"` // the ref in the snapshot it came from (never stored: a new session has others)
+	// Across: it was recorded on the other platform, so only its identifier's name and its label can find it (FindAcross)
+	Across bool `json:"-"`
 	// Seen: a screen showed it, so Secure and Field are what the engine said (an element made from a target's text
 	// alone is not seen: whether it is a password field is unknown)
 	Seen bool `json:"-"`
