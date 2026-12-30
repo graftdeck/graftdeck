@@ -7,13 +7,21 @@ request. [docs/RELEASING.md](docs/RELEASING.md) explains how this file is used. 
 
 ## [Unreleased]
 
+## [0.10.1] - 2026-12-30
+
+Headline: The first tap after an iPhone app opens is no longer lost
+
+Two fixes for tests and agents: an iPhone's first tap after a launch reaches the app, and Android's Bluetooth no longer
+crashes in an isolated Emulator. Existing settings, API, MCP tools and stored data keep working.
+
 ### Fixed
 
 - **An iPhone no longer loses the first tap after an app opens.** While iOS still ran the app's opening animation, its
   home screen took the touch, though the button was on the screen and the engine answered "tapped". The first touch
   after a launch now waits until the app is up and the screen stands still, at most 5 seconds after the launch; the
-  launch itself and every later touch are as fast as before. This holds for agents' taps, batches, recorded tests and
-  WebDriver.
+  launch itself and every later touch are as fast as before. In our test the wait was 1.7 seconds in the median and 2.8
+  at most. This holds for agents' taps, batches, recorded tests and WebDriver, not yet for an app opened through a link
+  or for a person's own touches in the panel.
 - **Bluetooth works in an isolated Android Emulator** and no longer crashes in every boot, which could put Android's
   "Bluetooth keeps stopping" over the app. Graftdeck had given the Emulator and its virtual radio different meeting
   points; each device now has a folder of its own for that.
@@ -718,7 +726,8 @@ settings, the panel API and the MCP tools may still change before 1.0.
   refused as well.
 - **Go 1.27.5 or newer** for builds (GO-2026-7052 in net/http's HTTP/2).
 
-[Unreleased]: https://github.com/graftdeck/graftdeck/compare/v0.10.0...main
+[Unreleased]: https://github.com/graftdeck/graftdeck/compare/v0.10.1...main
+[0.10.1]: https://github.com/graftdeck/graftdeck/compare/v0.10.0...v0.10.1
 [0.10.0]: https://github.com/graftdeck/graftdeck/compare/v0.9.1...v0.10.0
 [0.9.1]: https://github.com/graftdeck/graftdeck/compare/v0.9.0...v0.9.1
 [0.9.0]: https://github.com/graftdeck/graftdeck/releases/tag/v0.9.0
