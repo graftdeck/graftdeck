@@ -325,9 +325,16 @@ func (x *X86Sim) CallDeviceTool(ctx context.Context, d Device, name string, args
 		x.log.Info("x86sim biometric prompt", attrs...)
 	}
 	if name == "batch" {
-		return x.runBatch(ctx, a, steps, offered["wait"])
+		return x.runBatch(ctx, d.ID, a, steps, offered["wait"])
 	}
-	return x.mcpCall(ctx, "tools/call", map[string]any{"name": name, "arguments": a})
+	if x86simTouchTools[name] {
+		x.awaitLaunch(ctx, d.ID, offered["wait"])
+	}
+	r, err := x.mcpCall(ctx, "tools/call", map[string]any{"name": name, "arguments": a})
+	if err == nil && name == x86simLaunchTool {
+		x.appLaunched(d.ID)
+	}
+	return r, err
 }
 
 // x86simBiometricPromptWait bounds how long a Face ID or Touch ID answer waits for the system prompt, and
@@ -376,28 +383,12 @@ func (x *X86Sim) awaitBiometricPrompt(ctx context.Context, phone string) promptW
 }
 
 func (x *X86Sim) biometricPromptShown(ctx context.Context, phone string) (bool, error) {
-	r, err := x.mcpCall(ctx, "tools/call", map[string]any{"name": "snapshot", "arguments": map[string]any{"phone": phone, "json": true}})
+	s, err := x.screen(ctx, phone)
 	if err != nil {
 		return false, err
 	}
-	var res struct {
-		Structured json.RawMessage `json:"structuredContent"`
-		IsError    bool            `json:"isError"`
-	}
-	if err := json.Unmarshal(r, &res); err != nil {
-		return false, err
-	}
-	if res.IsError {
-		return false, errors.New("the snapshot answered an error")
-	}
 	// Any layer: the prompt is SpringBoard's, over the app (uitree keeps only the front app and system alerts).
-	var snap struct {
-		Elements []struct{ Label string } `json:"elements"`
-	}
-	if err := json.Unmarshal(res.Structured, &snap); err != nil {
-		return false, err
-	}
-	for _, e := range snap.Elements {
+	for _, e := range s.Elements {
 		if l := strings.TrimSpace(e.Label); l == "Face ID" || l == "Touch ID" {
 			return true, nil
 		}

@@ -24,6 +24,11 @@ func TestAndroidEmulatorIsolatedLaunchArgs(t *testing.T) {
 	stub, upstream := filepath.Join(root, "stub.conf"), filepath.Join(root, "upstream.conf")
 	writeAndroidFile(t, stub, []byte("nameserver 127.0.0.53\nnameserver ::1\nnameserver ::ffff:127.0.0.3\n"), 0o600)
 	writeAndroidFile(t, upstream, []byte("nameserver 10.255.255.254\nnameserver 10.255.255.254\nnameserver 2001:db8::53\n"), 0o600)
+	home, err := v.home()
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtimeDir := filepath.Join(home, ".graftdeck", "owned-avd", "run")
 	t.Setenv("PATH", bin)
 	a.cfg.Emulator.IsolateHostLoopback = true
 	if args, err := v.launchArgs(t.Context(), "owned-avd", 5682); len(args) != 0 || err == nil || !strings.Contains(err.Error(), "passt") {
@@ -38,7 +43,7 @@ func TestAndroidEmulatorIsolatedLaunchArgs(t *testing.T) {
 			if test.option != "" {
 				want = append(want, test.option)
 			}
-			want = append(append(append(want, "--", "env", "NETSIM_INSTANCE=5682"), emulator...), "-dns-server", "10.255.255.254,2001:db8::53", "-adb-path", "/bin/false")
+			want = append(append(append(want, "--", "env", "XDG_RUNTIME_DIR="+runtimeDir), emulator...), "-feature", "-WiFiPacketStream", "-dns-server", "10.255.255.254,2001:db8::53", "-adb-path", "/bin/false")
 			if args, err := v.launchArgs(t.Context(), "owned-avd", 5682, stub, upstream); err != nil || !slices.Equal(args, want) {
 				t.Fatalf("isolated launch = %q, %v\nwant %q", args, err, want)
 			}
@@ -53,6 +58,53 @@ func TestAndroidEmulatorIsolatedLaunchArgs(t *testing.T) {
 	a.cfg.Emulator.IsolateHostLoopback = false
 	if args, err := v.launchArgs(t.Context(), "owned-avd", 5682); err != nil || !slices.Equal(args, emulator) {
 		t.Fatalf("legacy launch = %q, %v\nwant %q", args, err, emulator)
+	}
+}
+
+// An isolated Emulator and its netsimd meet in a folder of the device's own, which starts empty and goes with the device.
+func TestAndroidEmulatorIsolatedRuntimeDir(t *testing.T) {
+	a, root := androidEmulatorFixture(t)
+	bin := filepath.Join(root, "bin")
+	writeAndroidFile(t, filepath.Join(bin, "pasta"), []byte(`#!/bin/sh
+if [ "$1" = --help ]; then echo --config-net --no-map-gw; exit 0; fi
+while [ "$1" != -- ]; do shift; done
+shift
+for w; do case $w in XDG_RUNTIME_DIR=*) d=${w#*=}; printf '%s %s\n' "$d" "$(ls -A "$d" | wc -l | tr -d ' ')" > "$FAKE_ANDROID_ROOT/runtime-dir"; touch "$d/netsim.ini";; esac; done
+exec "$@"
+`), 0o700)
+	t.Setenv("PATH", bin+string(filepath.ListSeparator)+os.Getenv("PATH"))
+	resolv := filepath.Join(root, "resolv.conf")
+	writeAndroidFile(t, resolv, []byte("nameserver 10.255.255.254\n"), 0o600)
+	old := emulatorResolvConf
+	t.Cleanup(func() { emulatorResolvConf = old })
+	emulatorResolvConf = []string{resolv}
+	a.cfg.Emulator.IsolateHostLoopback = true
+	writeAndroidFile(t, filepath.Join(root, "fail-start"), nil, 0o600)
+	d, err := a.Create(t.Context(), "isolated", Target{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	home, err := emulatorVM{a}.home()
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := filepath.Join(home, ".graftdeck", d.ID, "run")
+	for range 2 { // the second start finds the record the first one's netsimd left
+		if err := a.Boot(t.Context(), d); err == nil || !strings.Contains(err.Error(), "exited before completing boot") {
+			t.Fatalf("boot = %v", err)
+		}
+		if got := emulatorTestRead(t, filepath.Join(root, "runtime-dir")); got != run+" 0\n" {
+			t.Fatalf("runtime folder and its files at the start = %q, want %q, empty", got, run)
+		}
+		if st, err := os.Stat(run); err != nil || st.Mode().Perm() != 0o700 {
+			t.Fatalf("runtime folder: %v, %v", st, err)
+		}
+	}
+	if err := a.Release(t.Context(), d); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(run); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the runtime folder outlived its device: %v", err)
 	}
 }
 

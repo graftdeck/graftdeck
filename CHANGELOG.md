@@ -7,6 +7,17 @@ request. [docs/RELEASING.md](docs/RELEASING.md) explains how this file is used. 
 
 ## [Unreleased]
 
+### Fixed
+
+- **An iPhone no longer loses the first tap after an app opens.** While iOS still ran the app's opening animation, its
+  home screen took the touch, though the button was on the screen and the engine answered "tapped". The first touch
+  after a launch now waits until the app is up and the screen stands still, at most 5 seconds after the launch; the
+  launch itself and every later touch are as fast as before. This holds for agents' taps, batches, recorded tests and
+  WebDriver.
+- **Bluetooth works in an isolated Android Emulator** and no longer crashes in every boot, which could put Android's
+  "Bluetooth keeps stopping" over the app. Graftdeck had given the Emulator and its virtual radio different meeting
+  points; each device now has a folder of its own for that.
+
 ## [0.10.0] - 2026-12-30
 
 Headline: One test on an iPhone and an Android device at once

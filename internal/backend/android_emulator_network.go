@@ -9,11 +9,15 @@ import (
 	"net/netip"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 )
+
+// emulatorResolvConf is where the host's DNS servers are looked up, in this order.
+var emulatorResolvConf = []string{"/etc/resolv.conf", "/run/systemd/resolve/resolv.conf"}
 
 func (v emulatorVM) launchArgs(ctx context.Context, group string, port int, resolvPaths ...string) ([]string, error) {
 	e := v.a.cfg.Emulator
@@ -55,14 +59,28 @@ func (v emulatorVM) launchArgs(ctx context.Context, group string, port int, reso
 		// Older pasta versions (including Ubuntu 24.04) forward loopback to loopback by default.
 		wrapped = append(wrapped, "--host-lo-to-ns-lo")
 	}
-	// Use a different netsimd discovery record for each console port so Wi-Fi cannot
-	// reuse the shared host daemon or another device's daemon.
-	wrapped = append(wrapped, "--", "env", "NETSIM_INSTANCE="+strconv.Itoa(port))
+	// The Emulator and its netsimd (the virtual radios) find each other through netsim.ini in XDG_RUNTIME_DIR. Each
+	// device gets a folder of its own, so none reuses the shared host daemon or another device's. NETSIM_INSTANCE did
+	// not do that: only netsimd reads it. The Emulator looked for netsim.ini, found nothing ("Unable to connect to
+	// packet streamer, no bluetooth emulation available"), netsimd ended after 15 s without a device, and Android's
+	// Bluetooth crashed two or three times in every boot, at times with "Bluetooth keeps stopping" over the app
+	// (Emulator 37.3.10, Android 15, the Windows test PC, 30 Dec 2026). Wi-Fi stays on the Emulator's own network, as
+	// it was while netsimd could not be reached: that one uses -dns-server and the isolation above.
+	home, err := v.home()
+	if err != nil {
+		return nil, err
+	}
+	wrapped = append(wrapped, "--", "env", "XDG_RUNTIME_DIR="+emulatorRuntimeDir(home, group))
 	// Inside the namespace the Emulator finds no ADB server and starts its own on the namespace's 127.0.0.1:5037,
 	// which a guest app then reaches at 10.0.2.2:5037 and uses to get a shell on its own device (a Windows 11 test PC,
 	// 15 Dec 2026: adb fork-server children of qemu in each device's namespace). Give it an adb that never starts one;
 	// Graftdeck registers the device with the host's server itself.
-	return append(append(wrapped, args...), "-dns-server", strings.Join(dns, ","), "-adb-path", "/bin/false"), nil
+	return append(append(wrapped, args...), "-feature", "-WiFiPacketStream", "-dns-server", strings.Join(dns, ","), "-adb-path", "/bin/false"), nil
+}
+
+// emulatorRuntimeDir is an isolated Emulator's XDG_RUNTIME_DIR; it goes with the device's control folder.
+func emulatorRuntimeDir(home, group string) string {
+	return filepath.Join(emulatorControl(home, group), "run")
 }
 
 // An isolated emulator cannot use a host loopback resolver. Ubuntu's resolved

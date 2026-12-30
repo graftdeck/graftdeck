@@ -548,12 +548,18 @@ func (v emulatorVM) start(ctx context.Context, group, _ string, inst androidVMIn
 	if err != nil {
 		return err
 	}
-	args, err := v.launchArgs(ctx, group, inst.Port, "/etc/resolv.conf", "/run/systemd/resolve/resolv.conf")
+	args, err := v.launchArgs(ctx, group, inst.Port, emulatorResolvConf...)
 	if err != nil {
 		return err
 	}
 	if err := v.scopeGone(ctx, control, record); err != nil {
 		return err
+	}
+	if v.a.cfg.Emulator.IsolateHostLoopback { // empty, without the record of an earlier start's netsimd
+		run := emulatorRuntimeDir(home, group)
+		if err := errors.Join(os.RemoveAll(run), os.Mkdir(run, 0o700)); err != nil {
+			return err
+		}
 	}
 	scope := ""
 	if v.a.cfg.SystemdScope == "auto" {

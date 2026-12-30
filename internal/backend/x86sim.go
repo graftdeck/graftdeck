@@ -58,6 +58,8 @@ type X86Sim struct {
 	DenyTools []string
 	// LaunchArgs: options of `x86sim launch` before the bundle id (config backend.x86sim.launch_args).
 	LaunchArgs       []string
+	launchMu         sync.Mutex
+	launches         map[string]time.Time // when each phone last launched an app (awaitLaunch)
 	mcpOnce          sync.Once
 	mcpc             *mcpClient
 	log              *slog.Logger
@@ -1470,6 +1472,9 @@ func (x *X86Sim) Launch(ctx context.Context, d Device, bundleID string) error {
 	// app's os_log is recorded, so `logs BUNDLEID` (the panel's app log, session_app_log) has it
 	args := append(append([]string{"launch"}, x.LaunchArgs...), bundleID)
 	_, err := x.deviceSim(ctx, d, args...)
+	if err == nil {
+		x.appLaunched(d.ID)
+	}
 	return err
 }
 

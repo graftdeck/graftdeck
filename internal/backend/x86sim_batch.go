@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -36,13 +37,21 @@ type batchStep struct {
 // of taps goes on to its last step: on the Windows test PC (x86sim 0.23.0, 29 Dec 2026) all ten taps of a batch reached
 // the iPhone though a person had taken it over after the fourth second. So a wait of no time goes between two steps: in
 // a cancelled call it fails, and the batch stops there. A batch that goes on after a failure (stop_on_error false), or
-// an x86sim without `wait`, gets one step per call instead. The answer is x86sim's, with our waits taken out.
-func (x *X86Sim) runBatch(ctx context.Context, a map[string]any, steps []any, canWait bool) (json.RawMessage, error) {
-	call := func(a map[string]any) (json.RawMessage, error) {
-		return x.mcpCall(ctx, "tools/call", map[string]any{"name": "batch", "arguments": a})
+// an x86sim without `wait`, gets one step per call instead. A call also ends at an app launch, so that the next one's
+// touches wait for it (awaitLaunch). The answer is x86sim's, with our waits taken out.
+func (x *X86Sim) runBatch(ctx context.Context, phone string, a map[string]any, steps []any, canWait bool) (json.RawMessage, error) {
+	call := func(a map[string]any, steps []any) (json.RawMessage, error) {
+		if slices.ContainsFunc(steps, func(st any) bool { return x86simTouchTools[stepTool(st)] }) {
+			x.awaitLaunch(ctx, phone, canWait)
+		}
+		r, err := x.mcpCall(ctx, "tools/call", map[string]any{"name": "batch", "arguments": a})
+		if err == nil && len(steps) > 0 && stepTool(steps[len(steps)-1]) == x86simLaunchTool {
+			x.appLaunched(phone)
+		}
+		return r, err
 	}
 	if len(steps) < 2 || len(steps) > x86simBatchMax {
-		return call(a)
+		return call(a, steps)
 	}
 	size := x86simBatchMax / 2
 	if a["stop_on_error"] == false || !canWait {
@@ -52,8 +61,11 @@ func (x *X86Sim) runBatch(ctx context.Context, a map[string]any, steps []any, ca
 	var lines []string
 	var images []any
 	ran, failed := 0, 0
-	for from := 0; ; from += size {
-		to := min(from+size, len(steps))
+	for from, to := 0, 0; ; from = to {
+		to = min(from+size, len(steps))
+		if i := slices.IndexFunc(steps[from:to], func(st any) bool { return stepTool(st) == x86simLaunchTool }); i >= 0 {
+			to = from + i + 1
+		}
 		last := to == len(steps)
 		part := maps.Clone(a)
 		switch {
@@ -68,11 +80,10 @@ func (x *X86Sim) runBatch(ctx context.Context, a map[string]any, steps []any, ca
 			if i > 0 {
 				list, sent = append(list, map[string]any{"tool": "wait", "seconds": 0}), append(sent, batchStep{tool: "wait"})
 			}
-			tool, _ := st.(map[string]any)["tool"].(string)
-			list, sent = append(list, st), append(sent, batchStep{tool, from + i + 1})
+			list, sent = append(list, st), append(sent, batchStep{stepTool(st), from + i + 1})
 		}
 		part["steps"] = list
-		r, err := call(part)
+		r, err := call(part, steps[from:to])
 		if err != nil {
 			return nil, err
 		}
@@ -110,6 +121,13 @@ func (x *X86Sim) runBatch(ctx context.Context, a map[string]any, steps []any, ca
 				time.Since(start).Seconds(), strings.Join(lines, "\n")), images, res.IsError)
 		}
 	}
+}
+
+// stepTool is the tool a batch step names (scopeBatch has checked that each step is an object).
+func stepTool(step any) string {
+	m, _ := step.(map[string]any)
+	tool, _ := m["tool"].(string)
+	return tool
 }
 
 func batchAnswer(text string, more []any, isErr bool) (json.RawMessage, error) {
