@@ -7,6 +7,13 @@ request. [docs/RELEASING.md](docs/RELEASING.md) explains how this file is used. 
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-30
+
+Headline: One test on an iPhone and an Android device at once
+
+Two running devices side by side in the panel, and one recorded test on both at the same time, compared step by step.
+Existing settings, API, MCP tools and stored data keep working.
+
 ### Added
 
 - **The same test on an iPhone and an Android device, at the same time.** **Devices › Side by side** shows two running
@@ -700,6 +707,7 @@ settings, the panel API and the MCP tools may still change before 1.0.
   refused as well.
 - **Go 1.27.5 or newer** for builds (GO-2026-7052 in net/http's HTTP/2).
 
-[Unreleased]: https://github.com/graftdeck/graftdeck/compare/v0.9.1...main
+[Unreleased]: https://github.com/graftdeck/graftdeck/compare/v0.10.0...main
+[0.10.0]: https://github.com/graftdeck/graftdeck/compare/v0.9.1...v0.10.0
 [0.9.1]: https://github.com/graftdeck/graftdeck/compare/v0.9.0...v0.9.1
 [0.9.0]: https://github.com/graftdeck/graftdeck/releases/tag/v0.9.0
